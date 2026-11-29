@@ -1,6 +1,61 @@
-//! The one law for a dashed stroke's pattern: stretched so the stroke starts and ends on ink.
+//! A stroke's authored `dasharray` as production reads and Vega's SVG renderer writes it: the list
+//! `_dasharray_to_vl` (`vl_field_maps.py:132`) parses (`bind::dash`, below bind so the line's bind reads
+//! it too), the attribute value its lengths print as, and the one law that stretches a dashed stroke so it starts and ends on ink.
 
+pub use bind::dash::parse;
 use d3rs::js_math::js_round;
+
+/// A dash length as JavaScript prints it: `String(number)`, with `NaN` and
+/// `Infinity` spelled out and negative zero as `0`.
+fn js_length(v: f64) -> String {
+    if v.is_nan() {
+        "NaN".to_string()
+    } else if v.is_infinite() {
+        if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+    } else {
+        d3rs::js_math::js_number_string(v + 0.0)
+    }
+}
+
+/// The `stroke-dasharray` attribute value Vega's SVG renderer writes: each
+/// length as a JavaScript number, comma-joined. A length that never reached
+/// the expression (an authored non-finite one) crossed JSON as `null` and
+/// prints empty.
+pub fn svg_value(dashes: &[f64], fitted: bool) -> String {
+    dashes
+        .iter()
+        .map(|v| if v.is_finite() || fitted { js_length(*v) } else { String::new() })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A dashed legend swatch shows two cycles of its pattern, and is never shorter than the solid line glyph.
+const SWATCH_CYCLES: f64 = 2.0;
+const SWATCH_MIN_LEN: f64 = 20.0;
+/// The stroke of a legend symbol (`VEGA_SYMBOL_STROKE_WIDTH`).
+const SWATCH_STROKE: f64 = 1.5;
+
+/// The length of a dash swatch: two cycles of `lengths` (a list of odd length repeats to even, as SVG reads it), at least the
+/// solid line glyph's. The one copy: chart-renderer's legend imports it.
+pub fn swatch_len(lengths: &[f64]) -> f64 {
+    let cycle: f64 = lengths.iter().sum::<f64>() * if lengths.len() % 2 == 1 { 2.0 } else { 1.0 };
+    (SWATCH_CYCLES * cycle).max(SWATCH_MIN_LEN)
+}
+
+/// The swatch cell a legend holding dash swatches up to `widest` long takes: the segment and its stroke, at least the font size
+/// (`legend_grid`'s `widest_dash`).
+pub fn swatch_cell(widest: f64, font_size: f64) -> f64 {
+    (widest + SWATCH_STROKE).ceil().max(font_size)
+}
+
+/// A dash legend swatch centered on `at`: a segment of [`swatch_len`] of `lengths` in `fill`, round-capped and dashed as `pattern`
+/// writes the attribute unless that is empty (an engine's is [`svg_value`] of the lengths).
+pub fn swatch(lengths: &[f64], pattern: &str, fill: &str, at: (f64, f64), scale: f64) -> scene::Node {
+    let attrs = scene::Attrs::new().set("fill", fill).set("stroke", fill).num("stroke-width", SWATCH_STROKE).set("stroke-linecap", "round");
+    let attrs = attrs.set_if(!pattern.is_empty(), "stroke-dasharray", pattern);
+    let d = crate::scene_path::scene_path(&d3rs::vega_symbol::VegaSymbol::Stroke.draw((swatch_len(lengths) * scale).powi(2)));
+    scene::Node::path(scene::Role::Legend, d, attrs).translate(at.0, at.1)
+}
 
 /// `dashes` rescaled to fit a stroke `length` px long. An odd list repeats first (SVG
 /// repeats it, so its last entry is a gap); a list with no ink is returned as repeated.
@@ -44,6 +99,17 @@ pub fn fit_pattern(pattern: &str, length: f64, closed: bool) -> String {
     fit(&lengths, length, closed).iter().map(|v| d3rs::js_math::js_number_string(v + 0.0)).collect::<Vec<_>>().join(",")
 }
 
+/// `attrs` with its `stroke-dasharray`, when it has one, stretched to a stroke `length` px long.
+pub fn fit_attrs(attrs: scene::Attrs, length: f64, closed: bool) -> scene::Attrs {
+    attrs.map_values(&["stroke-dasharray"], |pattern| fit_pattern(pattern, length, closed))
+}
+
+/// A line from `from` to `to`, its dash fitted to its length.
+pub fn line(role: scene::Role, from: (f64, f64), to: (f64, f64), attrs: scene::Attrs) -> scene::Node {
+    let length = (to.0 - from.0).hypot(to.1 - from.1);
+    scene::Node::line(role, from, to, fit_attrs(attrs, length, false))
+}
+
 /// The outline length of a `w` by `h` rectangle with corner radius `rx` (clamped to half the
 /// shorter side, as SVG draws it).
 pub fn rect_perimeter(w: f64, h: f64, rx: f64) -> f64 {
@@ -51,9 +117,51 @@ pub fn rect_perimeter(w: f64, h: f64, rx: f64) -> f64 {
     2.0 * (w + h) - (8.0 - std::f64::consts::TAU) * r
 }
 
+/// `svg_utils.border_dash_attrs` (`svg_utils.py:353-366`): the one builder of a dashed border's stroke attributes. Empty (solid, the
+/// default) when `dash_array` is unset, gated on that field alone, never on the border's width. Otherwise `stroke-dasharray`, then
+/// `stroke-linecap` and `stroke-dashoffset` when set. Dashes and the offset print as `{:g}` (`format_g`). A closed outline's pattern
+/// is stretched to whole periods around its `perimeter`; `None` is a stroke that is not a closed box (a tab bar's rail), which keeps
+/// the authored pattern.
+pub fn border_dash_pairs(dash_array: Option<&[f64]>, line_cap: Option<&str>, dash_offset: Option<f64>, perimeter: Option<f64>) -> Vec<(&'static str, String)> {
+    let Some(dash_array) = dash_array else {
+        return Vec::new();
+    };
+    let dashes = match perimeter {
+        Some(perimeter) => fit_list(dash_array, perimeter, true),
+        None => dash_array.to_vec(),
+    };
+    let mut pairs = vec![("stroke-dasharray", dashes.iter().map(|v| d3rs::py_float::format_g(*v)).collect::<Vec<_>>().join(","))];
+    if let Some(line_cap) = line_cap {
+        pairs.push(("stroke-linecap", line_cap.to_string()));
+    }
+    if let Some(dash_offset) = dash_offset {
+        pairs.push(("stroke-dashoffset", d3rs::py_float::format_g(dash_offset)));
+    }
+    pairs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dash_swatch_is_two_cycles_long_and_no_shorter_than_a_solid_one() {
+        assert_eq!(swatch_len(&[]), 20.0);
+        assert_eq!(swatch_len(&[6.0, 3.0]), 20.0);
+        assert_eq!(swatch_len(&[20.0, 10.0]), 60.0);
+        assert_eq!(swatch_len(&[10.0, 5.0, 5.0]), 80.0);
+        assert_eq!(swatch_cell(56.0, 11.0), 58.0);
+    }
+
+    #[test]
+    fn svg_value_prints_what_javascript_prints() {
+        assert_eq!(svg_value(&[5.0, 4.5, 0.0], false), "5,4.5,0");
+        assert_eq!(svg_value(&[-0.0, 5.0], false), "0,5");
+        assert_eq!(svg_value(&[1e-7, 1e21], false), "1e-7,1e+21");
+        assert_eq!(svg_value(&[1e-6, 1e20], false), "0.000001,100000000000000000000");
+        assert_eq!(svg_value(&[5.0, f64::INFINITY, f64::NAN], false), "5,,");
+        assert_eq!(svg_value(&[f64::NAN, f64::NEG_INFINITY], true), "NaN,-Infinity");
+    }
 
     #[test]
     fn an_open_stroke_holds_n_dashes_and_n_less_one_gaps() {
@@ -86,5 +194,12 @@ mod tests {
     fn a_stroke_shorter_than_one_period_still_holds_one_dash() {
         let fitted = fit(&[5.0, 4.0], 1.8, false);
         assert!((fitted[0] - 5.0 * 1.8 / 5.0).abs() < 1e-12, "{fitted:?}");
+    }
+
+    #[test]
+    fn a_pattern_stretches_to_a_line_and_a_loop() {
+        assert_ne!(fit_pattern("6,3", 100.0, false), fit_pattern("6,3", 100.0, true));
+        assert_eq!(fit_pattern("0,5", 100.0, false), "0,5");
+        assert_eq!(fit_pattern("6,3", 0.0, false), "6,3");
     }
 }

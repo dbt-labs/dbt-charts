@@ -7,6 +7,7 @@
 //! Layout still takes the all-leaves-set patch through `EngineFacts::style`.
 
 use board_model::board::BoardBody;
+use board_model::ids::BoardId;
 use diagnostic::Diagnostic;
 use layout::board::assemble::StylePatch;
 
@@ -16,7 +17,7 @@ pub trait EngineFacts {
     /// The effective style patch `body` lays out with: the theme, its `extends:` and its own `style:`.
     fn style(&self, body: &BoardBody) -> Result<&StylePatch, Diagnostic>;
     /// The effective style patch of tab `tab` of the tabs board `body`: a pane has no body of its own.
-    fn pane_style(&self, body: &BoardBody, tab: usize) -> Result<&StylePatch, Diagnostic>;
+    fn pane_style(&self, pane: &BoardId) -> Result<&StylePatch, Diagnostic>;
     /// The docs site URL error codes link to, without a trailing slash.
     fn docs_site(&self) -> &str;
     /// The body of the root's `<style>`: the served `@font-face` block and the page's rules. Which

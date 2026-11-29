@@ -12,7 +12,7 @@
 //! the view Vega evaluates it in that this engine does not carry (`item.bounds`, `item.mark.items`, an axis no
 //! family laid out); the view it does carry is [`view`].
 //!
-//! [`js_date`] is the interpreter's JavaScript `Date`. chart-renderer's `labels_expr.rs` keeps only the
+//! `d3rs::js_date` is the interpreter's JavaScript `Date`. chart-renderer's `labels_expr.rs` keeps only the
 //! payload glue and the autosize-fit passes.
 
 #[cfg(test)]
@@ -24,13 +24,13 @@ pub mod colors;
 mod date;
 mod funcs;
 mod geo;
-pub mod js_date;
 mod jsre;
 mod parse;
 mod scales;
 mod val;
 pub mod view;
 
+use diagnostic::{diag, Diagnostic};
 use parse::{Node, Parser};
 pub use val::{EvalEnv, EvalError, Text, Val};
 use val::{js_rem, throws, to_int32, Res};
@@ -59,17 +59,24 @@ pub struct Expr {
     node: Node,
     /// The axis (the scale's name) whose labels it labels, for the `item` props that axis's layout sets.
     axis: &'static str,
+    /// The authored text, which a failure at evaluation names.
+    src: String,
 }
 
 impl Expr {
     /// Parses `src` as Vega's compiler does.
     pub fn parse(src: &str) -> Res<Self> {
-        Parser::parse(src).map(|node| Expr { node, axis: "" })
+        Parser::parse(src).map(|node| Expr { node, axis: "", src: src.to_string() })
     }
 
     /// The expression of the axis `axis` (`"x"` or `"y"`).
     pub fn on(self, axis: &'static str) -> Self {
         Expr { axis, ..self }
+    }
+
+    /// The authored text.
+    pub fn src(&self) -> &str {
+        &self.src
     }
 
     /// Whether the expression reads the plot's scales or the label geometry (`item`), which only the final layout knows.
@@ -134,30 +141,97 @@ impl Expr {
 
     /// The text a band axis paints for its band `raw`, which is both `datum.value` and the default `datum.label`.
     pub fn rewrite_band(&self, raw: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
-        let value = Val::string(raw.to_string()).map_err(|e| describe(&e, &format!("the band {raw:?}")))?;
-        self.eval(&Tick::at(index, count, value, raw), env).map_err(|e| describe(&e, &format!("the band {raw:?}")))
+        let value = Val::string(raw.to_string()).map_err(|e| describe(&e, &format!("the band {raw:?}"), &self.src))?;
+        self.eval(&Tick::at(index, count, value, raw), env).map_err(|e| describe(&e, &format!("the band {raw:?}"), &self.src))
     }
 }
 
 /// The prefix of a [`describe`]d throw, which a caller maps back to the chart's own diagnostic.
 pub const THROWS_MARK: &str = "labels.expr throws on ";
-/// The prefix of a [`describe`]d compile failure.
+/// The prefix of a [`describe`]d compile failure, which carries the expression and the compiler's reason between [`EXPR_SEP`].
 pub const COMPILER_MARK: &str = "labels.expr fails Vega's compiler: ";
+const EXPR_SEP: char = '\u{1f}';
 
-/// A human reading of a failure, naming where it happened. [`recode`] turns the first two back into the
+/// A human reading of a failure of the expression `src`, naming where it happened. [`recode`] turns the first two back into the
 /// diagnostics production raises for them.
-pub fn describe(e: &EvalError, at: &str) -> String {
+pub fn describe(e: &EvalError, at: &str, src: &str) -> String {
     match e {
         EvalError::Throws(what) => format!("{THROWS_MARK}{at}: {what}"),
-        EvalError::Unknown(what) => format!("{COMPILER_MARK}{what}"),
+        EvalError::Unknown(what) => format!("{COMPILER_MARK}{src}{EXPR_SEP}{what}"),
         EvalError::Unmodeled(refusal) => refusal.clone(),
     }
 }
 
+/// The authored expression `src` of the axis whose scale is `scale`, compiled.
+pub fn parse_on(src: &str, scale: &'static str) -> Result<Expr, String> {
+    Expr::parse(src).map(|e| e.on(scale)).map_err(|e| describe(&e, "the axis", src))
+}
+
+/// What each band of a discrete axis paints under `expr`: it rewrites the raw band (`labelExpr` runs on `datum.value`),
+/// at the band's index among all of `domain`'s (`labels_expr.rs::band_texts`).
+pub fn band_texts(expr: &Expr, domain: &[String]) -> Result<Vec<String>, String> {
+    domain.iter().enumerate().map(|(i, band)| expr.rewrite_band(band, i, domain.len(), &env())).collect()
+}
+
 /// A value tick's text under the authored expression `src`: `datum.value` the number, `datum.label` its own text.
 pub fn speak_value(scale: &'static str, src: &str, value: f64, label: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
-    let expr = Expr::parse(src).map(|e| e.on(scale)).map_err(|e| describe(&e, "the axis"))?;
-    expr.eval(&Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}")))
+    let expr = parse_on(src, scale)?;
+    expr.eval(&Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}"), src))
+}
+
+/// A value tick's text under the authored expression `src`, as production's `AxisLabels::apply_expr_uncased` speaks
+/// it: the expression wins over the composed label, so an authored format (`spec`) keeps only its d3 digits as
+/// `datum.label` (`compose_axis_format`) and its affix is dropped.
+pub fn speak_tick(scale: &'static str, src: &str, spec: Option<&str>, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
+    let label = match spec {
+        Some(spec) => ::bind::formats::locale::d3_format(spec, value).map_err(|e| format!("labels.format {spec:?}: {e}"))?,
+        None => label,
+    };
+    speak_value(scale, src, value, &label, index, count, &env())
+}
+
+/// An expression the compiler rejects: `reason` is the message of a plain `Error`, or of the named class (`RangeError: ...`).
+pub fn rejected(expr: &str, reason: &str) -> Diagnostic {
+    diag::err_axis_labels_expr_rejected(expr, reason)
+}
+
+/// `ERR-CHART-PAINTED-NO-MARKS`: production's guard for a chart whose every mark drew with zero width or height
+/// (`rendering.py`).
+pub fn painted_no_marks(card_width: f64, chart_id: serde_json::Value, row_count: usize) -> Diagnostic {
+    diag::err_chart_painted_no_marks(chart_id, row_count, d3rs::py_float::format_g(card_width))
+}
+
+/// What a chart becomes when its label expression throws on an axis label (`labels_expr.rs::throw_diagnostic`): a bar
+/// (or a histogram or heatmap) paints no marks, `no_marks`; Vega draws a line, area or scatter chart half-built (or fails
+/// inside its scenegraph), which is not drawn here.
+pub fn throw_diagnostic(family: &str, no_marks: impl FnOnce() -> Diagnostic) -> Diagnostic {
+    match family {
+        "line" | "area" | "scatter" => Diagnostic::refused(diagnostic::refuse!("{family}: a labels.expr that throws on an axis label is not supported")),
+        _ => no_marks(),
+    }
+}
+
+/// Compiles an authored axis `labels.expr` the way Vega's compiler does before it draws anything: an expression it
+/// rejects fails the render whether or not the chart would have evaluated it.
+pub fn compile(src: &str) -> Result<(), Diagnostic> {
+    match Expr::parse(src) {
+        Err(EvalError::Unknown(what)) => Err(rejected(src, &what)),
+        _ => Ok(()),
+    }
+}
+
+/// The diagnostic production raises for a refusal that carries a [`describe`]d failure: a throw while painting is
+/// whatever the chart's family makes of it (`throws`), a rejected expression is [`rejected`].
+pub fn recode(d: Diagnostic, throws: impl FnOnce() -> Diagnostic) -> Diagnostic {
+    let text = d.to_string();
+    if text.contains(THROWS_MARK) {
+        throws()
+    } else if let Some(at) = text.find(COMPILER_MARK) {
+        let (expr, reason) = text[at + COMPILER_MARK.len()..].split_once(EXPR_SEP).expect("a compile failure names its expression");
+        rejected(expr, reason)
+    } else {
+        d
+    }
 }
 
 impl Val {
@@ -488,4 +562,28 @@ fn binary(op: &str, l: Val, r: Val) -> Res<Val> {
         },
         _ => return throws("Right-hand side of 'instanceof' is not callable"),
     })
+}
+
+thread_local! {
+    static ENV: std::cell::RefCell<std::rc::Rc<EvalEnv>> = std::cell::RefCell::new(std::rc::Rc::new(wall_clock_env()));
+}
+
+// legacy: production's payload carries no render instant for a chart (the board's `render_time_iso` is a
+// string stamped by the Python reference render), so a render's `now()` and `random()` read the wall clock, as
+// Vega's do. Deleted at cutover: the engine passes `rendered_at`.
+fn wall_clock_env() -> EvalEnv {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64);
+    EvalEnv::new(now_ms)
+}
+
+/// The env the render's label expressions evaluate in; [`fresh_env`] starts a fresh one for every render, as a new Vega view has its own clock and stream.
+pub fn env() -> std::rc::Rc<EvalEnv> {
+    ENV.with(|env| env.borrow().clone())
+}
+
+/// Starts the clock and random stream of the render about to run, whatever its expressions read.
+pub fn fresh_env() {
+    ENV.with(|env| *env.borrow_mut() = std::rc::Rc::new(wall_clock_env()));
 }

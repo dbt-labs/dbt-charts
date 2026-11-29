@@ -1,0 +1,3 @@
+kind: Fixes
+body: Bar value labels now sit at the optical middle of their bar, centered on the capitals instead of the text box.
+time: 2026-11-23T17:20:37.585996-08:00

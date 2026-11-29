@@ -15,10 +15,10 @@ from dbt_charts.core.compile.config import (
 from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.variable.authored import Variable
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.render import render
 from dbt_charts.core.render.board_resolve import (
     build_resolved_board_static as resolve_board,
 )
-from dbt_charts.core.render.boards import render_board_svg
 from dbt_charts.core.render.sizing import (
     compute_title_variables_inline_band_height,
     compute_title_variables_inline_baseline_layout,
@@ -62,6 +62,20 @@ _NESTED = """rows:
         default: x"""
 
 
+def _svg(executor: Run, variables: dict[str, object] | None = None) -> str:
+    """The board's SVG from the public render, which the router wraps the engine in."""
+    rendered = render(
+        executor.ctx.board,
+        executor.under(variables),
+        executor.ledger,
+        format="svg",
+        variables=variables,
+        strict_variables=False,
+    )
+    assert isinstance(rendered.output, str), rendered.board_error
+    return rendered.output
+
+
 def _board_svg(yaml_content: str, project: FilesystemProject) -> str:
     result = compile(yaml_content)
     assert result.success, result.errors
@@ -70,13 +84,7 @@ def _board_svg(yaml_content: str, project: FilesystemProject) -> str:
         result.board,
         env=build_exec_env(project),
     )
-    return render_board_svg(
-        resolve_board(result.board),
-        executor,
-        result.board.variable_defaults,
-        background=None,
-        render_cache={},
-    )
+    return _svg(executor)
 
 
 def _box_right_edge(svg: str) -> float:
@@ -278,18 +286,11 @@ rows:
         result = compile(yaml_content)
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        svg = _svg(executor)
         # Two columns in one band: title group + variables group, with the
         # strip packed against the far edge opposite the title.
         assert svg.count('transform="translate(') >= 2
@@ -434,18 +435,11 @@ rows:
         result = compile(yaml_content)
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        svg = _svg(executor)
 
         # In fallback mode the title and variables render as separate groups,
         # so the strip keeps normal leading-edge flow instead of title-inline
@@ -498,18 +492,11 @@ rows:
         result = compile(yaml_content)
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        svg = _svg(executor)
 
         title_x, _y, title_w, _h = authored_boxes(svg, "dbt-box-outer")["title"]
         title_right_edge = title_x + title_w
@@ -655,18 +642,11 @@ rows:
         result = compile(self._YAML.format(position=position))
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        return render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        return _svg(executor)
 
     def test_title_font_color_applies_in_both_layout_modes(
         self, local_project: Callable[..., FilesystemProject]
@@ -726,18 +706,11 @@ rows:
         result = compile(self._YAML.format(position=position))
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        svg = _svg(executor)
         m = re.search(
             r'<text[^>]*\bfont-size="(\d+(?:\.\d+)?)"[^>]*class="md-[0-9a-f]{8}-heading"',
             svg,
@@ -794,18 +767,11 @@ rows:
         result = compile(yaml_content)
         assert result.success, result.errors
         apply_static_layout(result.board)
-        resolved = resolve_board(result.board)
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render_board_svg(
-            resolved,
-            executor,
-            result.board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
+        svg = _svg(executor)
         # The runtime reads the packing edge off the anchor box, so that is
         # where the inline band's far-edge packing has to show up.
         assert 'data-dbt-align="end"' in svg
@@ -1012,7 +978,7 @@ rows:
         values: dict[str, object],
         local_project: Callable[..., FilesystemProject],
     ) -> str:
-        """Render through the data-aware pass, the way a served board is built.
+        """Render through the public render, the way a served board is built.
 
         Not `apply_static_layout`: it takes the container box from
         `get_theme_style()` rather than the board, so a board that sets its own
@@ -1020,20 +986,13 @@ rows:
         subject is a band that only misbehaves at a width where the title and
         the controls compete.
         """
-        from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
-
         result = compile(yaml_content)
         assert result.success, result.errors
         executor = Run(
             result.board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        board, cache = calculate_data_aware_layout(
-            result.board, executor, values, render_first=True
-        )
-        return render_board_svg(
-            resolve_board(board), executor, values, background=None, render_cache=cache
-        )
+        return _svg(executor, values)
 
     def test_band_fit_is_decided_against_the_title_as_drawn(self) -> None:
         """The title column is the width mdsvg draws the title in, case and

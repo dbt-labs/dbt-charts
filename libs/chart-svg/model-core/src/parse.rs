@@ -453,6 +453,30 @@ impl<'a> Cx<'a> {
         self.invalid(node.span, format!("Input should be {expected}{got}"));
     }
 
+    /// One branch of a union that rejected the block at the current path, as pydantic reports it: `ERR-VALIDATION-FIELD` at the
+    /// union field's key line, under the path `tail` that names the branch (a model by its class name, a literal as
+    /// `literal['a','b']`). `hint` is the formatter's note.
+    pub fn branch_error(&mut self, node: &Node, tail: &[&str], message: String, hint: Option<String>) {
+        let Some(&span) = self.map.keys.get(&self.path()) else {
+            let d = diag::err_internal(format!("no key line recorded for `{}`, which a branch error names", self.path())).at(range(node.span));
+            self.errors.push(ParseError { diagnostic: d, span: node.span, hint: None });
+            return;
+        };
+        let path = ModelPath(self.model_path().0.into_iter().chain(tail.iter().map(|seg| seg.to_string())).collect());
+        let mut d = diag::err_validation_field(path.0.join("."), message).at(range(span)).at_path(path);
+        if let Some(hint) = hint {
+            d = d.with_hint(hint);
+        }
+        self.errors.push(ParseError { diagnostic: d, span, hint: None });
+    }
+
+    /// The literal branch of a union over `valid` rejecting a block that is no string.
+    pub fn literal_branch_error(&mut self, node: &Node, valid: &[&str]) {
+        let valid: Vec<String> = valid.iter().map(|word| word.to_string()).collect();
+        let name = format!("literal[{}]", valid.iter().map(|word| format!("'{word}'")).collect::<Vec<_>>().join(","));
+        self.branch_error(node, &[&name], format!("Input should be {}", one_of(&valid)), None);
+    }
+
     /// A scalar where a mapping goes (`ERR-WRONG-SHAPE`), or any other
     /// non-mapping.
     pub fn not_a_map(&mut self, node: &Node, keys: &[String]) {

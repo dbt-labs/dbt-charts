@@ -443,11 +443,11 @@
 
     /*{# Splits matches into the rows to render individually and the rows to #}*/
     /*{# fold into a "+N" remainder -- always keeping the hovered mark's #}*/
-    /*{# own row visible, even when it would otherwise fall past the cap #}*/
-    /*{# (the theme's tooltip.max_rows). One series past the cap is shown #}*/
+    /*{# own row visible, even when it would otherwise fall past `rowCap` #}*/
+    /*{# (the rows the viewport has room for). One series past the cap is shown #}*/
     /*{# itself -- a "+1" row hides it for no gain. #}*/
-    function buildRowPlan(matches, hoveredMark) {
-        const visibleCount = active.tooltipStyle.maxRows;
+    function buildRowPlan(matches, hoveredMark, rowCap) {
+        const visibleCount = rowCap;
         if (matches.length <= visibleCount + 1) {
             return { shown: matches, remainder: [] };
         }
@@ -706,8 +706,11 @@
         state.pinned = close;
     }
 
+    /*{# The gap the tooltip keeps from the viewport's edges. #}*/
+    const TOOLTIP_EDGE_PX = 12;
+
     function positionTooltip(state, x, y) {
-        const padding = 12;
+        const padding = TOOLTIP_EDGE_PX;
         const rect = state.tooltip.getBoundingClientRect();
         let left = x + padding;
         let top = y + padding;
@@ -2226,9 +2229,9 @@
     /*{# The percent column is decided once per bubble (hasPercent) from #}*/
     /*{# whether any matched row carries 2 values ([%, raw], vs. 1 for a plain #}*/
     /*{# single value) and collapses to 3 columns when absent. #}*/
-    function xUnifiedHtml(hoveredMark, hoveredEntries, matches, ts) {
+    function xUnifiedHtml(hoveredMark, hoveredEntries, matches, ts, rowCap) {
         const hovered = hoveredMatch(matches, hoveredMark, hoveredEntries);
-        const plan = buildRowPlan(matches, hovered ? hovered.mark : hoveredMark);
+        const plan = buildRowPlan(matches, hovered ? hovered.mark : hoveredMark, rowCap);
         const hasPercent = matches.some(function (m) {
             return m.entries.filter(function (e) { return e.role === 'value'; }).length > 1;
         });
@@ -2369,6 +2372,10 @@
         repaint(state, ruleInkPlan(svg, owner.getAttribute('data-dbt-annotation-rule')));
     }
 
+    /*{# An x-unified card lists every series; one that overflows the viewport #}*/
+    /*{# folds rows from the end into "+N", sized from two measured heights. #}*/
+    /*{# It keeps at least two rows and the "+N", so a viewport shorter than #}*/
+    /*{# that clips. #}*/
     function showTooltip(state, mark, event, svg) {
         const entries = parseAriaLabel(mark.getAttribute('aria-label'));
         if (!entries.length) {
@@ -2388,11 +2395,26 @@
             return;
         }
 
-        tooltipTemplate.innerHTML = useXUnified
-            ? xUnifiedHtml(mark, entries, matches, ts)
-            : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts);
-        syncChildren(state.tooltip, tooltipTemplate.content);
+        const draw = function (rowCap) {
+            tooltipTemplate.innerHTML = useXUnified
+                ? xUnifiedHtml(mark, entries, matches, ts, rowCap)
+                : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts);
+            syncChildren(state.tooltip, tooltipTemplate.content);
+        };
+        draw(matches.length);
         state.tooltip.style.display = 'block';
+        if (useXUnified && matches.length > 3) {
+            const room = window.innerHeight - 2 * TOOLTIP_EDGE_PX;
+            const whole = state.tooltip.getBoundingClientRect().height;
+            if (whole > room) {
+                draw(2);
+                const floor = state.tooltip.getBoundingClientRect().height;
+                /*{# Two rows and the "+N" row against all of them: the rest cost the same each. #}*/
+                const perRow = (whole - floor) / (matches.length - 3);
+                const rowCap = Math.min(matches.length - 2, 2 + Math.floor((room - floor) / perRow));
+                if (rowCap > 2) draw(rowCap);
+            }
+        }
         positionTooltip(state, event.clientX, event.clientY);
 
         /*{# Emphasize exactly the rows the tooltip is describing -- the whole #}*/
@@ -2411,6 +2433,56 @@
         }
         applyHoverEmphasis(state, mark, kept);
         applyHoverMarkers(state, mark, useXUnified ? matches : [{ mark: lone.mark }]);
+    }
+
+    /*{# A "+N more" entry (a folded endpoint rail or legend) stands for the #}*/
+    /*{# series it had no room to list; its `data-dbt-more-series` is their #}*/
+    /*{# JSON `[{name, ink, value}]`. Hovering it lists them as the x-unified #}*/
+    /*{# bubble lists its rows: a swatch in the series' ink, its name, and its #}*/
+    /*{# value when the label would have led with one. #}*/
+    function moreSeriesHtml(hidden, ts) {
+        const rows = hidden.map(function (s) {
+            const entries = [{ role: 'series', value: s.name }];
+            if (s.value !== null) entries.push({ role: 'value', label: '', value: s.value });
+            return xUnifiedRow(entries, s.ink, false, ts, false, false, false);
+        });
+        return '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:0;align-items:center;">' +
+            rows.join('') + '</div>';
+    }
+
+    /*{# The mark a "+N more" entry hovers instead of listing: on a line or #}*/
+    /*{# area chart, or beside a rail (which only a line, an area or a #}*/
+    /*{# vertical bar draws), the chart's last x -- its rightmost data mark -- #}*/
+    /*{# so the entry opens the same card, rule and markers as the cursor #}*/
+    /*{# there, every series in that card's order. Null for a legend that #}*/
+    /*{# stands beside no x (a map's, a bar's), which lists its series. #}*/
+    function lastXMark(note) {
+        const chart = note.closest('.dbt-chart');
+        if (!chart || (note.closest('.role-legend') && !chart.querySelector('.mark-line, .mark-area'))) return null;
+        let last = null;
+        let lastX = -Infinity;
+        /*{# The marks the cursor snaps to: a rail's own labels announce their #}*/
+        /*{# series too, and stand right of every mark. #}*/
+        chart.querySelectorAll('[aria-label]').forEach(function (el) {
+            if (!isDataMark(el) || !isSnappableMark(el)) return;
+            const r = el.getBoundingClientRect();
+            const x = r.left + r.width / 2;
+            if (x > lastX) {
+                lastX = x;
+                last = el;
+            }
+        });
+        return last;
+    }
+
+    function showMoreSeries(state, note, event) {
+        if (state.activeMark !== note) {
+            state.activeMark = note;
+            tooltipTemplate.innerHTML = moreSeriesHtml(JSON.parse(note.getAttribute('data-dbt-more-series')), active.tooltipStyle);
+            syncChildren(state.tooltip, tooltipTemplate.content);
+            state.tooltip.style.display = 'block';
+        }
+        positionTooltip(state, event.clientX, event.clientY);
     }
 
     /*{# Off the chart: a bar past its chart's axis maximum is cut at #}*/
@@ -2822,6 +2894,20 @@
             /*{# would otherwise hand the cursor to a mark within radius. #}*/
             if (target && target.closest && target.closest('.dbt-chart-toolbar')) {
                 if (state.activeMark || state.emphasis.preview) hideTooltip(state);
+                return;
+            }
+            /*{# A "+N more" entry, ahead of every mark: the last x's card, or its list. #}*/
+            const more = target && target.closest ? target.closest('[data-dbt-more-series]') : null;
+            if (more) {
+                const last = lastXMark(more);
+                if (last && svg.contains(last)) {
+                    if (state.emphasis.preview) hideTooltip(state);
+                    if (state.activeMark !== last || state.tooltip.style.display === 'none') showTooltip(state, last, event, svg);
+                    else positionTooltip(state, event.clientX, event.clientY);
+                    return;
+                }
+                if (state.activeMark !== more && (state.activeMark || state.emphasis.preview)) hideTooltip(state);
+                showMoreSeries(state, more, event);
                 return;
             }
             const handle = target && target.closest

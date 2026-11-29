@@ -3,11 +3,11 @@
 //! a domain no chart axis holds read one into dates; tests read through `bind::time_axis::testing`.
 
     /// Every source of the engine's two crates that parse or order data, as `(path, text)`: this crate's
-/// `src` and `bind`'s, the latter prefixed `bind/`; `bind`'s `time_axis.rs` is the parser itself and this file only names it.
+/// `src`, `bind`'s and `custom`'s, the latter two prefixed `bind/` and `custom/`; `bind`'s `time_axis.rs` is the parser itself and this file only names it.
 fn sources() -> Vec<(std::path::PathBuf, String)> {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
-    for (root, prefix) in [(manifest.join("src"), ""), (manifest.join("../bind/src"), "bind")] {
+    for (root, prefix) in [(manifest.join("src"), ""), (manifest.join("../bind/src"), "bind"), (manifest.join("../custom/src"), "custom")] {
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
@@ -43,28 +43,33 @@ fn this_module_holds_the_only_date_parser() {
 #[test]
 fn only_readers_of_text_no_axis_holds_call_the_parser() {
     const PARSERS: [&str; 2] = ["date_text_day", "parse_iso_date"];
-    const PARSER_READERS: [(&str, &str); 11] = [
+    const PARSER_READERS: [(&str, &str); 14] = [
         ("annotation/model.rs", "days"),
+        ("bind/annotation.rs", "day"),
         ("conditional.rs", "deserialize"),
         ("bind/conditional.rs", "date_cell_day"),
         ("bind/x_type.rs", "parse_date"),
+        ("bind/style/axis.rs", "day_domain"),
         ("families/scatter_axis.rs", "authored_day_domain"),
         ("families/scatter/layout.rs", "fit"),
         ("variables.rs", "full_iso_date"),
         ("families/bar/vertical.rs", "leading_dates"),
         ("families/temporal.rs", "iso_format_day"),
         ("families/table/bind.rs", "iso_day"),
-        ("families/custom_d3_time.rs", "instant"),
+        ("bind/table.rs", "iso_day"),
+        ("custom/d3_time.rs", "instant"),
     ];
     const DOMAIN_READS: [&str; 2] = ["Dates::read", "TimeAxis::over"];
-    const DOMAIN_READERS: [(&str, &str); 10] = [
-        ("families/bar/bind.rs", "rekey_to_enclosing_buckets"),
-        ("families/line/bind.rs", "rekey_to_enclosing_buckets"),
+    const DOMAIN_READERS: [(&str, &str); 12] = [
+        ("bind/temporal.rs", "rekey_rows"),
+        ("bind/plot/missing_periods.rs", "series_skips"),
+        ("bind/weekly.rs", "rows_week_start"),
         ("families/bar/horizontal.rs", "render_horizontal_panel"),
         ("families/scatter/bind.rs", "bind"),
         ("bind/x_type.rs", "scaffold_rows"),
         ("bind/temporal.rs", "has_labeled_bucket"),
         ("families/axis_caption.rs", "x_axis_caption"),
+        ("bind/families/heatmap.rs", "bind"),
         ("families/heatmap.rs", "of"),
         ("families/heatmap/layout.rs", "y_date_labels"),
         ("families/heatmap_facet.rs", "dates"),

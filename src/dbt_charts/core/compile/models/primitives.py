@@ -549,10 +549,19 @@ class RegionalLocale(BaseModel):
         default="en-US",
         description="A d3-format locale name or definition.",
     )
-    time: TimeLocaleName | TimeLocale = Field(
-        default="en-US",
-        description="A d3-time-format locale name or definition.",
+    time: TimeLocaleName | TimeLocale | None = Field(
+        default=None,
+        description=(
+            "A d3-time-format locale name or definition. Unset prints en-US "
+            "with Sunday as the first weekday, and lets weekly rows on a "
+            "Sunday or a Monday choose their own week start."
+        ),
     )
+
+    @property
+    def resolved_time(self) -> TimeLocaleName | TimeLocale:
+        """The time locale the board prints in: the stated one, else en-US."""
+        return "en-US" if self.time is None else self.time
 
 
 def _known_time_zone(
@@ -632,7 +641,7 @@ class Regional(BaseModel):
         custom definition or a locale with no catalog)."""
         if self.language is not None:
             return self.language
-        locale = self.locale.time
+        locale = self.locale.resolved_time
         language = _engine.language_for_time_locale(
             locale if isinstance(locale, str) else None
         )
@@ -683,7 +692,7 @@ class Regional(BaseModel):
 
     @cached_property
     def time_locale(self) -> TimeLocaleDefinition:
-        locale = self.locale.time
+        locale = self.locale.resolved_time
         if isinstance(locale, str):
             return time_locale_definition(locale)
         return {
@@ -699,10 +708,15 @@ class Regional(BaseModel):
 
     @cached_property
     def week_start(self) -> int:
-        locale = self.locale.time
+        locale = self.locale.resolved_time
         if isinstance(locale, str):
             return _engine.week_start(locale)
         return WEEKDAYS.index(locale.week_start)
+
+    @cached_property
+    def stated_week_start(self) -> int | None:
+        """The first weekday the board's time locale states; None when it states none."""
+        return None if self.locale.time is None else self.week_start
 
 
 DEFAULT_REGIONAL = Regional()

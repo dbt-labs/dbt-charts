@@ -9,13 +9,18 @@ use d3rs::scale::{Band, Continuous};
 use crate::families::facet_compose::{GhostStyle, PanelGeometry};
 use crate::families::layers::{AreaFrame, LayerClaim, LayerScale, OverlayBarLayer, OverlayLayer, PointColor, claim_layers, layer_series_swatches, layer_series_text, merged_legend_title, panel_layer_rows, resolve_layer_rows, union_x_domain};
 use ::bind::layers::{layer_color_groups, layer_color_promoted, layer_color_text};
-use crate::families::legend::{VEGA_LEGEND_OFFSET, LegendEntry, LegendSymbol, drawn_symbol_legend, fold_to_height, folded_entries, legend_fit_bounds, legend_origin, legend_room, legend_slide, limited_labels, title_only_legend, vega_legend, with_drawn_labels};
+use crate::families::legend::{LegendEntry, LegendSymbol, drawn_symbol_legend, fold_to_height, folded_entries, legend_fit_bounds, legend_origin, legend_room, legend_slide, limited_labels, title_only_legend, vega_legend, with_drawn_labels};
 use crate::families::span::RangedBars;
-use crate::families::support_table_columns::{ColumnBlock, Side};
-use crate::families::temporal::{AuthoredTimeFormat, axis_time_format, build_all_temporal_labels, grain_format};
+use ::layout::plot::support_table_columns::{ColumnBlock, Side};
+use ::bind::time_format::AuthoredTimeFormat;
+use crate::families::temporal::{axis_time_format, grain_format};
+use ::layout::time_labels::build_all_temporal_labels;
 use ::bind::temporal::{detect_time_unit};
-use crate::families::{facet_compose, multiples, span, support_table_columns, support_table_strip};
-use crate::frame::{ChartFrame, FrameTitle};
+use crate::families::{facet_compose, span};
+use ::layout::plot::{support_table, support_table_columns};
+use ::layout::facet::budget;
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::FrameTitle;
 use crate::layout::Rect;
 use ::bind::time_axis::TimeAxis;
 use crate::{Padding, Payload, vega_fit};
@@ -32,14 +37,15 @@ use super::BarResolved;
 use super::bind::zero_label;
 use super::ribbons::{RibbonDraft, RibbonLabelCtx};
 use crate::constants::bar::{NAME_ABOVE_BAR_PX, NAME_ABOVE_BASELINE_GAP_PX, NAME_ABOVE_ROW_PX};
-use super::domain::{BarChartState, CategoryGutter, names_above, CenterStack, capped_category_extent, SegmentSpans, TopRail, bar_value_extent, base_series, build_chart_domains, build_data_map, Extras, category_totals, collapsed_authored_domain, grouped_spans, horizontal_min_height, warn_floor_above_own_cap, is_tier, layered_by_sign, nice_shared_scale, niced_rail_domain, outer_segments, stack_label_spans, stack_spans, tier_depths, tier_name, unbaked_rungs, value_domain_and_ticks, with_tiers};
+use super::domain::{cat_values, BarChartState, CategoryGutter, names_above, capped_category_extent, CenterStack, SegmentSpans, top_rail as rail_strip, bar_value_extent, base_series, build_chart_domains, build_data_map, Extras, category_totals, collapsed_authored_domain, grouped_spans, horizontal_min_height, is_tier, layered_by_sign, nice_shared_scale, niced_rail_domain, outer_segments, stack_label_spans, stack_spans, tier_depths, tier_name, unbaked_rungs, value_domain_and_ticks, with_tiers, warn_floor_above_own_cap};
 use super::facet::color_1to1_with_cat;
 use super::labels::{LabelBuild, LabelDecor, LabelDecors, LabelGeometry, LabelLayer, LabelSpec, LayerLabelFit, LayerLabelFitItem, LayerCaptions, category_clearance, mark_labels, plain_sites, value_label_layers};
-use super::layout::{Drawn, clipped_if, warn_band_too_narrow};
+use super::layout::{Drawn, clipped_if};
+use ::layout::plot::continuous_bars::band_too_narrow;
 use super::legend::{LayeredBarLegend, LegendState, bar_link_keys, build_legend_state, numeric_legends_of};
-use super::marks::{auto_leader, leader_first, RangedLayerAria, Rounded, anchored, bar_passes, base_mark, baseline_rule_layers, datum_by_key, layer_mark, baseline_rules, band_thickness, collapsed_bars, direction_layers, grouped_overlap_fraction, horizontal_bar_layer_marks, hover_band_for, layer_block_rows, layer_day_numbers, link_hrefs, painted_series_bars, ranged_extent, strip_cell_aria, touching_width, unity_rule};
+use super::marks::{auto_leader, leader_first, RangedLayerAria, Rounded, anchored, bar_passes, base_mark, baseline_rule_layers, datum_by_key, layer_mark, baseline_rules, band_thickness, capped_thickness, direction_layers, grouped_overlap_fraction, horizontal_bar_layer_marks, hover_band_for, layer_block_rows, layer_day_numbers, link_hrefs, painted_series_bars, ranged_extent, strip_cell_aria, touching_width, unity_rule};
+use super::torn_outlier::{Caps, Seg, Torn, torn_of};
 use crate::families::bar_hover_band::HoverBand;
-use super::torn_outlier::{Caps, Seg, Torn};
 use super::tooltip::{bar_datum_aria, stack_group_total, tooltip_order_domain};
 use super::vertical::refuse_numeric_x_on_bands;
 
@@ -73,7 +79,7 @@ pub(super) fn render_horizontal(
     r: &BarResolved,
     wide_series: &[String],
     layers: &[OverlayLayer],
-    support_table: Option<&support_table_strip::SupportTableConfig>,
+    support_table: Option<&::bind::support_table::SupportTableConfig>,
 ) -> Result<Drawn, Diagnostic> {
     // The chart's OWN effective background — see `BarResolved::background`.
     let bg = r.background.clone();
@@ -170,7 +176,7 @@ pub(crate) struct HorizontalFacetOpts<'a> {
     /// This panel's place in `::bind::multiples::regroup` order; keeps clip ids unique.
     pub(crate) panel_ordinal: usize,
     /// What the axis titles wrap against.
-    pub(crate) title_boxes: multiples::FacetTitleBoxes,
+    pub(crate) title_boxes: budget::FacetTitleBoxes,
     /// The card's width, the room the chart-level legend fits in.
     pub(crate) legend_w: f64,
 }
@@ -207,14 +213,14 @@ pub(super) fn render_horizontal_panel(
     r: &BarResolved,
     wide_series: &[String],
     layers: &[(&OverlayLayer, &[serde_json::Map<String, Value>])],
-    support_table: Option<&support_table_strip::SupportTableConfig>,
+    support_table: Option<&::bind::support_table::SupportTableConfig>,
     board_style: Option<&crate::BoardStyle>,
     facet: Option<&HorizontalFacetOpts>,
 ) -> Result<(Drawn, Option<HorizontalFacetPanel>), Diagnostic> {
     if facet.is_none() {
         r.patterns.reset_fallbacks();
     }
-    let eff_title_style = crate::common::effective_title_style(
+    let eff_title_style = ::layout::chrome::title_style::effective_title_style(
         r.style.title_font.as_ref(),
         r.title_style.as_ref(),
     );
@@ -420,7 +426,7 @@ pub(super) fn render_horizontal_panel(
     // layers on this orientation (`validate_layers` admits a line layer over
     // a single-series bar and scatter layers over a ranged one), so the rail
     // and a layer never meet.
-    let top_rail = show_rail.then(|| TopRail::new(&r.style));
+    let top_rail = show_rail.then(|| rail_strip(&r.style));
 
     let ax_y = &r.style.axis_y;
     // Zero rule fires only with a visible grid AND a visible threshold (see
@@ -478,7 +484,7 @@ pub(super) fn render_horizontal_panel(
         tick_values.sort_by(|a, b| b.total_cmp(a));
     }
     super::off_chart::warn_if_undrawable(&r);
-    let mut torn = Torn::of(&r, true)?;
+    let mut torn = torn_of(&r, true)?;
     if torn.is_some() && reversed {
         return Err(diagnostic::refuse!(
             "bar: chart {chart_id:?} sets style.outliers.variant torn_with_cap under a reversed value axis (axis_x.scale.x_reverse or a descending axis_y domain), which is not supported"
@@ -540,7 +546,7 @@ pub(super) fn render_horizontal_panel(
         }
         match (date_format, tooltip_tu) {
             (Some(fmt), _) => Ok(Some(fmt.text(y, m, d))),
-            (None, Some(tu)) => crate::families::temporal::vl_default_format(y, m, d, tu).map(Some),
+            (None, Some(tu)) => ::layout::time_labels::vl_default_format(y, m, d, tu).map(Some),
             (None, None) => Ok(None),
         }
     };
@@ -583,7 +589,7 @@ pub(super) fn render_horizontal_panel(
     let hrefs = link_hrefs(base_link, rows, (cat_field, color_field), r.y_start.is_none())?;
     let datum_of = datum_by_key(rows, (cat_field, color_field), r.y_start.is_none());
     let strip_links = crate::href::first_datum_links(base_link, rows, cat_field)?;
-    let anchor_of = |key: &(String, String)| r.selection.mark(r.link_open.anchor(hrefs.get(key).map(String::as_str)));
+    let anchor_of = |key: &(String, String)| r.link_open.marked(&r.selection, hrefs.get(key).map(String::as_str));
     // Rows of one `(category, series)` stack over each other, in row order.
     let tier_depth = tier_depths(&data_map);
     let stack_paint_order = with_tiers(&series_order, &tier_depth);
@@ -638,7 +644,7 @@ pub(super) fn render_horizontal_panel(
         Some(whole) => whole,
         None => {
             let all_rows = facet.map_or(rows, |f| f.chart_rows);
-            CenterStack::over([rows], cat_field, val_field, CenterStack::splits(r.style.mark.border.radius, all_rows, val_field))
+            CenterStack::over([cat_values(rows, cat_field, val_field)], CenterStack::splits(r.style.mark.border.radius, cat_values(all_rows, cat_field, val_field).map(|(_, v)| v)))
         }
     });
     let stroke_color = r.style.mark.border.color.as_deref().unwrap_or("none");
@@ -718,7 +724,7 @@ pub(super) fn render_horizontal_panel(
     let label_side = if cat_on_right { Side::Right } else { Side::Left };
     let ax_off = ax_x.ticks.offset.unwrap_or(0.0);
     let cat_limit = ax_x.labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
-    let cat_line_height = crate::families::cartesian::rail_line_height(cat_font_size);
+    let cat_line_height = crate::text::line_height(cat_font_size);
     let cat_fits = |text: &str| Ok(fonts.measure(text, cat_family, cat_font_size)? <= cat_limit);
     let cat_cut = |text: &str| crate::common::truncate_label(text, cat_limit, cat_family, cat_font_size, fonts, false);
     // The lines a name paints: wrapped onto a second line when the row holds two (only that line
@@ -806,8 +812,8 @@ pub(super) fn render_horizontal_panel(
     let val_title_paint = crate::common::wrapped_axis_title(&r.id, "y_label", &val_title_text, &ax_y.title.font, x_extent, x_panels, fonts)?;
     // Vega measures the title itself; it reaches past the plot's ends when
     // wider than the plot.
-    let cat_title_w = crate::common::widest_title_line(&ax_x.title, &cat_title_paint, fonts)?;
-    let val_title_w = crate::common::widest_title_line(&ax_y.title, &val_title_paint, fonts)?;
+    let cat_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_x.title, &cat_title_paint, fonts)?;
+    let val_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_y.title, &val_title_paint, fonts)?;
 
     let val_font_size = ax_y.labels.font.size_or(11.0);
     // `labels.visible: false` keeps ticks and grid but no label text, and no row for it.
@@ -879,8 +885,8 @@ pub(super) fn render_horizontal_panel(
         move |_: &str, band_y: f64, slot: Option<usize>| match slot {
             None => band_y + bw / 2.0,
             Some(si) => {
-                let sub_step = support_table_strip::sub_band_step(bw, n_series, one_to_one);
-                band_y + support_table_strip::sub_band_start(sub_step, si, one_to_one) + sub_step / 2.0
+                let sub_step = support_table::sub_band_step(bw, n_series, one_to_one);
+                ::layout::plot::bar_labels::sub_band_start(band_y, sub_step, si, !one_to_one) + sub_step / 2.0
             }
         }
     };
@@ -890,7 +896,7 @@ pub(super) fn render_horizontal_panel(
             cat_domain.iter().filter_map(|cat| rows.iter().find(|row| row_str(row, cat_field) == *cat)).collect();
         let label_stack = center.then(|| match facet {
             Some(f) => f.center_label_stack,
-            None => CenterStack::over([rows], cat_field, val_field, false),
+            None => CenterStack::over([cat_values(rows, cat_field, val_field)], false),
         });
         let label_spans =
             stack_label_spans(r, label_stack.as_ref(), &cat_domain, &series_order, &data_map)?;
@@ -917,13 +923,13 @@ pub(super) fn render_horizontal_panel(
         })?
     };
     if let Some(t) = &mut torn {
-        t.mute(&mut label_layers);
+        super::torn_outlier::mute(t, &mut label_layers);
         t.size_band(w);
     }
     // The room the cap labels take past the band: no value above the break prints anywhere else.
     let torn_label_room = match &torn {
-        Some(t) if is_stacked => t.label_room(spans.values().map(|span| span.end), &r, board_style, fonts)?,
-        Some(t) => t.label_room(data_map.values().copied(), &r, board_style, fonts)?,
+        Some(t) if is_stacked => super::torn_outlier::label_room(t, spans.values().map(|span| span.end), &r, board_style, fonts)?,
+        Some(t) => super::torn_outlier::label_room(t, data_map.values().copied(), &r, board_style, fonts)?,
         None => 0.0,
     };
     // A scale pinned away from the 0 baseline clips every bar layer and drops its radius.
@@ -1003,7 +1009,7 @@ pub(super) fn render_horizontal_panel(
     // An endpoint-label rail needs a stacked bar, which never splits its columns, so
     // a railed bar's bands are one series wide and never under the floor.
     let series = if split_columns { layout_domain.len() } else { 1 };
-    warn_band_too_narrow(chart_id, h, distinct_values(r.whole_rows.as_deref().unwrap_or(rows), cat_field), series);
+    band_too_narrow(chart_id, h, distinct_values(r.whole_rows.as_deref().unwrap_or(rows), cat_field), series).into_iter().for_each(diagnostic::warn);
 
     // ── Support-table column block (`attach_support_table_columns`) ────────
     let block: Option<ColumnBlock> = match support_table {
@@ -1065,7 +1071,7 @@ pub(super) fn render_horizontal_panel(
             // 1:1 with the category carries no offset and the cells share the
             // band center.
             let sub_offsets: Option<Vec<f64>> = (has_per_series && !is_stacked)
-                .then(|| support_table_strip::sub_band_center_offsets(band.bandwidth(), series_order.len(), one_to_one));
+                .then(|| support_table::sub_band_center_offsets(band.bandwidth(), series_order.len(), one_to_one));
             let mut built = support_table_columns::build_block(
                 cfg,
                 rows,
@@ -1087,19 +1093,21 @@ pub(super) fn render_horizontal_panel(
                 r.style.mark.ribbons.visible(),
             )?;
             built.describe(&strip_cell_aria(&r, &cat_title_text, &cat_domain, None, color_field)?);
-            support_table_columns::warn_block_share(
+            if let Some(warning) = support_table_columns::warn_block_share(
                 &r.id,
                 built.footprint(),
                 w,
                 board_style
                     .and_then(|b| b.column_block_share_warn_ratio)
                     .ok_or("bar: board_style.column_block_share_warn_ratio absent (sent with a support_table)")?,
-            );
+            ) {
+                diagnostic::warn(warning);
+            }
             Some(built)
         }
     };
     let pad_t = pad_t
-        + r.effective_support_table_style.as_ref().filter(|_| block.is_some() && top_rail.is_none()).map_or(0.0, support_table_strip::row_height);
+        + r.effective_support_table_style.as_ref().filter(|_| block.is_some() && top_rail.is_none()).map_or(0.0, support_table::row_height);
     // A block on the side opposite the category axis is not absorbed by the label gutter: the
     // legend row's room excludes it before the fit, and the fit itself counts its ink.
     let far_footprint = block.as_ref().filter(|b| b.side != label_side).map_or(0.0, ColumnBlock::footprint);
@@ -1146,26 +1154,27 @@ pub(super) fn render_horizontal_panel(
     // A side legend starts at the plot's top, below the title, and may reach the bottom inset.
     let title_stack = title.ink().map_or(0.0, |ti| ti.ink_h + ti.offset - ti.dy_quirk);
     let folded_label;
+    let unfolded_entries = legend_entries_typed;
     let legend_entries_typed = match (legend_shown && facet.is_none())
-        .then(|| fold_to_height(&legend_entries_typed, numeric_legends.unlisted_line, &legend_title, &r.legend, fonts, h - pad_t - pad_b - title_stack))
+        .then(|| fold_to_height(&unfolded_entries, numeric_legends.unlisted_line, &legend_title, &r.legend, fonts, h - pad_t - pad_b - title_stack))
         .transpose()?
         .flatten()
     {
         Some((kept, label)) => {
             folded_label = label;
-            folded_entries(&legend_entries_typed, kept, &folded_label)
+            folded_entries(&unfolded_entries, kept, &folded_label)
         }
-        None => legend_entries_typed,
+        None => unfolded_entries,
     };
     refuse_numeric_x_on_bands(&r)?;
     let annotation_days: Option<Vec<f64>> = cat_axis.dates(&cat_domain).day.into_iter().collect();
     // The chart's own ink past the plot, set by the fit's ink closure on every
     // pass; the last write is the drawn size's.
-    let annotation_reach = Cell::new(crate::annotation::Reach::default());
+    let annotation_reach = Cell::new(::layout::plot::annotation::Reach::default());
     // The annotation maps at a plot origin and size: the categories run down
     // the plot, the measure across it.
     let annotation_ctx = |origin: (f64, f64), pw: f64, ph: f64| {
-        use crate::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
+        use ::layout::plot::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
         // Layers beside a horizontal bar share its measure scale.
         let y = AxisMap::Linear { domain: (linear_domain_min, linear_domain_max), range: (0.0, pw) };
         let layer_y = vec![y.clone(); layers.len()];
@@ -1196,11 +1205,11 @@ pub(super) fn render_horizontal_panel(
     // so its room is what the category gutter leaves, at the nominal plot height.
     let legend_span = facet.map_or_else(
         || view_w - pad_r - far_footprint - (pad_l + ax_off + gutter.at(h).1 + cat_title_extra),
-        |f| f.legend_w - VEGA_LEGEND_OFFSET,
+        |f| f.legend_w - ::layout::plot::legend::OFFSET,
     );
     let legend_labels = limited_labels(&legend_entries_typed, numeric_legends.unlisted_line, &legend_title, &r.legend, fonts, legend_room(&r.legend, legend_span))?;
     let series_keys = crate::selected::series_keys(&legend_entries_typed, &bar_link_keys(r, &color_domain, &wide_labels));
-    let legend_entries_typed = r.selection.legend(with_drawn_labels(&legend_entries_typed, &legend_labels), &series_keys);
+    let legend_entries_typed = crate::selected::legend(&r.selection, r.legend_view.as_ref(), with_drawn_labels(&legend_entries_typed, &legend_labels), &series_keys);
     // The header row is one row tall and rides in the top padding; a block on
     // the far side of the plot widens the canvas by its ink in the view bounds.
     // The title wraps against the card's own padding.
@@ -1236,7 +1245,7 @@ pub(super) fn render_horizontal_panel(
         .transpose()?;
     // A grouped band's `(bar thickness, bar offset in its sub-band, sub-band step)` at the category band's bandwidth.
     let grouped_marks = |outer_bw: f64| {
-        let sub_step = support_table_strip::sub_band_step(outer_bw, layout_domain.len(), one_to_one);
+        let sub_step = support_table::sub_band_step(outer_bw, layout_domain.len(), one_to_one);
         let (mark_h, sub_pad) = match overlap_fraction {
             None => {
                 let h = band_thickness((sub_step * mark_band_width).min(sub_step), r.style.mark.size, r.style.mark.max_size);
@@ -1370,8 +1379,8 @@ pub(super) fn render_horizontal_panel(
                     vega_fit::Bounds::spanning(at(lo), ph / 2.0, hi, ph / 2.0).expand(drawn_stroke_w)
                 });
                 // Annotation text clears the ink so far: axes, titles, marks.
-                annotation_reach.set(crate::annotation::Reach::past(b, pw, ph));
-                if let Some(ab) = crate::annotation::bounds(&annotation_ctx((0.0, 0.0), pw, ph)) {
+                annotation_reach.set(::layout::plot::annotation::Reach::past(b, pw, ph));
+                if let Some(ab) = ::layout::plot::annotation::bounds(&annotation_ctx((0.0, 0.0), pw, ph)) {
                     b.union(&ab);
                 }
                 if let Some(lg) = legend.as_ref().filter(|_| facet.is_none()) {
@@ -1384,8 +1393,8 @@ pub(super) fn render_horizontal_panel(
                         .as_ref()
                         .map_or((axes_x1, axes_x2), |bars| (axes_x1.min(bars.x1), axes_x2.max(bars.x2)));
                     let size = (lg.box_w, lg.box_h());
-                    let x_bounds = (x_bounds.0, x_bounds.1.max(crate::annotation::text_x2(&annotation_ctx((0.0, 0.0), pw, ph))));
-                    let origin = legend_origin(&r.legend.position, x_bounds, (val_y1.min(crate::annotation::text_y1(&annotation_ctx((0.0, 0.0), pw, ph))), val_y2), (pw, ph), size);
+                    let x_bounds = (x_bounds.0, x_bounds.1.max(::layout::plot::annotation::text_x2(&annotation_ctx((0.0, 0.0), pw, ph))));
+                    let origin = legend_origin(&r.legend.position, x_bounds, (val_y1.min(::layout::plot::annotation::text_y1(&annotation_ctx((0.0, 0.0), pw, ph))), val_y2), (pw, ph), size);
                     legend_xy.set(origin);
                     if let Some(reach) = legend_fit_bounds(&r.legend.position, origin, size) {
                         b.union(&reach);
@@ -1477,10 +1486,9 @@ pub(super) fn render_horizontal_panel(
                 // there), and the rail text's own
                 // overhang above its pane is what the title stacks on.
                 if let Some(rail) = &top_rail {
-                    let pane_top = -rail_pane_overhang;
                     b.union(&vega_fit::Bounds::new(
                         0.0,
-                        pane_top - rail.spacing - rail.height - rail.overhang,
+                        -rail.reach(rail_pane_overhang),
                         0.0,
                         0.0,
                     ));
@@ -1581,18 +1589,10 @@ pub(super) fn render_horizontal_panel(
             let mut probe = vega_fit::Bounds::new(0.0, 0.0, w, h);
             ink(&tick_values, &val_label_ws, w, h, &mut probe);
             let overshoot = pad_l + pad_r + (-probe.x1).ceil().max(0.0) + (probe.x2 - w).ceil().max(0.0);
-            return Err(Diagnostic::new(
-                &codes::ERR_CONCAT_OVERSHOOT_NONPOSITIVE,
-                [
-                    ("new_w", json!(w - overshoot)),
-                    ("orig_w", json!(w)),
-                    ("overshoot", json!(overshoot)),
-                    ("target_width", json!(w)),
-                ],
-            ));
+            return Err(::layout::plot::rail::overshoot_error(w - overshoot, w + overshoot, w));
         }
         let stroked_layer_marks = layers.iter().any(|(l, _)| matches!(l, OverlayLayer::Line(_) | OverlayLayer::Scatter(_)));
-        collapsed_bars(true, (m.plot_w, m.plot_h), stroked_layer_marks, (chart_id, w), rows, val_field)?;
+        ::layout::plot::bars::collapsed_bars(true, (m.plot_w, m.plot_h), stroked_layer_marks, (chart_id, w), rows.len(), rows.iter().any(|row| row_num(row, val_field).is_some_and(|v| v != 0.0)))?;
         // The cell's own bounds in plot coordinates: what a facet grid lays rows out around.
         let mut cell_ink = vega_fit::Bounds::new(0.0, 0.0, m.plot_w, m.plot_h);
         ink(&tick_values, &val_label_ws, m.plot_w, m.plot_h, &mut cell_ink);
@@ -1709,7 +1709,7 @@ pub(super) fn render_horizontal_panel(
     // A facet's one legend hangs on the composite (`LegendChrome`), so the
     // panel hands it over painted at its own origin instead of placing it.
     let mut floating: Vec<Node> = Vec::new();
-    let mut floating_block = (0.0, 0.0);
+    let mut floating_box: Option<scene::Bounds> = None;
     let mut facet_legend: Option<facet_compose::FacetLegend> = None;
     if let Some((lx, ly, lg)) = &vega_legend {
         if facet.is_some() {
@@ -1720,7 +1720,10 @@ pub(super) fn render_horizontal_panel(
             let (dx, dy) = legend_slide(&r.id, &r.legend.position, lg, (plot_w, natural_plot_h.get()))?;
             let inset = crate::legend_view::Inset::below_titles(&head, pad_t, canvas_w - pad_r, canvas_h - pad_b);
             // A floating legend paints over the plot, so it follows the marks.
-            let drawn = if r.legend.position.overlay { floating_block = (lg.box_w, lg.box_h()); &mut floating } else { &mut head };
+            let drawn = if r.legend.position.overlay { &mut floating } else { &mut head };
+            if r.legend.position.overlay {
+                floating_box = Some(scene::Bounds { x1: *lx + dx, y1: *ly + dy, x2: *lx + dx + lg.box_w, y2: *ly + dy + lg.box_h() });
+            }
             drawn.extend(drawn_symbol_legend(&legend_entries_typed, lg, &r.legend, LegendSymbol::Square(swatch_stroke), *lx + dx, *ly + dy, stamp_legend_series, r.canvas.as_str()));
             drawn.extend(numeric_legends.nodes_after(lg, &r.legend, fonts, (plot_w, plot_h), (*lx + dx, *ly + dy), r.canvas.as_str())?);
             drawn.extend(crate::legend_view::legend_clear(lg, &legend_entries_typed, &r.legend, (*lx + dx, *ly + dy), inset, fonts)?);
@@ -1735,7 +1738,7 @@ pub(super) fn render_horizontal_panel(
             let rail = top_rail.as_ref().expect("a drawn rail has its pane");
             // The pane sits `spacing` below the rail's bottom edge, its own
             // top ink (the zero rule, the header) between them.
-            let rail_y = plot_top - rail_pane_overhang - rail.spacing - rail.height + rail.text_dy;
+            let rail_y = rail.baseline(plot_top, rail_pane_overhang);
             let mut rail_labels: Vec<Node> = Vec::new();
             for series in &series_order {
                 let key = (top_cat.clone(), series.clone());
@@ -1745,7 +1748,7 @@ pub(super) fn render_horizontal_panel(
                 let span = spans[&key];
                 let seg_start = linear.scale(span.start);
                 let seg_end = linear.scale(span.end);
-                let seg_mid = plot_left + (seg_start + seg_end) / 2.0;
+                let seg_mid = plot_left + ::layout::plot::top_rail::segment_mid(seg_start, seg_end);
                 // Companion ink occupies the fill's palette slot — the
                 // board slot when bound, else the local palette_domain
                 // position the segment fills use.
@@ -1759,7 +1762,7 @@ pub(super) fn render_horizontal_panel(
                     r.patterns.ladder_ink(),
                 )?;
                 let rail_label_attrs = match color_field.filter(|_| tooltip_labels) {
-                    Some(field) => crate::contract::series_label_attrs(field, series)?,
+                    Some(field) => crate::contract::series_label_attrs(field, &series_text(series))?,
                     None => Attrs::new(),
                 };
                 let label_attrs = Attrs::new().set("text-anchor", "middle").vega("font-family", sl.font_family.as_str()).num("font-size", sl.font_size).set("font-weight", sl.font_weight.as_str()).set("font-style", sl.font_style.as_str()).set(::layout::contract::SERIES_KEY, series.as_str()).set("fill", rcolor.as_str()).extend(rail_label_attrs);
@@ -1829,10 +1832,10 @@ pub(super) fn render_horizontal_panel(
     // The rail sits a fixed distance above the plot and reserves no room for annotation text.
     let annotations = annotation_ctx((0.0, 0.0), plot_w, plot_h);
     if top_rail.is_some() {
-        crate::annotation::refuse_margin_ink(&annotations, crate::annotation::Reserved::default())?;
+        ::layout::plot::annotation::refuse_margin_ink(&annotations, ::layout::plot::annotation::Reserved::default())?;
     }
     let under_annotations = plot.len();
-    plot.extend(crate::annotation::nodes(&annotations, crate::annotation::Plane::Background)?);
+    plot.extend(::layout::plot::annotation::nodes(&annotations, ::layout::plot::annotation::Plane::Background)?);
 
     // Structured-tooltip content for the paint loop below (see the module
     // doc above `tooltip_header_text`); `tooltip_labels`/`order_domain`/
@@ -1930,9 +1933,9 @@ pub(super) fn render_horizontal_panel(
                 // arm's mirrored `Rounded::Negative`): a positive segment rounds
                 // its right (far) end, a negative one its left.
                 let outer = if raw_val < 0.0 { outers.1 } else { outers.0 } == Some(series);
-                let (edge, edge_w) = mark.seam(crate::pattern::STACK_EDGE_W);
+                let (edge, edge_w) = mark.seam(::layout::pattern::STACK_EDGE_W);
                 ribbons.record(&key, (seg_start, bar_y, seg_w, mark_h), aria.as_deref(), Some(series_text(base_series(series)).trim().to_string()), || {
-                    crate::common::series_color(base_series(series), &palette_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color)
+                    crate::common::series_color(base_series(series), &palette_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color)
                 })?;
                 let segment_r = if outer { corner_r } else { 0.0 };
                 let (ax, ay) = mark.anchor(linear.scale(0.0), bar_y + mark_h / 2.0);
@@ -1952,7 +1955,7 @@ pub(super) fn render_horizontal_panel(
         // which Vega-Lite offsets by `(1 − band)/2` of the CATEGORY scale's
         // bandwidth — not the sub-step's — or, for a positive overlap, a
         // `(1 + f) × bandwidth('yOffset')` size centered on the sub-band.
-        let sub_step = support_table_strip::sub_band_step(outer_bw, layout_domain.len(), one_to_one);
+        let sub_step = support_table::sub_band_step(outer_bw, layout_domain.len(), one_to_one);
         let (mark_h, sub_pad) = if one_to_one {
             let h = band_thickness((sub_step * mark_band_width).min(sub_step), r.style.mark.size, r.style.mark.max_size);
             (h, (sub_step - h) / 2.0)
@@ -1981,7 +1984,7 @@ pub(super) fn render_horizontal_panel(
             let paint = crate::common::series_color(base_series(series), &color_domain, &r.series_palette, category_scale, &r.patterns)?;
             let fill = paint.color().to_string();
             let Some(band_y) = band.position(cat) else { continue };
-            let sub_start = band_y + support_table_strip::sub_band_start(sub_step, *si, one_to_one);
+            let sub_start = ::layout::plot::bar_labels::sub_band_start(band_y, sub_step, *si, !one_to_one);
             let bar_y = sub_start + sub_pad;
             let key = (cat.clone(), series.clone());
             let Some(&val) = data_map.get(&key) else { continue };
@@ -2016,9 +2019,9 @@ pub(super) fn render_horizontal_panel(
             }
             let mark = paint.for_mark(bar_w.min(mark_h), stroke_color, stroke_w);
             label_decors.insert(key.clone(), LabelDecor { aria: aria.clone(), fill: patch.label_fill(Some(fill.clone())), color: patch.label_color.clone(), weight: patch.label_weight.clone(), on: patch.label_on(&mark), rect: Some(crate::vega_fit::Bounds::new(bar_x, bar_y, bar_x + bar_w, bar_y + mark_h)), paint_only: false });
-            let (edge, edge_w) = mark.seam(crate::pattern::STACK_EDGE_W);
+            let (edge, edge_w) = mark.seam(::layout::pattern::STACK_EDGE_W);
             ribbons.record(&key, (bar_x, bar_y, bar_w, mark_h), aria.as_deref(), Some(series_text(base_series(series)).trim().to_string()), || {
-                crate::common::series_color(base_series(series), &color_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color)
+                crate::common::series_color(base_series(series), &color_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color)
             })?;
             let (ax, ay) = mark.anchor(linear.scale(0.0), bar_y + mark_h / 2.0);
             let nodes = anchored((ax, ay), bar_passes(base_mark(&datum_of, &key), true, bar_x - ax, bar_y - ay, bar_w, mark_h, patch.fill(&mark.fill), patch.ink(mark.ink.as_deref()), patch.opacity(r.style.mark.opacity), patch.stroke(edge), patch.stroke_w(edge_w), corner_r, ends, true, None, aria.as_deref(), anchor_of(&key))?);
@@ -2138,7 +2141,7 @@ pub(super) fn render_horizontal_panel(
     plot.extend(ribbon_label_group);
     plot.splice(under_annotations..under_annotations, knocked.undercoat);
     if let Some(t) = &torn {
-        plot.extend(t.caps(torn_caps, &linear, &r, board_style, fonts)?);
+        plot.extend(super::torn_outlier::caps(t, torn_caps, &linear, &r, board_style, fonts)?);
     }
 
     // Layers paint on the base's own band scale and shared value scale in
@@ -2233,8 +2236,8 @@ pub(super) fn render_horizontal_panel(
                             ])
                         }))
                     })?;
-                    let under = crate::annotation::DataMark::plot_marks(&plot);
-                    plot.extend(mark_labels(ml, true, false, true, &points, 0, board_style, 0.0, 0.0, r.canvas.as_str(), &under, &crate::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);
+                    let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
+                    plot.extend(mark_labels(ml, true, false, true, &points, 0, board_style, fonts, 0.0, 0.0, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);
                 }
             }
             OverlayLayer::Scatter(sl) => {
@@ -2244,7 +2247,7 @@ pub(super) fn render_horizontal_panel(
                 let encoded = |row: &serde_json::Map<String, Value>| {
                     claim.row_color(&layer_scale, sl.color.as_deref().expect("an encoded layer groups by color"), row)
                 };
-                let under = crate::annotation::DataMark::plot_marks(&plot);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
                 plot.extend(crate::families::layers::scatter_layer_marks(sl,
                     layer_rows,
                     size,
@@ -2284,7 +2287,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
                 let layer_name = claim.label.as_str();
                 let band = BandScale::new(cat_domain.clone(), 0.0, plot_h, band_pi, band_po);
                 let layer_link = crate::families::layers::layer_link(link.as_ref(), (l.query_name.as_deref(), r.query_name.as_deref()));
-                let under = crate::annotation::DataMark::plot_marks(&plot);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
                 let paint = |rows: &[serde_json::Map<String, Value>],
                              fill: &str,
                              color_value: Option<&str>|
@@ -2297,7 +2300,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
                         |row| band.position(&row_str(row, l.x.as_deref().unwrap_or(cat_field))).map(|by| by + band.bandwidth() / 2.0),
                         None,
                         |val| crate::families::layers::clamp_unless_clipped(linear.scale(val), plot_w, layer_clips[position]),
-                        &AreaFrame { free_y: &|val| linear.scale(val), plot: (plot_w, plot_h), clip: layer_clips[position], clips: &clips },
+                        &AreaFrame { free_y: &|val| linear.scale(val), plot: (plot_w, plot_h), clip: layer_clips[position], domain: ax_y.authored_continuous_domain().map(|_| (linear_domain_min, linear_domain_max)), clips: &clips },
                         true,
                         fill,
                         r.canvas.as_str(),
@@ -2373,8 +2376,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
     // each, after the layers already painted (`painted_layers`).
     let center = horizontal_center(band.bandwidth());
     let geom = LabelGeometry { band: &band, center: &center, linear: &linear };
-    let under = crate::annotation::DataMark::plot_marks(&plot);
-    let strikes = crate::placement::strikes(&plot, r.canvas.as_str())?;
+    let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
     for layer in &label_layers {
         layer.warn_if_crowded(&r.id, None, &geom, None);
         let points = layer.points(&geom, &label_decors, &r.selection, |site| {
@@ -2384,23 +2386,27 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
             )
         })?;
         tail.extend(mark_labels(&layer.spec.ml, true, layer.stacked, !layer.total, &points, painted_layers, board_style,
-            plot_left, plot_top, r.canvas.as_str(), &under, &strikes, &mut LayerCaptions::default(), r.link_open)?);
+            fonts, plot_left, plot_top, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);
         if !layer.total {
             painted_layers += 1;
         }
     }
 
+    if let Some(legend) = floating_box {
+        ::layout::plot::bar_labels::clear_of_floating_legend(&mut tail, legend, true, plot_bottom, r.canvas.as_str(), (&under, (plot_left, plot_top))).map_err(|e| e.to_string())?;
+    }
+
     if let (Some(block), Some(style)) = (&block, r.effective_support_table_style.as_ref()) {
-        tail.extend(block.nodes(style, plot_w, plot_h, plot_left, plot_top, r.strip_linked().then_some(r.link_open))?);
+        tail.extend(block.nodes(style, plot_w, plot_h, plot_left, plot_top, &crate::families::table::numeral_paint_family(&block.numeral_family), &crate::href::linker(r.strip_linked().then_some(r.link_open)))?);
     }
 
     // Over the value labels; the plot origin is offset into the page frame.
-    let mut occupied = crate::annotation::DataMark::plot_marks(&plot);
-    occupied.extend(crate::annotation::DataMark::labels_in(&tail, (plot_left, plot_top)));
-    let annotations = crate::annotation::AnnotationCtx { occupied, ..annotation_ctx((plot_left, plot_top), plot_w, plot_h) };
+    let mut occupied = ::layout::plot::annotation::DataMark::plot_marks(&plot);
+    occupied.extend(::layout::plot::annotation::DataMark::labels_in(&tail, (plot_left, plot_top)));
+    let annotations = ::layout::plot::annotation::AnnotationCtx { occupied, ..annotation_ctx((plot_left, plot_top), plot_w, plot_h) };
     // Built where the data marks are known, painted right after the x axis so a rule on the plot edge covers its ticks.
-    let foreground_annotations = crate::annotation::nodes(&annotations, crate::annotation::Plane::Foreground)?;
-    let (corner_x, corner_y) = crate::families::legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), floating_block, || annotations.occupied.clone());
+    let foreground_annotations = ::layout::plot::annotation::nodes(&annotations, ::layout::plot::annotation::Plane::Foreground)?;
+    let (corner_x, corner_y) = crate::families::legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), floating_box.map_or((0.0, 0.0), |b| (b.x2 - b.x1, b.y2 - b.y1)), || annotations.occupied.clone());
 
     // Category labels (left axis). Vega-fit path draws them the way the
     // compiled axis does: flip-aligned (anchor start at −labelPadding, the
@@ -2435,7 +2441,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
         Ok(CatLabel { cat: cat.to_string(), y, lines, full })
     };
     let cat_node = |x: f64, anchor: &str, label: &CatLabel| {
-        crate::families::cartesian::lines_label_node(
+        crate::text::lines_label_node(
             Role::Axis,
             (x, label.y),
             cat_attrs(anchor, &label.cat),
@@ -2554,6 +2560,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
     if right_edge.is_some_and(|e| e.fold) {
         ink.union(&vega_fit::Bounds::new(plot_left, plot_top, plot_left + plot_w + right_reach, plot_top + plot_h));
     }
+    let ghost_caption = ::layout::facet::compose::GhostCaption::of(&cat_caption)?;
     let facet_panel = cuts.map(|cuts| HorizontalFacetPanel {
         // Under `pad` the panel's own margins are the canvas offsets, so `plot_left`/`plot_top` are `m.left`/`m.top`.
         geometry: PanelGeometry {
@@ -2571,7 +2578,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: position, fonts },
             val_tick_marks: Vec::new(),
             ghost_labels: Vec::new(),
             mirror_style: Some(GhostStyle {
-                caption: cat_caption.clone(),
+                caption: ghost_caption,
                 val_font_size: cat_font_size,
                 val_weight: cat_weight,
                 val_style: ax_x.labels.font.style.clone(),

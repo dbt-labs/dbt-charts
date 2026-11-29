@@ -94,6 +94,34 @@ where
     T::build_authored(parsed.twin, &model_core::At::ROOT).map_err(|u| FixtureError(u.paths))
 }
 
+/// Parse `value` as the authored form of `T` and read it as a patch layer: what a chart's own `style:` sets of it.
+pub fn patch<T>(value: &Value) -> Result<T::Patch, FixtureError>
+where
+    T: FromNode + Leaf,
+{
+    let text = serde_json::to_string(value).map_err(|e| FixtureError(vec![e.to_string()]))?;
+    let node: Node = yaml::parse_node(&text)
+        .map_err(|ds| FixtureError(ds.iter().map(|d| d.message().unwrap_or_default()).collect()))?;
+    let parsed = model_core::parse_patch::<T>(&node, None);
+    if parsed.errors.is_empty() {
+        Ok(parsed.twin)
+    } else {
+        Err(FixtureError(
+            parsed
+                .errors
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{}: {}",
+                        e.path(),
+                        e.diagnostic.message().unwrap_or_default()
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
 fn formats(formats: &[(&str, &str)]) -> Value {
     formats
         .iter()
@@ -190,17 +218,20 @@ pub fn resolved_theme(
 }
 
 /// The total `Style` of a built-in theme: its folded `style:` patch through the generated inherit
-/// and fill, then built. Nothing is written by hand, so it is what normalize would resolve.
+/// and fill, then built, its canvas tokens on the theme's own background. Nothing is written by hand,
+/// so it is what normalize would resolve for a board that paints no background of its own.
 pub fn resolved_style(theme: &str) -> Result<Box<crate::style::style::Style>, FixtureError> {
-    resolved_theme(theme).map(|r| Box::new(std::sync::Arc::unwrap_or_clone(r.total)))
+    let resolved = resolved_theme(theme)?;
+    let on = resolved.on_canvas(resolved.total.background.as_str()).map_err(|e| FixtureError(vec![e.to_string()]))?;
+    Ok(Box::new(std::sync::Arc::unwrap_or_clone(on.total)))
 }
 
-/// [`resolved_style`] with `style`, the authored form of a board's own `style:` block, laid over the
-/// theme as the board's scope is.
-pub fn resolved_style_over(
+/// A built-in theme with `style`, the authored form of a board's own `style:` block, laid over it
+/// as the board's scope is.
+pub fn resolved_theme_over(
     theme: &str,
     style: &Value,
-) -> Result<Box<crate::style::style::Style>, FixtureError> {
+) -> Result<model_core::Resolved<crate::style::style::Style>, FixtureError> {
     let text = serde_json::to_string(style).map_err(|e| FixtureError(vec![e.to_string()]))?;
     let node: Node = yaml::parse_node(&text)
         .map_err(|ds| FixtureError(ds.iter().map(|d| d.message().unwrap_or_default()).collect()))?;
@@ -217,8 +248,15 @@ pub fn resolved_style_over(
     }
     resolved_theme(theme)?
         .apply(&parsed.twin)
-        .map(|r| Box::new(std::sync::Arc::unwrap_or_clone(r.total)))
         .map_err(|e| FixtureError(vec![e.to_string()]))
+}
+
+/// [`resolved_theme_over`], its total style.
+pub fn resolved_style_over(
+    theme: &str,
+    style: &Value,
+) -> Result<Box<crate::style::style::Style>, FixtureError> {
+    resolved_theme_over(theme, style).map(|r| Box::new(std::sync::Arc::unwrap_or_clone(r.total)))
 }
 
 /// Where Rust resolves a leaf Python leaves `None`, Python's expected patch is projected to the

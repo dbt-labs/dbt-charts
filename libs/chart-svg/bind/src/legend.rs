@@ -1,6 +1,56 @@
 //! The data half of a legend: how an authored `legend.values` resolves against a color domain and where
 //! `symbolLimit` folds the entries. Symbols, grids and drawing are chart-renderer's `families::legend`.
 
+use board_model::style::legend::LegendEdge;
+use board_model::rule::Auto;
+use board_model::chart::Chart;
+use board_model::style::legend::LegendDirection;
+use board_model::style::legend::LegendStyleBase;
+use diagnostic::{diag, Diagnostic};
+use model_core::Engine;
+
+use crate::derived::Placed;
+use crate::legend_position::{decide, validate_cartesian_position, Placement};
+
+/// `decide_legend_direction`: the authored direction, else horizontal along the top and bottom and vertical beside the plot.
+pub fn runs_vertical(base: &LegendStyleBase, edge: LegendEdge) -> bool {
+    match base.direction {
+        Engine::Value(direction) => direction == LegendDirection::Vertical,
+        Engine::Rule(Auto::Auto) => !matches!(edge, LegendEdge::Top | LegendEdge::Bottom),
+    }
+}
+
+/// `_base_kwargs`' placement for a chart of any family that draws a legend slot (every one but a kpi, table, spark bar and
+/// callout, which are legendless, and a pie or donut, which is radial): the placement of the walked leaves, raising
+/// `ERR-LEGEND-POSITION-UNSUPPORTED` for one no one draws, whether the legend is hidden or the chart colors nothing. A custom
+/// chart has no style patch of its own, so only the board's leaves place it.
+pub fn validated_placement(placed: &Placed) -> Result<Placement, Diagnostic> {
+    let placement = match placed.chart {
+        Chart::Custom(_) => {
+            let position = &placed.scope().charts.key.legend.position;
+            decide(&position.edge, &position.leaves, false, false)
+        }
+        _ => {
+            let position = placed.legend()?.position;
+            decide(&position.edge, &position.leaves, false, false)
+        }
+    };
+    validate_cartesian_position(placement, placed.public_id)?;
+    Ok(placement)
+}
+
+/// The values an authored `legend.values` makes a color bar label in place of the scale's own ticks, each token read as the
+/// number d3's scale coerces it to (`NaN` when it is none).
+pub fn authored_ends(base: &LegendStyleBase) -> Option<Vec<f64>> {
+    base.values.as_ref().map(|tokens| tokens.iter().map(|token| crate::rows::js_string_to_number(token).unwrap_or(f64::NAN)).collect())
+}
+
+/// `_base_kwargs`: a legend drops its title when the style hides it, and so does a top legend that runs horizontally unless
+/// one was authored.
+pub fn hides_title(base: &LegendStyleBase, edge: LegendEdge, vertical: bool) -> bool {
+    base.title.visible == Engine::Value(false) || (edge == LegendEdge::Top && !vertical && base.title.visible == Engine::Rule(Auto::Auto))
+}
+
 /// Case/separator-fold a legend token for alias matching: collapse `-`, `_`
 /// and runs of whitespace to a single space, then lowercase, so
 /// `net_revenue`, `Net-Revenue` and `net revenue` all fold to the same key.
@@ -26,6 +76,104 @@ pub fn fold_legend_token(token: &str) -> String {
     out.trim().to_lowercase()
 }
 
+/// The domain entry `token` names (`resolve_legend_values`' tiers), none when it matches nothing or more than one entry.
+/// `aliases` is each entry's extra spellings.
+fn resolve_token(token: &str, domain: &[&str], aliases: Option<&[&[&str]]>) -> Option<usize> {
+    let alias_of = |idx: usize| aliases.map_or(&[][..], |spellings| spellings[idx]);
+    if let Some(idx) = domain.iter().position(|entry| *entry == token) {
+        return Some(idx);
+    }
+    let mut aliased = (0..domain.len()).filter(|&idx| alias_of(idx).contains(&token));
+    if let (Some(idx), None) = (aliased.next(), aliased.next()) {
+        return Some(idx);
+    }
+    let folded = fold_legend_token(token);
+    let mut matches = (0..domain.len()).filter(|&idx| {
+        fold_legend_token(domain[idx]) == folded
+            || alias_of(idx).iter().any(|alias| !domain.contains(alias) && fold_legend_token(alias) == folded)
+    });
+    match (matches.next(), matches.next()) {
+        (Some(idx), None) => Some(idx),
+        _ => None,
+    }
+}
+
+/// The tokens of `authored` that name no one entry of `domain`, in authored order, which production drops and warns of
+/// (`resolve_legend_entries`' `unmatched`, `WARN-LEGEND-VALUES-UNRESOLVED`). `aliases` is each entry's extra spellings.
+pub fn unresolved_values<'a>(authored: &'a [String], domain: &[&str], aliases: Option<&[&[&str]]>) -> Vec<&'a str> {
+    authored.iter().map(String::as_str).filter(|token| resolve_token(token, domain, aliases).is_none()).collect()
+}
+
+/// `legend_values_unresolved.py`'s warning, the one builder every family raises it through: the authored tokens that name no one
+/// entry of `domain` (`unresolved_values`), the domain as the legend lists it, `field` the color column (none for a wide fold).
+pub fn unresolved_warning(chart_id: &str, authored: Option<&[String]>, domain: &[&str], aliases: Option<&[&[&str]]>, field: Option<&str>) -> Option<Diagnostic> {
+    let unmatched = unresolved_values(authored?, domain, aliases);
+    if unmatched.is_empty() {
+        return None;
+    }
+    let values = unmatched.iter().map(|value| diagnostic::py_str_repr(value)).collect::<Vec<_>>().join(", ");
+    let listed = if domain.is_empty() { "none configured".to_string() } else { domain.join(", ") };
+    let path = diagnostic::ModelPath(["charts", chart_id, "style", "key", "legend", "values"].map(String::from).to_vec());
+    let warning = diag::warn_legend_values_unresolved(chart_id, values, listed).at_path(path);
+    Some(match field {
+        Some(field) => warning.with_field(field),
+        None => warning,
+    })
+}
+
+/// A layer's share of a layered chart's legend domain (`_layered_domain_and_aliases`).
+pub struct LayerEntry<'a> {
+    pub label: String,
+    pub y: &'a str,
+    /// `layer.legend`: a layer that opts out contributes nothing.
+    pub legend: bool,
+    /// The distinct values of the layer's own nominal `color:`, which stand in for its label.
+    pub own_values: Option<Vec<String>>,
+}
+
+/// An overlay's shared scale as `legend_values_unresolved.py` rebuilds it: the base's contribution (`base`, its label and
+/// y column, or the color values when the base is colored), then each opted-in layer's own values or its label, which also
+/// answers to its raw y column and that column's default title (`layer_label_and_aliases`). Returns the domain and each entry's
+/// spellings.
+pub fn layered_domain(base: Vec<(String, Vec<String>)>, layers: &[LayerEntry<'_>], field_labels: &std::collections::HashMap<String, String>) -> Result<(Vec<String>, Vec<Vec<String>>), Diagnostic> {
+    let (mut domain, mut spellings): (Vec<String>, Vec<Vec<String>>) = base.into_iter().unzip();
+    for layer in layers.iter().filter(|layer| layer.legend) {
+        if let Some(values) = &layer.own_values {
+            for value in values {
+                if !domain.contains(value) {
+                    domain.push(value.clone());
+                    spellings.push(Vec::new());
+                }
+            }
+            continue;
+        }
+        let title = display_text::field_title(layer.y, field_labels).map_err(diag::err_internal)?;
+        let aliases = vec![layer.label.clone(), layer.y.to_string(), title];
+        match domain.iter().position(|entry| *entry == layer.label) {
+            Some(at) => spellings[at] = aliases,
+            None => {
+                domain.push(layer.label.clone());
+                spellings.push(aliases);
+            }
+        }
+    }
+    Ok((domain, spellings))
+}
+
+/// The base of a colorless overlay: its label and the spellings `layer_label_and_aliases` gives it.
+pub fn colorless_base(label: &str, y: &str, field_labels: &std::collections::HashMap<String, String>) -> Result<(String, Vec<String>), Diagnostic> {
+    let title = display_text::field_title(y, field_labels).map_err(diag::err_internal)?;
+    Ok((label.to_string(), vec![label.to_string(), y.to_string(), title]))
+}
+
+/// [`unresolved_warning`] over a domain that carries its own spellings (`layered_domain`'s result).
+pub fn spelled_warning(chart_id: &str, authored: Option<&[String]>, domain: &[String], spellings: &[Vec<String>], field: Option<&str>) -> Option<Diagnostic> {
+    let names: Vec<&str> = domain.iter().map(String::as_str).collect();
+    let sets: Vec<Vec<&str>> = spellings.iter().map(|set| set.iter().map(String::as_str).collect()).collect();
+    let slices: Vec<&[&str]> = sets.iter().map(Vec::as_slice).collect();
+    unresolved_warning(chart_id, authored, &names, Some(&slices), field)
+}
+
 /// Production's `apply_legend_entry_order` for an authored `legend.values`
 /// (`emitters/_channels.py`: `resolve_legend_entries`, then the dedupe and the
 /// nothing-matched fallback): indices into `domain` in authored order. A
@@ -33,8 +181,8 @@ pub fn fold_legend_token(token: &str) -> String {
 /// alias it spells exactly, else the one entry it folds to
 /// (`fold_legend_token`); a token matching nothing, or more than one entry at
 /// its tier, is dropped, never guessed. When no token resolves the whole
-/// domain keeps its own order. `authored` is never empty here: `legend_order`
-/// answers an explicit `values: []` (a title-only legend) before this.
+/// domain keeps its own order. `authored` is never empty here (an explicit
+/// `values: []` draws a title-only legend, which callers handle before this).
 ///
 /// `aliases`, when given, is one extra spelling per `domain` entry (a wide
 /// fold's raw measure name for its humanized label, `wide_legend_aliases`);
@@ -44,30 +192,10 @@ pub fn resolve_legend_values(
     domain: &[&str],
     aliases: Option<&[&str]>,
 ) -> Vec<usize> {
-    let alias_of = |idx: usize| aliases.map(|spellings| spellings[idx]);
-    let resolve = |token: &str| -> Option<usize> {
-        if let Some(idx) = domain.iter().position(|entry| *entry == token) {
-            return Some(idx);
-        }
-        let mut aliased = (0..domain.len()).filter(|&idx| alias_of(idx) == Some(token));
-        if let (Some(idx), None) = (aliased.next(), aliased.next()) {
-            return Some(idx);
-        }
-        let folded = fold_legend_token(token);
-        let mut matches = (0..domain.len()).filter(|&idx| {
-            fold_legend_token(domain[idx]) == folded
-                || alias_of(idx).is_some_and(|alias| {
-                    !domain.contains(&alias) && fold_legend_token(alias) == folded
-                })
-        });
-        match (matches.next(), matches.next()) {
-            (Some(idx), None) => Some(idx),
-            _ => None,
-        }
-    };
+    let sets: Option<Vec<&[&str]>> = aliases.map(|spellings| spellings.iter().map(std::slice::from_ref).collect());
     let mut resolved: Vec<usize> = Vec::new();
     for token in authored {
-        if let Some(idx) = resolve(token).filter(|idx| !resolved.contains(idx)) {
+        if let Some(idx) = resolve_token(token, domain, sets.as_deref()).filter(|idx| !resolved.contains(idx)) {
             resolved.push(idx);
         }
     }
@@ -78,15 +206,54 @@ pub fn resolve_legend_values(
     }
 }
 
-/// The entries a legend over `domain` lists, as indices in display order: the
-/// domain's own order with no `legend.values`, none for `values: []` (a
-/// title-only legend), else the authored list through `resolve_legend_values`.
-pub fn legend_order(authored: Option<&[String]>, domain: &[&str]) -> Vec<usize> {
+/// The domain entries a legend lists, in order, under the chart's authored `legend.values`: the whole domain
+/// where none is authored, none for an explicit `values: []` (a title-only legend), else
+/// [`resolve_legend_values`] (`aliases`: a wide fold's raw measure names).
+pub fn legend_order(authored: Option<&[String]>, domain: &[&str], aliases: Option<&[&str]>) -> Vec<usize> {
     match authored {
         None => (0..domain.len()).collect(),
         Some([]) => Vec::new(),
-        Some(authored) => resolve_legend_values(authored, domain, None),
+        Some(authored) => resolve_legend_values(authored, domain, aliases),
     }
+}
+
+/// A stacked bar's legend series under an authored `legend.values`: the indices of `order` (the stack's own order
+/// as the legend reads it), narrowed and ordered by the values as [`resolve_legend_values`] reads them, a
+/// wide fold's `painted` label answering to its raw name. An empty list keeps the whole order: only a layered
+/// chart, whose entries are [`legend_order`]'s, draws a title-only legend.
+pub fn stacked_legend_order(authored: Option<&[String]>, order: &[&str], painted: &[&str]) -> Vec<usize> {
+    match authored {
+        Some(authored) if !authored.is_empty() => resolve_legend_values(authored, order, Some(painted)),
+        _ => (0..order.len()).collect(),
+    }
+}
+
+/// A grouped bar's legend order under an authored `legend.values`: `domain` (alphabetical, the Vega-Lite default)
+/// unless the values are a full reordering of it (same members, an exact or `fold_legend_token`-folded spelling of the
+/// entry or its `painted` label, in another order), which then wins outright. A value naming no one entry, or a
+/// subset of the domain, leaves the domain's order and drops nothing: a curated subset is never a usable
+/// domain here (`bar.py`'s `not unmatched and sorted(resolved) == sorted(series)` gate).
+pub fn grouped_legend_order(authored: Option<&[String]>, domain: &[&str], painted: &[&str]) -> Vec<usize> {
+    let natural: Vec<usize> = (0..domain.len()).collect();
+    let Some(authored) = authored else { return natural };
+    let mut resolved: Vec<usize> = Vec::with_capacity(authored.len());
+    for token in authored {
+        let exact = (0..domain.len()).find(|&idx| domain[idx] == token || painted[idx] == token);
+        let folded = fold_legend_token(token);
+        let mut folds = (0..domain.len()).filter(|&idx| fold_legend_token(domain[idx]) == folded || fold_legend_token(painted[idx]) == folded);
+        let hit = exact.or(match (folds.next(), folds.next()) {
+            (Some(idx), None) => Some(idx),
+            _ => None,
+        });
+        match hit {
+            Some(idx) if !resolved.contains(&idx) => resolved.push(idx),
+            Some(_) => {}
+            None => return natural,
+        }
+    }
+    let mut sorted = resolved.clone();
+    sorted.sort_unstable();
+    if sorted == natural { resolved } else { natural }
 }
 
 /// Vega's default `symbolLimit` (`VEGA_LEGEND_SYMBOL_LIMIT`): the entries a legend lists before it folds the rest.
@@ -95,8 +262,13 @@ pub const SYMBOL_LIMIT: usize = 30;
 /// `symbolLimit`: vega-encode's `LegendEntries` keeps the first `limit - 1` of `count` entries and
 /// folds the rest into one "+N more" note, which draws no swatch of its own. `None` where
 /// the entries fit.
-pub fn fold_limit(count: usize, limit: usize) -> Option<(usize, String)> {
-    (limit > 0 && count > limit).then(|| (limit - 1, format!("+{} more", count - (limit - 1))))
+pub fn fold_symbol_limit(count: usize, limit: usize) -> Option<(usize, String)> {
+    (limit > 0 && count > limit).then(|| (limit - 1, more_note(count - (limit - 1))))
+}
+
+/// The note that stands for `hidden` entries a legend or an endpoint rail has no room to list.
+pub fn more_note(hidden: usize) -> String {
+    format!("+{hidden} more")
 }
 
 #[cfg(test)]
@@ -108,9 +280,9 @@ mod tests {
     #[test]
     fn a_legend_order_is_the_domain_nothing_or_the_resolved_values() {
         let domain = ["a", "b", "c"];
-        assert_eq!(legend_order(None, &domain), [0, 1, 2]);
-        assert_eq!(legend_order(Some(&[]), &domain), Vec::<usize>::new());
-        assert_eq!(legend_order(Some(&["c".to_string(), "A".to_string()]), &domain), [2, 0]);
+        assert_eq!(legend_order(None, &domain, None), [0, 1, 2]);
+        assert_eq!(legend_order(Some(&[]), &domain, None), Vec::<usize>::new());
+        assert_eq!(legend_order(Some(&["c".to_string(), "A".to_string()]), &domain, None), [2, 0]);
     }
 
     /// `resolve_legend_entries`' two tiers: the exact spelling, else the one

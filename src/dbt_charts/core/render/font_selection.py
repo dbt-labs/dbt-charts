@@ -53,6 +53,7 @@ from __future__ import annotations
 import contextvars
 import html
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Generator, Set
 from contextlib import contextmanager
 
@@ -192,6 +193,62 @@ def italic_families_in(painted_markup: str) -> frozenset[str]:
             if rule.group(1) in worn:
                 families |= _declared_family(rule.group(0))
     return frozenset(families)
+
+
+_CLASS_RULE = re.compile(r"\.([\w-]+)\s*\{([^{}]*)\}")
+_STYLE_ITALIC = re.compile(DECLARES_ITALIC)
+
+
+def painted_italic_families_in(svg: str) -> frozenset[str]:
+    """Families whose italic mdsvg painted into an XML document, read from its markup.
+
+    The current renderer's mdsvg reports the faces it consumed
+    (`record_painted_faces`); a document drawn elsewhere has only its markup. An mdsvg
+    italic `<tspan>` wears the `md-<hash>-text` class of the `<text>` it sits in, whose
+    rule names the family, unless its own style names one (inline code). Only mdsvg's
+    classes count: an italic in a custom chart's own markup is `italic_families_in`'s
+    to find, as it is for the current renderer.
+    """
+    root = ET.fromstring(svg)  # noqa: S314 — the board's own svg
+    rules = "\n".join(
+        el.text or ""  # type-state: silent_fallback — an empty <style> carries no rules
+        for el in root.iter()
+        if el.tag.endswith("}style")
+    )
+    class_family = {
+        name: _declared_family(body)
+        for name, body in _CLASS_RULE.findall(rules)
+        if name.startswith("md-") and "font-family" in body
+    }
+    found: set[str] = set()
+
+    def walk(el: ET.Element, inherited: frozenset[str]) -> None:
+        # The current renderer measures a callout's emphasis in roman and leaves the slant to
+        # the browser, so no italic face is painted there.
+        if el.get("data-chart-type") == "callout":
+            return
+        family = inherited
+        classes = el.get(
+            "class", ""
+        )  # type-state: silent_fallback — an element may wear no class
+        for name in classes.split():
+            # mdsvg measures a heading's italic run against the body's italic face.
+            family = class_family.get(
+                re.sub(r"-heading$", "-text", name), family
+            )  # type-state: silent_fallback — a class with no family rule leaves the inherited one
+        style = el.get(
+            "style", ""
+        )  # type-state: silent_fallback — an element may carry no style
+        family = (
+            _declared_family(style) or family
+        )  # type-state: silent_fallback — no own family inherits the parent's
+        if _STYLE_ITALIC.search(style):
+            found.update(family)
+        for child in el:
+            walk(child, family)
+
+    walk(root, frozenset())
+    return frozenset(found)
 
 
 def board_font_faces(

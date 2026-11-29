@@ -6,7 +6,8 @@ use crate::common::{AxisStyle, format_y_label};
 use crate::families::axis_caption::AxisCaption;
 use crate::families::cartesian::{BandScale};
 use d3rs::scale::Continuous;
-use crate::families::temporal::{AuthoredTimeFormat, LabelUnit, TemporalLabel};
+use ::bind::time_format::AuthoredTimeFormat;
+use ::layout::time_labels::{LabelUnit, TemporalLabel};
 use ::bind::temporal::{TimeUnit};
 use crate::vega_fit;
 
@@ -67,7 +68,7 @@ pub(crate) fn format_tick_labels(
     fonts: &measure::FontBook,
 ) -> Result<Vec<String>, String> {
     if normalize {
-        return tick_values.iter().map(|&tv| crate::common::normalize_percent_label(tv)).collect();
+        return tick_values.iter().map(|&tv| ::bind::plot::stack::normalized_label(tv)).collect();
     }
     let labeling = ax_y.labeling(tick_values, fonts)?;
     tick_values
@@ -242,26 +243,31 @@ pub(super) fn bar_temporal_labels(
     expr: Option<&::layout::labels_expr::Expr>,
     fonts: &FontBook,
     font_size: f64,
-) -> Result<crate::families::temporal::OrdinalDateLabels, String> {
+) -> Result<::layout::time_labels::OrdinalDateLabels, String> {
     let mut measure = |s: &str| ax_x.labels.measure(fonts, s, font_size);
-    let resolved = crate::families::temporal::ordinal_date_labels(
+    let resolved = ::layout::time_labels::ordinal_date_labels(
         domain,
         data_tu,
         unit,
-        &ax_x.labels,
+        ax_x.labels.angle,
+        ax_x.labels.overlap.as_ref(),
+        ax_x.labels.tilt_increments.as_deref(),
+        ax_x.labels.time_unit.as_deref(),
+        ax_x.labels.values.as_deref(),
         ax_x.fiscal_year_start_month,
         authored,
         ladder_w,
         chart_w,
         usable_ratio,
         expr,
-        crate::families::temporal::ExprBands::AllBuckets,
+        ::layout::time_labels::ExprBands::AllBuckets,
+        &crate::labels_expr::env(),
         &mut measure,
         font_size,
     )
     .map_err(|e| format!("bar: {e}"))?;
     let labels = ax_x.labels.cased_labels(resolved.labels)?;
-    Ok(crate::families::temporal::OrdinalDateLabels { labels, ..resolved })
+    Ok(::layout::time_labels::OrdinalDateLabels { labels, ..resolved })
 }
 
 /// The band arm's own x-axis — tick marks, category labels (plain, rotated,
@@ -460,8 +466,8 @@ impl BandXAxis {
         // The rotated labels' anchor, and the pivot the rotated title measures from.
         let anchor_y = cat_label_y - measure::baseline_shift(self.edge.baseline(), cat_font_size);
         let rows_at = |anchor: f64, two: bool| match (self.edge, two) {
-            (crate::common::XEdge::Top, true) => (anchor - vega_fit::label_row_advance(cat_font_size), anchor),
-            _ => (anchor, anchor + vega_fit::label_row_advance(cat_font_size)),
+            (crate::common::XEdge::Top, true) => (anchor - crate::text::line_height(cat_font_size), anchor),
+            _ => (anchor, anchor + crate::text::line_height(cat_font_size)),
         };
         let mut items: Vec<Node> = Vec::new();
         let parity_shown = self.parity_shown();
@@ -562,7 +568,7 @@ impl BandXAxis {
                 + measure::baseline_shift(self.edge.baseline(), title_fs);
             items.extend(crate::common::axis_title_at(cat_title_text, &ax_x.title, title_center_x, title_y, self.title_key));
         } else {
-            let cat_title_baseline = cat_label_y + sign * (label_rows - 1) as f64 * vega_fit::label_row_advance(cat_font_size);
+            let cat_title_baseline = cat_label_y + sign * (label_rows - 1) as f64 * crate::text::line_height(cat_font_size);
             items.extend(crate::common::axis_title_flat(
                 cat_title_text, &ax_x.title, title_center_x, cat_title_baseline, cat_font_size, self.title_key, self.edge,
             ));

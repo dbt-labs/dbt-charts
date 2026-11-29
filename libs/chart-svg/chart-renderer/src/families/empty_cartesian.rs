@@ -2,11 +2,12 @@
 //! scatter, heatmap): what Vega leaves to paint is the title, the axes' domain
 //! lines, titles and rungs, and the legends. The laws are in `docs/laws-empty.md`.
 
+use ::layout::chrome::axis_style::AxisTitleStyle;
 use std::cell::Cell;
 
 use serde::Deserialize;
 
-use crate::common::{AxisStyle, AxisTitle, FieldLabels};
+use crate::common::{AxisStyle, FieldLabels};
 use crate::contract::AxisChannel;
 use crate::families::axis_caption::{vega_axis_format, AxisCaption, CaptionScale, NumericScale};
 use diagnostic::Diagnostic;
@@ -18,10 +19,11 @@ use crate::families::layers::{LayerSide, OverlayLayer, YSides};
 use crate::families::heatmap::{flat_label, rotated_label, svg_text_anchor, tick_line, LabelFace};
 use crate::families::legend::{
     drawn_symbol_legend, legend_fit_bounds, legend_origin, slide_block, stack_legends, vega_legend,
-    LegendConfig, LegendEntry, LegendSymbol, VegaLegend, VEGA_LEGEND_OFFSET,
+    LegendConfig, LegendEntry, LegendSymbol, VegaLegend,
 };
 use crate::families::scatter_shape::{ShapeLegend, SymbolFill};
-use crate::frame::ChartFrame;
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::ChartFrameExt;
 use scene::{Attrs, Node, Role};
 use measure::FontBook;
 use crate::vega_fit;
@@ -66,7 +68,7 @@ pub(crate) enum Facet {
 /// the fit ink it reserves past the labels.
 #[derive(Clone)]
 struct Title {
-    style: AxisTitle,
+    style: AxisTitleStyle,
     text: String,
     size: f64,
     pad: f64,
@@ -320,7 +322,7 @@ fn domain_line(ax: &AxisStyle, family: &str, axis: &str) -> Result<Option<(f64, 
     Ok(Some((width, color.to_string())))
 }
 
-fn title_of(family: &str, axis: &str, style: &AxisTitle, text: String, fonts: &FontBook) -> Result<Option<Title>, String> {
+fn title_of(family: &str, axis: &str, style: &AxisTitleStyle, text: String, fonts: &FontBook) -> Result<Option<Title>, String> {
     if crate::common::axis_title_band(style, &text) <= 0.0 {
         return Ok(None);
     }
@@ -468,7 +470,7 @@ pub(crate) fn render(
         (_, None) => String::new(),
     };
     let primary_title_style = if dual_titles && ax_y.title.visible == Some(false) && extra.y_label.is_none() {
-        crate::common::vega_default_axis_title(ax_y.title.font.family.clone())
+        ::layout::chrome::axis_style::AxisTitleStyle { visible: Some(true), ..ax_y.title.clone() }
     } else {
         ax_y.title.clone()
     };
@@ -512,7 +514,7 @@ pub(crate) fn render(
                 Some(authored) => authored.clone(),
                 None => crate::common::axis_title_text(layer.y(), layer.label(), &extra.field_labels)?,
             };
-            let style = if dual_titles && ax_y.title.visible == Some(false) { crate::common::vega_default_axis_title(ax_y.title.font.family.clone()) } else { ax_y.title.clone() };
+            let style = if dual_titles && ax_y.title.visible == Some(false) { ::layout::chrome::axis_style::AxisTitleStyle { visible: Some(true), ..ax_y.title.clone() } } else { ax_y.title.clone() };
             let grid = layer.axis_y().grid.as_ref().and_then(|g| g.visible).or(ax_y.grid.visible).unwrap_or(false);
             let tick_len = if has_rung { ax_y.tick_len() } else { 0.0 };
             layer_axes.push(ValueAxisPlan {
@@ -687,7 +689,7 @@ pub(crate) fn render(
             }
         }
         if let Some(i) = loose_shape {
-            let x = x_bounds.1.ceil() + VEGA_LEGEND_OFFSET;
+            let x = x_bounds.1.ceil() + ::layout::plot::legend::OFFSET;
             shape_xy.set((x, 0.0));
             b.union(&vega_fit::Bounds::new(x, 0.0, x + legend_boxes[i].size().0, legend_boxes[i].size().1));
         }
@@ -887,7 +889,7 @@ fn axes_nodes(
     let mut nodes = vec![Node::group(Role::Grid, Attrs::new(), grid).translate(plot_left, plot_top)];
 
     // Vega's description of an axis over this empty scale: no category, or the degenerate domain.
-    let described = |title: &Option<Title>, style: &AxisTitle, axis: &AxisStyle, scale: CaptionScale| match title {
+    let described = |title: &Option<Title>, style: &AxisTitleStyle, axis: &AxisStyle, scale: CaptionScale| match title {
         Some(t) => AxisCaption::new(&t.text, &t.style, scale),
         None => AxisCaption::new("", style, scale),
     }

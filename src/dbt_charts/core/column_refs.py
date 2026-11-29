@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeVar
+from typing import TypeVar
 
 import sqlglot
 import sqlglot.errors
@@ -34,7 +35,8 @@ from sqlglot.optimizer.qualify_columns import validate_qualify_columns
 from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlglot.tokens import Token, TokenType
 
-from dbt_charts.core.compile.models.query.normalized import is_sql_query
+from dbt_charts.core.compile.config import RawSources
+from dbt_charts.core.compile.host_facts import HostQuery, sql_texts
 from dbt_charts.core.compile.sql_guard import (
     SKELETON_PLACEHOLDER_PREFIX,
     build_skeleton,
@@ -47,9 +49,6 @@ from dbt_charts.core.execute.dbt_jinja import (
     SOURCE_CALL_RE,
     has_dbt_jinja,
 )
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.compiler import CompileResult
 
 _PARSE_ERRORS = (
     UnparseableSqlError,
@@ -79,34 +78,32 @@ class QueryColumnRefs:
 
 
 def extract_base_column_refs(
-    compile_result: CompileResult,
+    queries: Mapping[str, HostQuery], sources: RawSources
 ) -> dict[str, QueryColumnRefs]:
     """Per-query (table, column) pairs for every SQL query of a compiled board.
 
-    Non-SQL queries are skipped; every SQL entry — including synthetic-named
-    inline chart queries and cross-board imports — is analyzed, keyed by its
-    registry name. Each query parses under its own source's dialect when the
-    registry can name one, and as generic SQL otherwise (a dbt-profile
-    source's real dialect is unknowable until execute; a generic parse that
-    succeeds yields the right columns, and one that fails is reported).
+    *queries* are the board's host-facts queries and *sources* the project's
+    declared sources. Non-SQL queries are skipped; every SQL entry, including
+    synthetic-named inline chart queries and cross-board imports, is analyzed,
+    keyed by its stored name. Each query parses under its own source's
+    dialect when the registry can name one, and as generic SQL otherwise (a
+    dbt-profile source's real dialect is unknowable until execute; a generic
+    parse that succeeds yields the right columns, and one that fails is
+    reported).
 
     A query's ``setup_sql`` contributes the base tables its ``CREATE ... AS
     SELECT`` statements read, and the relations it *defines* are subtracted
     from the body's tables — a temp view is not the base table the columns
     come from.
     """
-    board = compile_result.board
-    if board is None:
-        raise ValueError("extract_base_column_refs requires a compiled board")
     return {
-        name: query_column_refs(
-            query.sql,
-            query.setup_sql,
-            query.dialect,
-            dialect_for_source(query.source, board.sources),
+        query["name"]: query_column_refs(
+            query["sql"],
+            query["setup_sql"],
+            query["dialect"],
+            dialect_for_source(query["source"], sources),
         )
-        for name, query in compile_result.query_registry.items()
-        if is_sql_query(query)
+        for query in sql_texts(queries).values()
     }
 
 

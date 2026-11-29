@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::common::{Divider, GappedDivider};
+use ::layout::chrome::divider::{Divider, GappedDivider};
 use crate::conditions::eval_bool_condition;
 use crate::contract;
 use diagnostic::Diagnostic;
@@ -33,7 +33,8 @@ use crate::sizing::{
     calculate_rows_boxes, calculate_tabs_boxes, resolve_active_tab_index, ChartDefaultsDoc,
     ContainerBox, ItemAuthoring, ItemBox, LayoutItemInput,
 };
-use crate::svg::{attr_name, num_full};
+use ::custom::svg::attr_name;
+use crate::svg::num_full;
 use d3rs::py_float::float_repr;
 use print::{html_escape, xml_escape_attr};
 use measure::FontBook;
@@ -2163,7 +2164,6 @@ fn render_error_card_svg(
     style: &Value,
     chart_title_font: &Value,
     fonts_dir: Option<&str>,
-    fonts: &FontBook,
 ) -> Result<String, String> {
     let resolved = serde_json::json!({
         "id": card.chart_id,
@@ -2212,7 +2212,7 @@ fn render_error_card_svg(
         board_composed: false,
         authored_height: None,
     };
-    crate::families::callout::render(&placard, fonts).map_err(|e| e.to_string())
+    crate::families::callout_card::render_sized(&placard).map(|(svg, _)| svg).map_err(|e| e.to_string())
 }
 
 /// Wraps a `render_error_card_svg` output the same way `wrap_chart_svg`
@@ -2372,7 +2372,6 @@ fn render_chart_item(
                 callout_error_style(payload)?,
                 title_font,
                 payload.fonts_dir.as_deref(),
-                fonts,
             )?;
             let (wrapped, actual_height) = wrap_error_card_svg(
                 chart_id,
@@ -2646,7 +2645,6 @@ fn render_chart_item(
                 callout_error_style(payload)?,
                 title_font,
                 payload.fonts_dir.as_deref(),
-                fonts,
             )?;
             let (wrapped, actual_height) = wrap_error_card_svg(
                 chart_id,
@@ -2688,7 +2686,10 @@ fn render_chart_item(
             &padding,
             &chrome.card_style,
             pie_mode,
-            crate::legend_view::held_view(chart_id, &payload.variable_values),
+            {
+                let param = ::bind::legend_view::param(chart_id);
+                payload.variable_values.get(&param).and_then(::bind::legend_view::held_view).map(|value| (param, value))
+            },
         )?;
 
     let svg = match item.notes.as_deref() {
@@ -5311,7 +5312,7 @@ mod tests {
         }))
         .unwrap();
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", border_rect(200.0, 100.0, &border, ""));
-        let dashed = crate::dash_probe::dashed_strokes(&svg);
+        let dashed = ::layout::dash_probe::dashed_strokes(&svg);
         assert_eq!(dashed.len(), 1, "{svg}");
         // The stroke runs around the box inset by half its width: 198 by 98.
         assert!((dashed[0].length - 592.0).abs() < 1e-9, "{svg}");
@@ -5697,7 +5698,6 @@ mod error_card_tests {
             &style(),
             &title_font(),
             Some(&dir),
-            &FontBook::empty(),
         )
         .unwrap()
     }
@@ -6013,7 +6013,7 @@ mod nested_box_sidecar_tests {
             serde_json::from_str(rows_json).unwrap();
         let schema = crate::payload_schema::test_schema_of(&rows);
         let mut inner = HashMap::new();
-        inner.insert(query_name.to_string(), column_types::Dataset { rows: rows.into(), schema, cell_text: Vec::new() });
+        inner.insert(query_name.to_string(), column_types::Dataset { truncation: None, rows: rows.into(), schema, cell_text: Vec::new(), lost: Vec::new() });
         (chart_id.to_string(), inner)
     }
 

@@ -112,7 +112,9 @@ def test_rail_gap_that_does_not_fit_lands_in_the_overflow_sink() -> None:
     }
 
 
-def test_rail_label_with_no_room_lands_in_the_overflow_sink_as_dropped() -> None:
+def test_rail_labels_with_no_room_land_in_the_overflow_sink_as_dropped() -> None:
+    """The bottom series (45) stays at its end and crowds the top one out: the rail
+    lists the other two under "+2 more", top first."""
     chart = {
         **_RAIL_LINE,
         "style": {"axis_y": {"scale": {"continuous": {"domain": [0, 100]}}}},
@@ -124,7 +126,7 @@ def test_rail_label_with_no_room_lands_in_the_overflow_sink_as_dropped() -> None
             series_count=3,
             gap_px=18.2,
             cause="rail_overflow",
-            dropped_series=("AMER",),
+            dropped_series=("APAC", "AMER"),
         )
     }
 

@@ -385,7 +385,7 @@
 - code: ERR-VALIDATION-FIELD
   level: error
   title: Board YAML field failed Pydantic validation
-  template: 'Field {field_path!r}: {pydantic_msg}'
+  template: "Field '{field_path}': {pydantic_msg}"
   doc: Fired when a board YAML field fails Pydantic's type or constraint validation, or a
     normalize-stage rule on one field that Pydantic cannot express (a cross-field exclusion,
     a root-only constraint). The message carries the specific error. A missing required field
@@ -539,6 +539,14 @@
     not match the axis column''s type, an aggregate or fit the axis cannot take, a missing
     or unknown `series`, a range whose `from` is past its `to`, or text that does not render.'
   summary: Fired when an annotation does not fit the chart it is on.
+  docs_topic: charts
+- code: ERR-AXIS-LABELS-EXPR-REJECTED
+  level: error
+  title: An axis `labels.expr` the expression compiler rejects
+  template: 'An axis `labels.expr` {expr!r} was rejected: {reason}.'
+  doc: 'Fired when an axis `labels.expr` cannot be compiled: a syntax error, a function the expression language does not have, or a
+    dataset name the chart does not hold. The message quotes the expression and the compiler''s own reason.'
+  summary: Fired when an axis `labels.expr` cannot be compiled.
   docs_topic: charts
 - code: ERR-DIRECT-OVERLAY-X-INVALID
   level: error
@@ -2150,6 +2158,7 @@
   doc: Fired when a query's SQL embeds `{{ queries.NAME }}` and the board and its imports define no query NAME, such as after deleting a query another one still embeds. Python accepts such a board and fails only when it plans the query.
   docs_topic: queries
   summary: Fired when a query's SQL embeds a query that is not defined.
+  hint: suggest_close_embedded_query
 - code: ERR-QUERY-CACHE-REF-UNKNOWN
   level: error
   title: A cache reference names a query the board does not define
@@ -2158,6 +2167,7 @@
   doc: Fired when a query's SQL reads `{{ queries.NAME.cache }}` and the board and its imports define no query NAME. Python accepts such a board and fails only when it runs against a warehouse.
   docs_topic: queries
   summary: Fired when a query's SQL reads the cache of a query that is not defined.
+  hint: suggest_close_embedded_query
 - code: ERR-CACHE-PREFETCH-NEEDS-CACHE
   level: error
   title: A scope turns prefetch on under a scope that turned caching off
@@ -2228,3 +2238,14 @@
   template: 'Variable {name!r}: {reason}. Give the variable a default that is a literal of its type.'
   doc: 'Fired when the default of a variable a board shows is not a value the board can read.'
   docs_topic: variables
+- code: ERR-AXIS-DOMAIN-NOT-NUMBERS
+  level: error
+  title: A continuous axis domain holds a value that is not a number
+  template: Chart {chart_id!r} sets {field_path} to {domain}, but a continuous domain must
+    hold numbers, and a scatter's y axis does not take dates. Write each end as a number,
+    for example [0, 100].
+  doc: Fired when a scatter's `axis_y.scale.continuous.domain` has an end that is text. A
+    continuous scale cannot place text, so the axis would have no range and the chart would
+    draw no points. Write each end of the domain as a number.
+  summary: Fired when a scatter's continuous y domain has an end that is text.
+  docs_topic: charts

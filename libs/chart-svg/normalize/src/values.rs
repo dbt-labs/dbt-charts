@@ -9,7 +9,9 @@
 //! nested list), resolution refuses it; an integer past `i64` reads as a float, and a digit
 //! outside ASCII is not a digit.
 
-use crate::daterange::{self, GRAMMAR};
+use crate::daterange;
+use d3rs::py_str::py_float;
+use board_model::preset::{self, Preset, GRAMMAR};
 use board_model::variable::{DefaultValue, InputType, Member, StaticOptions, Variable};
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, py_repr, py_str_repr, Diagnostic};
@@ -95,7 +97,7 @@ impl Val {
                 let items: Vec<String> = items.iter().map(Self::repr).collect();
                 format!("[{}]", items.join(", "))
             }
-            Self::Map(v) => repr_json(v),
+            Self::Map(v) => py_repr(v),
         }
     }
 
@@ -143,24 +145,6 @@ impl Val {
     }
 }
 
-/// `repr()` of a parsed JSON mapping, whose members `py_repr` leaves in JSON.
-fn repr_json(v: &Value) -> String {
-    match v {
-        Value::Object(map) => {
-            let pairs: Vec<String> = map
-                .iter()
-                .map(|(k, v)| format!("{}: {}", py_str_repr(k), repr_json(v)))
-                .collect();
-            format!("{{{}}}", pairs.join(", "))
-        }
-        Value::Array(items) => {
-            let items: Vec<String> = items.iter().map(repr_json).collect();
-            format!("[{}]", items.join(", "))
-        }
-        other => py_repr(other),
-    }
-}
-
 /// One declared variable, as the board's registry holds it.
 #[derive(Debug, Clone)]
 pub struct Declared {
@@ -170,14 +154,6 @@ pub struct Declared {
     /// `options.static` as strings: the options a value is checked against.
     options: Vec<String>,
     default: Option<Val>,
-}
-
-fn number_text(f: f64) -> String {
-    if f.fract() == 0.0 && f.abs() < 1e15 {
-        format!("{f:.0}")
-    } else {
-        py_repr(&Value::from(f))
-    }
 }
 
 fn default_val(v: &DefaultValue) -> Result<Option<Val>, String> {
@@ -234,11 +210,7 @@ impl Declared {
         };
         let statics = var.options.as_ref().and_then(|o| o.r#static.as_ref());
         let member = Member::of(var.data_type, statics);
-        let options = match statics {
-            Some(StaticOptions::Strings(s)) => s.clone(),
-            Some(StaticOptions::Numbers(n)) => n.iter().map(|f| number_text(*f)).collect(),
-            None => Vec::new(),
-        };
+        let options = statics.map_or_else(Vec::new, StaticOptions::spelled);
         let default = match &var.default {
             Some(v) => default_val(v).map_err(|e| format!("variable {name}: {e}"))?,
             None => None,
@@ -279,10 +251,6 @@ fn without_underscores(text: &str) -> Option<String> {
         }
     }
     Some(out)
-}
-
-fn py_float(text: &str) -> Option<f64> {
-    without_underscores(text.trim())?.parse().ok()
 }
 
 fn py_int(text: &str) -> Option<i64> {
@@ -498,8 +466,8 @@ fn backticked_list(values: &[String]) -> String {
     }
 }
 
-fn require_preset(d: &Declared, name: &str) -> Result<daterange::Preset, Diagnostic> {
-    daterange::parse(name).ok_or_else(|| {
+fn require_preset(d: &Declared, name: &str) -> Result<Preset, Diagnostic> {
+    preset::parse(name).ok_or_else(|| {
         invalid(
             d,
             format!(
@@ -518,8 +486,8 @@ fn window(d: &Declared, name: &str, clock: &Clock) -> Result<(Option<String>, St
         .ok()
         .and_then(|y| Day::new(y, m.try_into().ok()?, day.try_into().ok()?).ok())
         .ok_or_else(|| invalid(d, format!("the board's date {y}-{m}-{day} is not a date")))?;
-    let (start, end) = preset
-        .window(
+    let (start, end) = daterange::window(
+            preset,
             today,
             clock.fiscal_start_month.into(),
             clock.week_start.into(),
@@ -535,6 +503,7 @@ fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> 
         let coerced: Result<Vec<Val>, _> = members(v).iter().map(|m| coerce_member(d, m)).collect();
         return coerced.map(Val::List);
     }
+    require_single_value(d, v)?;
     let scalar = matches!(
         d.input,
         InputType::Date
@@ -545,7 +514,6 @@ fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> 
             | InputType::Select
             | InputType::Radio
     );
-    require_single_value(d, v)?;
     match (&d.input, v) {
         (_, Val::Null) => Ok(Val::Null),
         (_, Val::Str(s)) if s.trim().is_empty() && scalar => Ok(Val::Null),
@@ -598,7 +566,7 @@ fn held(d: &Declared, v: &Val) -> Result<VariableValue, Diagnostic> {
     let cannot = |what: &str| invalid(d, format!("a {what} cannot be held as a variable value"));
     let slot = |v: &Val| v.atom().map_err(|what| cannot(&what));
     Ok(match v {
-        Val::List(ends) if d.is(InputType::Daterange) && ends.is_empty() => VariableValue::Unset,
+        Val::List(ends) if d.is(InputType::Daterange) && ends.is_empty() => VariableValue::EmptyRange,
         Val::List(ends) if d.is(InputType::Daterange) => match ends.as_slice() {
             [start, end] => VariableValue::Daterange {
                 start: slot(start)?,
@@ -692,7 +660,7 @@ pub fn check_presets<'a>(
         if !Declared::of(name, var)?.is(InputType::Daterange) {
             return Err(format!("presets: {name} is not a daterange variable"));
         }
-        if daterange::parse(id).is_none() {
+        if preset::parse(id).is_none() {
             return Err(format!(
                 "presets: {name}: {} is not a preset ({GRAMMAR})",
                 py_str_repr(id)

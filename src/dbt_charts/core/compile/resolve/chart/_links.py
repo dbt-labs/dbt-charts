@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TypeGuard
+
 from dbt_charts.core.compile.models.chart.normalized import (
     Chart,
     TableChart,
@@ -56,7 +58,7 @@ def should_synthesize_automatic_link(
 
 def should_fetch_table_fk_links(
     normalized: Chart, automatic_link_enabled: bool
-) -> bool:
+) -> TypeGuard[TableChart]:
     """Whether runtime orchestration should gather table FK-link candidates."""
     return (
         automatic_link_enabled

@@ -5,8 +5,9 @@
 
 use d3rs::format::{format, parse_parts, vega_tick_format, Locale};
 use display_text::language::tr;
+use bind::legend_view::Press;
 use board_model::primitives::LinkOpen;
-use scene::{Attrs, Node, Role, Shape, Transform};
+use scene::{Attrs, Node, PathData, Role, Shape, Transform};
 
 /// A Vega mark-set's `.role-mark` group, holding `children`: `chart_interactivity.js`'s
 /// `isDataMark` classifies an element by its NEAREST ancestor carrying
@@ -62,6 +63,61 @@ pub fn axis_frame(key: &str, label: &str, (ox, oy): (f64, f64), children: Vec<No
     Node::group(Role::Axis, attrs, vec![frame])
 }
 
+/// One datum of a mirrored chart's ghost layer: the invisible rule `axis_y.mirror` adds over the same y
+/// encoding, so the datum's description stands twice in the chart's marks, as Vega-Lite draws it
+/// (`mirror_axis.py`).
+pub struct GhostRule<'a> {
+    pub aria: Option<&'a str>,
+    pub x: f64,
+    pub y: f64,
+    pub stroke: &'a str,
+}
+
+/// How far a ghost rule runs from its datum.
+#[derive(Clone, Copy)]
+pub enum GhostRun {
+    /// A column chart's rule drops to the plot floor, this far down from the top.
+    Down(f64),
+    /// A horizontal bar's rule runs back to the plot's left edge.
+    ToLeftEdge,
+    /// A heatmap cell's rule runs back to the plot's origin.
+    ToOrigin,
+}
+
+/// A ghost rule: placed by a translation, as Vega places a rule (the runtime reads a datum's position off the
+/// CTM), and wrapped by the caller in the datum's link where it has one.
+pub fn ghost_rule(rule: &GhostRule, run: GhostRun) -> Result<Node, String> {
+    let (x2, y2) = match run {
+        GhostRun::Down(floor) => (0.0, floor - rule.y),
+        GhostRun::ToLeftEdge => (-rule.x, 0.0),
+        GhostRun::ToOrigin => (-rule.x, -rule.y),
+    };
+    let attrs = Attrs::new().set("stroke", rule.stroke).num("opacity", 0.0).extend(aria_attrs(rule.aria, ItemRole::RuleMark)?);
+    Ok(Node::line(Role::Chrome, (0.0, 0.0), (x2, y2), attrs).translate(rule.x, rule.y))
+}
+
+/// The group of a chart's ghost rules.
+pub fn ghost_layer(rules: Vec<Node>) -> Result<Node, String> {
+    mark_group("rule", "ghost_marks", rules)
+}
+
+/// The area of the point Vega-Lite gives a rule layer under a shape channel: a baseline rule's, and each
+/// ghost rule's datum.
+pub const RULE_POINT_AREA: f64 = 30.0;
+
+/// The point a mirror's rule layer draws at a datum under a shape channel: the datum's `glyph` at
+/// [`RULE_POINT_AREA`], in the point's own `fill`, stroked at 2, described as the datum is. Placed by a
+/// translation and wrapped by the caller in the datum's link where it has one.
+pub fn ghost_symbol(glyph: PathData, (x, y): (f64, f64), fill: &str, aria: &str) -> Result<Node, String> {
+    let attrs = Attrs::new().set("fill", fill).num("stroke-width", 2.0).num("opacity", 1.0).extend(aria_attrs(Some(aria), ItemRole::Point)?);
+    Ok(Node::path(Role::Chrome, glyph, attrs).translate(x, y))
+}
+
+/// The group of a chart's ghost symbols.
+pub fn ghost_symbol_layer(symbols: Vec<Node>) -> Result<Node, String> {
+    mark_group("symbol", "ghost_symbol_marks", symbols)
+}
+
 /// The group Vega draws around an axis's gridlines, holding `children`.
 pub fn grid_group(children: Vec<Node>) -> Node {
     Node::group(Role::Grid, Attrs::new().set("class", "mark-rule role-axis-grid").set("aria-hidden", "true"), children)
@@ -75,6 +131,38 @@ pub fn axis_title_attrs(authored: Option<&str>) -> Attrs {
     match authored {
         Some(kind) => attrs.set("data-authored-kind", kind),
         None => attrs,
+    }
+}
+
+/// Which of Vega's two axis channels a group describes. `chart_interactivity.js`
+/// finds an axis by its group's `data-dct-role` (`x-axis` / `y-axis`); the
+/// `aria-label` beside it is a label, never a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisChannel {
+    X,
+    Y,
+}
+
+pub fn rule(role: Role, from: (f64, f64), to: (f64, f64), stroke: &str, width: f64) -> Node {
+    Node::line(role, from, to, Attrs::new().set("stroke", stroke).num("stroke-width", width))
+}
+
+/// The authored label an axis title edits: the key a click-to-edit writes back.
+/// An axis carries one only when the chart's channels pin it unambiguously (a
+/// facet's panels do not, and a dual axis's secondary title never does).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelKey {
+    X,
+    Y,
+}
+
+impl LabelKey {
+    /// The `data-authored-kind` the key stamps.
+    pub fn kind(self) -> &'static str {
+        match self {
+            LabelKey::X => "x_label",
+            LabelKey::Y => "y_label",
+        }
     }
 }
 
@@ -130,6 +218,55 @@ pub fn aria_attrs(label: Option<&str>, role: ItemRole) -> Result<Attrs, String> 
         .set("aria-label", label)
         .set("role", "graphics-symbol")
         .set("aria-roledescription", tr(description_id, None, &[])?))
+}
+
+/// The attributes a support-table cell carries; a cell nobody described stays bare.
+pub fn cell_label_attrs(label: &str) -> Result<Attrs, String> {
+    aria_attrs((!label.is_empty()).then_some(label), ItemRole::TextMark)
+}
+
+/// `_tooltip.py:56-73`'s exact codepoints -- `chart_interactivity.js` mirrors these; keep the two in sync.
+pub const ROLE_HEADER: char = '\u{2061}'; // FUNCTION APPLICATION
+pub const ROLE_HEADER_SWATCHED: char = '\u{2064}'; // INVISIBLE PLUS -- header IS the color dim (pie)
+pub const ROLE_SERIES: char = '\u{2062}'; // INVISIBLE TIMES
+/// Prefixes a tooltip row that renders at the low-contrast label color rather than the loud value color.
+pub const MUTED: char = '\u{2060}'; // WORD JOINER
+
+/// The mark a datum's label belongs to: the header and series its own description names, as the
+/// `data-dbt-category` and `data-dbt-series` the hover runtime lights and fades the label by. A
+/// description with neither (a native facet label) stamps nothing.
+pub fn owner_attrs(aria: Option<&str>) -> Attrs {
+    let Some(label) = aria else { return Attrs::new() };
+    let part = |markers: &[char]| {
+        label.split(';').map(str::trim).find_map(|row| markers.iter().find_map(|marker| row.strip_prefix(*marker)))
+    };
+    let category = part(&[ROLE_HEADER, ROLE_HEADER_SWATCHED]).map(|text| (CATEGORY_KEY, text));
+    let series = part(&[ROLE_SERIES]).map(|text| (SERIES_KEY, text.strip_prefix(bind::bound::SWATCH).and_then(|rest| rest.split_once(bind::bound::SWATCH)).map_or(text, |(_, name)| name)));
+    category.into_iter().chain(series).fold(Attrs::new(), |attrs, (key, value)| attrs.set(key, value))
+}
+
+/// The attributes a series-label rail text carries: Vega's default
+/// description of a text mark bound to a nominal field, the raw `field: value`
+/// pair (never the truncated display text).
+pub fn series_label_attrs(color_field: &str, series: &str) -> Result<Attrs, String> {
+    aria_attrs(Some(&format!("{color_field}: {series}")), ItemRole::TextMark)
+}
+
+/// A layer's point marker (`vl_field_maps.py::_emit_point_mark`), the one a line layer's point overlay and a
+/// scatter layer's points share: a filled circle in `color`, or with a `ring` (`filled: false`) its interior
+/// fill under a stroke of `color` and the ring's width. `label` is the datum's description, which also stamps
+/// the opacity Vega writes beside one.
+///
+/// The circle is centered on its own origin and placed by a translation, the way Vega places a symbol:
+/// `chart_interactivity.js` reads a datum's position off the element's screen CTM, so `cx`/`cy` would put every
+/// marker at the group origin.
+pub fn layer_point(layer: usize, ring: Option<(&str, f64)>, (px, py): (f64, f64), radius: f64, color: &str, label: Option<&str>) -> Result<Node, String> {
+    let attrs = match ring {
+        None => Attrs::new().set("fill", color),
+        Some((interior, width)) => Attrs::new().set("fill", interior).set("stroke", color).num("stroke-width", width),
+    };
+    let attrs = attrs.set_if(label.is_some(), "opacity", "1").extend(aria_attrs(label, ItemRole::Point)?);
+    Ok(Node::circle(Role::Mark { layer, series: None, datum: None }, (0.0, 0.0), radius, attrs).translate(px, py))
 }
 
 #[cfg(test)]
@@ -225,8 +362,36 @@ pub fn legend_symbol_attrs(linked: bool) -> Attrs {
 
 const LEGEND_LABEL_CLASS: &str = "mark-text role-legend-label";
 
+/// `attrs` of a legend entry or direct label made a button: the param a click sets, the value it sets, and
+/// the mark of a hidden series (`bind::legend_view::Press`).
+pub fn press_attrs(attrs: Attrs, press: &Press) -> Attrs {
+    attrs
+        .set("data-dbt-legend-var", press.param.as_str())
+        .set("data-dbt-legend-next", press.next.as_str())
+        .set_if(press.hidden, "data-dbt-legend-hidden", "true")
+}
+
 /// The series a legend entry, a direct label, or a line or area's own ink belongs to.
 pub const SERIES_KEY: &str = "data-dbt-series";
+
+/// The series a "+N more" entry stands for, as a JSON list of `{name, ink, value}`: what its hover lists.
+pub const MORE_SERIES: &str = "data-dbt-more-series";
+
+/// A series a "+N more" entry (a folded rail's or legend's) stands for: its name, its ink, and the value its label
+/// would lead with (none for a legend entry).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoreSeries {
+    pub name: String,
+    pub ink: String,
+    pub value: Option<String>,
+}
+
+/// `attrs` of a "+N more" entry standing for `hidden`: the [`MORE_SERIES`] list its hover reads, and pointer events back
+/// on, as a legend's label group turns them off for the entries it does not link.
+pub fn more_series_attrs(attrs: Attrs, hidden: &[MoreSeries]) -> Attrs {
+    let listed: Vec<serde_json::Value> = hidden.iter().map(|s| serde_json::json!({"name": s.name, "ink": s.ink, "value": s.value})).collect();
+    attrs.set(MORE_SERIES, serde_json::Value::Array(listed).to_string()).set("pointer-events", "visiblePainted")
+}
 
 /// The category (the x value, or a ring slice's color value) a label or mark belongs to.
 pub const CATEGORY_KEY: &str = "data-dbt-category";
@@ -240,6 +405,14 @@ pub fn legend_label_attrs(series_key: Option<&str>, linked: bool) -> Attrs {
     match series_key {
         Some(key) => attrs.set(SERIES_KEY, key),
         None => attrs,
+    }
+}
+
+/// `node` inside its datum's `<a>` (`href::linked`), or alone when the datum carries no link.
+pub fn linked(href: Option<&bind::bound::Href>, open: LinkOpen, node: Node) -> Node {
+    match href {
+        Some(href) => link(Attrs::new().quick("href", href.as_str()), open, vec![node]),
+        None => node,
     }
 }
 

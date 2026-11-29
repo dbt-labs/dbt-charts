@@ -1,11 +1,13 @@
 //! Where the host serves boards, so an authored board path becomes the URL its host answers
 //! (`board_links.resolve_href`).
 
-use board_model::board::Board;
+use board_model::board::{items, Board, BoardBody, LayoutItem};
+use board_model::ids::ItemId;
+use board_model::variable::InputType;
 use board_model::chart::ChartLink;
 use board_model::primitives::{LinkOpen, LinkSpec};
 use diagnostic::{diag, Diagnostic};
-use model_core::Tri;
+use model_core::{Engine, Tri};
 use serde::Deserialize;
 
 use crate::bound::Href;
@@ -21,6 +23,36 @@ pub struct LinkContext {
 const PASSTHROUGH_PREFIXES: &[&str] =
     &["http://", "https://", "mailto:", "#", "?", "command:", "cursor://", "vscode://", "file://"];
 const BOARD_SUFFIXES: &[&str] = &[".yml", ".yaml", ".md", ".markdown"];
+
+/// `links.py::link_scheme`: the scheme a browser navigates `href` with, `None` when relative. WHATWG
+/// parsing strips leading C0 controls and spaces (U+0000-U+0020) and removes tab, LF and CR anywhere
+/// before the scheme is read, and folds case (`links.py:34`, `_SCHEME_RE` `[a-z][a-z0-9+.\-]*(?=:)`).
+pub fn link_scheme(href: &str) -> Option<String> {
+    let normalized: String = href
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect::<String>()
+        .to_lowercase();
+    let mut chars = normalized.char_indices();
+    if !chars.next().is_some_and(|(_, c)| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let end = chars
+        .find(|&(_, c)| !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-')))
+        .map_or(normalized.len(), |(i, _)| i);
+    normalized[end..].starts_with(':').then(|| normalized[..end].to_string())
+}
+
+/// `svg_utils.checked_href` (`svg_utils.py:80-95`): `href` unchanged when it has no scheme or an
+/// `http`, `https` or `mailto` one (`links.py:24`), else `ERR-LINK-SCHEME-UNSAFE-AT-RENDER` naming
+/// the href and its scheme. Every href sink re-validates here, whatever compile-time validation saw.
+pub fn checked_href(href: &str) -> Result<&str, Diagnostic> {
+    match link_scheme(href) {
+        Some(scheme) if !matches!(scheme.as_str(), "http" | "https" | "mailto") => Err(diag::err_link_scheme_unsafe_at_render(href, scheme)),
+        _ => Ok(href),
+    }
+}
 
 /// Python's `posixpath.normpath` for a relative path.
 fn normpath(path: &str) -> String {
@@ -85,6 +117,36 @@ impl LinkContext {
         }
         if fragment.is_empty() { url } else { format!("{url}#{fragment}") }
     }
+}
+
+/// `board_links.rewrite_board_links`: every markdown `[text](href)` (never an image) goes through
+/// [`LinkContext::resolve`], and, when the host serves under a root, so does each root-relative
+/// `<a href="/…">`. No context leaves the text as written.
+pub fn rewrite_board_links(markdown: &str, context: Option<&LinkContext>) -> String {
+    use std::sync::LazyLock;
+    static MARKDOWN_LINK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\[([^\]]*)\]\(([^)]+)\)").expect("a constant pattern"));
+    static RAW_ANCHOR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)(<a\s[^>]*href=")(/[^"]*)""#).expect("a constant pattern"));
+    let Some(context) = context else { return markdown.to_string() };
+    let mut rewritten = String::with_capacity(markdown.len());
+    let mut copied = 0;
+    let mut from = 0;
+    // Python's `(?<!!)` lookbehind: a match after `!` is an image, and the scan resumes one character on.
+    while let Some(found) = MARKDOWN_LINK.captures_at(markdown, from) {
+        let whole = found.get(0).expect("group 0");
+        if markdown[..whole.start()].ends_with('!') {
+            from = whole.start() + markdown[whole.start()..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        rewritten.push_str(&markdown[copied..whole.start()]);
+        rewritten.push_str(&format!("[{}]({})", &found[1], context.resolve(&found[2])));
+        copied = whole.end();
+        from = whole.end();
+    }
+    rewritten.push_str(&markdown[copied..]);
+    if context.root.is_empty() {
+        return rewritten;
+    }
+    RAW_ANCHOR.replace_all(&rewritten, |anchor: &regex::Captures| format!("{}{}\"", &anchor[1], context.resolve(&anchor[2]))).into_owned()
 }
 
 /// The link the host resolved for the chart `public_id` at run time (`RunResult::automatic_links`),
@@ -161,6 +223,25 @@ mod tests {
         LinkContext { root: root.into(), current_board_slug: slug.into(), origin: origin.into() }
     }
 
+    /// Expected values are `board_links.rewrite_board_links`' own output.
+    #[test]
+    fn board_links_in_text_are_rewritten_as_production_does() {
+        let text = "see [orders](/sales/orders) and [rel](../ops/x.yml?a=1#f) ![img](/pic.png) [ext](https://e.com) [q](?v=1) [h](#top)";
+        let anchors = r#"<a class="x" href="/sales/orders">o</a> <A href="/b">x</A> <a href="https://e.com">e</a>"#;
+        let table = [
+            (at("/b", "sales/overview", ""), text, "see [orders](/b/sales/orders) and [rel](/b/ops/x?a=1#f) ![img](/pic.png) [ext](https://e.com) [q](?v=1) [h](#top)"),
+            (at("/b", "sales/overview", ""), anchors, r#"<a class="x" href="/b/sales/orders">o</a> <A href="/b/b">x</A> <a href="https://e.com">e</a>"#),
+            (at("", "sales/overview", ""), anchors, anchors),
+            (at("/b", "sales/overview", ""), "![a [b](c)", "![a [b](/b/sales/c)"),
+            (at("/b", "sales/overview", ""), "[]( /sp ) [t](/a/) [u](/)", "[](/b/sales/ /sp ) [t](/b/a) [u](/b/)"),
+            (at("/org/p/d", "a/b/c", "https://x.io"), "[o](/sales/orders)", "[o](https://x.io/org/p/d/sales/orders)"),
+        ];
+        for (context, input, want) in table {
+            assert_eq!(rewrite_board_links(input, Some(&context)), want, "{input}");
+        }
+        assert_eq!(rewrite_board_links(text, None), text);
+    }
+
     #[test]
     fn quote_plus_encodes_as_python_does() {
         assert_eq!(quote_plus("a b&c=d/é~_.-"), "a+b%26c%3Dd%2F%C3%A9~_.-");
@@ -205,7 +286,7 @@ pub const MARK_CHANNELS: &[&str] = &["x", "y", "color", "theta"];
 /// (`_vega_encode_field`); a `{{` that opens no placeholder stays literal and is retried one
 /// character later, so `{{ {{ x }}` still fills its inner placeholder. `value` decides what a name
 /// reads: a channel, else the row's column of that name.
-pub fn expand_channels(template: &str, mut value: impl FnMut(&str) -> Result<String, Diagnostic>) -> Result<String, Diagnostic> {
+pub fn expand_channels<E>(template: &str, mut value: impl FnMut(&str) -> Result<String, E>) -> Result<String, E> {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
@@ -250,7 +331,7 @@ pub fn unknown_placeholder(name: &str) -> String {
 /// `_vega_encode_field`'s replace chain (`click_interactivity.py`): the ASCII delimiters that corrupt
 /// a `?col=value` query string, `%` first so no later `%XX` is escaped again. Non-ASCII passes
 /// through; a browser encodes it on navigation.
-fn vega_encode_field(s: &str) -> String {
+pub fn vega_encode_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -281,12 +362,143 @@ pub fn js_string(value: Option<&serde_json::Value>) -> Result<String, Diagnostic
     }
 }
 
-/// `selected::setter`: `?name={{ channel }}` and nothing else, the one link shape that sets a board
-/// variable from the mark a reader clicks.
-pub fn sets_variable(template: &str) -> bool {
-    let Some((name, rest)) = template.strip_prefix('?').and_then(|t| t.split_once('=')) else { return false };
-    let channel = rest.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")).map(str::trim);
-    !name.is_empty() && !name.contains(['=', '&', '#', '{', '}']) && channel.is_some_and(|c| MARK_CHANNELS.contains(&c))
+/// `timeFormat("%Y-%m-%d")` of a date cell, as a link prints a date column: a labeled bucket (`2024-Q1`) reads as its
+/// start date, and a cell that is no date prints NaN in every field.
+pub fn date_text(cell: Option<&serde_json::Value>) -> String {
+    let (year, month, day) = match cell.and_then(crate::temporal::date_cell_day) {
+        Some(day) => {
+            let (year, month, day) = d3rs::calendar::civil_from_days(day.floor() as i64);
+            (year, u32::from(month), u32::from(day))
+        }
+        None => match cell.and_then(serde_json::Value::as_str).and_then(crate::temporal::parse_bucket_string) {
+            Some(date) => date,
+            None => return "0NaN-NaN-NaN".to_string(),
+        },
+    };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The variable a link of exactly `?name={{ channel }}` writes from the mark a reader
+/// clicks, with its channel. Any other shape sets no one variable.
+pub fn setter(template: &str) -> Option<(&str, &'static str)> {
+    let (name, rest) = template.strip_prefix('?')?.split_once('=')?;
+    let channel = rest.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+    let channel = MARK_CHANNELS.iter().copied().find(|c| *c == channel)?;
+    (!name.is_empty() && !name.contains(['=', '&', '#', '{', '}'])).then_some((name, channel))
+}
+
+/// The select, radio or multiselect variable `name` that `body` or a board nested in it, in any tab, declares: the
+/// variables whose options a linked legend lists whole (`linked_variable_options` walks `board_tree`).
+pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_model::variable::Variable> {
+    body.variables
+        .get(name)
+        .filter(|variable| matches!(variable.input, Engine::Value(InputType::Select | InputType::Radio | InputType::Multiselect)))
+        .or_else(|| {
+            items(body, &ItemId::root()).find_map(|placement| match placement.item {
+                LayoutItem::Board(nested) => choice_variable(&nested.body, name),
+                _ => None,
+            })
+        })
+}
+
+/// How a link channel prints its column: `'' + datum[field]`, or `timeFormat(datum[field], '%Y-%m-%d')` for a
+/// date field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkText {
+    Raw,
+    Date,
+    /// A date already held as a day number.
+    Days,
+}
+
+/// The column a link channel reads and how it prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkField<'a> {
+    pub name: &'a str,
+    pub text: LinkText,
+}
+
+impl<'a> LinkField<'a> {
+    pub fn raw(name: &'a str) -> Self {
+        Self { name, text: LinkText::Raw }
+    }
+}
+
+/// The columns a mark's link channels read (`_channel_field`, `click_interactivity.py`); a channel the
+/// chart does not encode is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkFields<'a> {
+    pub x: Option<LinkField<'a>>,
+    pub y: Option<LinkField<'a>>,
+    pub color: Option<LinkField<'a>>,
+    pub theta: Option<LinkField<'a>>,
+}
+
+
+fn civil(day: f64) -> String {
+    let (year, month, day) = d3rs::calendar::civil_from_days(day.floor() as i64);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Which link channels a chart encodes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Encoded {
+    pub x: bool,
+    pub y: bool,
+    pub color: bool,
+    pub theta: bool,
+}
+
+impl LinkFields<'_> {
+    pub fn encoded(&self) -> Encoded {
+        Encoded { x: self.x.is_some(), y: self.y.is_some(), color: self.color.is_some(), theta: self.theta.is_some() }
+    }
+}
+
+/// `ERR-LINK-CHANNEL-NOT-ENCODED` for the first placeholder of `template` naming a channel a cartesian chart does not
+/// encode (`cartesian_errors::check`): production raises it before it draws anything, as the chart's error.
+pub fn require_encoded(template: &str, encoded: Encoded, chart_id: &str) -> Result<(), Diagnostic> {
+    let mut missing = None;
+    let _ = expand_channels(template, |channel| {
+        let is = match channel {
+            "x" => encoded.x,
+            "y" => encoded.y,
+            "color" => encoded.color,
+            "theta" => encoded.theta,
+            _ => true,
+        };
+        if is {
+            return Ok(String::new());
+        }
+        missing = Some(channel.to_string());
+        Err(())
+    });
+    match missing {
+        Some(channel) => Err(diag::err_link_channel_not_encoded(chart_id, channel.as_str())),
+        None => Ok(()),
+    }
+}
+
+/// `template` filled from `row` (`_build_href_calc_expr`): the one per-datum link law every family's marks
+/// share. A placeholder naming a channel the chart does not encode refuses with production's words. A date x
+/// floored to its time bucket still links the date it carried (`wide::RAW_X`).
+pub fn row_link(template: &str, fields: &LinkFields<'_>, row: &serde_json::Map<String, serde_json::Value>) -> Result<String, Diagnostic> {
+    expand_channels(template, |channel| {
+        let field = match channel {
+            "x" => fields.x,
+            "y" => fields.y,
+            "color" => fields.color,
+            "theta" => fields.theta,
+            column => return row_column(row, column),
+        }
+        .ok_or_else(|| Diagnostic::refused(format!("link template references channel '{{{{ {channel} }}}}' but chart has no '{channel}' encoding assigned")))?;
+        let cell = if channel == "x" { row.get(crate::wide::RAW_X).or_else(|| row.get(field.name)) } else { row.get(field.name) };
+        match field.text {
+            LinkText::Raw => js_string(cell),
+            LinkText::Days => cell.and_then(serde_json::Value::as_f64).map(civil).ok_or_else(|| diag::err_internal(format!("link value {cell:?}: not a day number"))),
+            LinkText::Date => Ok(date_text(cell)),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -294,7 +506,7 @@ mod channel_tests {
     use super::*;
 
     fn expand(template: &str) -> String {
-        expand_channels(template, |channel| Ok(format!("<{channel} & co>"))).unwrap()
+        expand_channels(template, |channel| Ok::<_, Diagnostic>(format!("<{channel} & co>"))).unwrap()
     }
 
     #[test]
@@ -314,12 +526,42 @@ mod channel_tests {
         }
     }
 
+    /// The one per-datum link law (`DatumLink::href`): each channel prints its column raw, as a date, or from a day
+    /// number; a date x floored to its bucket links the date it carried; a channel the mark does not encode refuses
+    /// with production's words.
+    #[test]
+    fn a_rows_link_fills_each_channel_as_its_field_prints() {
+        let row: serde_json::Map<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+            "x": "2024-03-15", "y": 1.5, "c": "a b", "d": 19797.0, "q": "2024-Q2", "bad": "nope", crate::wide::RAW_X: "raw",
+        }))
+        .unwrap();
+        let field = |name, text| Some(LinkField { name, text });
+        let cases: Vec<(LinkFields, &str, &str)> = vec![
+            (LinkFields { x: field("x", LinkText::Raw), ..Default::default() }, "/{{ x }}", "/raw"),
+            (LinkFields { y: field("y", LinkText::Raw), color: field("c", LinkText::Raw), ..Default::default() }, "/{{y}}/{{ color }}", "/1.5/a%20b"),
+            (LinkFields { y: field("x", LinkText::Date), ..Default::default() }, "/{{ y }}", "/2024-03-15"),
+            (LinkFields { y: field("q", LinkText::Date), ..Default::default() }, "/{{ y }}", "/2024-04-01"),
+            (LinkFields { y: field("bad", LinkText::Date), ..Default::default() }, "/{{ y }}", "/0NaN-NaN-NaN"),
+            (LinkFields { y: field("d", LinkText::Days), ..Default::default() }, "/{{ y }}", "/2024-03-15"),
+        ];
+        for (fields, template, expected) in cases {
+            assert_eq!(row_link(template, &fields, &row).unwrap(), expected, "{template}");
+        }
+        let missing = row_link("/{{ theta }}", &LinkFields::default(), &row).unwrap_err().to_string();
+        assert_eq!(missing, "link template references channel '{{ theta }}' but chart has no 'theta' encoding assigned");
+        let fields = LinkFields { x: field("x", LinkText::Raw), y: field("y", LinkText::Raw), ..Default::default() };
+        assert!(require_encoded("/{{ x }}?v={{ y }}", fields.encoded(), "c").is_ok());
+        let error = require_encoded("/{{ x }}/{{ color }}/{{ theta }}", fields.encoded(), "c").unwrap_err();
+        assert_eq!((error.code, &error.params["channel"]), (diagnostic::codes::ERR_LINK_CHANNEL_NOT_ENCODED.id, &serde_json::json!("color")));
+    }
+
     #[test]
     fn only_a_lone_query_placeholder_sets_a_variable() {
-        assert!(sets_variable("?fruit={{ color }}"));
-        assert!(!sets_variable("?fruit={{ color }}&b=1"));
-        assert!(!sets_variable("?fruit={{ label }}"));
-        assert!(!sets_variable("/f?fruit={{ color }}"));
-        assert!(!sets_variable("?={{ color }}"));
+        assert_eq!(setter("?fruit={{ color }}"), Some(("fruit", "color")));
+        assert_eq!(setter("?n={{theta}}"), Some(("n", "theta")));
+        assert_eq!(setter("?fruit={{ color }}&b=1"), None);
+        assert_eq!(setter("?fruit={{ label }}"), None);
+        assert_eq!(setter("/f?fruit={{ color }}"), None);
+        assert_eq!(setter("?={{ color }}"), None);
     }
 }

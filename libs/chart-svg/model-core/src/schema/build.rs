@@ -222,6 +222,7 @@ static NO_ATTRS: Attrs = Attrs {
     links_at: &[],
     fills_at: &[],
     local: false,
+    cascade: false,
     nested_drop: false,
     nullable: false,
     fill: None,
@@ -233,6 +234,8 @@ static NO_ATTRS: Attrs = Attrs {
     role: None,
     arm_pattern: false,
     min_items: None,
+    color_keywords: None,
+    color_keywords_at: &[],
 };
 
 fn lower_model(

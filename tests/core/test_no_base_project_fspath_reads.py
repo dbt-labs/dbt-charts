@@ -77,7 +77,7 @@ ALLOWED: dict[tuple[str, int], str] = {
         "isinstance(project, FilesystemProject)-guarded linked_dbt_path computation "
         "(project.dbt_project.exists, same narrow as the line above)"
     ),
-    ("core/execute/plan.py", 490): (
+    ("core/execute/plan.py", 493): (
         "isinstance(project, FilesystemProject)-guarded database_file_stat_version: "
         "roots a relative DuckDB/SQLite path where the adapters root it"
     ),
@@ -88,17 +88,17 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("core/serve/server.py", 239): (
         "_all_board_roots_mtime(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1215): (
+    ("core/serve/server.py", 1216): (
         "create_server: core_project inferred FilesystemProject from the parameter"
     ),
-    ("core/serve/server.py", 1257): (
+    ("core/serve/server.py", 1258): (
         "create_server: core_project inferred FilesystemProject from the parameter; "
         "the live-reload watch is opened over the project root"
     ),
-    ("core/serve/server.py", 1291): (
+    ("core/serve/server.py", 1292): (
         "_reload_on_change: project explicitly typed FilesystemProject"
     ),
-    ("core/serve/server.py", 1419): (
+    ("core/serve/server.py", 1420): (
         "profile_table: inspect_project explicitly typed FilesystemProject"
     ),
     (
@@ -121,11 +121,17 @@ ALLOWED: dict[tuple[str, int], str] = {
         "agent_api/pack.py",
         466,
     ): "apply_proposal(project: FilesystemProject) — already FS-typed",
-    ("agent_api/_paths.py", 429): (
+    ("agent_api/_paths.py", 428): (
         "_relpath_for_fs_location: isinstance(project, FilesystemProject)-guarded"
     ),
-    ("agent_api/_paths.py", 631): (
+    ("agent_api/_paths.py", 654): (
         "compile_editor_buffer: project = FilesystemProject(root) constructed above"
+    ),
+    ("agent_api/_paths.py", 683): (
+        "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
+    ),
+    ("agent_api/_paths.py", 661): (
+        "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
     ("agent_api/project_session.py", 315): (
         'ProjectSession.charts_dir: cast("FilesystemProject", self.project)-narrowed'
@@ -133,7 +139,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/serve.py", 90): (
         "prepare_serve(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1353): (
+    ("core/serve/server.py", 1354): (
         "health: create_server's FilesystemProject parameter, closed over"
     ),
     ("agent_api/serve.py", 496): (

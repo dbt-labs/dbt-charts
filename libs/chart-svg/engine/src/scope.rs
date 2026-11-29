@@ -1,7 +1,7 @@
-//! The language, time locale, number locale and time zone a board's words, numbers and dates print in,
+//! The language, time locale, week start, number locale and time zone a board's words, numbers and dates print in,
 //! opened for the whole render.
 //!
-//! All four come from the board's `regional:`, never from the host: a board with none prints in en-US and
+//! All five come from the board's `regional:`, never from the host: a board with none prints in en-US and
 //! UTC, the schema's own fills. A value the engine cannot honor (a defined time locale) is refused by
 //! name, not rendered in the default. The thread-locals the readers in `bind` and `layout` consult are only the
 //! transport.
@@ -16,6 +16,8 @@ use jiff::tz::TimeZone;
 pub(crate) struct Scope {
     language: Language,
     locale: Locale,
+    /// The first weekday a named `locale.time` states, 0 = Sunday; None when the board states no time locale.
+    week_start: Option<u8>,
     number: NumberLocale,
     zone: TimeZone,
 }
@@ -25,15 +27,20 @@ pub(crate) fn zone_name(regional: Option<&Regional>) -> &str {
     regional.map_or("UTC", |r| r.time_zone.as_str())
 }
 
-/// The tag of the time locale `regional` names; a board with none is en-US.
-pub(crate) fn time_tag(regional: Option<&Regional>) -> Result<&str, Diagnostic> {
-    match regional.and_then(|r| r.locale.as_ref()).map(|l| &l.time) {
-        None => Ok("en-US"),
-        Some(TimeLocaleChoice::Name(name)) => Ok(name.as_str()),
+/// The tag of the time locale `regional` states, `None` when it states none (the board prints in en-US).
+fn stated_time_tag(regional: Option<&Regional>) -> Result<Option<&str>, Diagnostic> {
+    match regional.and_then(|r| r.locale.as_ref()).and_then(|l| l.time.as_ref()) {
+        None => Ok(None),
+        Some(TimeLocaleChoice::Name(name)) => Ok(Some(name.as_str())),
         Some(TimeLocaleChoice::Definition(_)) => {
             Err(Diagnostic::refused(refuse!("a defined time locale is not supported")))
         }
     }
+}
+
+/// The tag of the time locale `regional` names; a board with none is en-US.
+pub(crate) fn time_tag(regional: Option<&Regional>) -> Result<&str, Diagnostic> {
+    Ok(stated_time_tag(regional)?.unwrap_or("en-US"))
 }
 
 /// `Regional.format_locale`: the board's named or defined number locale, with `regional.currency`'s symbol in its
@@ -53,13 +60,15 @@ fn number_locale(regional: Option<&Regional>) -> Result<NumberLocale, Diagnostic
 
 /// The scope a board's `regional:` names.
 pub(crate) fn of(regional: Option<&Regional>) -> Result<Scope, Diagnostic> {
-    let tag = time_tag(regional)?;
+    let stated = stated_time_tag(regional)?;
+    let tag = stated.unwrap_or("en-US");
     let language = regional.and_then(|r| r.language.as_ref()).map(|l| l.as_str());
     let code = language.unwrap_or_else(|| language_of_time_locale(Some(tag)));
     let definition = display_text::locale::time_locale(tag).map_err(diag::err_internal)?;
     Ok(Scope {
         language: Language::new(code).map_err(diag::err_internal)?,
         locale: serde_json::from_str(definition).map_err(|e| diag::err_internal(e.to_string()))?,
+        week_start: stated.map(display_text::locale::week_start).transpose().map_err(diag::err_internal)?.map(|day| day as u8),
         number: number_locale(regional)?,
         zone: bind::time_zone::named(zone_name(regional)).map_err(|e| diag::err_internal(e.to_string()))?,
     })
@@ -69,7 +78,9 @@ impl Scope {
     pub(crate) fn within<T>(&self, render: impl FnOnce() -> T) -> T {
         with_language(self.language, || {
             bind::time_locale::with_time_locale(&self.locale, || {
-                with_number_locale(&self.number, || bind::time_zone::with_time_zone(&self.zone, render))
+                bind::time_locale::with_stated_week_start(self.week_start, || {
+                    bind::time_locale::with_week_start(self.week_start.unwrap_or(0), || with_number_locale(&self.number, || bind::time_zone::with_time_zone(&self.zone, render)))
+                })
             })
         })
     }
@@ -98,6 +109,15 @@ mod tests {
             r["time_zone"] = json!("America/New_York");
         });
         assert_eq!(read(&of(Some(&stated)).unwrap()), ("1.234,5".to_string(), -5 * 3_600_000));
+    }
+
+    #[test]
+    fn the_time_locales_first_weekday_is_the_one_readers_see() {
+        let week = |tag: &str| {
+            let stated = regional(|r| r["locale"]["time"] = json!(tag));
+            of(Some(&stated)).unwrap().within(bind::time_locale::active_week_start)
+        };
+        assert_eq!((week("en-US"), week("de-DE")), (0, 1));
     }
 
     #[test]

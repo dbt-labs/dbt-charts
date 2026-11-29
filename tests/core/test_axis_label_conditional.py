@@ -388,10 +388,10 @@ def test_a_bar_interval_label_tests_its_own_period_start() -> None:
     assert red == ["Feb"]
 
 
-def _weeks(count: int) -> list[dict[str, Any]]:
+def _weeks(count: int, first: dt.date = dt.date(2024, 1, 1)) -> list[dict[str, Any]]:
     return [
         {
-            "week": (dt.date(2024, 1, 1) + dt.timedelta(weeks=i)).isoformat(),
+            "week": (first + dt.timedelta(weeks=i)).isoformat(),
             "revenue": i % 3 - 1,
         }
         for i in range(count)
@@ -425,8 +425,9 @@ def test_a_label_between_the_datas_buckets_refuses_a_row_rule() -> None:
             "style": _style(_SIGNED, axis_x={"labels": {"time_unit": "yearweek"}}),
         }
     )
+    # Rows on a Wednesday stand on no week start, so the week ticks, on Sundays, fall between them.
     with pytest.raises(ChartDataError, match="sits between two of the data's buckets"):
-        _svg(chart, _weeks(6))
+        _svg(chart, _weeks(6, first=dt.date(2024, 1, 3)))
 
 
 def test_a_numeric_x_bar_refuses_label_rules() -> None:

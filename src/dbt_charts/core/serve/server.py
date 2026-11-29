@@ -666,6 +666,7 @@ def _render_board_file(
             result_cache=result_cache,
             max_workers=max_workers,
             compile_result=compile_result,
+            markdown_metadata_table=get_project_markdown_metadata_table(project),
             chrome=chrome,
             livereload=True,
             # A served board can re-run its queries, so it gets live controls.

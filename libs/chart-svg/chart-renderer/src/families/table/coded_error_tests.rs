@@ -4,7 +4,8 @@
 
 use super::tests::{base_table_theme, resolved_title_font, resolved_title_style};
 use super::*;
-use super::bind::pivot_table_data;
+use ::bind::table_pivot::{pivot_table_data, PivotResult};
+use diagnostic::codes;
 use serde_json::json;
 
 fn test_fonts() -> FontBook {
@@ -223,9 +224,15 @@ fn field_not_found(channel: &str, observed: Value) -> Diagnostic {
 
 /// `_validate_pivot_fields`.
 #[test]
-fn a_pivot_column_the_query_lacks() {
-    let payload = pivot(sales(), json!(["region"]), json!(["ghost"]), json!(["revenue"]));
-    assert_eq!(raised(&payload), field_not_found("pivot.column", observed()));
+fn a_pivot_field_the_query_lacks() {
+    for (rows, columns, values, field) in [
+        (json!(["region"]), json!(["ghost"]), json!(["revenue"]), "pivot.column"),
+        (json!(["region"]), json!(["quarter"]), json!(["ghost"]), "pivot.value"),
+        (json!(["ghost"]), json!(["quarter"]), json!(["revenue"]), "pivot.row"),
+    ] {
+        let payload = pivot(sales(), rows, columns, values);
+        assert_eq!(raised(&payload), field_not_found(field, observed()), "{field}");
+    }
 }
 
 /// `check_row_role`, flat or pivoted: a role word is not a column.
@@ -240,13 +247,6 @@ fn a_row_role_that_is_a_literal_role() {
             [("row_role", json!("total")), ("observed", observed())],
         )
     );
-}
-
-/// `_validate_pivot_fields`.
-#[test]
-fn a_pivot_value_the_query_lacks() {
-    let payload = pivot(sales(), json!(["region"]), json!(["quarter"]), json!(["ghost"]));
-    assert_eq!(raised(&payload), field_not_found("pivot.value", observed()));
 }
 
 /// `_validate_pivot_fields`, explicit `values: []`.
@@ -269,13 +269,6 @@ fn a_pivot_whose_inferred_measures_are_empty() {
         raised(&payload),
         Diagnostic::new(&codes::ERR_TABLE_PIVOT_NO_MEASURES, [("observed", json!(["quarter", "region"]))])
     );
-}
-
-/// `_validate_pivot_fields`.
-#[test]
-fn a_pivot_row_the_query_lacks() {
-    let payload = pivot(sales(), json!(["ghost"]), json!(["quarter"]), json!(["revenue"]));
-    assert_eq!(raised(&payload), field_not_found("pivot.row", observed()));
 }
 
 /// with `values` omitted: the inferred measures pass, the

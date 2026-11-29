@@ -10,6 +10,7 @@
 use diagnostic::Diagnostic;
 
 use crate::geom::{Insets, Rect, Size};
+use crate::plot::value_axis::ValueAxis;
 use crate::title::TitleMetrics;
 
 /// The plot is within this of its fixed point: half of print's 0.01 px grid, so the fixed point
@@ -69,10 +70,52 @@ pub fn body(cell: Rect, padding: Insets, title: Option<&TitleMetrics>, strips: I
 /// rounding the overhangs it measures up to whole pixels, the third drawn with its own margins
 /// (`vega_fit::fit_passes`, `AUTOSIZE_PADDING_PASSES`). Plots that settle keep the unrounded
 /// fixed point (quirk class Q2a).
-pub fn negotiate(
-    area: Rect,
-    mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>,
-) -> Result<Fit, Diagnostic> {
+pub fn negotiate(area: Rect, gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    negotiate_from(area, Passes::Settle, gutters)
+}
+
+/// How a plot's gutters reach their size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Passes {
+    /// The fixed point, where one settles.
+    Settle,
+    /// Production's three padding passes (`fit_from`: each side's overhang ceiled, the plot refit to it), the first measured
+    /// at a plot of `start`, the whole view. A gutter that scales with the plot (bars hanging from a zero the scale leaves out)
+    /// never settles, and a log axis's overlap pass alternates between two plots, so these passes are the law, not an
+    /// approximation of a fixed point.
+    Bounded { start: Size },
+}
+
+/// [`negotiate`] under `passes`.
+pub fn negotiate_from(area: Rect, passes: Passes, mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    let start = match passes {
+        Passes::Settle => return settle(area, gutters),
+        Passes::Bounded { start } => start,
+    };
+    let (mut size, mut plot, mut margins) = (start, area, Insets::ZERO);
+    for _ in 0..PRODUCTION_PASSES {
+        let reach = gutters(size)?;
+        margins = Insets {
+            top: reach.top.max(0.0).ceil(),
+            right: reach.right.max(0.0).ceil(),
+            bottom: reach.bottom.max(0.0).ceil(),
+            left: reach.left.max(0.0).ceil(),
+        };
+        plot = area.inset(margins);
+        size = plot.size();
+    }
+    Ok(Fit { plot, gutters: margins })
+}
+
+fn settle(area: Rect, mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    match settled(area, &mut gutters)? {
+        Some(fit) => Ok(fit),
+        None => rounded(area, gutters),
+    }
+}
+
+/// The fixed point of the gutters, or `None` where the plot never settles.
+fn settled(area: Rect, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Option<Fit>, Diagnostic> {
     let mut plot = area;
     for _ in 0..max_steps() {
         let reach = gutters(plot.size())?;
@@ -96,13 +139,23 @@ pub fn negotiate(
             next.height - plot.height,
         ];
         if moved.iter().all(|d| d.abs() <= SETTLED_STEP) {
-            return Ok(Fit {
+            return Ok(Some(Fit {
                 plot: next,
                 gutters: around,
-            });
+            }));
         }
         plot = next;
     }
+    Ok(None)
+}
+
+/// Production's bounded rule: three passes from the whole area, each rounding the overhangs it measures up to whole
+/// pixels. A gutter that reads the plot's size through placed text (a bar's annotation) settles on whichever pass
+/// production stops at, not on the fixed point, so it is negotiated here.
+pub fn rounded(
+    area: Rect,
+    mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>,
+) -> Result<Fit, Diagnostic> {
     let mut plot = area;
     let mut margins = Insets::ZERO;
     for _ in 0..PRODUCTION_PASSES {
@@ -119,4 +172,34 @@ pub fn negotiate(
         plot,
         gutters: margins,
     })
+}
+
+/// The times production fits a data-sized ladder's plot again after its first fit (`line/layout.rs`: `rungs_at`).
+pub const RUNG_REFITS: usize = 4;
+
+/// Production's fit of a plot whose ladder is chosen by its size: the passes run over the ladder chosen once at `length`, the card's
+/// height; the ladder is then chosen again at the fitted plot's height and the passes run again, up to [`RUNG_REFITS`] more times,
+/// until the ladder repeats. `gutters` measures the axes' ink with the axis it is given, pinned to the length its fit chose at.
+///
+/// Where the ladder never repeats, production draws the ladder its last fit measured, chosen at the plot height before: that axis
+/// comes back beside the fit, and the drawn axis is that one, not the axis chosen at the plot it draws.
+pub fn refit_rungs<'a>(
+    axis: &ValueAxis<'a>,
+    (area, start): (Rect, Size),
+    mut gutters: impl FnMut(&ValueAxis<'a>, Size) -> Result<Insets, Diagnostic>,
+) -> Result<(Fit, Option<ValueAxis<'a>>), Diagnostic> {
+    let mut length = start.height;
+    let mut refits = 0;
+    loop {
+        let pinned = axis.pinned_at(length);
+        let fit = negotiate_from(area, Passes::Bounded { start }, |size| gutters(&pinned, size))?;
+        if axis.rungs(length)? == axis.rungs(fit.plot.height)? {
+            return Ok((fit, None));
+        }
+        if refits == RUNG_REFITS {
+            return Ok((fit, Some(pinned)));
+        }
+        refits += 1;
+        length = fit.plot.height;
+    }
 }

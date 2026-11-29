@@ -124,9 +124,11 @@
 pub mod bind;
 pub mod layout;
 
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use serde::Deserialize;
 
-use crate::common::{AxisStyle, Font, TitleStyle};
+use crate::common::AxisStyle;
 use d3rs::bin::{vega_constant_extent, Thresholds};
 use diagnostic::{warn, Diagnostic};
 use crate::layout::Rect;
@@ -164,10 +166,10 @@ pub(crate) struct Resolved {
     pub(crate) link_open: crate::href::LinkOpen,
     /// The host's board URL scheme, from the payload; rewrites each datum href.
     #[serde(skip)]
-    pub(crate) link_context: Option<crate::href::LinkContext>,
+    pub(crate) link_context: Option<::bind::links::LinkContext>,
     /// How the query formats a numeric color column: its gradient legend's labels.
     #[serde(default)]
-    pub(crate) color_format: Option<crate::common::FormatSlot>,
+    pub(crate) color_format: Option<crate::common::ResolvedFormat>,
     pub(crate) palette: Vec<String>,
     /// The palette a series color reads: the chart's own, else the board's, else Vega's default.
     #[serde(skip)]
@@ -188,7 +190,7 @@ pub(crate) struct HistogramStyle {
     /// The count's card format: with an affix, the card is rewritten row by row
     /// (`NativeTooltipAffixFeature`) and a bin edge below 1 drops its SI letter.
     #[serde(default)]
-    pub(crate) tooltip_format: crate::common::FormatSlot,
+    pub(crate) tooltip_format: crate::common::ResolvedFormat,
 }
 
 #[derive(Deserialize)]
@@ -224,9 +226,8 @@ pub struct Bin {
     pub end: f64,
     /// Rows per series, in series order (one entry without a color channel).
     pub counts: Vec<usize>,
-    /// Each series' rows grouped by their link, in the order the groups first
-    /// appear; empty without a `link`.
-    pub hrefs: Vec<Vec<(String, usize)>>,
+    /// Each series' rows' links, in row order; empty without a `link`.
+    pub hrefs: Vec<Vec<String>>,
 }
 
 impl Bin {
@@ -254,11 +255,7 @@ pub fn histogram_bins_by(values: &[(f64, Option<usize>)], series: usize, hrefs: 
                 let Some(series_idx) = values[row].1 else { continue };
                 bin.counts[series_idx] += 1;
                 if let Some(href) = hrefs.get(row).and_then(Option::as_deref) {
-                    let groups = &mut bin.hrefs[series_idx];
-                    match groups.iter_mut().find(|(group, _)| group == href) {
-                        Some((_, n)) => *n += 1,
-                        None => groups.push((href.to_string(), 1)),
-                    }
+                    bin.hrefs[series_idx].push(href.to_string());
                 }
             }
             bin

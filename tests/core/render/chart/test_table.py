@@ -108,3 +108,35 @@ rows:
     assert 'text-decoration="underline"' in subject.group(0)
     assert 'font-style="italic"' in subject.group(0)
     assert 'text-decoration="line-through"' in votes.group(0)
+
+
+def test_a_column_named_font_style_and_decoration_reach_its_cells() -> None:
+    board = """
+style:
+  fonts:
+    flagged:
+      style: italic
+      decoration: underline
+queries:
+  q1:
+    type: values
+    rows:
+      - {subject: First, votes: 3}
+charts:
+  t1:
+    query: q1
+    type: table
+    style:
+      columns:
+        subject:
+          font:
+            extends: flagged
+            decoration: line-through
+rows:
+  - t1
+"""
+    svg = render_board_to_svg(board)
+    subject = re.search(r'<text[^>]*data-col="0"[^>]*>', svg)
+    assert subject is not None
+    assert 'font-style="italic"' in subject.group(0)
+    assert 'text-decoration="line-through"' in subject.group(0)

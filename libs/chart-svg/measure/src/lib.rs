@@ -31,6 +31,7 @@ mod word_floor;
 pub use column_demand::{column_demand_of, SAMPLE_ROWS};
 pub use word_floor::widest_word_with;
 pub use stand_in::stand_in_family;
+pub use row_numbers::row_number_column_by;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -52,10 +53,13 @@ pub fn baseline_shift(baseline: &str, font_size: f64) -> f64 {
     .round()
 }
 
-/// Joins the lines of a label that paints on several (an array a `labels.expr` returns): a noncharacter, so no
-/// text meets it by accident. Measuring takes the widest line; layout paints a `tspan` per line
-/// (`chart-renderer`'s `text::label`), so the separator never reaches print.
-pub const LINE_SEP: char = '\u{FDD0}';
+/// How far a `middle`-baselined text drops so its capitals, not its text box, center on the anchor: half the face's
+/// cap height (`cap_em`, in ems) less the shift `middle` already applies.
+pub fn optical_middle_drop(cap_em: f64, font_size: f64) -> f64 {
+    cap_em * font_size / 2.0 - baseline_shift("middle", font_size)
+}
+
+pub use d3rs::native::LINE_SEP;
 
 pub struct Face {
     data: Box<[u8]>,

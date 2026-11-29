@@ -17,46 +17,41 @@ use super::Cell;
 use super::Chart;
 use super::ColConfig;
 use super::ColMeta;
-use super::DimOrder;
 use super::Drawn;
 use super::EmptyResolved;
 use super::Look;
-use super::LeafKind;
 use super::PivotLeaf;
-use super::PivotLevel;
-use super::PivotResult;
 use super::Resolved;
 use super::Rows;
 use super::RowRole;
 use super::RowRules;
 use super::RuleOverrides;
 use super::Source;
-use super::Spanner;
 use super::SuffixMode;
 use super::WhenRule;
 use crate::conditional;
 use crate::conditional::coerce_numeric_cell;
 use super::BOARD_FORMATS;
 use super::NULL_DISPLAY;
-use super::PIVOT_LEAF_SEP;
 use super::VALID_FONT_WEIGHTS;
+use ::bind::table_conditional::{apply_glyph_keys, glyph_possible as glyph_possible_in, glyph_run, resolve_glyph};
 use column_types::{ColumnType, ColumnTypes};
+use ::bind::table_numeral::{is_date_lane, is_date_text, wants_tabular_font};
 use diagnostic::codes;
 use crate::common::format_kpi_parts;
 use crate::common::KpiParts;
 use crate::common::py_rstrip;
-use ::bind::rows::tag_at;
-use ::column_types::{CellRow, CellTag};
 use crate::common::FormatParts;
-use crate::common::FormatSlot;
+use crate::common::{Notation, Repeat, ResolvedFormat};
 use crate::common::PartsOptions;
 use crate::common::ScaleTarget;
 use crate::common::ScaledColumn;
-use ::bind::rows::{py_scalar_key, PyKey};
-use diagnostic::py_repr;
 use diagnostic::py_str;
 use diagnostic::Diagnostic;
 use ::bind::table_dates;
+pub(super) use ::bind::table::resolve_row_roles;
+use ::bind::table_pivot::{authored_spanner_level, pivot_for, PivotFields};
+use ::bind::table_pivot::{PivotLevel, PivotResult, PIVOT_LEAF_SEP};
 use crate::Payload;
 use crate::TonesStyle;
 use d3rs::py_float::float_repr;
@@ -69,7 +64,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// What the board redefined `name` to (`style.formats`), if it did.
-pub(super) fn board_alias_format(name: &str) -> Result<Option<FormatSlot>, String> {
+pub(super) fn board_alias_format(name: &str) -> Result<Option<ResolvedFormat>, String> {
     BOARD_FORMATS.with(|slot| {
         slot.borrow()
             .0
@@ -97,8 +92,8 @@ pub(super) fn board_alias(name: &str) -> Result<Option<String>, String> {
 /// (`column_symbol_mode`, `compile/format.py:488`). The one read of a column
 /// `repeat`, shared by the prefix/unit lane and the shared-scale magnitude
 /// word gate.
-pub(super) fn column_symbol_mode<'a>(format: Option<&FormatSlot>, table_mode: &'a str) -> &'a str {
-    match format.and_then(|f| f.repeat.as_deref()) {
+pub(super) fn column_symbol_mode<'a>(format: Option<&ResolvedFormat>, table_mode: &'a str) -> &'a str {
+    match format.and_then(|f| f.repeat.map(Repeat::as_str)) {
         None => table_mode,
         Some("anchor") => "anchors",
         Some(_) => "all",
@@ -158,23 +153,28 @@ pub(super) fn apply_rule_outputs(
             result.decoration = Some(d.clone());
         }
     }
-    if let Some(g) = &rule.glyph {
-        result.glyph = Some(g.clone());
-        result.glyph_color = None;
-    }
-    if let Some(gc) = &rule.glyph_color {
-        result.glyph_color = Some(gc.clone());
-    } else if let Some(tone) = &rule.tone {
+    let mut tone_hex = None;
+    if let (None, Some(tone)) = (&rule.glyph_color, &rule.tone) {
         match tones {
             Some(tones) => {
-                let hex = tones
-                    .resolve(tone)
-                    .ok_or_else(|| format!("conditional rule tone '{tone}' not recognized"))?;
-                result.glyph_color = Some(hex.to_string());
-                result.tone_color = Some(hex.to_string());
+                tone_hex = Some(
+                    tones
+                        .resolve(tone)
+                        .ok_or_else(|| format!("conditional rule tone '{tone}' not recognized"))?,
+                );
             }
             None => result.tone_needs_board_tones = true,
         }
+    }
+    apply_glyph_keys(
+        &mut result.glyph,
+        &mut result.glyph_color,
+        rule.glyph.as_deref(),
+        rule.glyph_color.as_deref(),
+        tone_hex,
+    );
+    if let Some(hex) = tone_hex {
+        result.tone_color = Some(hex.to_string());
     }
     Ok(())
 }
@@ -264,25 +264,19 @@ pub(super) fn resolve_cell_glyph(
     Ok(row_style.glyph.or_else(|| col.cfg.glyph.clone()))
 }
 
-/// `glyph_run`: the run painted ahead of a text cell's value — the glyph
-/// plus its separating space, or empty. The one spelling every measurement
-/// site (wrap layout) and the text-cell paint site share.
-pub(super) fn glyph_run(glyph: Option<&str>) -> String {
-    glyph.map_or_else(String::new, |g| format!("{g} "))
-}
-
 /// Cheap gate ahead of the
 /// per-cell `resolve_cell_glyph` call, which otherwise evaluates every
 /// `when` rule against every sampled value at each of this file's five
 /// glyph-aware measurement sites.
 pub(super) fn glyph_possible(col: &ColMeta) -> bool {
-    !col.when_rules.is_empty()
-        || col.cfg.glyph.is_some()
-        || col
-            .row_rules
+    glyph_possible_in(
+        col.cfg.glyph.is_some(),
+        col.when_rules.iter().any(|rule| rule.glyph.is_some()),
+        col.row_rules
             .values()
             .flatten()
-            .any(|rule| rule.cell(&col.name).is_some_and(|patch| patch.glyph.is_some()))
+            .any(|rule| rule.cell(&col.name).is_some_and(|patch| patch.glyph.is_some())),
+    )
 }
 
 /// A cell's glyph run composed in front of `rendered`: the string every
@@ -611,14 +605,11 @@ pub(super) fn resolve_cell_style(
         background = overrides.background;
     }
     let static_font = col.cfg.font.as_ref();
-    let (glyph, glyph_color) = if overrides.glyph.is_some() {
-        (overrides.glyph, overrides.glyph_color)
-    } else if row_style.glyph.is_some() {
-        (row_style.glyph, row_style.glyph_color)
-    } else {
-        let color = row_style.glyph_color.or_else(|| col.cfg.glyph_color.clone());
-        (col.cfg.glyph.clone(), color)
-    };
+    let (glyph, glyph_color) = resolve_glyph(
+        (overrides.glyph, overrides.glyph_color),
+        (row_style.glyph, row_style.glyph_color),
+        (col.cfg.glyph.clone(), col.cfg.glyph_color.clone()),
+    );
 
     Ok(RuleOverrides {
         background,
@@ -709,7 +700,7 @@ pub(super) fn resolve_cell_link(
                             let raw = py_str(v);
                             match filter_name.as_deref() {
                                 None => out.push_str(&raw),
-                                Some("urlencode") => out.push_str(&crate::href::quote_plus(&raw)),
+                                Some("urlencode") => out.push_str(&bind::links::quote_plus(&raw)),
                                 Some(other) => {
                                     return Err(Diagnostic::new(
                                         &codes::ERR_TABLE_LINK_FILTER_UNKNOWN,
@@ -738,15 +729,7 @@ pub(super) fn resolve_cell_link(
     Ok((!out.is_empty()).then_some(out))
 }
 
-/// `fractional_digit_count` (`numeral_scale.py:431`): the digits after the
-/// active locale's decimal mark. Only digits count, so a trailing non-digit
-/// (an accounting `)`) does not corrupt the depth.
-pub(crate) fn count_decimals(s: &str) -> usize {
-    d3rs::numeral_pad::fractional_digit_count(
-        s,
-        &::bind::formats::locale::active_number_locale().locale.decimal,
-    )
-}
+pub(crate) use ::layout::chrome::axis_ladder::count_decimals;
 
 /// Select the trailing decimal-alignment pad for `num_str` from a pre-built
 /// `pad_table` — production's `decimal_pad_for` (numeral_scale.py:434-455).
@@ -811,28 +794,6 @@ pub(super) fn check_row_role(
     ))
 }
 
-pub(super) fn resolve_row_roles(
-    rows: &[serde_json::Map<String, Value>],
-    row_role_col: Option<&str>,
-) -> Vec<RowRole> {
-    rows.iter()
-        .map(|row| {
-            let Some(col) = row_role_col else {
-                return RowRole::Value;
-            };
-            let role_text = match row.get(col) {
-                Some(Value::String(s)) => s.as_str(),
-                _ => return RowRole::Value,
-            };
-            match role_text.trim().to_lowercase().as_str() {
-                "summary" => RowRole::Summary,
-                "total" => RowRole::Total,
-                _ => RowRole::Value,
-            }
-        })
-        .collect()
-}
-
 /// A suffix token that carries the number's magnitude rather than a unit like
 /// "%": production's `magnitude_suffixes()` (`compile/format_value.py:104`)
 /// gates `suffix_gap` on it. A magnitude suffix sits 3px off the number, a
@@ -879,12 +840,6 @@ pub(super) fn compose_measured_text(cell: &Cell, number: &str) -> String {
     let prefix = cell.full_prefix.as_deref().unwrap_or("");
     let suffix = cell.full_suffix.as_deref().unwrap_or("");
     format!("{prefix}{number}{suffix}")
-}
-
-/// The d3 type letter of `spec` when it has one, `None` when the spec does not
-/// parse (the formatter reports that itself).
-pub(super) fn percent_type(spec: &str) -> Option<char> {
-    d3rs::format::parse_parts(spec).ok().map(|p| p.type_)
 }
 
 /// A non-anchor row of a `symbol_mode: anchors` column keeps no prefix, and a
@@ -979,7 +934,7 @@ pub(super) fn format_magnitudes(
         raw: Some(fmt_name),
         prefix: explicit_prefix,
         suffix: explicit_suffix,
-        notation: format_cfg.and_then(|fmt| fmt.notation.as_deref()),
+        notation: format_cfg.and_then(|fmt| fmt.notation.map(Notation::as_str)),
         ..FormatParts::default()
     };
     let shared = col.cfg.shared_scale.as_ref();
@@ -1021,16 +976,8 @@ pub(super) fn format_magnitudes(
                 Some(Value::Number(n)) => Some(n),
                 _ => None,
             };
-            // Production paints `$` as its own lane but MEASURES the cell
-            // through d3 with the `$` still in the spec, where it displaces a
-            // `%`/`p` suffix; one Cell cannot carry both strings, so that
-            // pair refuses instead of painting either.
             let spec = parts.spec.expect("every numeric column has a spec");
-            if spec.contains('$') && matches!(percent_type(spec), Some('%' | 'p')) {
-                return Err(Diagnostic::refused(format!(
-                    "table: format {spec:?}: `$` with a `%` or `p` type is not supported"
-                )));
-            }
+            ::bind::table::refuse_dollar_percent(spec)?;
             let lanes = format_kpi_parts(
                 v,
                 &parts,
@@ -1114,32 +1061,6 @@ pub(super) fn format_magnitudes(
         .collect()
 }
 
-/// A number, or any cell of a column with an authored `format:` (a null or
-/// blank one included).
-pub(super) fn is_numeric_cell(col: &ColMeta, raw: Option<&Value>) -> bool {
-    match raw {
-        Some(Value::Bool(_)) => false,
-        Some(Value::Number(_)) => true,
-        _ => col.cfg.format.is_some(),
-    }
-}
-
-/// A non-blank cell of a declared `date` column: the text the date lane
-/// right-aligns and paints in the tabular face. Any other declared kind holds no
-/// date text: a `string` column's cell is text, however date-shaped.
-pub(crate) fn is_date_text(kind: &ColumnType, raw: Option<&Value>) -> bool {
-    match (kind, raw) {
-        (ColumnType::Date, Some(Value::String(s))) => !s.trim().is_empty(),
-        _ => false,
-    }
-}
-
-/// The cells painted in the tabular
-/// numeric stack.
-pub(super) fn wants_tabular_font(col: &ColMeta, raw: Option<&Value>) -> bool {
-    is_numeric_cell(col, raw) || is_date_text(&col.kind, raw)
-}
-
 /// A string in a right-aligned date lane that is not date-like, with no
 /// authored format (a timestamp, say): it paints through the
 /// text branch in the body font, end-anchored at the lane's `number_x`, not
@@ -1147,13 +1068,13 @@ pub(super) fn wants_tabular_font(col: &ColMeta, raw: Option<&Value>) -> bool {
 pub(super) fn is_plain_date_lane_cell(col: &ColMeta, raw: Option<&Value>) -> bool {
     col.is_date
         && matches!(raw, Some(Value::String(s)) if !s.trim().is_empty())
-        && !wants_tabular_font(col, raw)
+        && !wants_tabular_font(col.cfg.format.is_some(), &col.kind, raw)
 }
 
 /// The strftime spec a temporal cell paints through: the authored `format:`
 /// (`date_short`/`time_short` are the engine's two predefined time specs,
 /// `PREDEFINED_TIME_SPECS`), else `date_short`.
-pub(super) fn temporal_spec(format: Option<&FormatSlot>) -> Result<String, String> {
+pub(super) fn temporal_spec(format: Option<&ResolvedFormat>) -> Result<String, String> {
     let authored = format.map(|f| f.spec.as_str()).filter(|s| !s.is_empty());
     let name = authored.unwrap_or("date_short");
     let Some(engine_spec) = d3rs::format::predefined_time_spec(name) else {
@@ -1169,7 +1090,7 @@ pub(super) fn temporal_spec(format: Option<&FormatSlot>) -> Result<String, Strin
 /// `ERR_TABLE_FORMAT_KIND_MISMATCH`; a directive `table_dates::strftime` does
 /// not reach errs by name.
 pub(super) fn format_temporal_cell(
-    format: Option<&FormatSlot>,
+    format: Option<&ResolvedFormat>,
     kind: &ColumnType,
     name: &str,
     s: &str,
@@ -1276,55 +1197,6 @@ pub(super) fn iso_day(value: Option<&Value>) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
-/// The leaf
-/// columns one source row fills — one per measure when there are several,
-/// else the bare column tuple.
-pub(super) fn pivot_leaf_keys<S: AsRef<str>>(col_tuple: &[String], values: &[S]) -> Vec<String> {
-    let tuple = col_tuple.join(PIVOT_LEAF_SEP);
-    if values.len() > 1 {
-        values
-            .iter()
-            .map(|m| format!("{tuple}{PIVOT_LEAF_SEP}{}", m.as_ref()))
-            .collect()
-    } else {
-        vec![tuple]
-    }
-}
-
-/// Group-header descriptor rows above the leaf header row.
-pub(super) fn build_pivot_levels(
-    col_tuples: &[Vec<String>],
-    n_col_dims: usize,
-    n_measures: usize,
-) -> Vec<Vec<PivotLevel>> {
-    let n_col_tuples = col_tuples.len();
-    let leaves_per_tuple = if n_measures > 1 { n_measures } else { 1 };
-    let n_group_dim_levels = if n_measures > 1 {
-        n_col_dims
-    } else {
-        n_col_dims - 1
-    };
-
-    let mut levels = Vec::with_capacity(n_group_dim_levels);
-    for dim_idx in 0..n_group_dim_levels {
-        let mut level: Vec<PivotLevel> = Vec::new();
-        let mut i = 0;
-        while i < n_col_tuples {
-            let label = col_tuples[i][dim_idx].clone();
-            let mut j = i;
-            while j < n_col_tuples && col_tuples[j][dim_idx] == label {
-                j += 1;
-            }
-            let first_leaf = i * leaves_per_tuple;
-            let n_span_leaves = (j - i) * leaves_per_tuple;
-            level.push((label, first_leaf, n_span_leaves));
-            i = j;
-        }
-        levels.push(level);
-    }
-    levels
-}
-
 /// Whether a `style.columns` entry authors `visible: false`.
 pub(super) fn is_hidden(cfg: &Value) -> bool {
     cfg.get("visible") == Some(&Value::Bool(false))
@@ -1336,31 +1208,8 @@ pub(super) fn check_transpose_input(
     columns: &serde_json::Map<String, Value>,
     rows: &[serde_json::Map<String, Value>],
 ) -> Result<(), Diagnostic> {
-    if rows.len() != 1 {
-        return Err(Diagnostic::new(
-            &codes::ERR_TABLE_TRANSPOSE_ROW_COUNT,
-            [("row_count", json!(rows.len()))],
-        ));
-    }
-    let row = &rows[0];
-    let unaddressed: Vec<&String> = columns
-        .iter()
-        .filter(|(key, cfg)| is_hidden(cfg) && !row.contains_key(*key))
-        .map(|(key, _)| key)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if unaddressed.is_empty() {
-        return Ok(());
-    }
-    let available: BTreeSet<&String> = row.keys().collect();
-    Err(Diagnostic::new(
-        &codes::ERR_TABLE_TRANSPOSE_VISIBLE_UNKNOWN_COLUMN,
-        [
-            ("unaddressed", json!(unaddressed)),
-            ("available", json!(available)),
-        ],
-    ))
+    let hidden = columns.iter().filter(|(_, cfg)| is_hidden(cfg)).map(|(key, _)| key.as_str());
+    ::bind::table::check_transpose_input(hidden, rows)
 }
 
 /// A transposed table: its one row becomes N `(label, value)` rows, each value
@@ -1379,24 +1228,19 @@ pub(super) fn transposed_inputs(
     let (cols, ..) = visible_columns(&flat_resolved, rows, types, &None)?;
     let row_roles = resolve_row_roles(rows, flat_resolved.row_role.as_deref());
     let cell_data = build_cell_data(rows, &cols, "all", &row_roles)?;
-    let pivoted = cols
-        .iter()
-        .zip(&cell_data)
-        .map(|(col, cells)| {
-            let label = match col.cfg.label.clone() {
-                Some(label) => label,
-                None => display_text::slug_to_text(col.name.as_str())?,
-            };
-            let text = unpadded_cell_text(&cells[0]);
-            let mut row = serde_json::Map::new();
-            row.insert("__metric__".into(), json!(label));
-            row.insert("__value__".into(), json!(text));
-            Ok(row)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let pairs = cols.iter().zip(&cell_data).map(|(col, cells)| {
+        let label = match col.cfg.label.clone() {
+            Some(label) => label,
+            None => display_text::slug_to_text(col.name.as_str())?,
+        };
+        Ok((label, unpadded_cell_text(&cells[0])))
+    });
+    let pivoted = ::bind::table::transposed_rows(pairs.collect::<Result<Vec<_>, String>>()?);
+    let (metric, value) = ::bind::table::transposed_headers()?;
+    let (metric_key, value_key) = (::bind::table::METRIC_KEY, ::bind::table::VALUE_KEY);
     flat["columns"] = json!({
-        "__metric__": {"label": display_text::language::tr("table.metric", None, &[])?, "width": "40%", "link_open": "page", "header_link_open": "page"},
-        "__value__": {"label": display_text::language::tr("table.value", None, &[])?, "align": "right", "link_open": "page", "header_link_open": "page"},
+        metric_key: {"label": metric, "width": format!("{}%", ::bind::table::METRIC_WIDTH_PERCENT), "link_open": "page", "header_link_open": "page"},
+        value_key: {"label": value, "align": ::bind::table::VALUE_ALIGN.as_str(), "link_open": "page", "header_link_open": "page"},
     });
     flat["spanners"] = Value::Null;
     flat["row_role"] = Value::Null;
@@ -1406,7 +1250,7 @@ pub(super) fn transposed_inputs(
 /// The declared types of `transposed_inputs`' rows: the labels and the values,
 /// already formatted as their source columns print them, are text.
 pub(super) fn transposed_types() -> ColumnTypes {
-    ColumnTypes::default().with("__metric__", ColumnType::String).with("__value__", ColumnType::String)
+    ColumnTypes::default().with(::bind::table::METRIC_KEY, ColumnType::String).with(::bind::table::VALUE_KEY, ColumnType::String)
 }
 
 /// A `visible: false` entry must address a post-pivot column or a measure key
@@ -1466,77 +1310,7 @@ pub(super) fn check_visible_addressable(
     ))
 }
 
-/// The authored spanners as `(label, first_idx, n)`
-/// over the visible columns. A spanner whose columns are all hidden is
-/// dropped; an unknown or non-adjacent one is an error.
-pub(super) fn authored_spanner_level(
-    chart_id: &str,
-    spanners: &[Spanner],
-    queried: &[&str],
-    visible: &[&str],
-) -> Result<Vec<PivotLevel>, Diagnostic> {
-    for spanner in spanners {
-        let unknown: Vec<&String> = spanner
-            .columns
-            .iter()
-            .filter(|c| !queried.contains(&c.as_str()))
-            .collect();
-        if !unknown.is_empty() {
-            return Err(Diagnostic::new(
-                &codes::ERR_TABLE_SPANNER_UNKNOWN_COLUMN,
-                [
-                    ("chart_id", json!(chart_id)),
-                    ("label", json!(spanner.label)),
-                    ("unknown", json!(unknown)),
-                    ("columns", json!(queried)),
-                ],
-            ));
-        }
-    }
-    let mut level = Vec::new();
-    for spanner in spanners {
-        let mut idxs: Vec<usize> = spanner
-            .columns
-            .iter()
-            .filter_map(|c| visible.iter().position(|v| v == c))
-            .collect();
-        idxs.sort_unstable();
-        let (Some(first), Some(last)) = (idxs.first(), idxs.last()) else {
-            continue;
-        };
-        if last - first + 1 != idxs.len() {
-            return Err(Diagnostic::new(
-                &codes::ERR_TABLE_SPANNER_NOT_ADJACENT,
-                [
-                    ("chart_id", json!(chart_id)),
-                    ("label", json!(spanner.label)),
-                    ("spanner_columns", json!(spanner.columns)),
-                    ("visible_columns", json!(visible)),
-                ],
-            ));
-        }
-        level.push((spanner.label.clone(), *first, idxs.len()));
-    }
-    Ok(level)
-}
-
-/// `_render_swatch_cell`'s `sanitize_color`: a hex color as written, or
-/// `transparent`/`none` as `transparent`; `None` for anything else. The hex
-/// pattern's `$` (colors.py:25) also matches before one final `\n`, which
-/// stays in the returned color.
-pub(super) fn swatch_color(value: &Value) -> Option<&str> {
-    let s = value.as_str()?;
-    let hex = s
-        .strip_suffix('\n')
-        .unwrap_or(s)
-        .strip_prefix('#')
-        .is_some_and(|h| matches!(h.len(), 3 | 6) && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if hex {
-        Some(s)
-    } else {
-        matches!(s.to_ascii_lowercase().as_str(), "transparent" | "none").then_some("transparent")
-    }
-}
+pub(super) use ::bind::table::swatch_color;
 
 pub(super) fn is_swatch(col: &ColMeta) -> bool {
     col.cfg.swatch == Some(true)
@@ -1549,420 +1323,7 @@ pub(super) fn is_list(col: &ColMeta) -> bool {
 /// The gutter a table with a list column keeps left of its first column for
 /// each list row's chevron.
 pub(super) fn list_gutter(cols: &[ColMeta]) -> f64 {
-    if cols.iter().any(is_list) {
-        super::layout::LIST_GUTTER
-    } else {
-        0.0
-    }
-}
-
-/// One value of a list cell as it paints: text as written, a null as the em dash.
-pub(super) fn list_item_text(item: &Value) -> String {
-    match item {
-        Value::String(s) => s.clone(),
-        Value::Null => NULL_DISPLAY.to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// A typo'd `columns`/`values`/`rows` field or an empty measure set, raised
-/// before any reshape. With `values` omitted the measures are every field
-/// `rows`, `columns` and the role column leave unclaimed. Reshaping with them
-/// is refused by the caller.
-pub(super) fn validate_pivot_fields(
-    data: &[serde_json::Map<String, Value>],
-    rows: &[String],
-    columns: &[String],
-    values: Option<&[String]>,
-    row_role: Option<&str>,
-) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
-    let first = data.first().ok_or("table: a pivot needs rows to reshape")?;
-    if values.is_none() && rows.is_empty() {
-        return Err(Diagnostic::new(
-            &codes::ERR_TABLE_PIVOT_DIMENSIONS_AMBIGUOUS,
-            [],
-        ));
-    }
-    let observed: BTreeSet<&String> = first.keys().collect();
-    let not_found = |field_path: &str, field: &str| {
-        Diagnostic::new(
-            &codes::ERR_TABLE_PIVOT_FIELD_NOT_FOUND,
-            [
-                ("channel", json!(field_path)),
-                ("field", json!(field)),
-                ("observed", json!(observed)),
-            ],
-        )
-    };
-    if let Some(field) = columns.iter().find(|c| !first.contains_key(*c)) {
-        return Err(not_found("pivot.column", field));
-    }
-    // Explicit, else every query column that `rows`, `columns` and the role
-    // marker do not claim.
-    let claimed =
-        |k: &String| rows.contains(k) || columns.contains(k) || Some(k.as_str()) == row_role;
-    let effective_values: Vec<String> = match values {
-        Some(v) => v.to_vec(),
-        None => first.keys().filter(|k| !claimed(k)).cloned().collect(),
-    };
-    if let Some(field) = effective_values.iter().find(|v| !first.contains_key(*v)) {
-        return Err(not_found("pivot.value", field));
-    }
-    if effective_values.is_empty() {
-        return Err(Diagnostic::new(
-            &codes::ERR_TABLE_PIVOT_NO_MEASURES,
-            [("observed", json!(observed))],
-        ));
-    }
-    let effective_rows: Vec<String> = if rows.is_empty() {
-        first
-            .keys()
-            .filter(|k| {
-                !columns.contains(k)
-                    && !effective_values.contains(k)
-                    && Some(k.as_str()) != row_role
-            })
-            .cloned()
-            .collect()
-    } else {
-        if let Some(field) = rows.iter().find(|r| !first.contains_key(*r)) {
-            return Err(not_found("pivot.row", field));
-        }
-        rows.to_vec()
-    };
-    Ok((effective_rows, effective_values))
-}
-
-/// A pivot dimension whose every non-null value is a declared date or
-/// timestamp sorts chronologically, one whose every non-null value is a
-/// number sorts ascending, any other keeps query order (the author's lever for
-/// business-ordered categories and a trailing "Total"). Nulls sort last in a
-/// sorted dimension; an unsorted dimension beside a sorted one is keyed by
-/// first appearance so outer groups stay contiguous.
-pub(super) fn order_col_tuples(
-    col_tuples: Vec<Vec<String>>,
-    columns: &[String],
-    types: &ColumnTypes,
-    data: &[serde_json::Map<String, Value>],
-    tags: &[CellRow],
-) -> Result<Vec<Vec<String>>, Diagnostic> {
-    let instant_of = |v: &Value, declared: &ColumnType| -> Option<(u32, u32, u32, u32, u32, u32, u32)> {
-        let Value::String(s) = v else { return None };
-        if *declared != ColumnType::String {
-            return Some(table_dates::parse_temporal(s, declared).ok()??.instant());
-        }
-        // A string column keeps today's shape rules: ISO text, then a labeled bucket.
-        if let Ok(Some(moment)) = table_dates::parse_iso(s) {
-            return Some(moment.instant());
-        }
-        let (y, m, d) = ::bind::temporal::parse_bucket_string(s)?;
-        Some((u32::try_from(y).ok()?, m, d, 0, 0, 0, 0))
-    };
-    let dim_orders = columns
-        .iter()
-        .map(|col| {
-            let declared = types.get(col)?;
-            let mut non_null: Vec<(String, Value)> = Vec::new();
-            for (i, row) in data.iter().enumerate() {
-                let tag = tags.get(i).and_then(|t| t.get(col));
-                let value = dim_value(row.get(col).unwrap_or(&Value::Null), tag);
-                let text = dim_str(&value, tag);
-                if !value.is_null() && !non_null.iter().any(|(t, _)| *t == text) {
-                    non_null.push((text, value));
-                }
-            }
-            if non_null.is_empty() {
-                return Ok(None);
-            }
-            let instants: Vec<_> = non_null
-                .iter()
-                .filter_map(|(t, v)| instant_of(v, declared).map(|i| (t.clone(), i)))
-                .collect();
-            if instants.len() == non_null.len() {
-                return Ok(Some(DimOrder::Instant(instants.into_iter().collect())));
-            }
-            let numbers: Vec<_> = non_null
-                .iter()
-                .filter_map(|(t, v)| match v {
-                    Value::Number(n) => n.as_f64().filter(|f| !f.is_nan()).map(|f| (t.clone(), f)),
-                    _ => None,
-                })
-                .collect();
-            Ok((numbers.len() == non_null.len())
-                .then(|| DimOrder::Number(numbers.into_iter().collect())))
-        })
-        .collect::<Result<Vec<Option<DimOrder>>, Diagnostic>>()?;
-    if dim_orders.iter().all(Option::is_none) {
-        return Ok(col_tuples);
-    }
-    let first_seen: Vec<std::collections::HashMap<String, usize>> = (0..columns.len())
-        .map(|dim| {
-            let mut seen = std::collections::HashMap::new();
-            for tuple in &col_tuples {
-                let next = seen.len();
-                seen.entry(tuple[dim].clone()).or_insert(next);
-            }
-            seen
-        })
-        .collect();
-    let compare = |a: &Vec<String>, b: &Vec<String>| -> std::cmp::Ordering {
-        for (dim, order) in dim_orders.iter().enumerate() {
-            let (x, y) = (a[dim].as_str(), b[dim].as_str());
-            let ordering = match order {
-                Some(DimOrder::Instant(keys)) => match (keys.get(x), keys.get(y)) {
-                    (Some(p), Some(q)) => p.cmp(q),
-                    (p, q) => p.is_none().cmp(&q.is_none()),
-                },
-                Some(DimOrder::Number(keys)) => match (keys.get(x), keys.get(y)) {
-                    (Some(p), Some(q)) => p.partial_cmp(q).unwrap_or(std::cmp::Ordering::Equal),
-                    (p, q) => p.is_none().cmp(&q.is_none()),
-                },
-                None => first_seen[dim][x].cmp(&first_seen[dim][y]),
-            };
-            if ordering != std::cmp::Ordering::Equal {
-                return ordering;
-            }
-        }
-        std::cmp::Ordering::Equal
-    };
-    let mut ordered = col_tuples;
-    ordered.sort_by(compare);
-    Ok(ordered)
-}
-
-/// A pivot dimension value's label: the wire's `str()` text for a tagged cell (a
-/// Decimal prints `2.50`, not `2.5`), the null display for NULL, else Python's
-/// `str()` of the cell.
-pub(super) fn dim_str(cell: &Value, tag: Option<&CellTag>) -> String {
-    match (tag, cell) {
-        (Some(tag), _) => tag.text.clone(),
-        (None, Value::Null) => NULL_DISPLAY.to_string(),
-        (None, cell) => py_str(cell),
-    }
-}
-
-/// A pivot dimension value as a key and a sort input: a tagged non-finite value
-/// is its text, which leaves the dimension unsortable; anything else is the cell.
-pub(super) fn dim_value(cell: &Value, tag: Option<&CellTag>) -> Value {
-    match tag {
-        Some(tag) if tag.non_finite.is_some() => Value::String(tag.text.clone()),
-        _ => cell.clone(),
-    }
-}
-
-/// A list or object cell is unhashable: production's row-key lookup raises
-/// `TypeError`, so it is refused by name.
-pub(super) fn py_key(column: &str, cell: &Value) -> Result<PyKey, Diagnostic> {
-    if matches!(cell, Value::Array(_) | Value::Object(_)) {
-        return Err(format!(
-            "table: pivot row dimension '{column}' holds a list or object cell, which Python cannot key a wide row by"
-        )
-        .into());
-    }
-    Ok(py_scalar_key(cell))
-}
-
-/// Reshape long-form rows into a wide pivot matrix.
-/// `pivot_table_data`: leaf columns in each dimension's canonical order
-/// (`order_col_tuples`).
-pub(super) fn pivot_table_data(
-    data: &[serde_json::Map<String, Value>],
-    types: &ColumnTypes,
-    tags: &[CellRow],
-    row_dims: &[String],
-    columns: &[String],
-    values: &[String],
-    row_role: Option<&str>,
-) -> Result<PivotResult, Diagnostic> {
-    if data.is_empty() {
-        return Err("table: pivot on empty data not supported".into());
-    }
-    let role_of = |row: &serde_json::Map<String, Value>| -> &'static str {
-        match resolve_row_roles(std::slice::from_ref(row), row_role)[0] {
-            RowRole::Value => "value",
-            RowRole::Summary => "summary",
-            RowRole::Total => "total",
-        }
-    };
-    let row_repr = |entry: &serde_json::Map<String, Value>| {
-        row_dims
-            .iter()
-            .map(|k| format!("{k}={}", py_repr(entry.get(k).unwrap_or(&Value::Null))))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let n_measures = values.len();
-
-    // A NULL label is the null display, so a literal string of that text in the
-    // same pivot dimension would merge into the NULL column: refuse it.
-    for c in columns {
-        let (mut has_null, mut has_literal) = (false, false);
-        for row in data {
-            match row.get(c) {
-                None | Some(Value::Null) => has_null = true,
-                Some(Value::String(s)) if s == NULL_DISPLAY => has_literal = true,
-                _ => {}
-            }
-        }
-        if has_null && has_literal {
-            return Err(format!(
-                "table: pivot column '{c}' holds both NULL and the text '{NULL_DISPLAY}', which would share one header"
-            )
-            .into());
-        }
-    }
-
-    // Distinct col-tuples in first-seen order, then canonically ordered.
-    let mut col_tuples: Vec<Vec<String>> = Vec::new();
-    let mut seen: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
-    let mut total_tuples: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
-    for (i, row) in data.iter().enumerate() {
-        let tuple: Vec<String> = columns
-            .iter()
-            .map(|c| dim_str(row.get(c).unwrap_or(&Value::Null), tag_at(tags, i, c)))
-            .collect();
-        if columns.iter().any(|c| row.get(c).is_none_or(Value::is_null)) {
-            total_tuples.insert(tuple.clone());
-        }
-        if seen.insert(tuple.clone()) {
-            col_tuples.push(tuple);
-        }
-    }
-
-    let col_tuples = order_col_tuples(col_tuples, columns, types, data, tags)?;
-    let leaf_cols: Vec<String> = col_tuples
-        .iter()
-        .flat_map(|ct| pivot_leaf_keys(ct, values))
-        .collect();
-
-    let mut row_order: Vec<Vec<PyKey>> = Vec::new();
-    let mut row_map: std::collections::HashMap<Vec<PyKey>, serde_json::Map<String, Value>> =
-        std::collections::HashMap::new();
-    let mut filled: std::collections::HashMap<Vec<PyKey>, std::collections::HashSet<String>> =
-        std::collections::HashMap::new();
-    for (i, row) in data.iter().enumerate() {
-        let row_key = row_dims
-            .iter()
-            .map(|k| {
-                py_key(
-                    k,
-                    &dim_value(row.get(k).unwrap_or(&Value::Null), tag_at(tags, i, k)),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if !row_map.contains_key(&row_key) {
-            let mut m = serde_json::Map::new();
-            for k in row_dims {
-                m.insert(
-                    k.clone(),
-                    dim_value(row.get(k).unwrap_or(&Value::Null), tag_at(tags, i, k)),
-                );
-            }
-            if let Some(role) = row_role {
-                m.insert(
-                    role.to_string(),
-                    row.get(role).cloned().unwrap_or(Value::Null),
-                );
-            }
-            for leaf in &leaf_cols {
-                m.insert(leaf.clone(), Value::Null);
-            }
-            row_order.push(row_key.clone());
-            row_map.insert(row_key.clone(), m);
-        } else if row_role.is_some() {
-            let stored_role = role_of(&row_map[&row_key]);
-            let this_role = role_of(row);
-            if this_role != stored_role {
-                return Err(Diagnostic::new(
-                    &codes::ERR_TABLE_PIVOT_ROW_ROLE_CONFLICT,
-                    [
-                        ("row", json!(row_repr(&row_map[&row_key]))),
-                        ("stored_role", json!(stored_role)),
-                        ("this_role", json!(this_role)),
-                    ],
-                ));
-            }
-        }
-        let col_tuple: Vec<String> = columns
-            .iter()
-            .map(|c| dim_str(row.get(c).unwrap_or(&Value::Null), tag_at(tags, i, c)))
-            .collect();
-        let entry = row_map.get_mut(&row_key).expect("row_key just inserted");
-        let row_filled = filled.entry(row_key).or_default();
-        // A single measure fills one leaf per row; `zip` pairs it with `values[0]`.
-        for (leaf, m) in pivot_leaf_keys(&col_tuple, values).into_iter().zip(values) {
-            if !row_filled.insert(leaf.clone()) {
-                let tuple_repr = match col_tuple.as_slice() {
-                    [one] => format!("({},)", py_repr(&json!(one))),
-                    many => format!(
-                        "({})",
-                        many.iter()
-                            .map(|c| py_repr(&json!(c)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                };
-                return Err(Diagnostic::new(
-                    &codes::ERR_TABLE_PIVOT_DUPLICATE_CELL,
-                    [
-                        ("row", json!(row_repr(entry))),
-                        ("pivot_column", json!(tuple_repr)),
-                        ("measure", json!(m)),
-                    ],
-                ));
-            }
-            entry.insert(leaf, row.get(m).cloned().unwrap_or(Value::Null));
-        }
-    }
-    let wide_rows: Vec<_> = row_order
-        .into_iter()
-        .map(|k| row_map.remove(&k).expect("row key was inserted above"))
-        .collect();
-
-    let single_dim = columns.len() == 1;
-    let levels = if single_dim && n_measures == 1 {
-        Vec::new()
-    } else {
-        build_pivot_levels(&col_tuples, columns.len(), n_measures)
-    };
-
-    let mut pivoted_types = ColumnTypes::default();
-    for dim in row_dims.iter().chain(row_role.map(|role| role.to_string()).as_ref()) {
-        pivoted_types = pivoted_types.with(dim, types.get(dim)?.clone());
-    }
-    for col_tuple in &col_tuples {
-        for (leaf, measure) in pivot_leaf_keys(col_tuple, values).into_iter().zip(values) {
-            pivoted_types = pivoted_types.with(leaf, types.get(measure)?.clone());
-        }
-    }
-    let leaves = col_tuples
-        .iter()
-        .flat_map(|col_tuple| {
-            values.iter().map(|measure| LeafKind {
-                measure: measure.clone(),
-                total: total_tuples.contains(col_tuple),
-            })
-        })
-        .collect();
-    let mut col_order = row_dims.to_vec();
-    col_order.extend(leaf_cols);
-
-    Ok(PivotResult {
-        types: pivoted_types,
-        rows: wide_rows,
-        n_row_dims: row_dims.len(),
-        col_order,
-        levels,
-        single_measure: if n_measures == 1 {
-            Some(values[0].clone())
-        } else {
-            None
-        },
-        values: values.to_vec(),
-        leaves,
-        col_labels: col_tuples,
-    })
+    ::layout::families::table::list::gutter(cols.iter().any(is_list))
 }
 
 /// A pivot dimension's values print as a flat column of that dimension would:
@@ -2131,7 +1492,7 @@ pub(super) fn build_cell_data(
                             Some(Value::Array(items)) if is_list(col) => Cell {
                                 text: items
                                     .iter()
-                                    .map(list_item_text)
+                                    .map(::bind::table::list_item_text)
                                     .collect::<Vec<_>>()
                                     .join(&measure::LINE_SEP.to_string()),
                                 ..Default::default()
@@ -2408,9 +1769,7 @@ pub(super) fn visible_columns<'a>(
             let has_lane_cell = rows
                 .iter()
                 .any(|row| !is_date_text(kind, row.get(name)) && cfg.format.is_some());
-            let is_date = !is_numeric
-                && has_date_like
-                && (cfg.align.as_deref() == Some("right") || has_lane_cell);
+            let is_date = is_date_lane(is_numeric, has_date_like, cfg.align.as_deref() == Some("right"), has_lane_cell);
             // A day column: every non-blank cell is an ISO date or timestamp,
             // so the in-page menu can filter it by a range of days.
             let mut filled = rows
@@ -2518,41 +1877,6 @@ pub(super) fn visible_columns<'a>(
     Ok((cols, pivot_n_row_dims, pivot_levels_visible))
 }
 
-/// Chart-level pivot: reshape long → wide. Scoped to the corpus's shapes —
-/// see `pivot_table_data`'s doc comment for what's out of scope. Shared by
-/// the render and the natural-width measure, which size the same columns.
-pub(super) fn pivot_for(
-    r: &Resolved,
-    query_rows: &[serde_json::Map<String, Value>],
-    types: &ColumnTypes,
-    cell_text: &[CellRow],
-) -> Result<Option<PivotResult>, Diagnostic> {
-    let row_role = r.row_role.as_deref();
-    match &r.pivot_columns {
-        // An empty result has nothing to reshape: the header shows the resolved
-        // columns, as a flat table does.
-        Some(columns) if !columns.is_empty() && !query_rows.is_empty() => {
-            let (row_dims, values) = validate_pivot_fields(
-                query_rows,
-                r.rows.as_deref().unwrap_or_default(),
-                columns,
-                r.values.as_deref(),
-                row_role,
-            )?;
-            // The row-detail template names BASE columns; a pivot reshapes
-            // the rows into leaf columns, so no row could resolve it.
-            if r.link.is_some() {
-                return Err("table: a chart-root link on a pivot table not supported".into());
-            }
-            let mut pivot =
-                pivot_table_data(query_rows, types, cell_text, &row_dims, columns, &values, row_role)?;
-            label_column_dimensions(&mut pivot, r, columns, types)?;
-            Ok(Some(pivot))
-        }
-        _ => Ok(None),
-    }
-}
-
 /// The rows the table lays out and their declared types: the pivot's
 /// reshaped rows, else the query's.
 pub(super) fn table_rows<'a>(
@@ -2597,7 +1921,11 @@ pub(super) fn bind_chart(src: Source) -> Result<Chart, Diagnostic> {
         });
     }
 
-    let pivot = pivot_for(&r, src.rows, src.types, src.cell_text)?;
+    let fields = PivotFields { rows: r.rows.as_deref().unwrap_or_default(), columns: r.pivot_columns.as_deref().unwrap_or_default(), values: r.values.as_deref() };
+    let mut pivot = pivot_for(&fields, r.row_role.as_deref(), r.link.is_some(), src.rows, src.types, src.cell_text)?;
+    if let Some(pivot) = &mut pivot {
+        label_column_dimensions(pivot, &r, fields.columns, src.types)?;
+    }
     if has_row_rules && pivot.is_some() {
         return Err("table: style.row.conditional is not supported on a pivot table".into());
     }

@@ -24,6 +24,26 @@ impl<T> Tri<T> {
     }
 }
 
+/// Whether a layer set a leaf: the one provenance question every "did the board or chart author X"
+/// check asks of a folded patch (production's `pre_style.x is not None`, `model_fields_set`). An
+/// authored `null` is not authored: production cannot tell it from an absent leaf, and inherit
+/// refills it from its parent.
+pub trait IsAuthored {
+    fn is_authored(&self) -> bool;
+}
+
+impl<T> IsAuthored for Option<T> {
+    fn is_authored(&self) -> bool {
+        self.is_some()
+    }
+}
+
+impl<T> IsAuthored for Tri<T> {
+    fn is_authored(&self) -> bool {
+        matches!(self, Tri::Value(_))
+    }
+}
+
 /// An engine-decided value: a named rule the engine resolves, or a value.
 /// A rule's spelling is a contract.
 #[derive(Debug, Clone, PartialEq)]

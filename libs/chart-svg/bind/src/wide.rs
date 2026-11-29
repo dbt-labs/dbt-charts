@@ -1,7 +1,7 @@
 //! The wide-measures fold: a `y: [a, b]` chart unfolds into one row per (source row, measure),
 //! production's VL `fold` transform computed host-side so every family reads the same long rows.
 
-use column_types::{ColumnType, ColumnTypes};
+use column_types::{ColumnType, ColumnTypes, Dataset};
 use serde_json::Value;
 
 use crate::rows::row_str;
@@ -35,7 +35,7 @@ pub const WIDE_SERIES_SEPARATOR: &str = " - ";
 /// a bool renders `"True"`/`"False"`, disagreeing with `row_str`'s
 /// JSON-native `"true"`/`"false"` deliberately — everywhere else in this
 /// crate a bool cell reaches Vega's own `toString`, never Python's.
-fn wide_dimension_str(row: &serde_json::Map<String, Value>, field: &str) -> String {
+pub(crate) fn wide_dimension_str(row: &serde_json::Map<String, Value>, field: &str) -> String {
     match row.get(field) {
         Some(Value::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
         _ => row_str(row, field),
@@ -53,8 +53,17 @@ pub fn unfold_wide_rows(
     measures: &[String],
     dimension: Option<&str>,
 ) -> Vec<serde_json::Map<String, Value>> {
+    unfold_wide_indexed(rows, measures, dimension).into_iter().map(|(_, row)| row).collect()
+}
+
+/// `unfold_wide_rows`, each folded row beside the index of the source row it was cloned from.
+fn unfold_wide_indexed(
+    rows: &[serde_json::Map<String, Value>],
+    measures: &[String],
+    dimension: Option<&str>,
+) -> Vec<(usize, serde_json::Map<String, Value>)> {
     let mut out = Vec::new();
-    for row in rows {
+    for (source, row) in rows.iter().enumerate() {
         if let Some(dim) = dimension {
             if row.get(dim).map(Value::is_null).unwrap_or(true) {
                 continue;
@@ -73,7 +82,7 @@ pub fn unfold_wide_rows(
             folded.insert(WIDE_LABEL_FIELD.to_string(), Value::String(label));
             folded.insert(WIDE_KEY_FIELD.to_string(), Value::String(measure.clone()));
             folded.insert(WIDE_VALUE_FIELD.to_string(), value.clone());
-            out.push(folded);
+            out.push((source, folded));
         }
     }
     out
@@ -95,6 +104,15 @@ pub fn unfold_wide_types(types: &ColumnTypes, measures: &[String]) -> Result<Col
         .with(WIDE_LABEL_FIELD, ColumnType::String)
         .with(WIDE_KEY_FIELD, ColumnType::String)
         .with(WIDE_VALUE_FIELD, value))
+}
+
+/// The fold of a dataset: `unfold_wide_rows`' rows over the measures in the order given, and `lost`, which every folded
+/// row inherits from its source row (a column that rides along keeps what the seam lost of it). The cell tags are not
+/// carried: no cartesian family reads one off a folded row.
+pub fn unfold_wide_dataset(source: &Dataset, measures: &[String], order: &[String], dimension: Option<&str>) -> Result<Dataset, String> {
+    let (from, rows): (Vec<usize>, Vec<_>) = unfold_wide_indexed(&source.rows, order, dimension).into_iter().unzip();
+    let lost = if source.lost.is_empty() { Vec::new() } else { from.iter().map(|&i| source.lost[i].clone()).collect() };
+    Ok(Dataset { truncation: None, rows: rows.into(), schema: unfold_wide_types(&source.schema, measures)?, cell_text: Vec::new(), lost })
 }
 
 /// A scatter's wide fold as the validators and `bind` see it: rows folded in sorted measure order,
@@ -144,10 +162,7 @@ pub fn wide_series_names(
     rows: &[serde_json::Map<String, Value>],
 ) -> Vec<String> {
     let Some(dim) = dimension else { return measures.to_vec() };
-    let names: Vec<String> = wide_dimension_values(rows, dim)
-        .iter()
-        .flat_map(|v| measures.iter().map(move |m| format!("{v}{WIDE_SERIES_SEPARATOR}{m}")))
-        .collect();
+    let names = wide_series_in_fold_order(measures, dimension, rows);
     // Each composite series is sized by the sum of its own measure over its dimension value's rows.
     let mut sizes: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for row in rows {
@@ -161,6 +176,22 @@ pub fn wide_series_names(
         }
     }
     crate::stack::by_size(&names, &sizes, false)
+}
+
+/// The same series in the order the fold paints them: each `dimension` value in first-seen order, crossed with the
+/// authored measures in their order (`unfold_wide_rows`).
+pub fn wide_series_in_fold_order(
+    measures: &[String],
+    dimension: Option<&str>,
+    rows: &[serde_json::Map<String, Value>],
+) -> Vec<String> {
+    match dimension {
+        None => measures.to_vec(),
+        Some(dim) => wide_dimension_values(rows, dim)
+            .iter()
+            .flat_map(|v| measures.iter().map(move |m| format!("{v}{WIDE_SERIES_SEPARATOR}{m}")))
+            .collect(),
+    }
 }
 
 /// `_wide_fields.py::humanize_wide_series_name`: a wide series' painted
@@ -293,5 +324,20 @@ mod wide_fields_tests {
         assert_eq!(wide_series_display("units_sold", &labels), "units sold");
         assert_eq!(wide_series_display("EU - units_sold", &labels), "EU - units sold");
         assert_eq!(wide_series_display("EU", &labels), "EU");
+    }
+
+    #[test]
+    fn a_folded_row_keeps_what_the_seam_lost_of_the_row_it_came_from() {
+        let schema: ColumnTypes = serde_json::from_value(json!({"doc": {"kind": "json"}, "a": {"kind": "integer"}, "b": {"kind": "integer"}})).unwrap();
+        let source = Dataset {
+            rows: vec![row(json!({"doc": null, "a": 1, "b": 2})), row(json!({"doc": null, "a": null, "b": 3}))].into(),
+            schema,
+            lost: vec![["doc".to_string()].into(), Default::default()],
+            ..Dataset::default()
+        };
+        let measures = ["a".to_string(), "b".to_string()];
+        let folded = unfold_wide_dataset(&source, &measures, &measures, None).unwrap();
+        assert_eq!(folded.rows.len(), 3, "a null measure makes no row");
+        assert_eq!(folded.lost.iter().map(|lost| lost.len()).collect::<Vec<_>>(), [1, 1, 0]);
     }
 }

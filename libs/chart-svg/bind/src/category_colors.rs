@@ -9,20 +9,50 @@
 
 use std::collections::{HashMap, HashSet};
 
-use column_types::{ColumnType, ColumnTypes, Dataset};
+use board_model::board::Board;
+use board_model::chart::ChartLink;
+use board_model::primitives::LinkSpec;
+use board_model::variable::StaticOptions;
+use column_types::{ColumnType, Dataset};
 use diagnostic::{codes, diag, Diagnostic};
 use indexmap::IndexMap;
-use serde_json::json;
+use serde_json::{json, Value};
+
+use crate::board::ChartStyles;
+use crate::run::RunResult;
 
 
 /// Authored pins: data field to (value to color).
 pub type Pins = IndexMap<String, IndexMap<String, String>>;
 
-/// The distinct values one chart draws per bound field, in first-seen row order.
-pub type ChartFieldValues = IndexMap<String, Vec<String>>;
+/// What one chart draws for one color field (`FieldObservation`): its distinct values in first-seen row
+/// order, a null cell last as the series `null`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FieldObservation {
+    pub values: Vec<String>,
+    /// Each value's sum of the chart's measure (a scatter's mean), in first-seen order; empty for a chart with no
+    /// additive measure, which weighs nothing.
+    pub totals: IndexMap<String, f64>,
+    /// The order the author explicitly asked of this chart (`stack_order: data` or `alphabetical`); empty when none.
+    pub stacked: Vec<String>,
+}
 
-/// Fewer charts than this have no cross-chart consistency problem to solve.
-const MIN_CHARTS_FOR_BINDING: usize = 2;
+/// What one chart draws, per color field.
+pub type ChartFieldValues = IndexMap<String, FieldObservation>;
+
+/// The text the engine names a null color cell by: a drawn null owns a slot like any value.
+const NULL_SERIES: &str = "null";
+
+/// How a chart sizes the series it colors: the column whose sum is a series' size (a scatter's mean), a ranged bar's
+/// start column, whether the author runs the measure axis backwards, and the explicit stack order asked of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sizing<'a> {
+    pub measure: Option<&'a str>,
+    pub mean: bool,
+    pub start: Option<&'a str>,
+    pub backwards: bool,
+    pub stack_order: Option<&'a str>,
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct CategoryColorScale {
@@ -38,91 +68,168 @@ pub struct CategoryColorScale {
     pub unseen_pins: IndexMap<String, String>,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Observed {
-    Values(Vec<String>),
-    /// The field names positions or measures, not categories: it cannot bind
-    /// for any chart on the board.
-    Disqualified,
-}
-
-/// The distinct strings `field` holds in `dataset`. A null is skipped, not
-/// disqualifying; a column not declared `string` disqualifies the field, and so
-/// does a column whose every value is date-shaped, since a time axis is ordered,
-/// not a set of names. A pinned field skips the date test: the author named its
-/// values. A column the schema does not declare, or a cell its `string`
-/// declaration contradicts, is an error.
-pub fn observe(dataset: &Dataset, field: &str, pinned: bool) -> Result<Observed, Diagnostic> {
-    if dataset.schema.get(field).map_err(Diagnostic::refused)? != &ColumnType::String {
-        return Ok(Observed::Disqualified);
-    }
-    ColumnTypes::default()
-        .with(field, ColumnType::String)
-        .check_rows(&dataset.rows)
-        .map_err(|mismatch| mismatch.into_diagnostic())?;
+/// The distinct strings `field` holds in `dataset` and whether a cell is null, or `None` for a column that names
+/// positions or measures (a non-null cell that is not a string, or a column not declared `string`).
+fn column_values(dataset: &Dataset, field: &str) -> Option<(Vec<String>, bool)> {
+    let declared_text = dataset.schema.0.get(field).is_none_or(|declared| *declared == ColumnType::String);
     let mut values: Vec<String> = Vec::new();
-    for text in dataset.rows.iter().filter_map(|row| row.get(field)?.as_str()) {
+    let mut has_null = false;
+    for cell in dataset.rows.iter().map(|row| row.get(field).unwrap_or(&Value::Null)) {
+        if cell.is_null() {
+            has_null = true;
+            continue;
+        }
+        let text = cell.as_str().filter(|_| declared_text)?;
         if !values.iter().any(|seen| seen == text) {
             values.push(text.to_string());
         }
     }
-    if !pinned && !values.is_empty() && values.iter().all(|v| column_types::is_date_like(v)) {
-        return Ok(Observed::Disqualified);
-    }
-    Ok(Observed::Values(values))
+    Some((values, has_null))
 }
 
-/// One scale per bound field. A field binds when it is authored or at least two
-/// charts encode it. Slots go to the pins first, then to `seeded` options (the
-/// options of a variable a chart's link sets from the field), then to the values
-/// the data holds in first-seen order. Seeding never binds a field on its own
-/// and never costs one: options the palette cannot seat are left unseeded.
+/// The distinct names a chart's `color:` field holds, in the order the plan seats them (`_observe`), over the rows the chart draws and the rows that rank its series (`ranking_rows`: the board under
+/// its variables' defaults, so a filter never reshuffles the plan): the ranking view's names seat first, then the drawn
+/// view's, and either view naming positions or measures disqualifies the field. `None` is a disqualified field.
+pub fn observe_ranked(drawn: &Dataset, ranking: &Dataset, field: &str, pinned: bool) -> Option<Vec<String>> {
+    let (mut ranking_values, ranking_null) = column_values(ranking, field)?;
+    let (mut drawn_values, drawn_null) = column_values(drawn, field)?;
+    let mut named = ranking_values.clone();
+    named.extend(drawn_values.iter().filter(|value| !ranking_values.contains(value)).cloned());
+    if !pinned && !named.is_empty() && named.iter().all(|v| column_types::is_date_like(v)) {
+        return None;
+    }
+    if ranking_null {
+        ranking_values.push(NULL_SERIES.to_string());
+    }
+    if drawn_null {
+        drawn_values.push(NULL_SERIES.to_string());
+    }
+    let extra: Vec<String> = drawn_values.into_iter().filter(|value| !ranking_values.contains(value)).collect();
+    ranking_values.extend(extra);
+    Some(ranking_values)
+}
+
+/// Each series' sum of `measure` over `rows` (`series_totals`), or its mean (`series_means`), in first-seen order.
+/// A ranged bar's measure is each bar's drawn length from `start` (`_bar_lengths`), not where it ends.
+pub fn series_sizes(dataset: &Dataset, field: &str, sizing: &Sizing<'_>) -> IndexMap<String, f64> {
+    let Some(measure) = sizing.measure else { return IndexMap::new() };
+    let number = |row: &serde_json::Map<String, Value>, column: &str| row.get(column).filter(|cell| cell.is_number()).and_then(Value::as_f64);
+    // `sized`: every cell of the measure is a number or null; a text one leaves the chart unweighed.
+    if dataset.rows.iter().any(|row| row.get(measure).is_some_and(|cell| !cell.is_null() && !cell.is_number())) {
+        return IndexMap::new();
+    }
+    let mut sums: IndexMap<String, (f64, usize)> = IndexMap::new();
+    for row in dataset.rows.iter() {
+        let Some(series) = row.get(field).filter(|cell| !cell.is_null()) else { continue };
+        let size = match sizing.start {
+            Some(start) => number(row, measure).zip(number(row, start)).map(|(end, start)| (end - start).abs()),
+            None => number(row, measure),
+        };
+        if let Some(size) = size {
+            let entry = sums.entry(py_series_name(series)).or_default();
+            entry.0 += size;
+            entry.1 += 1;
+        }
+    }
+    let mut totals: IndexMap<String, f64> = sums.into_iter().map(|(name, (sum, n))| (name, if sizing.mean { sum / n as f64 } else { sum })).collect();
+    if sizing.backwards && !totals.is_empty() {
+        // A rank (1 on top) makes the smaller value the better one: flipped by magnitude, the scale size ranks on.
+        let sizes: Vec<f64> = totals.values().map(|total| total.abs()).collect();
+        let top = sizes.iter().copied().fold(f64::MIN, f64::max) + sizes.iter().copied().fold(f64::MAX, f64::min);
+        totals = totals.into_iter().map(|(name, total)| (name, top - total.abs())).collect();
+    }
+    totals
+}
+
+/// `str(cell)` of a series name: the text itself.
+fn py_series_name(cell: &Value) -> String {
+    cell.as_str().map_or_else(|| cell.to_string(), str::to_string)
+}
+
+/// `values` in the order that has no author behind it: their own, else size. Values that are all one stem and a
+/// number (`P1`..`P10`) go by the number. Otherwise the largest total takes the first slot, by magnitude (a series
+/// summing to -100 draws larger than one summing to 10); each chart's totals first become shares, so charts on
+/// different measures weigh equally. Ties go alphabetical (`_ranked`).
+fn ranked(values: &[&str], observations: &[&FieldObservation]) -> Vec<String> {
+    let numbers: Option<Vec<(String, u64)>> = values.iter().map(|value| crate::stack::ranked_number(value)).collect();
+    if let Some(numbers) = numbers.filter(|numbers| numbers.windows(2).all(|pair| pair[0].0 == pair[1].0)) {
+        let mut order: Vec<usize> = (0..values.len()).collect();
+        order.sort_by(|a, b| numbers[*a].1.cmp(&numbers[*b].1).then_with(|| values[*a].cmp(values[*b])));
+        return order.into_iter().map(|i| values[i].to_string()).collect();
+    }
+    let mut weight: HashMap<&str, f64> = values.iter().map(|value| (*value, 0.0)).collect();
+    for chart in observations {
+        let grand_total: f64 = chart.totals.values().map(|total| total.abs()).sum();
+        if grand_total == 0.0 {
+            continue;
+        }
+        for (value, total) in &chart.totals {
+            if let Some(weight) = weight.get_mut(value.as_str()) {
+                *weight += total.abs() / grand_total;
+            }
+        }
+    }
+    let mut ordered: Vec<&str> = values.to_vec();
+    ordered.sort_by(|a, b| weight[b].total_cmp(&weight[a]).then_with(|| a.cmp(b)));
+    ordered.into_iter().map(str::to_string).collect()
+}
+
+/// Every value the field seats, in slot order: what the author said (the variable's `options`, then explicit stack
+/// orders), then the rest ranked (`_discover`).
+fn discover(options: &[String], stacked: &[&str], drawn: &[&str], observations: &[&FieldObservation]) -> Vec<String> {
+    let mut said: Vec<String> = Vec::new();
+    for value in options.iter().map(String::as_str).chain(stacked.iter().copied()) {
+        if !said.iter().any(|seen| seen == value) {
+            said.push(value.to_string());
+        }
+    }
+    let mut rest: Vec<&str> = Vec::new();
+    for value in drawn.iter().copied() {
+        if !said.iter().any(|seen| seen == value) && !rest.contains(&value) {
+            rest.push(value);
+        }
+    }
+    said.extend(ranked(&rest, observations));
+    said
+}
+
+/// One scale per field some chart colors by, whether one chart or many do. One rule decides which slot each value
+/// of a field takes, on every chart type: what the author said, in this order (the pins; the options of a variable
+/// a chart's link sets from the field, `seeded`, in option order; then an explicit `stack_order: data` or
+/// `alphabetical` on a chart); then the values' own order when they are all one stem and a number; then size, the
+/// largest total first, ties alphabetical. Slot assignment never reads row order. Seeding never costs a binding:
+/// options the palette cannot seat alongside the pins are left unseeded.
 ///
-/// A field with more values than the palette seats does not bind, except an
-/// authored one, which is refused.
+/// A field with more values than the palette seats does not bind, except an authored one, which is refused.
 pub fn plan_category_colors(
     observations: &[ChartFieldValues],
     authored: &Pins,
     palette: &[String],
     seeded: &IndexMap<String, Vec<String>>,
 ) -> Result<IndexMap<String, CategoryColorScale>, Diagnostic> {
-    let mut chart_counts: IndexMap<&str, usize> = IndexMap::new();
-    let mut observed: IndexMap<&str, Vec<&str>> =
-        authored.keys().map(|field| (field.as_str(), Vec::new())).collect();
+    let mut per_field: IndexMap<&str, Vec<&FieldObservation>> = authored.keys().map(|field| (field.as_str(), Vec::new())).collect();
     for chart in observations {
-        for (field, values) in chart {
-            *chart_counts.entry(field).or_default() += 1;
-            let seen = observed.entry(field).or_default();
-            for value in values {
-                if !seen.contains(&value.as_str()) {
-                    seen.push(value);
-                }
-            }
+        for (field, observation) in chart {
+            per_field.entry(field).or_default().push(observation);
         }
     }
 
-    let mut fields: Vec<&str> = chart_counts.keys().copied().collect();
-    fields.extend(authored.keys().map(String::as_str).filter(|f| !chart_counts.contains_key(f)));
-
     let mut scales = IndexMap::new();
-    for field in fields {
+    for (field, field_observations) in per_field {
         let is_authored = authored.contains_key(field);
-        if !is_authored && chart_counts.get(field).copied().unwrap_or(0) < MIN_CHARTS_FOR_BINDING {
-            continue;
-        }
         let options: &[String] = seeded.get(field).map_or(&[], Vec::as_slice);
-        let seen = &observed[field];
-        let discovered: Vec<&str> = options
-            .iter()
-            .map(String::as_str)
-            .chain(seen.iter().copied().filter(|v| !options.iter().any(|o| o == v)))
-            .collect();
-        if discovered.is_empty() {
+        let stacked: Vec<&str> = field_observations.iter().flat_map(|o| o.stacked.iter().map(String::as_str)).collect();
+        let drawn: Vec<&str> = field_observations.iter().flat_map(|o| o.values.iter().map(String::as_str)).collect();
+        if drawn.is_empty() && options.is_empty() {
             continue;
         }
-        let mut seats = Seats::for_values(authored.get(field), &discovered, palette);
-        if seats.needed > palette.len() && !options.is_empty() {
-            seats = Seats::for_values(authored.get(field), seen, palette);
+        let seated = discover(options, &stacked, &drawn, &field_observations);
+        let seated: Vec<&str> = seated.iter().map(String::as_str).collect();
+        let unseeded = (!options.is_empty()).then(|| discover(&[], &stacked, &drawn, &field_observations));
+        let mut seats = Seats::for_values(authored.get(field), &seated, palette);
+        let unseeded_refs: Vec<&str> = unseeded.iter().flatten().map(String::as_str).collect();
+        if unseeded.is_some() && seats.needed > palette.len() {
+            seats = Seats::for_values(authored.get(field), &unseeded_refs, palette);
         }
         if seats.needed > palette.len() {
             if !is_authored {
@@ -140,6 +247,19 @@ pub fn plan_category_colors(
         scales.insert(field.to_string(), seats.into_scale(field, palette)?);
     }
     Ok(scales)
+}
+
+/// The board scale for `field` among `scales` (`category_scale_for`).
+pub fn category_scale_for<'a>(scales: &'a [CategoryColorScale], field: &str) -> Option<&'a CategoryColorScale> {
+    scales.iter().find(|scale| scale.field == field)
+}
+
+/// The scale a chart that draws `field` over `palette` paints from (`_bound_scales`, then
+/// `category_scale_for`). The plan seats against the board's palette, but a chart's own palette can be
+/// shorter: a scale whose highest slot it cannot seat is dropped and the chart colors by position,
+/// as it did before the board seated the field.
+pub fn scale_for<'a>(scales: &'a [CategoryColorScale], field: &str, palette: &[String]) -> Option<&'a CategoryColorScale> {
+    category_scale_for(scales, field).filter(|scale| scale.slots.values().all(|slot| *slot < palette.len()))
 }
 
 /// The palette slot `value` owns under `scale`, valid for a palette of `palette_len` swatches
@@ -297,5 +417,114 @@ impl<'a> Seats<'a> {
             overrides,
             unseen_pins: self.unseen,
         })
+    }
+}
+
+/// The cells of a choice variable's options, as authored or queried.
+pub fn option_cells(name: &str, variable: &board_model::variable::Variable, run: &RunResult, styles: &ChartStyles) -> Result<Vec<Value>, Diagnostic> {
+    Ok(match crate::variables::static_options(variable) {
+        Some(StaticOptions::Strings(texts)) => texts.iter().cloned().map(Value::String).collect(),
+        Some(StaticOptions::Numbers(numbers)) => numbers.iter().cloned().map(Value::Number).collect(),
+        None => crate::variables::query_option_cells(name, variable, run, &styles.root_queries)?.into_iter().cloned().collect(),
+    })
+}
+
+/// The options a choice variable's linked charts seed their color field with (`_linked_options`): a
+/// chart whose authored link is exactly `?name={{ color }}`, where `name` is a select, radio or
+/// multiselect the board declares, seeds its `color:` field with that variable's options in option
+/// order, so a filter that leaves rows for one option moves no series' swatch. Each option is the text
+/// the engine prints it as (a JSON scalar's own text); a list holding anything but scalars seeds nothing.
+pub fn linked_options(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<IndexMap<String, Vec<String>>, Diagnostic> {
+    let mut seeded = IndexMap::new();
+    for (_, _, chart) in crate::placed_charts(board)? {
+        let (Some(field), Some(ChartLink::On(LinkSpec::Url(link)))) = (crate::color_field(chart), chart.base().and_then(|base| base.link.as_ref())) else {
+            continue;
+        };
+        let Some((name, _)) = crate::links::setter(link.as_str()).filter(|(_, channel)| *channel == "color") else {
+            continue;
+        };
+        let Some(variable) = crate::links::choice_variable(&board.body, name) else {
+            continue;
+        };
+        let cells = option_cells(name, variable, run, styles)?;
+        let Some(texts) = cells.iter().map(scalar_text).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let mut options: Vec<String> = Vec::new();
+        for text in texts {
+            if !options.contains(&text) {
+                options.push(text);
+            }
+        }
+        if !options.is_empty() {
+            seeded.insert(field.to_string(), options);
+        }
+    }
+    Ok(seeded)
+}
+
+/// `json.dumps` of a string, number or boolean option; `None` for any other cell.
+fn scalar_text(cell: &Value) -> Option<String> {
+    match cell {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(n) => Some(match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(int), ..) => int.to_string(),
+            (None, Some(uint), _) => uint.to_string(),
+            (None, None, Some(float)) => d3rs::py_float::float_repr(float),
+            (None, None, None) => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// `WARN-CATEGORY-COLOR-PIN-UNSEEN` (`render/warnings/category_color_pin_unseen.py`): one warning per
+/// field whose scale dropped a pin because this render never draws its value, when the absence is
+/// definite: a chart drawing the field reads no board variable, so no filter can have hidden the
+/// value, or a dropped pin is a near miss of a drawn value, a likely typo. A pin absent only from
+/// variable-filtered rows is a pin for another selection, which is what pins are for.
+pub fn unseen_pin_warnings(board: &Board, styles: &ChartStyles, scales: &[CategoryColorScale]) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let charts = crate::placed_charts(board)?;
+    let mut warnings: Vec<Diagnostic> = Vec::new();
+    for (_, _, chart) in &charts {
+        let Some(scale) = crate::color_field(chart).and_then(|field| category_scale_for(scales, field)) else {
+            continue;
+        };
+        if scale.unseen_pins.is_empty() || warnings.iter().any(|seen| seen.params.get("field") == Some(&json!(scale.field))) {
+            continue;
+        }
+        let drawn: Vec<String> = scale.slots.keys().cloned().collect();
+        let mut definite = false;
+        for (_, _, drawing) in &charts {
+            let draws_field = crate::color_field(drawing) == Some(scale.field.as_str());
+            definite |= draws_field && crate::query_id(drawing)?.is_some_and(|query| !styles.variable_queries.contains(query));
+        }
+        let near_miss = scale.unseen_pins.keys().any(|pin| model_core::nearest(pin, &drawn).is_some());
+        if !definite && !near_miss {
+            continue;
+        }
+        let values: Vec<String> = scale
+            .unseen_pins
+            .keys()
+            .map(|pin| match model_core::nearest(pin, &drawn) {
+                Some(close) => format!("`{pin}` (did you mean `{close}`?)"),
+                None => format!("`{pin}`"),
+            })
+            .collect();
+        warnings.push(
+            diag::warn_category_color_pin_unseen(scale.field.as_str(), values.join(", "), backticked_list(&drawn))
+                .with_sink_param("path", json!(format!("style.charts.category_colors.{}", scale.field))),
+        );
+    }
+    Ok(warnings)
+}
+
+/// `backticked_list`: the values backticked and comma-joined, the first ten and a count of the rest.
+fn backticked_list(values: &[String]) -> String {
+    const MAX_LISTED_VALUES: usize = 10;
+    let shown = values.iter().take(MAX_LISTED_VALUES).map(|value| format!("`{value}`")).collect::<Vec<_>>().join(", ");
+    match values.len().saturating_sub(MAX_LISTED_VALUES) {
+        0 => shown,
+        rest => format!("{shown} and {rest} more"),
     }
 }

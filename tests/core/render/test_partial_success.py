@@ -1129,6 +1129,9 @@ def test_resolve_failures_do_not_leak_between_renders() -> None:
     assert "ERR-PIE-NULL-THETA" not in healthy_result.output
 
 
+@pytest.mark.legacy_render(
+    "injects its failure into a render-stage internal of the current renderer"
+)
 def test_resolve_time_error_tile_carries_full_chart_identity() -> None:
     """The resolve-time error tile's wrapper attributes match the render-time one.
 

@@ -1138,7 +1138,7 @@ pub fn variable_link(
     let pairs: Vec<String> = params
         .iter()
         .map(|(key, value)| {
-            format!("{}={}", crate::href::quote_plus(key), crate::href::quote_plus(value))
+            format!("{}={}", bind::links::quote_plus(key), bind::links::quote_plus(value))
         })
         .collect();
     Ok(format!("?{}", pairs.join("&")))
@@ -3006,7 +3006,7 @@ pub fn render_variables_strip_svg(
         let dx = *offsets.get(&reset.y.to_bits()).unwrap_or(&0.0);
         // A chart's legend view is board state a Reset clears, though no control draws it.
         let enabled = controls.iter().any(|c| overridden.contains(&c.name))
-            || overridden.iter().any(|name| name.starts_with(crate::legend_view::PARAM_PREFIX));
+            || overridden.iter().any(|name| name.starts_with(::bind::variables::LEGEND_VIEW_PREFIX));
         drawn.push(draw_reset(reset, dx, vs, enabled, fonts_dir)?);
     }
 

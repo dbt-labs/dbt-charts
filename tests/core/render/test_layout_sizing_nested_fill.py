@@ -25,7 +25,9 @@ from ..._run import Run
 
 _TALL_TEXT = json.dumps("# Tall card\n\n" + "line\n\n" * 18)
 _MID_TEXT = json.dumps("# Mid card\n\n" + "line\n\n" * 12)
-_CANVAS = re.compile(r'<svg[^>]*class="marks"[^>]*height="([\d.]+)"')
+_CANVAS = re.compile(
+    r'<svg(?=[^>]*\bclass="marks")(?=[^>]*(?<![-\w])height="([\d.]+)")'
+)
 _TITLE_BASELINE = re.compile(r'<text[^>]* y="([\d.]+)"[^>]*data-authored-kind="title"')
 _CHART_BOX = re.compile(r'data-chart-id="(\w+)"[^>]*?data-chart-height="([\d.]+)"')
 

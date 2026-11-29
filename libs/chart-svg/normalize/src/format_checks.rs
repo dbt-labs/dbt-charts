@@ -222,14 +222,7 @@ fn number_explanation(spec: &str, error: &ParseError) -> String {
                 `compact` (money: `currency_compact`); otherwise use a d3-format spec such as `,.0f`."
             .to_string();
     }
-    let reason = match error {
-        ParseError::Precision { .. } => "precision requires at least one digit after '.'".to_string(),
-        ParseError::Type { found, .. } => format!(
-            "invalid type {}; the engine draws the types f, %, s, d, r, g, p, e, or none for the default",
-            py_str_repr(&found.to_string())
-        ),
-        ParseError::Trailing { rest, .. } => format!("unexpected characters {} after type", py_str_repr(rest)),
-    };
+    let reason = error.reason(py_str_repr);
     format!(
         "it is not an engine-predefined format name, not a key in `style.formats`, and is not a valid \
          d3-format spec ({reason} at position {}).",

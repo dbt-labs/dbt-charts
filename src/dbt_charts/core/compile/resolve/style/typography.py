@@ -287,9 +287,15 @@ def own_title_fonts(
     from dbt_charts.core.compile.resolve.style.chart_context import (  # noqa: PLC0415
         build_chart_style_context,
     )
+    from dbt_charts.core.compile.resolve.style.fonts import (  # noqa: PLC0415
+        expand_chart_fonts,
+    )
 
     try:
-        local = build_chart_style_context(chart_style_context, chart)
+        local = build_chart_style_context(
+            chart_style_context,
+            expand_chart_fonts(chart, chart.id, chart_style_context),
+        )
     except (DbtChartsError, ValueError):
         local = chart_style_context
     return title_fonts_by_tier(local)

@@ -6,11 +6,10 @@ use ::bind::rows::{distinct_values, row_num};
 use diagnostic::Diagnostic;
 use crate::layout::{IntrinsicWidth, Layout, Rect};
 use crate::{Padding, Payload};
-use diagnostic::codes;
 
 use measure::{FontBook, Measure};
 use scene::Node;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::borrow::Cow;
 
 use super::bind::Bound;
@@ -18,7 +17,8 @@ use super::continuous::{XLayers, render_vertical_continuous_x};
 use super::horizontal::render_horizontal;
 use super::off_chart::warn_if_undrawable;
 use super::vertical::render_vertical;
-use super::{BarResolved, ContinuousWidth, MarkStyle, continuous_max_size, x_resolution};
+use super::{BarResolved, x_resolution};
+use ::layout::plot::continuous_bars::{band_too_narrow, warn_continuous_bars_overlap};
 
 /// A bar chart fills the width it is given: nothing to hug.
 pub fn intrinsic(_bound: &Bound, _measure: &Measure) -> Result<Option<IntrinsicWidth>, Diagnostic> {
@@ -36,10 +36,10 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     if bound.r.multiples.is_some() {
         return Err("bar: layout draws one plot; a multiples chart is composed by render".into());
     }
-    crate::annotation::reserve_key(
+    ::layout::plot::annotation::reserve_key(
         || layout_once(bound, cell, measure),
         || {
-            crate::annotation::force_numbers(&bound.r.annotations);
+            ::layout::plot::annotation::force_numbers(&bound.r.annotations);
             layout_once(bound, cell, measure)
         },
         |laid| &laid.diagnostics,
@@ -117,10 +117,6 @@ fn draw(bound: &Bound, payload: &Payload, fonts: &FontBook) -> Result<Drawn, Dia
     }
 }
 
-/// `bar_band_width_too_narrow._MIN_BAND_WIDTH_PX`: below it a bar's fill is
-/// swallowed by the border strokes bracketing it.
-pub(super) const MIN_BAND_WIDTH_PX: f64 = 4.0;
-
 /// The scale a vertical bar's x draws on, as the density warnings read it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum XScale {
@@ -150,73 +146,6 @@ impl XScale {
     }
 }
 
-/// `WARN-BAR-BAND-WIDTH-TOO-NARROW` over a band scale: `extent` px split into
-/// `distinct` bands, each split again across `series` grouped columns.
-pub(super) fn warn_band_too_narrow(chart_id: &str, extent: f64, distinct: usize, series: usize) {
-    if distinct == 0 {
-        return;
-    }
-    let bar_width = extent / distinct as f64 / series as f64;
-    if bar_width >= MIN_BAND_WIDTH_PX {
-        return;
-    }
-    diagnostic::warn(Diagnostic::new(
-        &codes::WARN_BAR_BAND_WIDTH_TOO_NARROW,
-        [
-            ("bar_width", json!(bar_width)),
-            ("chart_id", json!(chart_id)),
-            ("distinct", json!(distinct)),
-            ("min_band_width", json!(MIN_BAND_WIDTH_PX)),
-            ("render_width", json!(extent)),
-            ("series", json!(series)),
-        ],
-    ));
-}
-
-/// `WARN-BAR-BAND-WIDTH-TOO-NARROW` over a numeric x: the bar is wider than
-/// the closest two x values are apart, so neighbors overlap. `min_band_width`
-/// carries that step, and the `continuous` sink param tells the Python sink to
-/// word it as production's continuous branch does.
-pub(super) fn warn_continuous_bars_overlap(
-    chart_id: &str,
-    mark: &MarkStyle,
-    rows: &[serde_json::Map<String, Value>],
-    x_field: &str,
-    render_width: f64,
-) -> Result<(), String> {
-    let mut xs: Vec<f64> = rows.iter().filter_map(|row| row_num(row, x_field)).collect();
-    xs.sort_by(f64::total_cmp);
-    xs.dedup();
-    let (Some(&first), Some(&last)) = (xs.first(), xs.last()) else { return Ok(()) };
-    if xs.len() < 2 || last - first <= 0.0 {
-        return Ok(());
-    }
-    let reserved = mark.size.unwrap_or_else(|| continuous_max_size(mark));
-    let usable = render_width - reserved;
-    if usable <= 0.0 {
-        return Ok(());
-    }
-    let step_px = xs.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min) * (usable / (last - first));
-    let bar_width = ContinuousWidth::of(mark)?.at(step_px);
-    if bar_width > step_px {
-        diagnostic::warn(
-            Diagnostic::new(
-                &codes::WARN_BAR_BAND_WIDTH_TOO_NARROW,
-                [
-                    ("bar_width", json!(bar_width)),
-                    ("chart_id", json!(chart_id)),
-                    ("distinct", json!(xs.len())),
-                    ("min_band_width", json!(step_px)),
-                    ("render_width", json!(render_width)),
-                    ("series", json!(1)),
-                ],
-            )
-            .with_sink_param("continuous", json!(true)),
-        );
-    }
-    Ok(())
-}
-
 /// The density warnings of a vertical bar chart's x axis over `width` px:
 /// production's detectors read the spec's own `width`, which is the card
 /// width (or a facet's naive panel width), never the fitted plot.
@@ -230,9 +159,9 @@ pub(super) fn warn_vertical_density(
 ) -> Result<(), String> {
     match x {
         XScale::GrainedTemporal | XScale::ContinuousTemporal => Ok(()),
-        XScale::Numeric => warn_continuous_bars_overlap(chart_id, &r.style.mark, rows, &r.x, width),
+        XScale::Numeric => warn_continuous_bars_overlap(chart_id, &r.style.mark.sizing(), rows.iter().filter_map(|row| row_num(row, &r.x)).collect(), width),
         XScale::Band => {
-            warn_band_too_narrow(chart_id, width, distinct_values(rows, &r.x), series);
+            band_too_narrow(chart_id, width, distinct_values(rows, &r.x), series).into_iter().for_each(diagnostic::warn);
             Ok(())
         }
     }

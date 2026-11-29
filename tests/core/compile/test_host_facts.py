@@ -56,6 +56,7 @@ def test_the_facts_carry_each_query_chart_link_and_suppression(
     assert got["version"] == HOST_FACTS_VERSION
     assert got["queries"]["q"] == {
         "label": "q",
+        "name": "q",
         "authored": True,
         "type": "sql",
         "source": "wh",
@@ -124,3 +125,19 @@ def test_a_nested_boards_style_links_match_pythons_and_warn_the_same(
         d.model_dump() for d in check_link_targets(from_python, project, "charts/a.yml")
     ]
     assert [d["field"] for d in got] == ["style.footer.link"]
+
+
+def test_a_schema_query_carries_the_relation_it_inspects(tmp_path: Path) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  wh:\n    type: duckdb\n    path: wh.duckdb\n", encoding="utf-8"
+    )
+    (tmp_path / "a.yml").write_text(
+        "queries:\n  cols:\n    type: schema\n    source: wh\n"
+        "    schema: analytics\n    table: events\n"
+        "charts:\n  t:\n    type: table\n    query: cols\nrows:\n  - t\n",
+        encoding="utf-8",
+    )
+    board = engine_compile(FilesystemProject(tmp_path).path("a.yml"))
+    query = parse_host_facts(board.host_facts_json())["queries"]["cols"]
+    assert query["type"] == "schema"
+    assert (query["schema"], query["table"]) == ("analytics", "events")

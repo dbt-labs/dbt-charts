@@ -15,13 +15,19 @@ pub const RENDERED_AT: &str = "2026-11-06T12:00:00Z";
 pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
     RunResult {
         datasets,
+        default_datasets: IndexMap::new(),
         variables: IndexMap::new(),
         overridden: Default::default(),
         presets: Default::default(),
         chart_errors: IndexMap::new(),
         empty_filters: IndexMap::new(),
         automatic_links: IndexMap::new(),
+        fk_column_links: IndexMap::new(),
         geo: IndexMap::new(),
-        env: RenderEnv { link_context: None, rendered_at: RENDERED_AT.parse().expect("RENDERED_AT is an RFC 3339 instant") },
+        images: Default::default(),
+        image_failures: Default::default(),
+        builtins: Default::default(),
+        preset_windows: Default::default(),
+        env: RenderEnv { link_context: None, interactive_controls: false, page_runtime: false, flat_export: false, template_output_bytes: 10_000_000, template_spent: Default::default(), data_as_of: None, is_placeholder: false, rendered_at: RENDERED_AT.parse().expect("RENDERED_AT is an RFC 3339 instant") },
     }
 }

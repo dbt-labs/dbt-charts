@@ -248,6 +248,10 @@ pub fn authored_path(body: &BoardBody, at: &ItemId) -> Result<Vec<String>, Strin
     let mut out = Vec::new();
     let mut layout = &body.layout;
     for (key, index) in position_steps(at) {
+        // A grid cell's `item` is the cell's content, never a segment of a path below it.
+        if key == "item" && index.is_none() {
+            continue;
+        }
         out.push(key.to_string());
         let Some(i) = index else { continue };
         let item = match (key, layout) {
@@ -339,6 +343,29 @@ fn walk<'a>(layout: &'a Layout, at: ItemId, pane: &mut Vec<usize>, out: &mut Vec
                 pane.pop();
             }
         }
+    }
+}
+
+/// Drops an authored empty title or text from `body`, its nested boards and its tab panes:
+/// production reads each as `if board.title:`, `if board.text:` and `if tab_item.text`, so an empty
+/// one is none, and a later `Some` holds text the author wrote.
+pub fn drop_empty_prose(body: &mut BoardBody) {
+    body.title = body.title.take().filter(|title| !title.as_str().is_empty());
+    body.text = body.text.take().filter(|text| !text.as_str().is_empty());
+    drop_empty_in(&mut body.layout);
+}
+
+fn drop_empty_in(layout: &mut Layout) {
+    match layout {
+        Layout::Rows(items) | Layout::Cols(items) => items.iter_mut().for_each(drop_empty_item),
+        Layout::Grid(g) => g.items.iter_mut().for_each(|cell| drop_empty_item(&mut cell.item)),
+        Layout::Tabs(tabs) => tabs.values_mut().for_each(|tab| drop_empty_prose(&mut tab.body)),
+    }
+}
+
+fn drop_empty_item(item: &mut LayoutItem) {
+    if let LayoutItem::Board(b) = item {
+        drop_empty_prose(&mut b.body);
     }
 }
 

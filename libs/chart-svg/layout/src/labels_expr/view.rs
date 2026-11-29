@@ -185,7 +185,7 @@ pub fn register_linear(name: &str, lo: f64, hi: f64, span: Span) {
 
 /// The categories of a band or point scale, as the strings Vega's scale holds.
 fn category_domain(domain: &[String]) -> Result<Vec<Val>, String> {
-    domain.iter().map(|c| Val::string(c.clone()).map_err(|e| super::describe(&e, "a category"))).collect()
+    domain.iter().map(|c| Val::string(c.clone()).map_err(|e| super::describe(&e, "a category", c))).collect()
 }
 
 /// Registers a point scale over the categories `domain`.
@@ -259,7 +259,7 @@ pub fn set_rows(rows: &[serde_json::Map<String, serde_json::Value>]) -> Result<(
             serde_json::Value::Null => Val::Null,
             serde_json::Value::Bool(b) => Val::Bool(*b),
             serde_json::Value::Number(n) => Val::Num(n.as_f64().unwrap_or(f64::NAN)),
-            serde_json::Value::String(s) => Val::string(s.clone()).map_err(|e| super::describe(&e, "a data value"))?,
+            serde_json::Value::String(s) => Val::string(s.clone()).map_err(|e| super::describe(&e, "a data value", s))?,
             serde_json::Value::Array(items) => Val::Array(items.iter().map(lift).collect::<Result<_, _>>()?),
             serde_json::Value::Object(map) => Val::Object(map.iter().map(|(k, v)| Ok((k.clone(), lift(v)?))).collect::<Result<_, String>>()?),
         })

@@ -79,7 +79,7 @@ pub enum Window {
 /// How many non-null cells the channel type law reads.
 pub const SAMPLE: usize = 20;
 
-const YEARS: std::ops::RangeInclusive<i64> = 1700..=2100;
+pub(crate) const YEARS: std::ops::RangeInclusive<i64> = 1700..=2100;
 
 /// The kind of column `name`, declared `declared`, whose windowed cells are `cells`. The cells have
 /// passed the dataset's decode against the same declaration.
@@ -109,7 +109,7 @@ pub fn column_kind<'a>(name: &str, declared: &ColumnType, cells: impl IntoIterat
     }
 }
 
-fn is_year_number(cell: &Value) -> bool {
+pub(crate) fn is_year_number(cell: &Value) -> bool {
     match cell.as_i64() {
         Some(n) => YEARS.contains(&n),
         None => cell.as_f64().is_some_and(|f| f.fract() == 0.0 && YEARS.contains(&(f as i64))),
@@ -150,7 +150,7 @@ pub(crate) fn text_kind<'a>(name: &str, texts: impl Iterator<Item = &'a str>) ->
 /// How many leading samples the name gate of `classify_column_type` reads.
 const HEAD: usize = 5;
 
-enum YearText {
+pub(crate) enum YearText {
     Year,
     /// `^\d{4}$` over non-ASCII decimal digits: Python's `int()` reads their value, this crate
     /// cannot.
@@ -158,7 +158,7 @@ enum YearText {
     No,
 }
 
-fn year_text(text: &str) -> YearText {
+pub(crate) fn year_text(text: &str) -> YearText {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     if !RE.get_or_init(|| regex::Regex::new(r"^\d{4}$").expect("valid literal")).is_match(text) {
         YearText::No

@@ -86,6 +86,14 @@ pub fn err_axis_column_requires_tabular_font(chart_id: impl Into<Value>, family:
     Diagnostic::new(&codes::ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT, [("chart_id", chart_id.into()), ("family", family.into())])
 }
 
+pub fn err_axis_domain_not_numbers(chart_id: impl Into<Value>, field_path: impl Into<Value>, domain: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_AXIS_DOMAIN_NOT_NUMBERS, [("chart_id", chart_id.into()), ("field_path", field_path.into()), ("domain", domain.into())])
+}
+
+pub fn err_axis_labels_expr_rejected(expr: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_AXIS_LABELS_EXPR_REJECTED, [("expr", expr.into()), ("reason", reason.into())])
+}
+
 pub fn err_axis_position_wrong_edge(chart_id: impl Into<Value>, axis: impl Into<Value>, position: impl Into<Value>, role: impl Into<Value>, orientation: impl Into<Value>, allowed: impl Into<Value>, hint: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_AXIS_POSITION_WRONG_EDGE, [("chart_id", chart_id.into()), ("axis", axis.into()), ("position", position.into()), ("role", role.into()), ("orientation", orientation.into()), ("allowed", allowed.into()), ("hint", hint.into())])
 }
@@ -988,6 +996,10 @@ pub fn err_percent_entry_not_funnel(chart_id: impl Into<Value>, column: impl Int
 
 pub fn err_percent_range(value: impl Into<Value>, format_spec: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PERCENT_RANGE, [("value", value.into()), ("format_spec", format_spec.into())])
+}
+
+pub fn err_pie_label_where_unsupported(chart_id: impl Into<Value>, why: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PIE_LABEL_WHERE_UNSUPPORTED, [("chart_id", chart_id.into()), ("why", why.into())])
 }
 
 pub fn err_pie_negative_theta(chart_id: impl Into<Value>, negative_rows: impl Into<Value>, theta_field: impl Into<Value>) -> Diagnostic {

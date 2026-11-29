@@ -71,8 +71,15 @@ pub struct BoardIndex {
     /// The query each `queries.<name>` the display text of an imported chart reads stands for, by
     /// the chart's key: the chart's own file declares it. A chart of this board reads its own.
     pub text_queries: BTreeMap<String, BTreeMap<String, QueryId>>,
+    /// How a chart wrote each query of another file (`file#name`, as authored), by key: the name
+    /// `dct exposures` and `dct impact` store it under.
+    pub query_refs: BTreeMap<String, String>,
     /// What search and listings read of the root board.
     pub facts: crate::search::BoardFacts,
+    /// The variables whose `input` was left to detection and detected as a select
+    /// (`input_auto_detected`), by name, in the whole tree: only these may have the control their
+    /// options settle on drawn in place of the select compile gave them. Set by the fill pass, so a [`compile_index`] result has none.
+    pub input_auto_detected: BTreeSet<String>,
 }
 
 /// A tabs layout: the variable that selects a tab, and each tab's slug.
@@ -119,6 +126,9 @@ pub struct LayoutFacts {
     /// Python counts toward a run of text-only rows but cannot point at, as it has no coordinates
     /// in this file.
     pub prose_imports: BTreeSet<ItemId>,
+    /// The boards placed from another file, by position: an item at or below one has no
+    /// coordinates in this file, so Python stamps no authored path on it (`_nested_variables_path`).
+    pub imported_boards: BTreeSet<ItemId>,
     /// The facts of each chart a layout item places, by position: Python compiles a copy of a chart
     /// per place, so a chart placed twice has two. Read from the merged root
     /// ([`Self::of_patch`]), which holds the chart definitions; empty from [`Self::of`].
@@ -711,7 +721,7 @@ impl Walk<'_> {
             .read(&path)?
             .ok_or_else(|| fail(format!("{path} does not exist")))?;
         let parsed_text = if crate::markdown::is_markdown(&path) {
-            crate::markdown::read(&text, &path, true)
+            crate::markdown::read(&text, &path, true, false)
         } else {
             yaml::parse_node(&text)
         };

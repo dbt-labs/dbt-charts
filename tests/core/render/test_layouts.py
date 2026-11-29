@@ -180,18 +180,17 @@ tabs:
 """
 
 
+_SVG_HEIGHT = r'<svg(?: xmlns="[^"]+")? width="[\d.]+" height="([\d.]+)"'
+
+
 def test_a_bordered_board_in_a_tab_pane_hugs_its_card_gapped_rows() -> None:
     svg = _render("svg", _TABBED_BORDERED_BOARD)
     border = svg.index('stroke="#123456"')
-    box_height = float(
-        re.findall(r'<svg width="[\d.]+" height="([\d.]+)"', svg[:border])[-1]
-    )
+    box_height = float(re.findall(_SVG_HEIGHT, svg[:border])[-1])
     after = svg[border:]
-    first_row = float(
-        re.search(r'<svg width="[\d.]+" height="([\d.]+)"', after).group(1)
-    )
+    first_row = float(re.search(_SVG_HEIGHT, after).group(1))
     second_top, second_row = re.search(
-        r'<g transform="translate\(0, ([\d.]+)\)">\s*<svg width="[\d.]+" height="([\d.]+)"',
+        rf'<g transform="translate\(0,\s*([\d.]+)\)">\s*{_SVG_HEIGHT}',
         after,
     ).groups()
     assert float(second_top) > first_row + 1

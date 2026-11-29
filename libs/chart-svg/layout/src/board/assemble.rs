@@ -16,7 +16,7 @@ use board_model::board::layout::{GridItem, Layout, LayoutItem, NestedBoard, Plac
 use indexmap::IndexMap;
 use board_model::board::value::Length;
 use board_model::board::{items, Board, BoardBody};
-use board_model::ids::{ChartId, ItemId};
+use board_model::ids::{BoardId, ChartId, ItemId};
 use board_model::primitives::SpacingValuesPatch;
 use board_model::style::style::Style;
 use diagnostic::{diag, refuse, Diagnostic};
@@ -27,7 +27,6 @@ use crate::board::height::{boxes, measure, Boxed, NaturalPlan};
 use crate::board::prose::Source;
 use crate::board::prose_plan::{plan_board_prose, ProsePlans};
 use crate::board::tree::{Chart, Content, Details, Dim, Item, Kind, Node, Place, Title};
-use crate::board::width::IntrinsicWidth as Width;
 use crate::board::width::{container_width, intrinsic, item_widths, Frame, IntrinsicWidth, Placed as PlacedWidth};
 use std::collections::BTreeMap;
 
@@ -67,20 +66,22 @@ pub trait Facts {
     /// The own band of the nested board at `at` (a tab's pane has none) at its content width, known
     /// once the container's widths are placed. `prose` is where every board's text sits on its card grid.
     fn nested_band(&mut self, at: &ItemId, content_width: f64, has_items: bool, prose: &ProsePlans) -> Result<NestedBand, Diagnostic>;
-    /// The text `body` draws with the style and fonts it is measured in; `None` when it has none.
-    fn prose<'a>(&'a self, body: &'a BoardBody) -> Result<Option<Source<'a>>, Diagnostic>;
+    /// `text`, the words of the board or tab pane at `at`, with the style and fonts it is measured in.
+    fn prose<'a>(&'a self, at: &ItemId, text: &'a str) -> Result<Source<'a>, Diagnostic>;
+    /// What the tab pane at `at` measures to: its own `text`, when it has one.
+    fn pane_own(&mut self, at: &ItemId, text: Option<&str>) -> Result<Own, Diagnostic>;
     /// The width facts of the chart `id` drawn at `at`.
     fn chart(&mut self, at: &ItemId, id: &ChartId) -> Result<Chart, Diagnostic>;
     /// A drawn chart's natural plan at a width.
     fn natural(&mut self, chart: &Chart, width: f64) -> Result<NaturalPlan, Diagnostic>;
     /// The effective style patch tab `tab` of the tabs board `body` lays out with.
-    fn pane_style(&self, body: &BoardBody, tab: usize) -> Result<&StylePatch, Diagnostic>;
-    /// Where the pane of `body`'s tabs layout starts below its tab strip.
-    fn pane_top(&mut self, body: &BoardBody, tabs: &IndexMap<String, NestedBoard>) -> Result<f64, Diagnostic>;
-    /// The height of `body`'s details summary bar.
-    fn summary_height(&mut self, body: &BoardBody) -> Result<f64, Diagnostic>;
-    /// How far below its bar a details section's content sits (`layout.details.content_y_offset`).
-    fn details_offset(&mut self, body: &BoardBody) -> Result<f64, Diagnostic>;
+    fn pane_style(&self, pane: &BoardId) -> Result<&StylePatch, Diagnostic>;
+    /// `body`'s tabs layout: where its pane starts (below a top bar, or right of a left rail) and the
+    /// height a rail needs.
+    fn tabs_kind(&mut self, at: &ItemId, tabs: &IndexMap<String, NestedBoard>) -> Result<Kind, Diagnostic>;
+    /// The height of the details summary bar of a section inside the board or pane at `container`, which reads the
+    /// container's style (`details_chrome_height`).
+    fn summary_height(&mut self, container: &ItemId) -> Result<f64, Diagnostic>;
 }
 
 /// The tree's item ids beside its items, nested as the tree nests.
@@ -109,10 +110,14 @@ pub struct Placed {
     pub nested: bool,
     /// Where its `cols` row moves its title and body.
     pub shift: TitleShift,
-    /// Whether that move is one production makes after sizing (`height::Boxed::deferred`).
-    pub deferred: bool,
     /// How much taller its `cols` row makes it than its natural height (`height::Boxed::stretch`).
     pub stretch: f64,
+    /// Whether an ancestor's row made its board taller than the layout it measured (`height::Boxed::grown`).
+    pub grown: bool,
+    /// Whether a `cols` row holds it, which aligns it to its row (`_align_cols_heights`).
+    pub in_cols: bool,
+    /// Whether a `grid` layout holds it (`tree::Chart::in_grid`).
+    pub in_grid: bool,
 }
 
 /// One board's drawn items in layout order, each in the box its layout gives it.
@@ -173,23 +178,24 @@ impl Laid {
     }
 }
 
-/// A closed tab is built so the board hugs its width, but the run records nothing about a board inside
-/// it, however deep (`bind::board::hide` does not enter a closed tab): a tabs or details board there
-/// has no open tab or section to read, so it is left out, and the engine refuses it by name when the
-/// hug would need it.
-pub fn opens_a_closed_tab_cannot_hold(item: &LayoutItem) -> bool {
-    matches!(item, LayoutItem::Board(nested) if matches!(nested.body.layout, Layout::Tabs(_)) || nested.body.details.is_some())
-}
-
 /// `opens_with_text`: whether the first drawn item of a `rows` board is a text block of its own (text,
 /// no title, not a details section).
 pub fn opens_with_text(body: &BoardBody, at: &ItemId, drawn: &DrawnSet) -> bool {
-    if !matches!(body.layout, Layout::Rows(_)) {
+    opens_in(&body.layout, items(body, at), drawn)
+}
+
+/// `opens_with_text` of the pane `tab` of `body` at `at`, which sits down the tabs `path` from the body's own layout.
+pub fn pane_opens_with_text(body: &BoardBody, at: &ItemId, path: &[usize], tab: &NestedBoard, drawn: &DrawnSet) -> bool {
+    opens_in(&tab.body.layout, items(body, at).filter(|placement| placement.pane == path), drawn)
+}
+
+fn opens_in<'a>(layout: &Layout, mut placements: impl Iterator<Item = Placement<'a>>, drawn: &DrawnSet) -> bool {
+    if !matches!(layout, Layout::Rows(_)) {
         return false;
     }
-    let first = items(body, at).find(|placement| !drawn.is_hidden(&placement.id));
+    let first = placements.find(|placement| !drawn.is_hidden(&placement.id));
     match first.map(|placement| placement.item) {
-        Some(LayoutItem::Board(nested)) => crate::board::prose::board_text(&nested.body).is_some() && nested.body.title.as_ref().is_none_or(|title| title.as_str().is_empty()) && nested.body.details.is_none(),
+        Some(LayoutItem::Board(nested)) => crate::board::prose::board_text(&nested.body).is_some() && nested.body.title.is_none() && nested.body.details.is_none(),
         _ => false,
     }
 }
@@ -201,7 +207,7 @@ pub fn lay_out(board: &Board, drawn: &DrawnSet, facts: &mut impl Facts) -> Resul
     let geometry = board_geometry(facts.style(body)?)?;
     let frame = Frame { max_width: geometry.max_width, margin: geometry.frame_margin };
     let card_gap = if body.card_gap { geometry.card_gap } else { 0.0 };
-    let (mut root, ids) = node(body, &geometry, &ItemId::root(), true, false, drawn, facts)?;
+    let (mut root, ids) = node(body, &geometry, &ItemId::root(), true, (false, false), card_gap, None, drawn, facts)?;
     let max_content = (frame.max_width - 2.0 * frame.margin).max(0.0);
     let authored = board.width.map(|w| w.px());
     let width = container_width(authored, intrinsic(&root, true, max_content, card_gap), &frame);
@@ -212,7 +218,7 @@ pub fn lay_out(board: &Board, drawn: &DrawnSet, facts: &mut impl Facts) -> Resul
         root.band = band + root.hug_gap + card_gap;
     }
     let mut slots = BTreeMap::from([(ItemId::root(), available)]);
-    content_widths(&root, &ids, &item_widths(&root, available, card_gap), &mut slots);
+    content_widths(&root, &ids, &item_widths(&root, available, card_gap)?, &mut slots);
     let prose = plan_board_prose(body, &slots, available, card_gap, drawn, &*facts)?;
     fill_nested_bands(&mut root, &ids, available, card_gap, &prose, facts)?;
     let mut natural = |chart: &Chart, at: f64| facts.natural(chart, at);
@@ -239,7 +245,7 @@ fn content_widths(board: &Node, ids: &Ids, placed: &[Option<PlacedWidth>], out: 
 /// Gives every nested board its own band at the content width its box gets: the widths are placed
 /// before any height, and a band moves none of them.
 fn fill_nested_bands(board: &mut Node, ids: &Ids, available: f64, card_gap: f64, prose: &ProsePlans, facts: &mut impl Facts) -> Result<(), Diagnostic> {
-    let placed = item_widths(board, available, card_gap);
+    let placed = item_widths(board, available, card_gap)?;
     for ((item, (at, held)), placed) in board.items.iter_mut().zip(&ids.items).zip(placed) {
         let (Content::Board(inner), Held::Board(inner_ids), Some(placed)) = (&mut item.content, held, placed) else { continue };
         let width = placed.width - inner.chrome;
@@ -251,12 +257,14 @@ fn fill_nested_bands(board: &mut Node, ids: &Ids, available: f64, card_gap: f64,
     Ok(())
 }
 
+/// The laid board of `node`, whose items are pitched by `gap + card_gap`. A tab pane is drawn with the board's card gap, as it is sized
+/// (`render_tabs_layout` hands the active pane `card_gap`), and so is everything inside it.
 fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_gap: f64, nested: bool) -> LaidBoard {
     let mut items = Vec::new();
     for ((item, (id, held)), boxed) in node.items.iter().zip(&ids.items).zip(boxes) {
         let Some(boxed) = boxed else { continue };
         match (&item.content, held, &boxed.board) {
-            (Content::Chart(_), Held::Chart(chart), _) => items.push(LaidItem::Chart(Placed {
+            (Content::Chart(facts), Held::Chart(chart), _) => items.push(LaidItem::Chart(Placed {
                 item: id.clone(),
                 chart: chart.clone(),
                 x: boxed.x,
@@ -265,8 +273,10 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                 height: boxed.height,
                 nested,
                 shift: boxed.shift,
-                deferred: boxed.deferred,
                 stretch: boxed.stretch,
+                grown: boxed.grown,
+                in_cols: facts.in_cols,
+                in_grid: facts.in_grid,
             })),
             (Content::Board(inner_node), Held::Board(inner_ids), Some(inner_boxes)) => {
                 items.push(LaidItem::Board(PlacedBoard {
@@ -297,6 +307,14 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
     LaidBoard { at: at.clone(), kind: node.kind, pitch: node.gap + card_gap, items }
 }
 
+/// What a container reserves above a details section's content (`details_chrome_height`): the summary bar of the
+/// container's style, and its item gap plus the card gap.
+#[derive(Clone, Copy)]
+struct Chrome {
+    summary_height: f64,
+    content_offset: f64,
+}
+
 /// `body` as a tree node: the root takes the page frame's minimum height and
 /// keeps its chrome outside (the frame's margin is the container's); a nested
 /// body adds its padding, border and margin and fills the box it is given.
@@ -305,20 +323,24 @@ fn node(
     geometry: &BoardGeometry,
     at: &ItemId,
     root: bool,
-    closed: bool,
+    (closed, in_pane): (bool, bool),
+    card_gap: f64,
+    container: Option<Chrome>,
     drawn: &DrawnSet,
     facts: &mut impl Facts,
 ) -> Result<(Node, Ids), Diagnostic> {
     let details = match &body.details {
         None => None,
-        Some(_) if root => return Err(Diagnostic::refused(refuse!("a details root board is not supported"))),
-        Some(_) => Some(Details { summary_height: facts.summary_height(body)?, content_offset: facts.details_offset(body)?, collapsed: drawn.details_open(&body.id) != Some(true) }),
+        Some(_) => {
+            let Chrome { summary_height, content_offset } = container.ok_or_else(|| diag::err_internal("a details section is placed by a container"))?;
+            Some(Details { summary_height, content_offset, collapsed: !closed && drawn.details_open(&body.id) != Some(true) })
+        }
     };
     let (kind, layout_gap) = match &body.layout {
-        Layout::Tabs(tabs) => (Kind::Tabs { pane_offset: 0.0, pane_top: facts.pane_top(body, tabs)?, rail: 0.0 }, geometry.rows_gap),
+        Layout::Tabs(tabs) => (facts.tabs_kind(at, tabs)?, 0.0),
         layout => kind_of(layout, geometry),
     };
-    // `get_board_gap`: card gap owns the spacing when it is on.
+    // `get_board_gap`: card gap owns the spacing when it is on, and a tabs layout (matched above) has no gap of its own.
     let hug_gap = if body.card_gap { 0.0 } else { layout_gap };
     let own_gap = geometry.gap.unwrap_or(0.0);
     let (chrome, chrome_height, chrome_top) = if root { (0.0, 0.0, 0.0) } else { geometry.chrome() };
@@ -326,25 +348,19 @@ fn node(
     let own = facts.own(at, body, root)?;
     let mut node_items = Vec::new();
     let mut ids = Vec::new();
+    let items_gap = if root { hug_gap } else { own_gap };
+    let sections = items(body, at).any(|p| matches!(p.item, LayoutItem::Board(nested) if nested.body.details.is_some()));
+    let details_chrome = if sections { Some(Chrome { summary_height: facts.summary_height(at)?, content_offset: items_gap + card_gap }) } else { None };
     // A collapsed details board draws its summary bar alone.
     if details.is_none_or(|d| !d.collapsed) {
         match &body.layout {
             Layout::Tabs(tabs) => {
-                for (index, tab) in tabs.values().enumerate() {
-                    let id = at.key("tabs").index(index);
-                    if drawn.is_hidden(&id) {
-                        continue;
-                    }
-                    let open = drawn.active_tab(&body.id).ok_or_else(|| diag::err_internal(format!("no open tab for the tabs board {}", body.id)))?;
-                    let (pane, inner) = pane(body, tab, index, closed || index != open, Some(items(body, at).filter(|p| p.pane == [index]).collect::<Vec<_>>()), drawn, facts)?;
-                    node_items.push(Item { width: tab.width.map(dim), height: tab.height.map(dim), place: None, drawn: index == open, drawn_without_data: true, content: Content::Board(pane) });
-                    ids.push((id, Held::Board(inner)));
-                }
+                (node_items, ids) = panes(&Owner { body, at, id: &body.id, path: &[] }, tabs, closed, card_gap, drawn, facts)?;
             }
             layout => {
                 // A hidden item takes no space, and nothing of it is measured.
-                for placement in items(body, at).filter(|p| !drawn.is_hidden(&p.id) && !(closed && opens_a_closed_tab_cannot_hold(p.item))) {
-                    let (item, inner) = item(layout, &placement, closed, drawn, facts)?;
+                for placement in items(body, at).filter(|p| !drawn.is_hidden(&p.id)) {
+                    let (item, inner) = item(layout, &placement, (closed, in_pane), card_gap, details_chrome, drawn, facts)?;
                     node_items.push(item);
                     ids.push((placement.id, inner));
                 }
@@ -374,52 +390,87 @@ fn kind_of(layout: &Layout, geometry: &BoardGeometry) -> (Kind, f64) {
         Layout::Rows(_) => (Kind::Rows, geometry.rows_gap),
         Layout::Cols(_) => (Kind::Cols, geometry.cols_gap),
         Layout::Grid(g) => (Kind::Grid { columns: g.columns as usize }, geometry.grid_gap),
-        Layout::Tabs(_) => unreachable!("a tabs layout is not a pane's layout: `pane` refuses it"),
+        Layout::Tabs(_) => unreachable!("callers match a tabs layout first"),
     }
 }
 
+/// A tabs layout's owner: the body whose items it holds, where the body sits, the id the layout's open tab is
+/// keyed by (the body's, or its tab pane's when the layout is written in a pane) and the tabs down from the body's own
+/// layout to it.
+struct Owner<'a> {
+    body: &'a BoardBody,
+    at: &'a ItemId,
+    id: &'a BoardId,
+    path: &'a [usize],
+}
+
+/// The panes of the tabs layout `tabs` of `owner`: one board per tab, the open one drawn. A tabs board in a closed tab has no
+/// recorded open tab, and every one of its tabs counts for the hug.
+fn panes(owner: &Owner, tabs: &IndexMap<String, NestedBoard>, closed: bool, card_gap: f64, drawn: &DrawnSet, facts: &mut impl Facts) -> Result<(Vec<Item>, Vec<(ItemId, Held)>), Diagnostic> {
+    let own_at = if owner.path.is_empty() { owner.at.clone() } else { pane_at(owner.at, owner.path) };
+    let (mut node_items, mut ids) = (Vec::new(), Vec::new());
+    for (index, tab) in tabs.values().enumerate() {
+        let id = own_at.key("tabs").index(index);
+        if drawn.is_hidden(&id) {
+            continue;
+        }
+        let open = match closed {
+            true => None,
+            false => Some(drawn.active_tab(owner.id).ok_or_else(|| diag::err_internal(format!("no open tab for the tabs board {}", owner.id)))?),
+        };
+        let path = [owner.path, &[index]].concat();
+        let (pane, inner) = pane(owner, &path, &owner.id.pane(index), tab, &id, open != Some(index), card_gap, drawn, facts)?;
+        node_items.push(Item { width: tab.width.map(dim), height: tab.height.map(dim), place: None, drawn: open == Some(index), drawn_without_data: true, content: Content::Board(pane) });
+        ids.push((id, Held::Board(inner)));
+    }
+    Ok((node_items, ids))
+}
+
+/// Where the pane down the tabs `path` of the body at `at` sits.
+fn pane_at(at: &ItemId, path: &[usize]) -> ItemId {
+    path.iter().fold(at.clone(), |at, &tab| at.key("tabs").index(tab))
+}
+
 /// One tab's pane: a nested board of the tab's own layout, in the tab's scope (`pane_style`), holding
-/// `placements` when it is the open tab. A pane with anything of a nested board's own beyond its
-/// layout, style and size, and a tabs layout written inside a pane, are refused by name.
-fn pane(
-    body: &BoardBody,
-    tab: &NestedBoard,
-    index: usize,
-    closed: bool,
-    placements: Option<Vec<Placement>>,
-    drawn: &DrawnSet,
-    facts: &mut impl Facts,
-) -> Result<(Node, Ids), Diagnostic> {
-    let pane = &tab.body;
-    for (set, what) in [
-        (pane.text.is_some(), "text"),
-        (pane.notes.is_some(), "notes"),
-        (pane.title.is_some(), "title"),
-        (pane.details.is_some(), "details"),
-    ] {
+/// the items under it when it is the open tab. A tab with its own `title` or `details` is refused by name. A
+/// tab's `text` is its pane's own prose, over its layout; one that reads
+/// data is filled with the open pane. Its notes ride on the pane's wrapper group, which the engine draws. A
+/// pane whose layout is `tabs` holds that layout's panes.
+fn pane(owner: &Owner, path: &[usize], pane_id: &BoardId, tab: &NestedBoard, at: &ItemId, closed: bool, card_gap: f64, drawn: &DrawnSet, facts: &mut impl Facts) -> Result<(Node, Ids), Diagnostic> {
+    let pane_body = &tab.body;
+    for (set, what) in [(pane_body.title.is_some(), "title"), (pane_body.details.is_some(), "details")] {
         if set {
             return Err(Diagnostic::refused(refuse!("a tab with its own `{what}` is not supported")));
         }
     }
-    if matches!(pane.layout, Layout::Tabs(_)) {
-        return Err(Diagnostic::refused(refuse!("a tabs layout inside a tab is not supported")));
-    }
-    let geometry = board_geometry(facts.pane_style(body, index)?)?;
-    let (kind, layout_gap) = kind_of(&pane.layout, &geometry);
+    let text = crate::board::prose::board_text(pane_body);
+    let geometry = board_geometry(facts.pane_style(pane_id)?)?;
+    let (kind, layout_gap) = match &pane_body.layout {
+        Layout::Tabs(tabs) => (facts.tabs_kind(at, tabs)?, 0.0),
+        layout => kind_of(layout, &geometry),
+    };
     let (chrome, chrome_height, chrome_top) = geometry.chrome();
-    let mut node_items = Vec::new();
-    let mut ids = Vec::new();
-    for placement in placements.into_iter().flatten().filter(|p| !drawn.is_hidden(&p.id) && !(closed && opens_a_closed_tab_cannot_hold(p.item))) {
-        let (item, inner) = item(&pane.layout, &placement, closed, drawn, facts)?;
-        node_items.push(item);
-        ids.push((placement.id, inner));
-    }
+    let (node_items, ids) = match &pane_body.layout {
+        Layout::Tabs(tabs) => panes(&Owner { id: pane_id, path, ..*owner }, tabs, closed, card_gap, drawn, facts)?,
+        layout => {
+            let placements: Vec<Placement> = items(owner.body, owner.at).filter(|p| p.pane == path && !drawn.is_hidden(&p.id)).collect();
+            let sections = placements.iter().any(|p| matches!(p.item, LayoutItem::Board(nested) if nested.body.details.is_some()));
+            let details_chrome = if sections { Some(Chrome { summary_height: facts.summary_height(at)?, content_offset: geometry.gap.unwrap_or(0.0) + card_gap }) } else { None };
+            let (mut node_items, mut ids) = (Vec::new(), Vec::new());
+            for placement in placements {
+                let (item, inner) = item(layout, &placement, (closed, true), card_gap, details_chrome, drawn, facts)?;
+                node_items.push(item);
+                ids.push((placement.id, inner));
+            }
+            (node_items, ids)
+        }
+    };
     let node = Node {
         kind,
         items: node_items,
-        hug_gap: if body.card_gap { 0.0 } else { layout_gap },
+        hug_gap: if owner.body.card_gap { 0.0 } else { layout_gap },
         gap: geometry.gap.unwrap_or(0.0),
-        own: Width::NONE,
+        own: facts.pane_own(at, text)?.width,
         chrome,
         chrome_height,
         chrome_top,
@@ -432,19 +483,19 @@ fn pane(
     Ok((node, Ids { items: ids }))
 }
 
-fn item(layout: &Layout, placement: &Placement, closed: bool, drawn: &DrawnSet, facts: &mut impl Facts) -> Result<(Item, Held), Diagnostic> {
+fn item(layout: &Layout, placement: &Placement, (closed, in_pane): (bool, bool), card_gap: f64, container: Option<Chrome>, drawn: &DrawnSet, facts: &mut impl Facts) -> Result<(Item, Held), Diagnostic> {
     let place = match (placement.cell, layout) {
-        (Some(grid), Layout::Grid(layout)) => Some(grid_place(grid, layout.columns as usize)?),
+        (Some(grid), Layout::Grid(_)) => Some(grid_place(grid)?),
         _ => None,
     };
     let (width, height, content, ids) = match placement.item {
         LayoutItem::Chart { id, .. } => {
-            let chart = facts.chart(&placement.id, id)?;
+            let chart = Chart { in_cols: matches!(layout, Layout::Cols(_)), in_grid: matches!(layout, Layout::Grid(_)), in_pane, ..facts.chart(&placement.id, id)? };
             (None, None, Content::Chart(chart), Held::Chart(id.clone()))
         }
         LayoutItem::Board(nested) => {
             let geometry = board_geometry(facts.style(&nested.body)?)?;
-            let (node, ids) = node(&nested.body, &geometry, &placement.id, false, closed, drawn, facts)?;
+            let (node, ids) = node(&nested.body, &geometry, &placement.id, false, (closed, in_pane), card_gap, container, drawn, facts)?;
             (nested.width.map(dim), nested.height.map(dim), Content::Board(node), Held::Board(ids))
         }
     };
@@ -453,9 +504,9 @@ fn item(layout: &Layout, placement: &Placement, closed: bool, drawn: &DrawnSet, 
 }
 
 /// A grid item's place: its row and column as written, spans falling back from
-/// `col_span` to `width` to one (a 0 is unset). A span wider than the grid has no
-/// position production can flow it to, and is refused by name.
-fn grid_place(grid: &GridItem, columns: usize) -> Result<Place, Diagnostic> {
+/// `col_span` to `width` to one (a 0 is unset). A span wider than the grid is kept: it starts at column 0 and
+/// overhangs, as production's width math clamps it.
+fn grid_place(grid: &GridItem) -> Result<Place, Diagnostic> {
     let span = |span: Option<u32>, alias: Option<u32>| span.filter(|s| *s > 0).or(alias.filter(|s| *s > 0)).unwrap_or(1) as usize;
     let index = |v: Option<i64>, name: &str| {
         v.map(|v| usize::try_from(v).map_err(|_| diag::err_internal(format!("grid {name} {v} is negative")))).transpose()
@@ -466,9 +517,6 @@ fn grid_place(grid: &GridItem, columns: usize) -> Result<Place, Diagnostic> {
         row_span: span(grid.row_span, grid.height),
         col_span: span(grid.col_span, grid.width),
     };
-    if place.col_span > columns {
-        return Err(Diagnostic::refused(refuse!("a grid item spanning more columns than its grid is not supported")));
-    }
     Ok(place)
 }
 

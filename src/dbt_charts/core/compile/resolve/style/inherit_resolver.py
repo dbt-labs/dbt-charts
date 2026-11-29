@@ -20,11 +20,15 @@ from dbt_charts.core.compile.merge import merge_onto_base
 from dbt_charts.core.compile.models.factories import _PatchBase
 from dbt_charts.core.compile.models.markers import Absent, AutoUnset, Overlay
 from dbt_charts.core.compile.models.style.theme import Style
-from dbt_charts.core.compile.resolve.style.inherit_graph import InheritGraph
+from dbt_charts.core.compile.resolve.style.inherit_graph import (
+    InheritGraph,
+    unwrap_model,
+)
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 _ValueT = TypeVar("_ValueT")
 _type_adapter = cache(TypeAdapter)
+_Dumped = dict[str, object]  # type-state: object_annotation — a dumped model's values
 
 
 def defer_base_none_children(
@@ -206,23 +210,10 @@ def _model_copy_paths(model: _ModelT, updates_by_path: dict[str, _ValueT]) -> _M
     for field_name, field_updates in updates_by_field.items():
         field_value = model_updates[field_name]
         if "" in field_updates:
-            input_value = field_updates[""]
             field = type(model).model_fields[field_name]
-            target = next(
-                (
-                    a
-                    for a in get_args(field.annotation)
-                    if isinstance(a, type) and issubclass(a, BaseModel)
-                ),
-                None,
+            input_value = _onto_target(
+                field_updates[""], unwrap_model(field.annotation)
             )
-            if target is not None and isinstance(input_value, dict):
-                # A slot of another model type takes only the leaves it declares,
-                # as the engine mirrors them: a rect stroke's `cap` and `join`
-                # do not reach a band outline, which has neither.
-                input_value = {
-                    k: v for k, v in input_value.items() if k in target.model_fields
-                }
             field_value = _type_adapter(field.rebuild_annotation()).validate_python(
                 input_value
             )
@@ -239,6 +230,22 @@ def _model_copy_paths(model: _ModelT, updates_by_path: dict[str, _ValueT]) -> _M
         model_updates[field_name] = field_value
 
     return model.model_copy(update=model_updates)
+
+
+def _onto_target(value: _ValueT, target: type[BaseModel] | None) -> _ValueT | _Dumped:
+    """A container copy's value as the target model's fields.
+
+    A source whose fields include every one of the target's may carry more:
+    ``Style.font`` is a ``RootFontStyle``, whose ``emoji`` only the root takes, and
+    a mark stroke carries a ``cap`` and ``join`` an annotation stroke has no slot
+    for. The copy keeps the target's fields, as the leaf links do; a source
+    missing one of them still reaches validation and raises.
+    """
+    if target is None or not isinstance(value, dict):
+        return value
+    if not target.model_fields.keys() <= value.keys():
+        return value
+    return {name: value[name] for name in target.model_fields}
 
 
 def _is_sparse(field: FieldInfo) -> bool:

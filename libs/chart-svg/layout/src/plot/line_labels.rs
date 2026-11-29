@@ -1,0 +1,462 @@
+//! A line's value labels as production places them (`line/layout.rs`: the value-label text layer).
+//! Where they sit depends on what the plot drew, the y axis' text included, so [`Late`] is placed by `plot_body`
+//! once the axis exists; the ink of each label at its preferred spot grows the plot's margins ([`reach_inks`]). A layer's
+//! captions (`layer_labels`) sit at the same spots, never moved.
+
+use bind::bound::{self, LineLabels};
+use diagnostic::{diag, Diagnostic};
+use measure::shaped::FontBook;
+use scene::Node;
+use serde_json::Value;
+use board_model::primitives::LinkOpen;
+
+use crate::chrome::font::{weight_css, ShapedWidth};
+use crate::contract::{linked, value_label_group};
+use crate::geom::Size;
+use crate::plot::bar_labels::{crowded_worst, label_node, weight_value, LabelFace, LabelSpot};
+use crate::plot::placement::{
+    grid_rows, obstacles, pair_sides, pair_spot, place_value_labels, priority_order, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, warn_value_labels_thinned, CaptionSpot, Field, LabelReq,
+};
+use crate::text_ink::text_ink;
+use crate::vega_bounds::Bounds;
+
+/// How near the plot's edge a datum stands to read in the label gutter of the axis there.
+const AXIS_GUTTER_REACH: f64 = 12.0;
+
+/// How far outside the plot's left edge a start label stands when several series start there beside a right axis.
+pub const START_LABEL_GAP: f64 = 6.0;
+
+/// How far a struck last value stands from its point, to the side of it.
+const VALUE_SIDE_STEP: f64 = 6.0;
+
+/// One tick label of the y axis as drawn: its measured box, its text, and where its text is anchored (plot frame).
+pub struct Tick {
+    pub ink: Bounds,
+    pub text: String,
+    pub x: f64,
+    pub align: &'static str,
+    /// The label's measured width, unclamped.
+    pub width: f64,
+    /// A tick label, which shapes the axis' label channel; the axis title does not.
+    pub channel: bool,
+}
+
+/// The label channel of the y axis whose tick labels are `ticks`: where their text stands, the alignment it takes and
+/// the widest label; `None` where it draws no tick text.
+fn axis_channel(ticks: &[Tick]) -> Option<(f64, &'static str, f64)> {
+    let first = ticks.iter().find(|tick| tick.channel)?;
+    Some((first.x, first.align, ticks.iter().filter(|tick| tick.channel).map(|tick| tick.width).fold(0.0, f64::max)))
+}
+
+/// One label before it is placed: its datum's pixel, what it prints and measures, and the hover text it announces.
+struct Site {
+    anchor: (f64, f64),
+    width: f64,
+    text: Option<String>,
+    aria: String,
+    value: f64,
+    /// The datum's link, which wraps a scatter point's label.
+    href: Option<bound::Href>,
+    /// The datum's series, which owns the label's path and (beside several) its ink.
+    series: usize,
+    /// The datum's own marker radius (0 where it draws none).
+    radius: f64,
+    /// The datum stands at the first x of the plot, where several series start.
+    first: bool,
+    /// The datum is its series' last labeled one.
+    last: bool,
+    /// The ink and weight a matched `style.conditional` rule sets on this label.
+    patch: Option<(Option<String>, Option<String>)>,
+}
+
+/// Whose placement law a plot's labels follow.
+#[derive(Clone)]
+pub enum Law {
+    /// A line's: its datums' series clusters, the axis' label channel, one path per series. `named` is per series whether it has a name:
+    /// production keys a lone uncolored line by "", and a tick never tells the value of a series so keyed.
+    Line { named: Vec<bool> },
+    /// A scatter's: every point owns its label and its path, and a pair of nearby points splits to either side
+    /// (`pair_sides`). The labels' text group is named `group` (`layer_{fired rules + 1}_marks`).
+    Points { group: String },
+}
+
+/// What a plot's marks are to the labels: the law that places them, whether they draw markers at all, and each datum's
+/// marker radius.
+pub struct Marks<'a> {
+    pub law: Law,
+    pub drawn: bool,
+    pub radius: &'a dyn Fn(&bound::Datum) -> f64,
+}
+
+/// A drawn tick's claim on a dropped value: its index, the series (`None`: unnamed, or a second one at the point), the
+/// value's ink and the point.
+type Claim = (usize, Option<usize>, String, (f64, f64));
+
+/// Where the labels settled, and what that leaves of the plot around them.
+pub struct Placed {
+    /// The labels' text group.
+    pub nodes: Vec<Node>,
+    /// The `(text, ink)` of each y tick that takes the ink of the value label it replaces.
+    pub told: Vec<(String, String)>,
+    /// The anchors of the anchor-only dots whose label is neither drawn nor told: they draw nothing.
+    pub gone: Vec<(f64, f64)>,
+}
+
+/// The labels of a plot, waiting for the y axis they keep off.
+pub struct Late {
+    sites: Vec<Site>,
+    spot: CaptionSpot,
+    auto: bool,
+    right: bool,
+    has_points: bool,
+    /// How a linked point's label opens its link.
+    open: LinkOpen,
+    law: Law,
+    /// The line draws points only at its labels' anchors.
+    anchored_only: bool,
+    size: Size,
+    family: String,
+    font_size: f64,
+    weight: String,
+    slant: Option<&'static str>,
+    color: Option<String>,
+    neutral: String,
+    chart_id: String,
+    /// Several series start at the plot's first x.
+    several_starts: bool,
+    /// Each series' ink, which a label takes where no color is authored: set beside several series.
+    fills: Option<Vec<String>>,
+    /// The canvas of an area's fill the labels lie over: with no authored color the ink or the canvas, whichever reads
+    /// better against the fills under the label.
+    over: Option<String>,
+    /// How many of the painter's marks stand before the labels, which they are placed against; `None` places them over all.
+    after: Option<usize>,
+}
+
+/// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel.
+pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
+    let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), None).map_err(diag::err_internal)?;
+    // Production's first x: every datum's, including one with no value, whose row still starts a series there.
+    let mut first_x: Option<f64> = None;
+    for datum in datums {
+        let x = at(datum)?.0;
+        first_x = Some(first_x.map_or(x, |held| held.min(x)));
+    }
+    let starting: std::collections::HashSet<usize> = datums.iter().filter(|datum| at(datum).is_ok_and(|(x, _)| Some(x) == first_x)).map(|datum| datum.series).collect();
+    let mut sites = Vec::with_capacity(labels.sites.len());
+    for site in labels.sites.iter().filter(|site| site.panel == panel) {
+        let datum = &datums[site.datum];
+        let text = site.text.clone();
+        let width = book.shaped_width(text.as_deref().unwrap_or(""), &labels.family, labels.size).map_err(diag::err_internal)?;
+        let anchor = at(datum)?;
+        sites.push(Site { anchor, width, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None });
+    }
+    let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+    for site in &sites {
+        let held = last_x.entry(site.series).or_insert(site.anchor.0);
+        *held = held.max(site.anchor.0);
+    }
+    for site in &mut sites {
+        site.last = last_x[&site.series] == site.anchor.0;
+    }
+    let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
+    Ok(Late {
+        sites,
+        spot,
+        auto: labels.auto,
+        right: labels.right,
+        has_points: marks.drawn,
+        open: LinkOpen::Page,
+        law: marks.law,
+        anchored_only: labels.anchored_only.is_some(),
+        size,
+        family: labels.family.clone(),
+        font_size: labels.size,
+        weight,
+        slant: labels.slant.map(|slant| slant.as_str()),
+        color: labels.color.clone(),
+        neutral: labels.neutral.clone(),
+        chart_id: chart_id.to_string(),
+        several_starts: starting.len() > 1,
+        fills,
+        over: None,
+        after: None,
+    })
+}
+
+impl Late {
+    /// The labels follow the painter's first `marks` marks and are placed against them alone: a scatter's base labels lie under
+    /// its layers' dots.
+    pub fn after(self, marks: usize) -> Late {
+        Late { after: Some(marks), ..self }
+    }
+
+    /// Where among the painter's marks the labels go, if not at the end.
+    pub fn after_marks(&self) -> Option<usize> {
+        self.after
+    }
+
+    /// A linked point's label opens its link as the point does.
+    pub fn opening(self, open: LinkOpen) -> Late {
+        Late { open, ..self }
+    }
+
+    /// Each label takes the ink and weight a `style.conditional` rule sets on its datum; `patches` is per panel datum.
+    pub fn patched(mut self, patches: impl Fn(&bound::Datum) -> Option<(Option<String>, Option<String>)>, datums: &[bound::Datum], labels: &LineLabels, panel: usize) -> Late {
+        let own = labels.sites.iter().filter(|site| site.panel == panel);
+        for (site, label) in self.sites.iter_mut().zip(own) {
+            site.patch = patches(&datums[label.datum]);
+        }
+        self
+    }
+
+    /// The labels read over the fills of an area on `canvas`.
+    pub fn over_fills(self, canvas: Option<&str>) -> Late {
+        Late { over: canvas.map(str::to_string), ..self }
+    }
+
+    /// The spot a site prefers: several start labels read best outside the plot beside a right axis; the fit indents the
+    /// plot to hold them.
+    fn preferred(&self, site: &Site) -> CaptionSpot {
+        // The label channel of the axis a line's first points start beside: a scatter's points have none.
+        if self.auto && matches!(self.law, Law::Line { .. }) && self.right && self.several_starts && site.first {
+            CaptionSpot { edge: None, align: "right", baseline: "middle", dx: -START_LABEL_GAP, dy: 0.0 }
+        } else {
+            self.spot
+        }
+    }
+
+    /// The ink of each label at its preferred spot, before the plot's own ink moves it: what the fit unions in.
+    pub fn inks(&self) -> Vec<Bounds> {
+        self.sites.iter().map(|site| self.ink(site.anchor, site.width, &self.preferred(site))).collect()
+    }
+
+    /// What a series name keeps off beside its last value. A last value whose usual spot a gridline drawn at text contrast
+    /// (`struck`) crosses moves to the side of its point, and the value is tied to its point where the name is not, so the name
+    /// keeps off that side.
+    pub fn struck_last_values(&self, struck: &[crate::plot::placement::Obstacle]) -> Vec<crate::plot::placement::Obstacle> {
+        self.sites
+            .iter()
+            .filter(|site| site.last)
+            .filter_map(|site| {
+                let ink = self.ink(site.anchor, site.width, &self.preferred(site));
+                struck.iter().any(|o| o.overlap(&ink) > 0.0).then(|| crate::plot::placement::Obstacle::label(Bounds::new(site.anchor.0 - site.width - VALUE_SIDE_STEP, ink.y1, site.anchor.0, ink.y2)))
+            })
+            .collect()
+    }
+
+    fn ink(&self, anchor: (f64, f64), width: f64, spot: &CaptionSpot) -> Bounds {
+        text_ink(anchor.0 + spot.dx, anchor.1 + spot.dy, width, self.font_size, spot.align, spot.baseline)
+    }
+
+    /// The labels' text group, placed against `plot` (the grids, marks and rules drawn so far), the y axis' tick labels and
+    /// the endpoint `rail` beside the plot, in its own frame.
+    ///
+    /// A label whose text the tick level with it already prints is dropped, and that tick takes the label's ink
+    /// (`Placed::told`; two series on one tick leave it plain).
+    pub fn place(self, plot: &[Node], axis: &[Tick], rail: Option<crate::plot::placement::Frame<'_>>, canvas: &str) -> Result<Placed, Diagnostic> {
+        let (plot_w, plot_h) = (self.size.width, self.size.height);
+        let ticks: Vec<(f64, f64, String)> = axis.iter().map(|tick| (tick.ink.y1, tick.ink.y2, tick.text.clone())).collect();
+        let edge_x = if self.right { plot_w } else { 0.0 };
+        let line = matches!(self.law, Law::Line { .. });
+        let mut kept: Vec<&Site> = self.sites.iter().collect();
+        // Points that read as one take one label, on the series painted on top.
+        if self.auto && line {
+            let points: Vec<(f64, f64)> = kept.iter().map(|site| site.anchor).collect();
+            let ranks: Vec<usize> = kept.iter().map(|site| site.series).collect();
+            let keep = top_of_each_cluster(&points, &ranks);
+            kept = kept.into_iter().zip(keep).filter(|(_, keep)| *keep).map(|(site, _)| site).collect();
+        }
+        // An end point beside the value axis may read in that axis' label gutter when the plot has no room for it.
+        let channel = axis_channel(axis).filter(|_| self.auto && line);
+        let gutter_at = |site: &Site| {
+            let (lx, align, widest) = channel?;
+            let beside = if self.right { site.last && plot_w - site.anchor.0 <= AXIS_GUTTER_REACH } else { site.first && self.several_starts && site.anchor.0 <= AXIS_GUTTER_REACH };
+            // A value is set smaller than the ticks, so it starts flush at the gutter's plot side.
+            let x = if align == "left" { (lx, lx + widest) } else { (lx - widest, lx) };
+            // Beside a right axis the value starts at the gutter's plot side whatever the ticks' alignment; beside a left one it ends at the ticks' edge.
+            let (align, at) = if self.right { ("left", x.0) } else { (align, lx) };
+            beside.then_some(Gutter { spot: CaptionSpot { edge: None, align, baseline: "middle", dx: at - site.anchor.0, dy: 0.0 }, x })
+        };
+        let ink_of = |site: &Site| {
+            let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
+            site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(inherited).to_string()
+        };
+        // A label on the y axis, or one beside it that fits its gutter, reading the text of the drawn tick level with its
+        // point only repeats the axis: it is dropped and the tick takes its ink. Per drawn tick: the series (`None`: a
+        // second one at the same point) whose value it tells, and that value's ink.
+        let mut told_by_tick: Vec<Claim> = Vec::new();
+        if self.auto {
+            kept.retain(|site| {
+                let beside = gutter_at(site).is_some_and(|gutter| site.width <= gutter.x.1 - gutter.x.0);
+                let on_axis = (site.anchor.0 - edge_x).abs() < 1.0;
+                let tick = if on_axis || beside { repeats_axis(site.anchor.1, site.text.as_deref().unwrap_or(""), &ticks) } else { None };
+                let Some(tick) = tick else { return true };
+                // A scatter's label that only repeats the axis is dropped and tells nothing (`scatter/layout.rs`).
+                if let Law::Line { named } = &self.law {
+                    told_by_tick.push((tick, named[site.series].then_some(site.series), ink_of(site), site.anchor));
+                    let peer = self.sites.iter().any(|other| other.series != site.series && (other.anchor.0 - site.anchor.0).abs() < 1.0 && (other.anchor.1 - site.anchor.1).abs() < 1.0);
+                    if peer {
+                        told_by_tick.push((tick, None, String::new(), site.anchor));
+                    }
+                }
+                false
+            });
+        }
+        let sole: Vec<&Claim> = told_by_tick.iter().filter(|(tick, series, ..)| series.is_some() && told_by_tick.iter().filter(|other| other.0 == *tick).all(|other| other.1 == *series)).collect();
+        let told: Vec<(String, String)> = sole.iter().map(|(tick, _, ink, _)| (ticks[*tick].2.clone(), ink.clone())).collect();
+        // An anchor-only dot marks the point its label names: no drawn label and no tick telling it, no dot. A rail that
+        // names each series beside its end already labels the dot there.
+        let dots_of = |drawn: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            if !self.anchored_only || rail.is_some() {
+                return Vec::new();
+            }
+            let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.3).collect();
+            self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).collect()
+        };
+        if kept.is_empty() {
+            return Ok(Placed { nodes: Vec::new(), told, gone: dots_of(&[]) });
+        }
+        let mut owners: Vec<usize> = Vec::new();
+        let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
+        // A scatter's nearest pairs split to either side of their marks, where the grid rows leave room.
+        let sides = match self.law {
+            Law::Points { .. } if self.auto => pair_sides(&kept.iter().map(|site| site.anchor).collect::<Vec<_>>()),
+            _ => vec![None; kept.len()],
+        };
+        let grid = grid_rows(plot);
+        let reqs: Vec<LabelReq> = kept
+            .iter()
+            .enumerate()
+            .map(|(index, site)| {
+                let preferred = match sides[index] {
+                    Some(side) => pair_spot(side, site.anchor, site.width, self.font_size, plot_w, &grid),
+                    None => self.preferred(site),
+                };
+                // A line's series own a path each; a scatter's points are a path of one.
+                let key = if line { site.series } else { index };
+                let owner = owners.iter().position(|owned| *owned == key).unwrap_or_else(|| {
+                    owners.push(key);
+                    paths.push(Vec::new());
+                    owners.len() - 1
+                });
+                paths[owner].push(site.anchor);
+                let outside = self.auto && line && self.right && self.several_starts && site.first;
+                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None } }
+            })
+            .collect();
+        let beside: Vec<crate::plot::placement::Frame<'_>> = rail.into_iter().collect();
+        let mut field = Field { plot: (plot_w, plot_h), obstacles: obstacles(plot, &beside, canvas)?.into_iter().chain(axis.iter().map(|tick| Obstacle::mark(tick.ink))).collect(), paths };
+        let values: Vec<f64> = kept.iter().map(|site| site.value).collect();
+        let series_ix: Vec<usize> = reqs.iter().map(|req| req.owner).collect();
+        // A scatter places its labels in point order.
+        let order = if line { priority_order(&series_ix, &values) } else { (0..reqs.len()).collect() };
+        let spots = place_value_labels(&reqs, &order, self.font_size, &mut field);
+        let face = LabelFace { family: &self.family, size: self.font_size, weight: &self.weight, slant: self.slant };
+        let mut nodes = Vec::new();
+        let mut inks = Vec::new();
+        let drawn: Vec<(f64, f64)> = kept.iter().zip(&spots).filter(|(_, spot)| spot.is_some()).map(|(site, _)| site.anchor).collect();
+        for ((site, req), spot) in kept.iter().zip(&reqs).zip(&spots) {
+            let Some(spot) = spot else { continue };
+            let ink = self.ink(req.anchor, req.width, spot);
+            inks.push((ink, None));
+            let at = LabelSpot { x: req.anchor.0 + spot.dx, y: req.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
+            // No authored color: the label takes its series' ink beside several, the neutral ink alone.
+            let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
+            let painted = LabelFace { weight: site.patch.as_ref().and_then(|(_, weight)| weight.as_deref()).unwrap_or(face.weight), ..face };
+            // A rule's label color is the ink outright; one that sets none leaves the contrast pick over the area's fills alone.
+            let picked = match (&self.over, &self.color) {
+                (Some(canvas), None) => crate::plot::annotation::text_over_fills(&crate::plot::annotation::DataMark::plot_marks(plot), canvas, &ink.into(), inherited)?,
+                _ => inherited,
+            };
+            let fill = site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(picked);
+            let label = label_node(&at, (0.0, 0.0), &painted, fill, Some(&site.aria), true, Some(site.text.as_deref().unwrap_or("")), Some(ink.into())).map_err(diag::err_internal)?;
+            nodes.push(linked(site.href.as_ref(), self.open, label));
+        }
+        let total = reqs.iter().filter(|req| req.movable).count();
+        let dropped = reqs.iter().zip(&spots).filter(|(req, spot)| req.movable && spot.is_none()).count();
+        let thinned = self.auto && warn_value_labels_thinned(&self.chart_id, dropped, total);
+        let left_default = reqs.iter().zip(&spots).any(|(req, spot)| spot.is_some_and(|s| req.movable && (s.dx, s.dy, s.align, s.baseline) != (req.preferred.dx, req.preferred.dy, req.preferred.align, req.preferred.baseline)));
+        if line && self.auto && !self.has_points && (left_default || owners.len() > 1) {
+            warn_value_labels_no_markers(&self.chart_id);
+        }
+        // A thinned chart already says its labels are too many; the crowd check would repeat it.
+        if line && !thinned {
+            if let Some((label_width, slot_width)) = crowded_worst(inks.into_iter().map(|(ink, room): (Bounds, Option<f64>)| (scene::Bounds::from(ink), room))) {
+                diagnostic::warn(diag::warn_value_labels_crowd_width(self.chart_id.as_str(), label_width, slot_width).with_sink_param("layer", Value::Null));
+            }
+        }
+        let group = match &self.law {
+            Law::Line { .. } => "layer_4_marks",
+            Law::Points { group } => group,
+        };
+        Ok(Placed { nodes: vec![value_label_group(group, nodes).map_err(diag::err_internal)?], told, gone: dots_of(&drawn) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
+        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None }).collect();
+        Late {
+            sites,
+            spot: CaptionSpot::top(),
+            auto,
+            right: false,
+            has_points: true,
+            open: LinkOpen::Page,
+            law: Law::Line { named: vec![true] },
+            anchored_only: false,
+            size: Size { width: 200.0, height: 200.0 },
+            family: "Inter".into(),
+            font_size: 11.0,
+            weight: "400".into(),
+            slant: None,
+            color: None,
+            neutral: "#313233".into(),
+            chart_id: "c".into(),
+            several_starts: false,
+            fills: None,
+            over: None,
+            after: None,
+        }
+    }
+
+    fn drawn(late: Late) -> usize {
+        let placed = late.place(&[], &[], None, "#ffffff").unwrap().nodes;
+        assert_eq!(placed.len(), 1, "one text group");
+        placed[0].children().len()
+    }
+
+    #[test]
+    fn points_that_read_as_one_take_one_label_unless_the_position_is_authored() {
+        let anchors = [(100.0, 100.0), (102.0, 100.0), (150.0, 60.0)];
+        assert_eq!(drawn(late(&anchors, true)), 2, "the coincident pair keeps one label");
+        assert_eq!(drawn(late(&anchors, false)), 3, "an authored position labels every point");
+    }
+
+    /// A scatter's label at the axis edge that reads the text of the tick level with it is dropped, and the tick takes no ink: chart-renderer's scatter
+    /// (`scatter/layout.rs`) filters such a label out and tells nothing, where a line's tick takes the label's series' ink.
+    /// The reference is chart-renderer's scatter/layout.rs:2395; no recorded board reaches the case, since a scatter's x scale insets its points by `point_x_padding`, so a point rarely sits within the filter's pixel of the axis edge.
+    #[test]
+    fn a_scatter_label_that_repeats_a_tick_is_dropped_and_the_tick_takes_no_ink() {
+        let mut labels = late(&[(0.0, 100.0)], true);
+        labels.law = Law::Points { group: "layer_1_marks".into() };
+        let tick = Tick { ink: Bounds::new(-20.0, 95.0, -6.0, 105.0), text: "1".into(), x: -6.0, align: "right", width: 14.0, channel: true };
+        let placed = labels.place(&[], &[tick], None, "#ffffff").unwrap();
+        assert!(placed.told.is_empty(), "the tick tells nothing: {:?}", placed.told);
+        assert!(placed.nodes.iter().all(|group| group.children().is_empty()), "the repeating label is dropped");
+    }
+
+    #[test]
+    fn a_conditional_rules_ink_and_weight_paint_its_points_label() {
+        let mut labels = late(&[(50.0, 100.0), (150.0, 100.0)], false);
+        labels.sites[1].patch = Some((Some("#ff0000".into()), Some("700".into())));
+        let placed = labels.place(&[], &[], None, "#ffffff").unwrap().nodes;
+        let texts = placed[0].children();
+        assert_eq!((texts[0].attrs.get("fill"), texts[0].attrs.get("font-weight")), (Some("#313233"), Some("400")));
+        assert_eq!((texts[1].attrs.get("fill"), texts[1].attrs.get("font-weight")), (Some("#ff0000"), Some("700")));
+    }
+}

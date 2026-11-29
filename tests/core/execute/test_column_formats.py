@@ -24,7 +24,7 @@ from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
 from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.project import InMemoryBoard
-from dbt_charts.core.render import render
+from dbt_charts.core.render import engine_router, render
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -130,6 +130,92 @@ def test_a_summed_dbt_column_prints_in_its_format_on_an_axis_and_a_table(
     assert "$1,000,000" in _svg(tmp_path, _BAR, meta=meta)
     table = _svg(tmp_path, _TABLE, meta=meta)
     assert ">$</tspan>" in table and "1,234,567" in table
+
+
+_KPI_BOARD = """
+title: T
+style:
+  formats:
+    currency: '$,.0f'
+queries:
+  q:
+    source: s
+    sql: |
+      select sum(amount) as revenue
+      from {{ ref('orders') }}
+charts:
+  c:
+    query: q
+    type: kpi
+    value: revenue
+rows:
+  - c
+"""
+
+
+def test_a_dbt_columns_format_reaches_the_engine_for_a_kpi_and_refuses_a_chart_axis(
+    tmp_path: Path,
+) -> None:
+    """The lineage-derived format is a query format the engine reads: a kpi cell prints
+    it, and a cartesian chart's axis, which the engine refuses a query-declared format
+    for, is drawn by the current renderer."""
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    meta = {"format": "currency"}
+    assert "$1,000,000" in _svg(tmp_path, _BAR, meta=meta)
+    kpi = _svg(tmp_path, "", meta=meta, template=_KPI_BOARD)
+    assert ">$</tspan>" in kpi and "3,580,245" in kpi
+    assert "3,580,245" not in _svg(tmp_path, "", meta={}, template=_KPI_BOARD)
+    after = engine_router.routing_counts()
+    assert after["fallback"] == before["fallback"] + 1
+    assert after["engine"] == before["engine"] + 2
+
+
+_MIXED_BOARD = """
+title: T
+style:
+  formats:
+    currency: '$,.0f'
+queries:
+  monthly:
+    source: s
+    sql: |
+      select month, sum(amount) as revenue
+      from {{ ref('orders') }}
+      group by 1
+      order by 1
+  total:
+    source: s
+    sql: |
+      select sum(amount) as revenue
+      from {{ ref('orders') }}
+charts:
+  bars:
+    query: monthly
+    type: bar
+    x: month
+    y: revenue
+  headline:
+    query: total
+    type: kpi
+    value: revenue
+rows:
+  - cols:
+      - bars
+      - headline
+"""
+
+
+def test_a_kpi_beside_a_refused_chart_still_prints_the_derived_format(
+    tmp_path: Path,
+) -> None:
+    """The board falls back for its bar, and the kpi's cell, drawn by the engine either way,
+    takes the same derived format."""
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()["fallback"]
+    svg = _svg(tmp_path, "", meta={"format": "currency"}, template=_MIXED_BOARD)
+    assert engine_router.routing_counts()["fallback"] == before + 1
+    assert ">$</tspan>" in svg and "3,580,245" in svg
 
 
 def test_without_meta_format_the_engine_number_prints(tmp_path: Path) -> None:

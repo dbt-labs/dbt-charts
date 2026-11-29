@@ -513,7 +513,6 @@ style:
         size: 10.0
         radius: 3.0
       active_marker: fill
-      max_rows: 7
       group_limit: 100
 
     # Whether a chart visually answers "what am I pointing at", beyond the

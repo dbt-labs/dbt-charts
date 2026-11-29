@@ -10,14 +10,14 @@ use crate::files::is_path_ref;
 use crate::merge_warnings::leaves;
 use crate::restated::dotted;
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use board_model::board::theme::{built_in_theme, is_built_in, BASE_THEME};
+use board_model::board::theme::{built_in_theme, is_built_in, resolve_over_theme, BASE_THEME};
 use board_model::board::BoardBodyAuthored;
-use board_model::cascade;
+use model_core::{Refused, Why};
 use board_model::facet::Color;
 use board_model::ids::{ItemId, Step};
 use board_model::names::ThemeName;
 use board_model::nested::{
-    board_family_reaches_fonts, family_reaches_recipe, in_force, scope_patch, GapLayout,
+    family_reaches_recipe, in_force, scope_patch, with_compact_variable_controls, GapLayout,
 };
 use board_model::style::style::Style;
 use diagnostic::{diag, restated_text, Diagnostic, ModelPath};
@@ -49,22 +49,70 @@ fn style_err(e: impl std::fmt::Display) -> ScopeError {
     ScopeError::Invalid(vec![diag::err_internal(e.to_string())])
 }
 
+/// Where a refused cascade's style was authored, which decides how a color refusal is worded.
+pub(crate) enum StyleAt<'a> {
+    /// A board's own `style:`, root or nested: production's `_resolve_tokens_on_patch` raises on
+    /// the first refusal in walk order, scoped by the leaf's path under `style` (a token's scope
+    /// adds the token) with a bare reason. The engine's order is its color sites': across a keyed
+    /// collection it finishes one field over every entry before the next, where production
+    /// finishes each entry first. Any other refusal is scoped by this label.
+    Board(&'a str),
+    /// A chart's style, under this scope: production's chart-local walk names an unknown word's
+    /// field in the reason.
+    Chart(&'a str),
+}
+
 /// A refused cascade as diagnostics, as Python raises them: an unknown font is `ERR-FONT-UNKNOWN`,
 /// a font cycle or a fill literal its type refuses (a model bug) `ERR-INTERNAL`, and every other
-/// refusal comes from resolving a color token or palette, `ERR-COLOR-TOKEN` over `scope`.
-pub(crate) fn cascade_diagnostics(scope: &str, e: &CascadeError) -> Vec<Diagnostic> {
-    match e {
-        CascadeError::Refused(refused) => refused
-            .iter()
-            .map(|r| match r.why.as_str() {
-                why if why.starts_with("Unknown font") => diag::err_font_unknown(why),
-                why if why.starts_with("Fonts extend") || why.starts_with("the fill literal") => {
-                    diag::err_internal(format!("{scope}.{}: {why}", r.at))
-                }
-                why => diag::err_color_token(scope, why),
-            })
-            .collect(),
-        CascadeError::Unset(_) => vec![diag::err_internal(format!("{scope}: {e}"))],
+/// refusal comes from resolving a color token or palette, `ERR-COLOR-TOKEN`.
+pub(crate) fn cascade_diagnostics(at: StyleAt, e: &CascadeError) -> Vec<Diagnostic> {
+    let scope = match at {
+        StyleAt::Board(scope) | StyleAt::Chart(scope) => scope,
+    };
+    let refused = match e {
+        CascadeError::Refused(refused) => refused,
+        CascadeError::Unset(_) => return vec![diag::err_internal(format!("{scope}: {e}"))],
+    };
+    let mut first_color = true;
+    refused
+        .iter()
+        .filter_map(|r| match (&r.why, &at) {
+            (Why::Color(c), StyleAt::Board(_)) => std::mem::take(&mut first_color).then(|| {
+                let path = if c.word { format!("style.{}", r.at) } else { format!("style.{} ({})", r.at, c.text) };
+                diag::err_color_token(path, c.reason.clone())
+            }),
+            (Why::Color(_), StyleAt::Chart(scope)) => Some(diag::err_color_token(*scope, chart_reason(r))),
+            (Why::Other(why), StyleAt::Chart(scope)) if why.starts_with("Unknown font") && r.at.starts_with("charts.") => Some(diag::err_font_unknown(chart_local_font_path(why, scope, &r.at))),
+            (Why::Other(why), _) if why.starts_with("Unknown font") => Some(diag::err_font_unknown(why.as_str())),
+            (Why::Other(why), _) if r.at == "fonts" && !why.starts_with("the fill literal") => Some(diag::err_font_registry(why.as_str())),
+            (Why::Other(why), _) if why.starts_with("the fill literal") => {
+                Some(diag::err_internal(format!("{scope}.{}: {why}", r.at)))
+            }
+            (Why::Other(why), _) => Some(diag::err_color_token(scope, why.as_str())),
+        })
+        .collect()
+}
+
+/// An unknown font's message with the slot named where the chart authored it: `charts.c1.style.title.font`
+/// for the cascade's `style.charts.bar.title.font` (the family tier the chart's own style folds into).
+fn chart_local_font_path(why: &str, scope: &str, at: &str) -> String {
+    let slot = at.splitn(3, '.').nth(2).unwrap_or(at);
+    let chart = match scope.strip_prefix("chart '").and_then(|id| id.strip_suffix('\'')) {
+        Some(id) => format!("charts.{id}.style"),
+        None => scope.to_string(),
+    };
+    why.replacen(&format!("style.{at}"), &format!("{chart}.{slot}"), 1)
+}
+
+/// A color refusal's reason as production's chart-local walk words it: an unknown word names its
+/// field (`color: 'nonsense' …`), a token's reason is its own.
+pub(crate) fn chart_reason(r: &Refused) -> String {
+    match &r.why {
+        Why::Color(c) if c.word => {
+            let field = r.at.rsplit('.').next().unwrap_or(&r.at);
+            format!("{field}: {}", c.reason)
+        }
+        why => why.to_string(),
     }
 }
 
@@ -364,18 +412,11 @@ impl Walk {
             _ => &self.transparent,
         };
         let force = in_force(parent_patch, own.as_ref(), canvas, layout);
-        let mut resolve = force.resolve;
+        let mut resolve = with_compact_variable_controls(force.resolve, base.variables.compact_height.ok_or_else(|| style_err(format!("theme {theme} sets no variables.compact_height")))?);
         family_reaches_recipe(&mut resolve);
-        let mut folded = (**base).clone();
-        let mut context = folded.clone();
-        context.palettes.extend(resolve.palettes.clone());
-        context.roles.extend(resolve.roles.clone());
-        board_model::palette::adopt_board_palette(&mut context, &resolve);
-        board_family_reaches_fonts(&mut resolve, &folded);
-        folded.merge(resolve);
-        let resolved = Resolved::base_in(&cascade::TABLES, folded, &context).map_err(|e| {
+        let resolved = resolve_over_theme(&theme, base, resolve).map_err(|e| {
             ScopeError::Invalid(cascade_diagnostics(
-                &format!("{}.style", ItemId::at(at).as_str()),
+                StyleAt::Board(&format!("{}.style", ItemId::at(at).as_str())),
                 &e,
             ))
         })?;

@@ -121,6 +121,8 @@ def engine_compile(
     synthetic_sources: RawSources | None = None,
     sources: ProjectSourcesConfig | None = None,
     anchor: str | None = None,
+    markdown_metadata_table: bool = False,
+    chart_focus: str | None = None,
 ) -> _engine.CompiledBoard:
     """*path*'s board compiled in Rust, against the project's declared sources and cache layers.
 
@@ -128,6 +130,10 @@ def engine_compile(
     next scope; the engine resolves each query's policy through them.
 
     *named* is whether the user named the file (a markdown body with a chart fence is then a board).
+
+    *markdown_metadata_table* is the `markdown_metadata_table` argument of `compile_file`: a markdown
+    board's front matter is a table above its body. The host that compiled the board for the current
+    renderer passes what it passed there, so both draw the same page.
 
     *content* is the board's text when the caller holds one the project does not (an unsaved
     editor buffer): the engine reads it for *path* and everything else from the project. `None`
@@ -190,6 +196,8 @@ def engine_compile(
         zones=_source_zones(declared),
         sql=_Analyzer(dict(registry)),
         named=named,
+        markdown_metadata_table=markdown_metadata_table,
+        chart_focus=chart_focus,
         text=content if path is None else None,
         anchor=anchor if path is None else None,
     )

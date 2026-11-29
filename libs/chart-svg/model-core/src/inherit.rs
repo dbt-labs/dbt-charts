@@ -10,7 +10,8 @@
 //!   field mirrors the same relative leaf under `path`; a linked leaf takes its
 //!   own path instead. A slot nested in a slot applies at the outer slot's
 //!   derived path.
-//! - `local`: outside the enclosing slot's mirroring.
+//! - `local`: outside the enclosing slot's mirroring, and the slots below it do not expand (leaf
+//!   `inherit` links still do). `cascade` on a field below one expands them again at their own sources.
 //! - an absent nested model (`Option<Inner>` with `absent`, D-23): an unset
 //!   container mirrors its source as a whole, then leaf by leaf.
 //!
@@ -20,7 +21,8 @@
 //! type is the `color` facet (or a map of them, such as a category's
 //! value-to-color assignments), and a `CategoricalColorStyle`'s palettes, are
 //! resolved by the emitted `resolve_colors` through a hook module the caller
-//! names.
+//! names (its context type is the hook's `Ctx`). Each font's `family` (a model with `family` beside `weight`) goes through the fonts hook's
+//! `family` in the emitted `resolve_families` (`FAMILY_FROM` names the leaves its context reads).
 //!
 //! Paths are authored keys from the root model's name (`Style.charts.font`);
 //! `#[flatten]` fields add no segment.
@@ -28,6 +30,9 @@
 use crate::{Engine, Field, ModelInfo, ModelKind, Tri, TypeExpr};
 use indexmap::{IndexMap, IndexSet};
 use std::fmt::Write;
+
+/// How many color sites one emitted `resolve_colors_<n>` holds.
+const COLOR_SITES_PER_FN: usize = 64;
 
 /// A slot that takes its parent's value while it is unset.
 pub trait FillFrom<S = Self> {
@@ -43,9 +48,11 @@ impl<T: Clone> FillFrom for Option<T> {
 }
 
 impl<T: Clone> FillFrom for Tri<T> {
-    /// Unset takes the parent's state, null included: an absent parent is absent here.
+    /// Production fills a leaf whenever it reads `None`, which is both unset and an authored
+    /// `null` (`inherit_resolver.py:apply_inherit`): either takes the parent's state, an absent
+    /// parent's included.
     fn fill_from(&mut self, from: &Tri<T>) {
-        if matches!(self, Tri::Unset) {
+        if matches!(self, Tri::Unset | Tri::Null) {
             self.clone_from(from);
         }
     }
@@ -54,7 +61,7 @@ impl<T: Clone> FillFrom for Tri<T> {
 impl<T: Clone> FillFrom<T> for Tri<T> {
     /// A model that is always set fills an absent one whole; its leaves fill the set one's.
     fn fill_from(&mut self, from: &T) {
-        if matches!(self, Tri::Unset) {
+        if matches!(self, Tri::Unset | Tri::Null) {
             *self = Tri::Value(from.clone());
         }
     }
@@ -81,7 +88,7 @@ impl<T: Clone, R: Clone> FillFrom<Option<Engine<T, R>>> for Option<T> {
 
 impl<T: Clone> FillFrom<Option<T>> for Tri<T> {
     fn fill_from(&mut self, from: &Option<T>) {
-        if let (Tri::Unset, Some(v)) = (&*self, from) {
+        if let (Tri::Unset | Tri::Null, Some(v)) = (&*self, from) {
             *self = Tri::Value(v.clone());
         }
     }
@@ -137,29 +144,44 @@ impl<T: crate::FromNode<Patch = Option<T>>> FillDefault for Tri<T> {
     }
 }
 
+/// Why a color slot's text does not resolve. `word` is production's unknown-word refusal
+/// (`_unknown_color_name`): a field that holds a color, set to a word that is no color, token or
+/// role. Otherwise the text is a token no palette resolves, or a resolved color its slot refuses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorRefusal {
+    pub word: bool,
+    pub text: String,
+    pub reason: String,
+    /// The path below the slot to the refused text, outermost first: a map key, a list index, a
+    /// block's own field.
+    pub below: Vec<String>,
+}
+
+impl ColorRefusal {
+    pub fn under(mut self, step: impl ToString) -> Self {
+        self.below.insert(0, step.to_string());
+        self
+    }
+}
+
+/// A color slot's resolver: its text to the resolved color, `None` to keep it as written.
+pub type Resolve<'a> = dyn FnMut(&str) -> Result<Option<String>, ColorRefusal> + 'a;
+
 /// A union leaf with a block of settings that holds colors (a column's `spark:`): it resolves the
-/// colors of its block, which are not fields the walk reaches.
+/// colors of its block, which are not fields the walk reaches, and names the refused leaf in
+/// [`ColorRefusal::below`].
 pub trait TokenBlock {
-    fn resolve_block(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String>;
+    fn resolve_block(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
 }
 
 impl<T: TokenBlock> TokenBlock for Option<T> {
-    fn resolve_block(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_block(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         self.as_mut().map_or(Ok(()), |t| t.resolve_block(f))
     }
 }
 
 impl<T: TokenBlock> TokenBlock for Tri<T> {
-    fn resolve_block(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_block(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         match self {
             Tri::Value(t) => t.resolve_block(f),
             Tri::Unset | Tri::Null => Ok(()),
@@ -170,69 +192,74 @@ impl<T: TokenBlock> TokenBlock for Tri<T> {
 /// A list of colors; a different trait from [`TokenSlot`] only because `Option<Vec<C>>` overlaps
 /// `Option<C>` for the compiler.
 pub trait TokenListSlot {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String>;
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
 }
 
 /// A color slot whose tokens (`dbt-grays.8`, `chrome[11]`) become the colors they name. The
 /// resolver answers `None` for a string that is not a token, which stays as written.
 pub trait TokenSlot {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String>;
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
 }
 
-fn resolve_one<C>(
-    c: &mut C,
-    f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-) -> Result<(), String>
+/// A color or family slot's value built from the text its resolver returned: owned, so a type that already holds the text
+/// in its final form takes it without a copy. The error is the reason and the text.
+pub trait ResolvedFrom: Sized {
+    fn resolved_from(text: String) -> Result<Self, (String, String)>;
+}
+
+/// [`ResolvedFrom`] for a type that parses from a `&str` and holds the text it was given as written or normalized.
+#[macro_export]
+macro_rules! resolved_from_str {
+    ($($t:ty),+ $(,)?) => {$(
+        impl $crate::ResolvedFrom for $t {
+            fn resolved_from(text: String) -> Result<Self, (String, String)> {
+                <$t as TryFrom<&str>>::try_from(text.as_str()).map_err(|e| (e.to_string(), text))
+            }
+        }
+    )+};
+}
+
+impl ResolvedFrom for String {
+    fn resolved_from(text: String) -> Result<Self, (String, String)> {
+        Ok(text)
+    }
+}
+
+fn resolve_one<C>(c: &mut C, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>
 where
-    C: AsRef<str> + TryFrom<String>,
-    C::Error: std::fmt::Display,
+    C: AsRef<str> + ResolvedFrom,
 {
     if let Some(resolved) = f(c.as_ref())? {
-        *c = C::try_from(resolved).map_err(|e| e.to_string())?;
+        *c = C::resolved_from(resolved).map_err(|(reason, text)| ColorRefusal { word: false, reason, text, below: Vec::new() })?;
     }
     Ok(())
 }
 
-impl<C: AsRef<str> + TryFrom<String>> TokenSlot for Option<C>
+impl<C: AsRef<str> + ResolvedFrom> TokenSlot for Option<C>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         self.as_mut().map_or(Ok(()), |c| resolve_one(c, f))
     }
 }
 
 /// A map of color leaves (a category's value-to-color assignments): each value is a token slot.
-impl<C: AsRef<str> + TryFrom<String>> TokenSlot for indexmap::IndexMap<String, Option<C>>
+impl<C: AsRef<str> + ResolvedFrom> TokenSlot for indexmap::IndexMap<String, Option<C>>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
-        self.values_mut()
-            .try_for_each(|c| c.as_mut().map_or(Ok(()), |c| resolve_one(c, f)))
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
+        self.iter_mut().try_for_each(|(key, c)| {
+            c.as_mut()
+                .map_or(Ok(()), |c| resolve_one(c, f))
+                .map_err(|e| e.under(key))
+        })
     }
 }
 
-impl<C: AsRef<str> + TryFrom<String>> TokenSlot for Tri<C>
+impl<C: AsRef<str> + ResolvedFrom> TokenSlot for Tri<C>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         match self {
             Tri::Value(c) => resolve_one(c, f),
             _ => Ok(()),
@@ -240,14 +267,10 @@ where
     }
 }
 
-impl<C: AsRef<str> + TryFrom<String>, R> TokenSlot for Option<Engine<C, R>>
+impl<C: AsRef<str> + ResolvedFrom, R> TokenSlot for Option<Engine<C, R>>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         match self {
             Some(Engine::Value(c)) => resolve_one(c, f),
             _ => Ok(()),
@@ -255,14 +278,10 @@ where
     }
 }
 
-impl<C: AsRef<str> + TryFrom<String>, R> TokenSlot for Tri<Engine<C, R>>
+impl<C: AsRef<str> + ResolvedFrom, R> TokenSlot for Tri<Engine<C, R>>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         match self {
             Tri::Value(Engine::Value(c)) => resolve_one(c, f),
             _ => Ok(()),
@@ -270,16 +289,12 @@ where
     }
 }
 
-impl<C: AsRef<str> + TryFrom<String>> TokenListSlot for Option<Vec<C>>
+impl<C: AsRef<str> + ResolvedFrom> TokenListSlot for Option<Vec<C>>
 where
-    C::Error: std::fmt::Display,
 {
-    fn resolve_tokens(
-        &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
-        for c in self.iter_mut().flatten() {
-            resolve_one(c, f)?;
+    fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
+        for (i, c) in self.iter_mut().flatten().enumerate() {
+            resolve_one(c, f).map_err(|e| e.under(i))?;
         }
         Ok(())
     }
@@ -321,9 +336,9 @@ where
     T::Error: std::fmt::Display,
 {
     fn fill_try(&mut self, from: &Tri<S>) -> Result<(), String> {
-        if matches!(self, Tri::Unset) {
+        if matches!(self, Tri::Unset | Tri::Null) {
             match from {
-                Tri::Unset => {}
+                Tri::Unset => *self = Tri::Unset,
                 Tri::Null => *self = Tri::Null,
                 Tri::Value(v) => {
                     *self = Tri::Value(T::try_from(v.clone()).map_err(|e| e.to_string())?)
@@ -334,12 +349,46 @@ where
     }
 }
 
-/// A converted link whose source value the target refused.
+/// A target the cascade could not fill or resolve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused {
-    /// The authored path of the target.
-    pub at: &'static str,
-    pub why: String,
+    /// The authored path of the target. A color slot's names the keys and indices of the values it
+    /// sits under; any other's keeps `*` for them.
+    pub at: String,
+    pub why: Why,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Why {
+    Color(ColorRefusal),
+    Other(String),
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Color(c) => f.write_str(&c.reason),
+            Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl Refused {
+    pub fn other(at: impl Into<String>, why: impl Into<String>) -> Self {
+        Self {
+            at: at.into(),
+            why: Why::Other(why.into()),
+        }
+    }
+
+    /// A color slot's refusal at the slot `at`, with the path below it joined on.
+    pub fn color(at: String, why: ColorRefusal) -> Self {
+        let at = std::iter::once(at).chain(why.below.iter().cloned()).collect::<Vec<_>>().join(".");
+        Self {
+            at,
+            why: Why::Color(why),
+        }
+    }
 }
 
 /// Why no inherit function can be written.
@@ -393,6 +442,9 @@ struct Step {
     tri: bool,
     /// A map of models: the walk goes through every value.
     map: bool,
+    /// A map whose values are lists of models (`style.conditional`'s rules per column): the walk
+    /// goes through every item of every value.
+    list: bool,
     /// The authored path up to and including this step.
     logical: String,
 }
@@ -424,6 +476,10 @@ struct Node {
     is_struct: bool,
     /// The leaf's `fill` literal: what a total value holds where nothing set it.
     fill: Option<crate::Value>,
+    /// Below a `Patch<_>` slot: the path (as `access`) to each plain struct on the way. Production's patch holds
+    /// such a struct as `None` until a layer writes it, and fills nothing through a `None`, so a link
+    /// into the node runs only where each of them is already non-empty.
+    gates: Vec<Vec<Step>>,
 }
 
 struct Ctx<'a> {
@@ -431,6 +487,8 @@ struct Ctx<'a> {
     slot: Option<(&'a [String], &'a [String])>,
     links: &'static [(&'static str, &'static str)],
     skip: bool,
+    /// Inside a `Patch<_>` slot: its leaves are link targets only.
+    patch: bool,
 }
 
 struct Mount {
@@ -448,6 +506,10 @@ struct MapFill {
 #[derive(Default)]
 struct Plan {
     nodes: IndexMap<String, Node>,
+    /// The leaves below a `Patch<_>` slot: link endpoints only, never built, merged or rebuilt.
+    patch_nodes: IndexMap<String, Node>,
+    /// The path to each plain struct the walk is inside, below the innermost `Patch<_>` slot.
+    gates: Vec<Vec<Step>>,
     graph: IndexMap<String, String>,
     /// Targets of the graph that a slot mirrors (not named by `inherit` or `links`).
     mirrored: IndexSet<String>,
@@ -456,6 +518,9 @@ struct Plan {
     /// Models with a named-font `extends` beside the font fields: where each sits and which of the
     /// registry's fields it shares.
     font_slots: Vec<FontSlot>,
+    /// Every font's `family` leaf (a model with `family` beside `weight`), the root's and
+    /// the registry entries' included.
+    family_sites: Vec<FontSlot>,
     /// The registry entries' own shared fields (the model named `NamedFont`).
     registry_fields: Vec<&'static str>,
     /// Sparse slots a font slot sits in or at: an upper layer that sets one may carry an `extends`
@@ -468,6 +533,8 @@ struct Plan {
     map_fills: Vec<MapFill>,
     /// `link_at` / `fill_at` below a field: one shared type mounted at different tiers.
     mounts: Vec<Mount>,
+    /// `color_keywords_at`: the `fn(&str) -> bool` of the color leaf at each path.
+    keywords_at: IndexMap<String, &'static str>,
     /// The `palette` and `single_series_palette` of a categorical color style: a palette name
     /// (or a theme role) becomes its stops.
     palette_sites: Vec<PaletteSite>,
@@ -501,6 +568,13 @@ struct ColorSite {
     column: bool,
     /// A union leaf with a block of settings that holds colors: it resolves its own.
     block: bool,
+    /// A category-to-color binding: its colors are checked at parse, never as unknown names.
+    binding: bool,
+    /// `color_keywords`: the `fn(&str) -> bool` naming the words the field takes besides a color.
+    keywords: Option<&'static str>,
+    /// A free-text leaf (a plain string, outside a map or list): a token-shaped string there is a
+    /// token too, as production's walk reads every string; any other is text.
+    text: bool,
 }
 
 fn is_column_ref(ty: &TypeExpr) -> bool {
@@ -515,11 +589,37 @@ fn is_column_ref(ty: &TypeExpr) -> bool {
     }
 }
 
+fn is_binding(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Facet(name, _) => *name == "category_color",
+        TypeExpr::Keyed(_, inner)
+        | TypeExpr::Option(inner)
+        | TypeExpr::Patch(inner)
+        | TypeExpr::List(inner)
+        | TypeExpr::Map(inner)
+        | TypeExpr::Engine(inner, _) => is_binding(inner),
+        TypeExpr::Either(a, b) => is_binding(a) || is_binding(b),
+        _ => false,
+    }
+}
+
 fn is_list(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::List(_) => true,
         TypeExpr::Keyed(_, inner) | TypeExpr::Option(inner) | TypeExpr::Patch(inner) => {
             is_list(inner)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a leaf type is free text: a plain string, bare or under `Option`, `Patch`, `Engine` or
+/// a keyword wrapper (a facet names what its string is, so it is not free text).
+fn is_text_leaf(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Scalar(crate::Scalar::Str) => true,
+        TypeExpr::Keyed(_, inner) | TypeExpr::Option(inner) | TypeExpr::Patch(inner) | TypeExpr::Engine(inner, _) => {
+            is_text_leaf(inner)
         }
         _ => false,
     }
@@ -610,6 +710,23 @@ fn font_walk(
     }
     seen.push(info.name);
     let has = |n: &str| info.fields.iter().any(|f| f.name == n);
+    if has("family") && has("weight") {
+        let mut at = access.clone();
+        at.push(Step {
+            field: "family".to_string(),
+            tri: false,
+            map: false,
+            list: false,
+            logical: String::new(),
+        });
+        logical.push("family".to_string());
+        plan.family_sites.push(FontSlot {
+            path: dotted(logical),
+            access: at,
+            fields: Vec::new(),
+        });
+        logical.pop();
+    }
     if has("extends") && has("family") {
         let shared: Vec<&'static str> = FONT_FIELDS.into_iter().filter(|n| has(n)).collect();
         if info.name == "NamedFont" {
@@ -651,6 +768,7 @@ fn font_walk(
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
+                list: false,
                 logical: String::new(),
             });
             logical.push(f.name.to_string());
@@ -669,6 +787,7 @@ fn font_walk(
                     field: f.name.to_string(),
                     tri: false,
                     map: false,
+                    list: false,
                     logical: String::new(),
                 });
                 logical.push(f.name.to_string());
@@ -688,6 +807,7 @@ fn font_walk(
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
+                list: false,
                 logical: String::new(),
             });
             logical.push(f.name.to_string());
@@ -697,6 +817,32 @@ fn font_walk(
                 list: is_list(f.ty),
                 column: is_column_ref(f.ty),
                 block: is_block_leaf(f.ty),
+                binding: is_binding(f.ty),
+                keywords: f.attrs.color_keywords.or_else(|| plan.keywords_at.get(&dotted(logical)).copied()),
+                text: false,
+            });
+            logical.pop();
+            continue;
+        }
+        if is_text_leaf(f.ty) && !access.iter().any(|s| s.map || s.list) {
+            let mut at = access.clone();
+            at.push(Step {
+                field: f.name.to_string(),
+                tri: false,
+                map: false,
+                list: false,
+                logical: String::new(),
+            });
+            logical.push(f.name.to_string());
+            plan.color_sites.push(ColorSite {
+                path: dotted(logical),
+                access: at,
+                list: false,
+                column: false,
+                block: false,
+                binding: false,
+                keywords: None,
+                text: true,
             });
             logical.pop();
             continue;
@@ -714,6 +860,7 @@ fn font_walk(
                     field: f.name.to_string(),
                     tri: false,
                     map: true,
+                    list: false,
                     logical: dotted(logical),
                 });
                 font_walk(entry, logical, access, opaque, seen, plan);
@@ -725,6 +872,23 @@ fn font_walk(
                     plan.opaque_fonts.insert(below_path(&dotted(logical)));
                     logical.pop();
                 }
+            }
+            continue;
+        }
+        if let TypeExpr::Map(TypeExpr::List(TypeExpr::Ref(_, entry))) = ty {
+            let entry = entry();
+            if entry.kind == ModelKind::Struct {
+                logical.push(format!("{}.*.*", f.name));
+                access.push(Step {
+                    field: f.name.to_string(),
+                    tri: false,
+                    map: true,
+                    list: true,
+                    logical: dotted(logical),
+                });
+                font_walk(entry, logical, access, opaque, seen, plan);
+                access.pop();
+                logical.pop();
             }
             continue;
         }
@@ -740,6 +904,7 @@ fn font_walk(
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
+                list: false,
                 logical: dotted(logical),
             });
             font_walk(inner, logical, access, opaque, seen, plan);
@@ -749,6 +914,7 @@ fn font_walk(
                 field: f.name.to_string(),
                 tri,
                 map: false,
+                list: false,
                 logical: dotted(logical),
             });
             let here = dotted(logical);
@@ -781,6 +947,7 @@ fn walk(
                     field: f.name.to_string(),
                     tri: false,
                     map: false,
+                    list: false,
                     logical: dotted(logical),
                 });
                 walk(inner, logical, access, ctx, seen, plan);
@@ -794,6 +961,7 @@ fn walk(
             field: f.name.to_string(),
             tri: nested.is_some_and(|n| n.1),
             map: false,
+            list: false,
             logical: here.clone(),
         });
         let kind = match f.ty {
@@ -804,7 +972,12 @@ fn walk(
             _ if f.attrs.default_empty => Kind::Defaulted,
             _ => Kind::Plain,
         };
-        plan.nodes.insert(
+        let nodes = if ctx.patch {
+            &mut plan.patch_nodes
+        } else {
+            &mut plan.nodes
+        };
+        nodes.insert(
             here.clone(),
             Node {
                 access: access.clone(),
@@ -812,16 +985,45 @@ fn walk(
                 kind,
                 is_struct: nested.is_some_and(|n| !n.1),
                 fill: f.attrs.fill_value,
+                gates: plan.gates.clone(),
             },
         );
-        if !f.attrs.links_at.is_empty() || !f.attrs.fills_at.is_empty() {
+        for (to, keywords) in f.attrs.color_keywords_at {
+            plan.keywords_at.insert(format!("{here}.{to}"), keywords);
+        }
+        if !ctx.patch && (!f.attrs.links_at.is_empty() || !f.attrs.fills_at.is_empty()) {
             plan.mounts.push(Mount {
                 at: here.clone(),
                 links: f.attrs.links_at,
                 fills: f.attrs.fills_at,
             });
         }
-        match nested {
+        // A `Patch<_>` slot is walked only where nothing mirrors it whole: under `local`, or outside a
+        // slot. Inside a slot it is one opaque container the mirror copies (D-23).
+        let patch_inner = match f.ty {
+            TypeExpr::Patch(TypeExpr::Ref(_, info))
+            | TypeExpr::Option(TypeExpr::Patch(TypeExpr::Ref(_, info)))
+                if f.attrs.local || ctx.slot.is_none() =>
+            {
+                Some(info())
+            }
+            _ => None,
+        };
+        let patch_slot = patch_inner.is_some();
+        let descend = nested.or(patch_inner.map(|info| (info, true)));
+        if patch_slot {
+            if let Some(step) = access.last_mut() {
+                step.tri = true;
+            }
+        }
+        let gate = ctx.patch
+            && ctx.slot.is_none()
+            && (f.attrs.inherit_slot.is_none() || ctx.skip)
+            && descend.is_some_and(|(_, tri)| !tri);
+        if gate {
+            plan.gates.push(access.clone());
+        }
+        match descend {
             Some((inner, tri)) => {
                 let mirrored = |slot: (&[String], &[String])| {
                     let mut to = slot.1.to_vec();
@@ -833,6 +1035,7 @@ fn walk(
                         slot: None,
                         links: &[],
                         skip: true,
+                        patch: ctx.patch || patch_slot,
                     };
                     walk(inner, logical, access, &sub, seen, plan);
                 } else if let (Some(from), false) = (f.attrs.inherit_slot, ctx.skip) {
@@ -861,6 +1064,7 @@ fn walk(
                             slot: Some((&at, &source)),
                             links: f.attrs.links,
                             skip: false,
+                            patch: ctx.patch,
                         };
                         walk(inner, logical, access, &sub, seen, plan);
                     }
@@ -869,7 +1073,13 @@ fn walk(
                         plan.mirrored.insert(here.clone());
                         plan.graph.insert(here.clone(), mirrored(slot));
                     }
-                    walk(inner, logical, access, ctx, seen, plan);
+                    let below = Ctx {
+                        slot: ctx.slot,
+                        links: ctx.links,
+                        skip: ctx.skip && !f.attrs.cascade,
+                        patch: ctx.patch || patch_slot,
+                    };
+                    walk(inner, logical, access, &below, seen, plan);
                 }
             }
             None => {
@@ -886,6 +1096,9 @@ fn walk(
                     }
                 }
             }
+        }
+        if gate {
+            plan.gates.pop();
         }
         access.pop();
         logical.pop();
@@ -911,13 +1124,44 @@ fn access(
         if s.map {
             let var = format!("{tag}{}", opens.len());
             let values = if mutable { "values_mut" } else { "values" };
-            opens.push(format!("for {var} in {expr}.{values}() {{"));
+            let items = if s.list { ".flatten().flatten()" } else { "" };
+            opens.push(format!("for {var} in {expr}.{values}(){items} {{"));
             expr = var;
         } else if s.tri && !(i == last && own_container) {
             let var = format!("{tag}{}", opens.len());
             opens.push(format!(
                 "if let ::model_core::Tri::Value({var}) = {borrow}{expr} {{"
             ));
+            expr = var;
+        }
+    }
+    expr
+}
+
+/// As [`access`], mutable and through a container's own slot, for a color site: each map loop
+/// binds its key and each list loop its index, pushed on `keys` in path order, so a refusal names
+/// the concrete path production's walk reports.
+fn keyed_access(root: &str, steps: &[Step], opens: &mut Vec<String>, keys: &mut Vec<String>) -> String {
+    let mut expr = root.to_string();
+    let last = steps.len().saturating_sub(1);
+    for (i, s) in steps.iter().enumerate() {
+        let _ = write!(expr, ".{}", ident(&s.field));
+        if s.map {
+            let n = opens.len();
+            let (key, var) = (format!("k{n}"), format!("c{n}"));
+            if s.list {
+                let (index, items) = (format!("i{n}"), format!("l{n}"));
+                opens.push(format!("for ({key}, {items}) in {expr}.iter_mut() {{"));
+                opens.push(format!("for ({index}, {var}) in {items}.iter_mut().flatten().enumerate() {{"));
+                keys.extend([key, index]);
+            } else {
+                opens.push(format!("for ({key}, {var}) in {expr}.iter_mut() {{"));
+                keys.push(key);
+            }
+            expr = var;
+        } else if s.tri && i != last {
+            let var = format!("c{}", opens.len());
+            opens.push(format!("if let ::model_core::Tri::Value({var}) = &mut {expr} {{"));
             expr = var;
         }
     }
@@ -1059,6 +1303,7 @@ pub fn emit(
         slot: None,
         links: &[],
         skip: false,
+        patch: false,
     };
     walk(
         root,
@@ -1123,7 +1368,7 @@ pub fn emit(
         return Err(InheritError::UnknownOrphan(stale.to_string()));
     }
     for (to, from) in &plan.graph {
-        let (Some(t), Some(s)) = (nodes.get(to), nodes.get(from)) else {
+        let (Some(t), Some(s)) = (plan.patch_nodes.get(to).or_else(|| nodes.get(to)), nodes.get(from)) else {
             return Err(InheritError::UnknownPath {
                 at: to.clone(),
                 path: from.clone(),
@@ -1175,7 +1420,7 @@ pub fn emit(
     let mut calls = String::new();
     let mut links = Vec::new();
     for (n, to) in order(&plan)?.into_iter().enumerate() {
-        let (Some(from), Some(t)) = (plan.graph.get(&to), nodes.get(&to)) else {
+        let (Some(from), Some(t)) = (plan.graph.get(&to), plan.patch_nodes.get(&to).or_else(|| nodes.get(&to))) else {
             continue;
         };
         let Some(s) = nodes.get(from) else { continue };
@@ -1192,10 +1437,15 @@ pub fn emit(
             let _ = writeln!(out, "{}{o}", "    ".repeat(i + 1));
         }
         let pad = "    ".repeat(opens.len() + 1);
+        for g in &t.gates {
+            let mut unused = Vec::new();
+            let gate = access("style", g, false, false, "t", &mut unused);
+            let _ = writeln!(out, "{pad}if ::model_core::Empty::is_empty(&{gate}) {{ return; }}");
+        }
         if fallible {
             let _ = writeln!(
                 out,
-                "{pad}if let Err(why) = {target}.fill_try(&{source}) {{ refused.push(::model_core::Refused {{ at: \"{to}\", why }}); }}"
+                "{pad}if let Err(why) = {target}.fill_try(&{source}) {{ refused.push(::model_core::Refused::other(\"{to}\", why)); }}"
             );
         } else {
             let _ = writeln!(out, "{pad}{target}.fill_from(&{source});");
@@ -1232,12 +1482,12 @@ pub fn emit(
             let f = ident(f);
             let _ = writeln!(
                 expands,
-                "{pad}            if let Err(why) = ::model_core::FillTry::fill_try(&mut {at}.{f}, &reg.{f}) {{ refused.push(::model_core::Refused {{ at: \"{p}.{f}\", why }}); }}"
+                "{pad}            if let Err(why) = ::model_core::FillTry::fill_try(&mut {at}.{f}, &reg.{f}) {{ refused.push(::model_core::Refused::other(\"{p}.{f}\", why)); }}"
             );
         }
         let _ = writeln!(
             expands,
-            "{pad}        }}\n{pad}        None => {{\n{pad}            let known = fonts.keys().cloned().collect::<Vec<_>>().join(\", \");\n{pad}            refused.push(::model_core::Refused {{ at: \"{p}\", why: format!(\"Unknown font '{{name}}'. Known fonts: {{known}}.\") }});\n{pad}        }}\n{pad}    }}\n{pad}}}"
+            "{pad}        }}\n{pad}        None => {{\n{pad}            let mut known = fonts.keys().cloned().collect::<Vec<_>>();\n{pad}            known.sort();\n{pad}            let known = known.join(\", \");\n{pad}            refused.push(::model_core::Refused::other(\"{p}\", format!(\"Unknown font '{{name}}' at style.{p}. Known fonts: {{known}}.\")));\n{pad}        }}\n{pad}    }}\n{pad}}}"
         );
         for j in (0..write.len()).rev() {
             let _ = writeln!(expands, "{}}}", "        ".repeat(j + 1));
@@ -1252,15 +1502,24 @@ pub fn emit(
         None => {
             let _ = writeln!(
                 out,
-                "pub fn resolve_colors(_: &mut {patch_ty}, _: &{patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
+                "pub fn resolve_colors(_: &mut {patch_ty}, _: &{patch_ty}, _: Option<&str>, _: &str, _: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
             );
         }
         Some(hook) => {
             let mut body = String::new();
             for site in &plan.color_sites {
                 let mut opens = Vec::new();
-                let at = access("style", &site.access, true, true, "c", &mut opens);
+                let mut keys = Vec::new();
+                let at = keyed_access("style", &site.access, &mut opens, &mut keys);
                 let p = below(root.name, &site.path);
+                // A binding's colors sit under the binding by value, as production's walk names
+                // them (`category_colors.<name>.<value>`), not under its `values` field.
+                let named = if site.binding {
+                    p.rsplit_once('.').map_or(p.as_str(), |(head, _)| head)
+                } else {
+                    p.as_str()
+                };
+                let path = format!("format!(\"{}\"{})", named.replace('*', "{}"), keys.iter().map(|k| format!(", {k}")).collect::<String>());
                 let (tr, method) = if site.block {
                     ("TokenBlock", "resolve_block")
                 } else if site.list {
@@ -1268,21 +1527,29 @@ pub fn emit(
                 } else {
                     ("TokenSlot", "resolve_tokens")
                 };
-                let resolver = if site.column {
-                    "resolve_column"
-                } else if p.split('.').any(|seg| seg == "annotations") {
-                    "resolve_annotation"
+                let in_annotations = p.split('.').any(|seg| seg == "annotations");
+                let call = if site.text {
+                    let law = if in_annotations { "resolve_annotation_text" } else { "resolve_column" };
+                    format!("{hook}::{law}(&ctx, s)")
+                } else if site.column {
+                    format!("{hook}::resolve_column(&ctx, s)")
+                } else if site.binding {
+                    format!("{hook}::resolve_binding(&ctx, s)")
+                } else if let Some(keywords) = site.keywords {
+                    format!("{hook}::resolve_except(&ctx, {keywords}, s)")
+                } else if in_annotations {
+                    format!("{hook}::resolve_annotation(&ctx, s)")
                 } else {
-                    "resolve"
+                    format!("{hook}::resolve(&ctx, s)")
                 };
-                let _ = writeln!(body, "    {{");
+                let _ = writeln!(body, "    if under.is_empty() || {p:?}.starts_with(under) {{");
                 for (j, o) in opens.iter().enumerate() {
                     let _ = writeln!(body, "{}{o}", "        ".repeat(j + 1));
                 }
                 let pad = "        ".repeat(opens.len() + 1);
                 let _ = writeln!(
                     body,
-                    "{pad}if let Err(why) = ::model_core::{tr}::{method}(&mut {at}, &mut |s| {hook}::{resolver}(&ctx, s)) {{ refused.push(::model_core::Refused {{ at: \"{p}\", why }}); }}"
+                    "{pad}if let Err(why) = ::model_core::{tr}::{method}(&mut {at}, &mut |s| {call}) {{ refused.push(::model_core::Refused::color({path}, why)); }}"
                 );
                 for j in (0..opens.len()).rev() {
                     let _ = writeln!(body, "{}}}", "        ".repeat(j + 1));
@@ -1298,23 +1565,41 @@ pub fn emit(
                 } else {
                     "palette_leaf"
                 };
-                let _ = writeln!(body, "    {{");
+                let _ = writeln!(body, "    if under.is_empty() || {p:?}.starts_with(under) {{");
                 for (j, o) in opens.iter().enumerate() {
                     let _ = writeln!(body, "{}{o}", "        ".repeat(j + 1));
                 }
                 let pad = "        ".repeat(opens.len() + 1);
                 let _ = writeln!(
                     body,
-                    "{pad}if let Err(why) = {hook}::{leaf}(&ctx, &mut {at}) {{ refused.push(::model_core::Refused {{ at: \"{p}\", why }}); }}"
+                    "{pad}if let Err(why) = {hook}::{leaf}(&ctx, &mut {at}) {{ refused.push(::model_core::Refused::other(\"{p}\", why)); }}"
                 );
                 for j in (0..opens.len()).rev() {
                     let _ = writeln!(body, "{}}}", "        ".repeat(j + 1));
                 }
                 let _ = writeln!(body, "    }}");
             }
+            // Each site opens with its path test at the block's first column; a function holds a run of
+            // them, so no one frame grows with the model (a debug build gives every closure its slot).
+            let mut sites: Vec<String> = Vec::new();
+            for line in body.lines() {
+                match sites.last_mut() {
+                    Some(site) if !line.starts_with("    if under.is_empty() || ") => site.push_str(&format!("{line}\n")),
+                    _ => sites.push(format!("{line}\n")),
+                }
+            }
+            let mut calls = String::new();
+            for (i, run) in sites.chunks(COLOR_SITES_PER_FN).enumerate() {
+                let run: String = run.concat();
+                let _ = writeln!(
+                    out,
+                    "#[rustfmt::skip]\nfn resolve_colors_{i}(style: &mut {patch_ty}, ctx: &{hook}::Ctx, under: &str, refused: &mut Vec<::model_core::Refused>) {{\n{run}}}\n"
+                );
+                let _ = writeln!(calls, "    resolve_colors_{i}(style, ctx, under, &mut refused);");
+            }
             let _ = writeln!(
                 out,
-                "#[rustfmt::skip]\npub fn resolve_colors(style: &mut {patch_ty}, with: &{patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let ctx = {hook}::ctx(with);\n    let mut refused = Vec::new();\n{body}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
+                "#[rustfmt::skip]\npub fn resolve_colors(style: &mut {patch_ty}, with: &{patch_ty}, canvas: Option<&str>, under: &str, memo: Option<&::model_core::cascade::Memo>) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut fresh = None;\n    let ctx = {hook}::ctx_in(memo, with, canvas, &mut fresh);\n    let mut refused = Vec::new();\n{calls}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
             );
         }
     }
@@ -1333,7 +1618,7 @@ pub fn emit(
             format!("    {hook}::registry(&style.fonts, &extended, &mut refused);\n")
         });
         format!(
-            "    let names: Vec<String> = style.fonts.keys().cloned().collect();\n    let extended: Vec<(String, String)> = style.fonts.iter().filter_map(|(n, e)| match &e.extends {{ ::model_core::Tri::Value(from) => Some((n.clone(), from.clone())), _ => None }}).collect();\n    for _ in 0..=names.len() {{\n        for name in &names {{\n            let Some(::model_core::Tri::Value(from)) = style.fonts.get(name).map(|e| e.extends.clone()) else {{ continue }};\n            let Some(parent) = style.fonts.get(&from).cloned() else {{\n                let known = names.join(\", \");\n                refused.push(::model_core::Refused {{ at: \"fonts\", why: format!(\"Unknown font '{{from}}' at style.fonts.{{name}}. Known fonts: {{known}}.\") }});\n                if let Some(entry) = style.fonts.get_mut(name) {{ entry.extends = ::model_core::Tri::Unset; }}\n                continue;\n            }};\n            if matches!(parent.extends, ::model_core::Tri::Value(_)) {{ continue }}\n            if let Some(entry) = style.fonts.get_mut(name) {{\n{fills}                entry.extends = ::model_core::Tri::Unset;\n            }}\n        }}\n    }}\n    if style.fonts.values().any(|e| matches!(e.extends, ::model_core::Tri::Value(_))) {{\n        refused.push(::model_core::Refused {{ at: \"fonts\", why: \"Fonts extend in a cycle at style.fonts.\".to_string() }});\n    }}\n{ramp}"
+            "    let names: Vec<String> = style.fonts.keys().cloned().collect();\n    let extended: Vec<(String, String)> = style.fonts.iter().filter_map(|(n, e)| match &e.extends {{ ::model_core::Tri::Value(from) => Some((n.clone(), from.clone())), _ => None }}).collect();\n    for _ in 0..=names.len() {{\n        for name in &names {{\n            let Some(::model_core::Tri::Value(from)) = style.fonts.get(name).map(|e| e.extends.clone()) else {{ continue }};\n            let Some(parent) = style.fonts.get(&from).cloned() else {{\n                let mut sorted = names.clone();\n                sorted.sort();\n                let known = sorted.join(\", \");\n                refused.push(::model_core::Refused::other(\"fonts\", format!(\"Unknown font '{{from}}' at style.fonts.{{name}}. Known fonts: {{known}}.\")));\n                if let Some(entry) = style.fonts.get_mut(name) {{ entry.extends = ::model_core::Tri::Unset; }}\n                continue;\n            }};\n            if matches!(parent.extends, ::model_core::Tri::Value(_)) {{ continue }}\n            if let Some(entry) = style.fonts.get_mut(name) {{\n{fills}                entry.extends = ::model_core::Tri::Unset;\n            }}\n        }}\n    }}\n    if style.fonts.values().any(|e| matches!(e.extends, ::model_core::Tri::Value(_))) {{\n        let parents: ::std::collections::BTreeMap<&str, &str> = extended.iter().map(|(n, f)| (n.as_str(), f.as_str())).collect();\n        let cycle = names.iter().find_map(|name| {{\n            let mut chain = vec![name.as_str()];\n            while let Some(next) = chain.last().and_then(|last| parents.get(last)).copied() {{\n                if let Some(at) = chain.iter().position(|seen| *seen == next) {{\n                    chain.push(next);\n                    return chain.get(at..).map(|cycle| cycle.join(\" -> \"));\n                }}\n                chain.push(next);\n            }}\n            None\n        }});\n        let message = match cycle {{ Some(cycle) => format!(\"Fonts extend in a cycle at style.fonts: {{cycle}}.\"), None => \"Fonts extend in a cycle at style.fonts.\".to_string() }};\n        refused.push(::model_core::Refused::other(\"fonts\", message));\n    }}\n{ramp}"
         )
     };
     let opaque: Vec<String> = plan.opaque_fonts.iter().map(|p| format!("{p:?}")).collect();
@@ -1354,6 +1639,45 @@ pub fn emit(
         "#[rustfmt::skip]\npub fn expand(style: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n{registry}{expands}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
     );
     }
+    // Font stacks: every font's family goes through the fonts hook, which rewrites a stack as it
+    // paints (the board's emoji family).
+    let mut families = String::new();
+    if let Some(hook) = fonts {
+        for site in &plan.family_sites {
+            let mut opens = Vec::new();
+            let mut keys = Vec::new();
+            let at = keyed_access("style", &site.access, &mut opens, &mut keys);
+            let p = below(root.name, &site.path);
+            let path = format!("format!(\"{}\"{})", p.replace('*', "{}"), keys.iter().map(|k| format!(", {k}")).collect::<String>());
+            let _ = writeln!(families, "    {{");
+            for (j, o) in opens.iter().enumerate() {
+                let _ = writeln!(families, "{}{o}", "        ".repeat(j + 1));
+            }
+            let pad = "        ".repeat(opens.len() + 1);
+            let _ = writeln!(
+                families,
+                "{pad}if let Err(why) = ::model_core::TokenSlot::resolve_tokens(&mut {at}, &mut |s| Ok({hook}::family(&ctx, s))) {{ refused.push(::model_core::Refused::other({path}, why.reason)); }}"
+            );
+            for j in (0..opens.len()).rev() {
+                let _ = writeln!(families, "{}}}", "        ".repeat(j + 1));
+            }
+            let _ = writeln!(families, "    }}");
+        }
+    }
+    match fonts {
+        Some(hook) if !families.is_empty() => {
+            let _ = writeln!(
+                out,
+                "pub static FAMILY_FROM: &[&str] = {hook}::FAMILY_FROM;\n\n#[rustfmt::skip]\npub fn resolve_families(style: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let Some(ctx) = {hook}::family_ctx(style) else {{ return Ok(()) }};\n    let mut refused = Vec::new();\n{families}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
+            );
+        }
+        _ => {
+            let _ = writeln!(
+                out,
+                "pub static FAMILY_FROM: &[&str] = &[];\n\npub fn resolve_families(_: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
+            );
+        }
+    }
     let mut fills = String::new();
     for (i, (path, n)) in nodes.iter().enumerate() {
         let Some(v) = n.fill else { continue };
@@ -1369,7 +1693,7 @@ pub fn emit(
         let pad = "    ".repeat(opens.len() + 1);
         let _ = writeln!(
             out,
-            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused {{ at: \"{p}\", why: \"the fill literal is refused by its type\".to_string() }}) }}",
+            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused::other(\"{p}\", \"the fill literal is refused by its type\")) }}",
             p = below(root.name, path)
         );
         for j in (0..opens.len()).rev() {
@@ -1391,7 +1715,7 @@ pub fn emit(
         let pad = "    ".repeat(opens.len() + 1);
         let _ = writeln!(
             out,
-            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused {{ at: \"{p}\", why: \"the fill literal is refused by its type\".to_string() }}) }}",
+            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused::other(\"{p}\", \"the fill literal is refused by its type\")) }}",
             v = site.value,
             p = below(root.name, &site.path)
         );
@@ -1474,7 +1798,10 @@ fn unset_expr(steps: &[Step], from: &str, depth: usize) -> String {
         return "true".to_string();
     };
     let source = format!("{from}.{}", ident(&step.field));
-    if rest.is_empty() {
+    if rest.is_empty() && step.tri {
+        // An authored null refills from its parent, as an unset leaf does (`FillFrom for Tri`).
+        format!("!::model_core::IsAuthored::is_authored(&{source})")
+    } else if rest.is_empty() {
         format!("::model_core::Empty::is_empty(&{source})")
     } else if step.tri {
         format!(
@@ -1496,9 +1823,18 @@ fn tables(
     patch_ty: &str,
     total_ty: &str,
 ) {
+    // A leaf below a `Patch<_>` slot is a node only where a link fills it, with the structs above it.
+    let mut inside: IndexSet<&str> = IndexSet::new();
+    for (_, to, _) in links {
+        let mut at = to.as_str();
+        while plan.patch_nodes.contains_key(at) && inside.insert(at) {
+            at = at.rsplit_once('.').map_or("", |(head, _)| head);
+        }
+    }
     let mut ids: Vec<(String, &Node)> = plan
         .nodes
         .iter()
+        .chain(plan.patch_nodes.iter().filter(|(p, _)| inside.contains(p.as_str())))
         .map(|(p, n)| (below(root.name, p), n))
         .collect();
     ids.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1581,24 +1917,32 @@ fn tables(
     let _ = writeln!(out, "static PATHS: [&str; {n}] = [\n{paths}];\n");
     let _ = writeln!(out, "static PARENT: [u16; {n}] = [\n{parents}];\n");
     let _ = writeln!(out, "static OWNER: [u16; {n}] = [\n{owners}];\n");
+    // A link into a gated node also reads its outermost gate: a layer that writes the struct changes
+    // whether the link fills, so the link runs again from there.
+    let mut table: Vec<(usize, usize, usize)> = links
+        .iter()
+        .map(|(from, to, k)| (id_of(from), id_of(to), *k))
+        .collect();
+    for (_, to, k) in links {
+        if let Some(gate) = plan.patch_nodes.get(to).and_then(|n| n.gates.first().and_then(|g| g.last())) {
+            table.push((id_of(&gate.logical), id_of(to), *k));
+        }
+    }
     let mut rows = String::new();
-    for (from, to, k) in links {
-        let _ = writeln!(rows, "    ({}, {}, link_{k}),", id_of(from), id_of(to));
+    for (from, to, k) in &table {
+        let _ = writeln!(rows, "    ({from}, {to}, link_{k}),");
     }
     let _ = writeln!(
         out,
         "#[rustfmt::skip]\ntype Link = (u16, u16, fn(&mut {patch_ty}, &mut Vec<::model_core::Refused>));\n\nstatic LINKS: [Link; {}] = [\n{rows}];\n",
-        links.len()
+        table.len()
     );
     let mut by_from: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut by_to: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (k, (from, to, _)) in links.iter().enumerate() {
-        by_from
-            .get_mut(id_of(from))
-            .into_iter()
-            .for_each(|v| v.push(k));
-        by_to.get_mut(id_of(to)).into_iter().for_each(|v| v.push(k));
+    for (k, (from, to, _)) in table.iter().enumerate() {
+        by_from.get_mut(*from).into_iter().for_each(|v| v.push(k));
+        by_to.get_mut(*to).into_iter().for_each(|v| v.push(k));
     }
     for (id, (path, _)) in ids.iter().enumerate() {
         if let Ok(p) = ids.binary_search_by(|(q, _)| q.as_str().cmp(&parent_of(path))) {
@@ -1622,7 +1966,7 @@ fn tables(
     );
     let _ = writeln!(
         out,
-        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    copy,\n    unset,\n    rebuild,\n    inherit,\n    fill,\n    expand,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n}};"
+        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    copy,\n    unset,\n    rebuild,\n    inherit,\n    fill,\n    expand,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n    resolve_families,\n    family_from: FAMILY_FROM,\n}};"
     );
 }
 

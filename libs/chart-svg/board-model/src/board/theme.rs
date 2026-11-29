@@ -122,3 +122,77 @@ pub fn built_in_theme(name: &str) -> Result<&'static Patch, ThemeError> {
         }),
     }
 }
+
+#[cfg(feature = "cascade")]
+type StylePatch = <crate::style::style::Style as model_core::Leaf>::Patch;
+
+/// The built-in theme `name`'s style resolved alone, as [`model_core::Resolved::base`] resolves it: built once per process
+/// from package data. `None` for an unknown theme, or one whose style does not resolve (the fold from scratch reports why).
+#[cfg(feature = "cascade")]
+fn built_in_resolved(name: &str) -> Option<&'static model_core::Resolved<crate::style::style::Style>> {
+    static ALL: OnceLock<BTreeMap<&'static str, Option<model_core::Resolved<crate::style::style::Style>>>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        THEME_SOURCES
+            .iter()
+            .map(|(n, _)| {
+                let resolved = built_in_theme(n).ok().and_then(|theme| match &theme.style {
+                    Tri::Value(style) => model_core::Resolved::base(&crate::cascade::TABLES, (**style).clone()).ok(),
+                    _ => None,
+                });
+                (*n, resolved)
+            })
+            .collect()
+    });
+    all.get(name)?.as_ref()
+}
+
+/// The palette and role context a layer's tokens resolve in over `base`, and the layer once its family reaches the theme's
+/// named fonts: the theme's own palettes and roles under the layer's, and the layer's categorical palette.
+#[cfg(feature = "cascade")]
+fn over_theme(base: &StylePatch, mut own: StylePatch) -> (StylePatch, StylePatch) {
+    let mut context = base.clone();
+    context.palettes.extend(own.palettes.clone());
+    context.roles.extend(own.roles.clone());
+    crate::palette::adopt_board_palette(&mut context, &own);
+    crate::nested::board_family_reaches_fonts(&mut own, base);
+    (context, own)
+}
+
+/// A scope's style resolved from scratch: the theme's style with the layer `own` folded over it, its color tokens bound to the
+/// theme under the layer's own `palettes:`, `roles:` and categorical palette. `own` has had `family_reaches_recipe` applied.
+#[cfg(feature = "cascade")]
+pub fn resolve_over_theme_from_scratch(
+    base: &StylePatch,
+    own: StylePatch,
+) -> Result<model_core::Resolved<crate::style::style::Style>, model_core::CascadeError> {
+    let (context, own) = over_theme(base, own);
+    let mut folded = base.clone();
+    folded.merge(own);
+    model_core::Resolved::base_in(&crate::cascade::TABLES, folded, &context)
+}
+
+/// A scope's style, as [`resolve_over_theme_from_scratch`] resolves it. A layer that touches no palette, role, font,
+/// `extends` or categorical palette is applied over the theme resolved alone, which costs what the layer changes; any other
+/// resolves the folded whole from scratch. Debug builds resolve both ways and assert they agree.
+#[cfg(feature = "cascade")]
+pub fn resolve_over_theme(
+    theme: &str,
+    base: &StylePatch,
+    own: StylePatch,
+) -> Result<model_core::Resolved<crate::style::style::Style>, model_core::CascadeError> {
+    #[cfg(debug_assertions)]
+    let original = own.clone();
+    let (context, own) = over_theme(base, own);
+    if let Some(prebuilt) = built_in_resolved(theme).filter(|prebuilt| prebuilt.applies_incrementally(&own)) {
+        let applied = if model_core::Empty::is_empty(&own) { prebuilt.clone() } else { prebuilt.apply(&own)? };
+        #[cfg(debug_assertions)]
+        assert!(
+            applied == resolve_over_theme_from_scratch(base, original)?,
+            "theme {theme}: applying a layer over the resolved theme differs from resolving the fold"
+        );
+        return Ok(applied);
+    }
+    let mut folded = base.clone();
+    folded.merge(own);
+    model_core::Resolved::base_in(&crate::cascade::TABLES, folded, &context)
+}

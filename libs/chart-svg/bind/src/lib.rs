@@ -2,21 +2,20 @@
 //! Everything data-derived and size-independent; no text is measured and no
 //! node is built, which is why this crate depends on neither `measure` nor `scene`.
 //!
-//! `bind_board` walks the spine's `board_model::Board`: the category plan and channels over
+//! `plan_colors_ranked` walks the spine's `board_model::Board`: the category plan over
 //! its `Board`, with the palette read off the board's total style
 //! (`charts.color.categorical.palette`, already resolved to colors). `seat` is the plan over a
-//! list of encodings; `plan_colors` is the plan over a board's placed charts that
+//! list of encodings; `plan_colors_ranked` is the plan over a board's placed charts that
 //! `board::bind` seats once and hands each chart. The datasets are `column-types`'
 //! `{rows, schema}` per query, the engine's payload shape. Data-derived facts only, with no
 //! direct dependency on `measure` or `scene` (the transitive `scene` edge through `d3rs` goes
 //! away with the d3rs task). No `bind` code builds a node.
 //!
 //! Passes and laws: `decode` is the first board-wide pass; `category_colors` the board-wide
-//! value-to-slot plan; `channels` a chart's `color`/`background` series channels;
+//! value-to-slot plan; `channels` a chart's gradient and magnitude-color verdicts;
 //! `column_kind` a column's kind and, per channel role, its quantitative/temporal/nominal
 //! verdict; `formats/` the formats law (resolution, tier merge, painter, number locale); `walk` and
-//! `style/` the declared priority-list walk and the slots' lists over `board-model`;
-//! `font_stack` the emoji-family law.
+//! `style/` the declared priority-list walk and the slots' lists over `board-model`.
 //!
 //! It also owns the data-only halves of the shared modules `chart-renderer` imports
 //! (`::bind::...`): `time_axis`; `temporal` (the time unit and its date arithmetic, bucket
@@ -37,82 +36,103 @@
 //! recorded style cascade (`tests/oracle/walks.rs`, from `chart_svg_dev/_bind_walks.py`;
 //! `tests/oracle/walks.json` from `tests/test_bind_walks_fixture.py`).
 
+pub mod annotation;
+pub mod annotation_stats;
+pub mod annotation_text;
 pub mod board;
 pub mod callout;
 pub mod category_colors;
 pub mod channels;
 pub mod checks;
 pub mod conditional;
+pub mod mark_conditional;
 pub mod color_scale;
 pub mod column_kind;
 pub mod column_refs;
+pub mod custom;
+pub mod constants;
+pub mod dash;
 pub mod decode;
 pub mod derived;
 pub mod display_text;
+pub mod duration;
 pub mod failed;
 pub mod families;
 #[cfg(feature = "test-support")]
 pub mod fixtures;
-pub mod font_stack;
 pub mod formats;
+pub mod geo_join;
 pub mod geo_source;
 pub mod geoshape;
+pub mod point_map;
 pub mod kpi;
 pub mod label_template;
+pub mod layer_axis;
+pub mod layer_checks;
+pub mod layer_x;
 pub mod layers;
 pub mod legend;
+pub mod legend_view;
+pub mod legend_position;
 pub mod links;
 pub mod bound;
+pub mod mirror;
 pub mod multiples;
 pub mod pattern;
 pub mod pie;
+pub mod positional;
 pub mod restated;
+pub mod placeholder;
 pub mod plot;
+pub mod py_cell;
+pub mod py_order;
 pub mod rows;
 pub mod run;
+pub mod span_block;
 pub mod stack;
+pub mod style_tree;
 pub mod style;
+pub mod support_table;
 pub mod table;
+pub mod torn_outlier;
+pub mod table_conditional;
+pub mod table_column_type;
 pub mod table_dates;
+pub mod table_pivot;
+pub mod table_spark;
+pub mod table_numeral;
+pub mod table_text_format;
 pub mod temporal;
+pub mod theme_words;
 pub mod time_axis;
+pub mod time_format;
 pub mod time_locale;
+pub mod weekly;
 pub mod time_zone;
 pub mod tooltip;
+pub mod value_labels;
 pub mod variables;
 pub mod walk;
 pub mod wide;
+pub mod x_errors;
 pub mod x_type;
 
 use std::collections::HashSet;
 
 pub use board::bind;
 
-use board::ChartStyles;
 use board_model::board::{items, Board, BoardBody, LayoutItem};
 use board_model::chart::{Chart, ChartQuery, ColorColumn};
 use board_model::ids::{ChartId, ItemId, QueryId};
 use board_model::primitives::PaletteChoice;
 use board_model::style::style::Style;
 use category_colors::{
-    observe, plan_category_colors, CategoryColorScale, ChartFieldValues, Observed, Pins,
+    observe_ranked, plan_category_colors, series_sizes, CategoryColorScale, ChartFieldValues, FieldObservation, Pins, Sizing,
 };
-use channels::{bind_channels, style_gradient, Channels};
-use column_types::{Dataset, QueryDatasets};
+use column_types::Dataset;
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use model_core::Tri;
-
-/// What `bind` decided about the whole board.
-#[derive(Debug)]
-pub struct BoundBoard {
-    /// One scale per field bound across charts, in planning order.
-    pub category_colors: Vec<CategoryColorScale>,
-    /// Each placed chart's bound channels, by chart id. A chart whose query returned
-    /// no dataset is absent. A chart whose channels cannot bind carries its own error
-    /// and leaves the board bound, as a chart that fails to resolve draws an error tile.
-    pub channels: IndexMap<ChartId, Result<Channels, Diagnostic>>,
-}
 
 /// A palette as colors. Resolving a palette name to its colors is the cascade's; a name that
 /// arrives here is a defect.
@@ -125,15 +145,24 @@ pub fn colors_of(palette: &PaletteChoice) -> Result<Vec<String>, Diagnostic> {
     }
 }
 
+fn categorical_of(style: &Style) -> Result<&board_model::primitives::CategoricalColorStyle, Diagnostic> {
+    style.charts.color.categorical.as_ref().ok_or_else(|| diag::err_internal("the total style carries `charts.color.categorical`"))
+}
+
 /// The categorical palette of a scope's total style as colors (`charts.color.categorical`).
 pub fn palette_of(style: &Style) -> Result<Vec<String>, Diagnostic> {
-    let categorical = style
-        .charts
-        .color
-        .categorical
-        .as_ref()
-        .ok_or_else(|| diag::err_internal("the total style carries `charts.color.categorical`"))?;
-    colors_of(&categorical.palette)
+    colors_of(&categorical_of(style)?.palette)
+}
+
+/// `_seed_spark_colors` (`compile/resolve/style/board.py`): the ink a table spark or a spark_bar takes when it sets
+/// none, the first stop of the style's `single_series_palette`, which no chart rhythm slot touches.
+pub fn single_series_ink(style: &Style) -> Result<String, Diagnostic> {
+    single_series_colors(style)?.into_iter().next().ok_or_else(|| diag::err_internal("a single-series palette has a color"))
+}
+
+/// The single-series palette of a scope's total style as colors (`charts.color.categorical`).
+pub(crate) fn single_series_colors(style: &Style) -> Result<Vec<String>, Diagnostic> {
+    colors_of(&categorical_of(style)?.single_series_palette.0)
 }
 
 /// The palette a chart's `color:` series paint from (`_effective_palette`): the chart's own
@@ -153,6 +182,19 @@ pub fn effective_palette<T>(
     }
 }
 
+/// The palette a chart's `color:` series paint from (`Payload::series_palette`): its `effective`
+/// palette, else the board's, else Vega's default scheme.
+pub fn series_palette(effective: Vec<String>, style: &Style) -> Result<Vec<String>, Diagnostic> {
+    if !effective.is_empty() {
+        return Ok(effective);
+    }
+    let board = palette_of(style)?;
+    if !board.is_empty() {
+        return Ok(board);
+    }
+    Ok(d3rs::vega_schemes::TABLEAU10.iter().map(|&(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).collect())
+}
+
 /// The root board's palette: the plan seats every chart's values from it, and a nested board
 /// repaints a slot from its own palette.
 fn palette(board: &Board) -> Result<Vec<String>, Diagnostic> {
@@ -167,7 +209,11 @@ fn palette(board: &Board) -> Result<Vec<String>, Diagnostic> {
 /// A chart that names a category with its `color:`: the dataset it reads and the field.
 pub struct Encoding<'a> {
     pub dataset: &'a Dataset,
+    /// The rows that rank the series: the board under its variables' defaults, or `dataset` itself.
+    pub ranking: &'a Dataset,
     pub field: &'a str,
+    /// How the chart sizes the series it colors.
+    pub sizing: Sizing<'a>,
 }
 
 /// The board-wide category color plan over what each encoding's dataset draws. A field that
@@ -177,93 +223,141 @@ pub fn seat(
     encodings: &[Encoding<'_>],
     pins: &Pins,
     palette: &[String],
+    seeded: &IndexMap<String, Vec<String>>,
 ) -> Result<Vec<CategoryColorScale>, Diagnostic> {
     let mut observations: Vec<ChartFieldValues> = Vec::new();
     let mut disqualified: HashSet<&str> = HashSet::new();
-    for Encoding { dataset, field } in encodings {
-        match observe(dataset, field, pins.contains_key(*field))? {
-            Observed::Disqualified => {
+    for Encoding { dataset, ranking, field, sizing } in encodings {
+        match observe_ranked(dataset, ranking, field, pins.contains_key(*field)) {
+            None => {
                 disqualified.insert(field);
             }
-            Observed::Values(values) if !values.is_empty() => {
-                observations.push(IndexMap::from([(field.to_string(), values)]));
+            Some(values) if !values.is_empty() => {
+                let stacked = match sizing.stack_order {
+                    Some("data") => values.clone(),
+                    Some("alphabetical") => {
+                        let mut sorted = values.clone();
+                        sorted.sort();
+                        sorted
+                    }
+                    _ => Vec::new(),
+                };
+                observations.push(IndexMap::from([(field.to_string(), FieldObservation { totals: series_sizes(ranking, field, sizing), values, stacked })]));
             }
-            Observed::Values(_) => {}
+            Some(_) => {}
         }
     }
-    let mut scales = plan_category_colors(&observations, pins, palette, &IndexMap::new())?;
+    let mut scales = plan_category_colors(&observations, pins, palette, seeded)?;
     scales.retain(|field, _| !disqualified.contains(field.as_str()));
     Ok(scales.into_values().collect())
 }
 
-/// The board-wide category color plan over every placed chart's `color:` field, each read from
-/// the dataset `dataset` returns for its query. A chart whose query returned no dataset is
-/// skipped.
-pub fn plan_colors<'a>(
+/// The board-wide category color plan over every placed chart's `color:` field, each read from the dataset `dataset`
+/// returns for its query; a chart whose query returned no dataset is skipped. `seeded` is each field's linked options
+/// ([`category_colors::linked_options`]). `ranking` returns a query's rows under the board's variable
+/// defaults, and a query it holds none for ranks from the rows it draws (`plan_board_category_colors`'s `default_view`).
+pub fn plan_colors_ranked<'a>(
     board: &Board,
     dataset: impl Fn(&QueryId) -> Option<&'a Dataset>,
+    ranking: impl Fn(&QueryId) -> Option<&'a Dataset>,
+    seeded: &IndexMap<String, Vec<String>>,
 ) -> Result<Vec<CategoryColorScale>, Diagnostic> {
     let mut encodings = Vec::new();
     for (_, _, chart) in placed_charts(board)? {
-        if let (Some(field), Some(dataset)) = (color_field(chart), query_id(chart)?.and_then(&dataset)) {
-            encodings.push(Encoding { dataset, field });
+        if let (Some(field), Some(query)) = (color_field(chart), query_id(chart)?) {
+            if let Some(dataset) = dataset(query) {
+                encodings.push(Encoding { dataset, ranking: ranking(query).unwrap_or(dataset), field, sizing: sizing_of(chart) });
+            }
         }
     }
-    if encodings.is_empty() {
+    let pins = authored_pins(board)?;
+    // With no chart value, pin or option to seat the plan is empty whatever the palette.
+    if encodings.is_empty() && pins.is_empty() && seeded.is_empty() {
         return Ok(Vec::new());
     }
-    seat(&encodings, &authored_pins(board), &palette(board)?)
+    seat(&encodings, &pins, &palette(board)?, seeded)
 }
 
-/// Binds a normalized board to the rows its queries returned and their declared
-/// column types. A chart's color column that a dataset does not declare is an error.
-pub fn bind_board(
-    board: &Board,
-    styles: &ChartStyles,
-    data: &QueryDatasets,
-) -> Result<BoundBoard, Diagnostic> {
-    let category_colors = plan_colors(board, |query| data.get(query.name().as_str()))?;
-    let categorical: HashSet<&str> = category_colors
-        .iter()
-        .map(|scale| scale.field.as_str())
-        .collect();
-    let mut channels = IndexMap::new();
-    for (id, at, chart) in placed_charts(board)? {
-        if let Some(dataset) = query_id(chart)?.and_then(|query| data.get(query.name().as_str())) {
-            let gradient = style_gradient(chart, styles.own_at(&at)?);
-            channels.insert(
-                id.clone(),
-                bind_channels(chart, dataset, &categorical, gradient),
-            );
-        }
-    }
-    Ok(BoundBoard {
-        category_colors,
-        channels,
-    })
-}
-
-/// `style.charts.category_colors` of the root board and every nested board. A nested
-/// board's field keeps its place; the root wins a conflict, as the outer scope
-/// (`_authored_pins`). A body with no style authors none.
-pub fn authored_pins(board: &Board) -> Pins {
-    fn walk(body: &BoardBody, at: &ItemId, pins: &mut Pins) {
+/// `style.charts.category_colors` of the root board and every nested board (`_authored_pins`). Pins apply to the
+/// whole board wherever they are authored: the root wins a whole field over any nested board, as the outer scope;
+/// sibling nested boards merge value by value, and two pinning one value differently is an error, since neither is
+/// the outer scope. A body with no style authors none.
+pub fn authored_pins(board: &Board) -> Result<Pins, Diagnostic> {
+    fn walk(body: &BoardBody, at: &ItemId) -> Result<Pins, Diagnostic> {
+        let mut pins = Pins::new();
         for placement in items(body, at) {
-            if let LayoutItem::Board(nested) = placement.item {
-                walk(&nested.body, &placement.id, pins);
+            let LayoutItem::Board(nested) = placement.item else { continue };
+            for (field, values) in walk(&nested.body, &placement.id)? {
+                let merged = pins.entry(field.clone()).or_default();
+                for (value, color) in values {
+                    match merged.get(&value) {
+                        Some(first) if first.to_lowercase() != color.to_lowercase() => {
+                            return Err(diag::err_category_color_pin_conflict(field, value, first.as_str(), color));
+                        }
+                        Some(_) => {}
+                        None => {
+                            merged.insert(value, color);
+                        }
+                    }
+                }
             }
         }
         for (field, binding) in body.style.iter().flat_map(|s| &s.charts.category_colors) {
-            let values = binding
-                .values
-                .iter()
-                .map(|(v, c)| (v.clone(), c.as_str().to_string()));
+            let values = binding.values.iter().map(|(v, c)| (v.clone(), c.as_str().to_string()));
             pins.insert(field.clone(), values.collect());
         }
+        Ok(pins)
     }
-    let mut pins = Pins::new();
-    walk(&board.body, &ItemId::root(), &mut pins);
-    pins
+    walk(&board.body, &ItemId::root())
+}
+
+/// How `chart` sizes the series it colors (`_size_field`, `_runs_backwards`, `_explicit_stack_order`): a cartesian
+/// chart by its single `y:` column, a pie by its `theta:`, a scatter by the average of it, a ranged bar by each bar's
+/// drawn length.
+fn sizing_of(chart: &Chart) -> Sizing<'_> {
+    fn single(columns: &Option<board_model::chart::Columns>) -> Option<&str> {
+        match columns {
+            Some(board_model::chart::Columns::One(channel)) => Some(channel.as_str()),
+            _ => None,
+        }
+    }
+    let backwards = |axis_y| style::axis::runs_backwards(axis_y);
+    match chart {
+        Chart::Bar(c) | Chart::Funnel(c) => Sizing {
+            measure: single(&c.cartesian.y),
+            start: c.y_start.as_ref().map(|start| start.as_str()),
+            backwards: backwards(c.style.cartesian.axis_y.as_ref()),
+            stack_order: c.style.series_order.map(board_model::style::bar::SeriesOrder::as_str),
+            ..Sizing::default()
+        },
+        Chart::Line(c) => Sizing { measure: single(&c.cartesian.y), backwards: backwards(c.style.cartesian.axis_y.as_ref()), ..Sizing::default() },
+        Chart::Area(c) => Sizing {
+            measure: single(&c.cartesian.y),
+            backwards: backwards(c.style.cartesian.axis_y.as_ref()),
+            stack_order: c.style.series_order.map(board_model::style::bar::SeriesOrder::as_str),
+            ..Sizing::default()
+        },
+        Chart::Scatter(c) => Sizing { measure: single(&c.cartesian.y), mean: true, backwards: backwards(c.style.cartesian.axis_y.as_ref()), ..Sizing::default() },
+        Chart::Heatmap(c) => Sizing { measure: single(&c.cartesian.y), ..Sizing::default() },
+        Chart::Pie(c) | Chart::Donut(c) => Sizing { measure: c.radial.theta.as_ref().map(|theta| theta.as_str()), ..Sizing::default() },
+        _ => Sizing::default(),
+    }
+}
+
+/// Every chart placement in layout order, with the board that holds it (`normalize`'s rhythm walk): a chart
+/// placed twice appears twice.
+pub(crate) fn placements(board: &Board) -> Vec<(ItemId, ItemId, &ChartId)> {
+    fn walk<'a>(body: &'a BoardBody, owner: &ItemId, out: &mut Vec<(ItemId, ItemId, &'a ChartId)>) {
+        for placement in items(body, owner) {
+            match placement.item {
+                LayoutItem::Chart { id, .. } => out.push((owner.clone(), placement.id.clone(), id)),
+                LayoutItem::Board(nested) => walk(&nested.body, &placement.id, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&board.body, &ItemId::root(), &mut out);
+    out
 }
 
 /// The charts the board renders, in layout order, one per chart: a chart placed twice
@@ -295,7 +389,7 @@ pub(crate) fn placed_charts(board: &Board) -> Result<Vec<(&ChartId, ItemId, &Cha
     Ok(out)
 }
 
-/// The name of the query `chart` reads, as `bind_board` looks its dataset up; `None` for a chart
+/// The name of the query `chart` reads, as `board::bind` looks its dataset up; `None` for a chart
 /// that reads none.
 pub fn query_name(chart: &Chart) -> Result<Option<&str>, Diagnostic> {
     Ok(query_id(chart)?.map(|id| id.name().as_str()))
@@ -305,7 +399,12 @@ pub fn query_name(chart: &Chart) -> Result<Option<&str>, Diagnostic> {
 /// Normalize hoists every query; one still in its authored form is an internal error: it
 /// breaks normalize's contract.
 pub fn query_id(chart: &Chart) -> Result<Option<&QueryId>, Diagnostic> {
-    match chart.base().and_then(|base| base.query.as_ref()) {
+    hoisted(chart.base().and_then(|base| base.query.as_ref()))
+}
+
+/// The hoisted query `query` names; `None` for no query.
+pub fn hoisted(query: Option<&ChartQuery>) -> Result<Option<&QueryId>, Diagnostic> {
+    match query {
         None => Ok(None),
         Some(ChartQuery::Hoisted(id)) => Ok(Some(id)),
         Some(_) => Err(diag::err_internal(

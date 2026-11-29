@@ -7,8 +7,8 @@ use diagnostic::Diagnostic;
 use super::assemble::{leaf, StylePatch};
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role, Shape};
 
-/// The root's attributes, the hover facts and the page title included.
-pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_at: &jiff::Timestamp) -> Result<Attrs, Diagnostic> {
+/// The root's attributes, the hover facts and the page title included; a live page's root is a flow box.
+pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_at: &jiff::Timestamp, live: bool) -> Result<Attrs, Diagnostic> {
     let background = leaf(style.background.as_ref(), "style.background")?.as_str();
     let highlight = leaf(style.comments.highlight.as_ref(), "style.comments.highlight")?.as_str();
     let highlight_new = leaf(style.comments.highlight_new.as_ref(), "style.comments.highlight_new")?.as_str();
@@ -23,7 +23,8 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
         .set("data-dbt-comment-highlight", highlight)
         .set("data-dbt-comment-highlight-new", highlight_new)
         .set("data-dbt-page-background", background)
-        .set("aria-label", page_title))
+        .set("aria-label", page_title)
+        .set_if(live, "data-dbt-flow-box", ""))
 }
 
 /// `defs > style`: the page's stylesheet.
@@ -40,6 +41,11 @@ pub fn defs(stylesheet: &str) -> Node {
 fn object(entries: &[(&str, String)]) -> String {
     let body: Vec<String> = entries.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
     format!("{{{}}}", body.join(", "))
+}
+
+/// A JSON array as Python's `json.dumps` writes it: `", "` between items.
+fn array(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 fn text(s: &str) -> String {
@@ -105,7 +111,6 @@ fn tooltip_json(style: &StylePatch) -> Result<String, Diagnostic> {
             ]),
         ),
         ("activeMarker", text(leaf(t.active_marker, "style.charts.tooltip.active_marker")?.as_str())),
-        ("maxRows", leaf(t.max_rows, "style.charts.tooltip.max_rows")?.to_string()),
         ("groupLimit", leaf(t.group_limit, "style.charts.tooltip.group_limit")?.to_string()),
     ]))
 }
@@ -119,6 +124,30 @@ fn hover_json(style: &StylePatch) -> Result<String, Diagnostic> {
         ("dropLineColor", text(leaf(h.drop_line_color.as_ref(), "style.charts.hover_emphasis.drop_line_color")?.as_str())),
         ("dropLineWidth", num(leaf(h.drop_line_width, "style.charts.hover_emphasis.drop_line_width")?)),
         ("textInk", text(leaf(style.font.color.as_ref(), "style.font.color")?.as_str())),
-        ("dropLineDash", format!("[{}]", leaf(h.drop_line_dash.as_ref(), "style.charts.hover_emphasis.drop_line_dash")?.iter().map(|d| num(*d)).collect::<Vec<_>>().join(","))),
+        ("dropLineDash", array(leaf(h.drop_line_dash.as_ref(), "style.charts.hover_emphasis.drop_line_dash")?.iter().map(|d| num(*d)))),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use board_model::facet::Color;
+
+    /// The board's data attributes are JSON the host parses and the sweep compares byte for byte with production's
+    /// `json.dumps`: `", "` and `": "` throughout, the dash array included.
+    #[test]
+    fn the_hover_emphasis_blob_reads_as_json_dumps_writes_it() {
+        let mut style = StylePatch::default();
+        let hover = &mut style.charts.hover_emphasis;
+        hover.visible = Some(true);
+        hover.recede_contrast = Some(1.5);
+        hover.drop_line_color = Some(Color::try_from("#8A8C8F").unwrap());
+        hover.drop_line_width = Some(1.0);
+        hover.drop_line_dash = Some(vec![0.1, 2.5]);
+        style.font.color = Some(Color::try_from("#1F2328").unwrap());
+        assert_eq!(
+            hover_json(&style).unwrap(),
+            r##"{"visible": true, "recedeContrast": 1.5, "dropLineColor": "#8A8C8F", "dropLineWidth": 1.0, "textInk": "#1F2328", "dropLineDash": [0.1, 2.5]}"##,
+        );
+    }
 }

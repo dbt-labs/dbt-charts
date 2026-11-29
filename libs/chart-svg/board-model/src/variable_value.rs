@@ -4,8 +4,8 @@
 //! source, not the variable's `input:`: only a multiselect and a daterange are normalized, so a
 //! number set from a URL is still [`Atom::Text`], a `default: 3` is [`Atom::Int`], and an unquoted
 //! `default: 2024-01-01` is [`Atom::Date`] while the quoted one is text. An unset multiselect is
-//! an empty list, never [`VariableValue::Unset`]; a daterange is `Unset` or two ends, each a date
-//! or text (a preset id is already its ISO ends, a blank end is `""`).
+//! an empty list, never [`VariableValue::Unset`]; a daterange is `Unset`, two ends, each a date
+//! or text (a preset id is already its ISO ends, a blank end is `""`), or the `[]` a caller set.
 //!
 //! Pure data. How a value prints in board text (the multiselect join, the daterange refusal) is
 //! the text renderer's, so nothing here formats. The wire form is a `{"kind": .., "value": ..}`
@@ -38,6 +38,9 @@ pub enum VariableValue {
         start: Option<Atom>,
         end: Option<Atom>,
     },
+    /// A daterange the caller set to `[]`: Python keeps the empty list it was given, which a
+    /// template, a link and a control read apart from [`VariableValue::Unset`].
+    EmptyRange,
 }
 
 fn is_iso_date(text: &str) -> bool {
@@ -122,6 +125,7 @@ impl VariableValue {
             .ok_or_else(|| format!("no `kind` in {wire}"))?;
         Ok(match kind {
             "unset" => Self::Unset,
+            "empty_daterange" => Self::EmptyRange,
             "multiselect" => {
                 let values = field(wire, "values")?
                     .as_array()
@@ -144,6 +148,7 @@ impl VariableValue {
     pub fn to_json(&self) -> Value {
         match self {
             Self::Unset => json!({"kind": "unset"}),
+            Self::EmptyRange => json!({"kind": "empty_daterange"}),
             Self::One(atom) => atom.to_json(),
             Self::Multiselect(atoms) => {
                 json!({"kind": "multiselect", "values": atoms.iter().map(slot_to_json).collect::<Vec<_>>()})
@@ -156,5 +161,33 @@ impl VariableValue {
                 Value::Object(out)
             }
         }
+    }
+}
+
+impl Atom {
+    /// The plain JSON Python's value is: a date its ISO text. JSON holds no non-finite float, so one is an error.
+    pub fn plain(&self) -> Result<Value, String> {
+        Ok(match self {
+            Self::Text(text) | Self::Date(text) => Value::String(text.clone()),
+            Self::Int(number) => Value::from(*number),
+            Self::Float(number) if number.is_finite() => Value::from(*number),
+            Self::Float(number) => return Err(format!("a variable holding {number} has no plain JSON value")),
+            Self::Bool(flag) => Value::Bool(*flag),
+        })
+    }
+}
+
+impl VariableValue {
+    /// The plain JSON Python's value is: unset `null`, a multiselect its list, a daterange its
+    /// `[start, end]` pair (`null` for an end it does not hold).
+    pub fn plain(&self) -> Result<Value, String> {
+        let slot = |slot: &Option<Atom>| slot.as_ref().map_or(Ok(Value::Null), Atom::plain);
+        Ok(match self {
+            Self::Unset => Value::Null,
+            Self::One(atom) => atom.plain()?,
+            Self::Multiselect(members) => Value::Array(members.iter().map(slot).collect::<Result<_, _>>()?),
+            Self::Daterange { start, end } => Value::Array(vec![slot(start)?, slot(end)?]),
+            Self::EmptyRange => Value::Array(Vec::new()),
+        })
     }
 }

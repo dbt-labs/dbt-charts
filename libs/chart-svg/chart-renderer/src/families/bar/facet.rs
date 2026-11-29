@@ -3,7 +3,8 @@
 use diagnostic::Diagnostic;
 use crate::families::facet_compose::{GhostStyle, PanelGeometry};
 use crate::families::layers::YSides;
-use crate::families::{facet_compose, facet_title, heatmap_facet, multiples};
+use crate::families::{facet_compose, facet_title, heatmap_facet};
+use ::layout::facet::budget;
 use crate::Payload;
 use diagnostic::codes;
 
@@ -38,10 +39,11 @@ pub(super) fn panel_cat_rows<'a>(
 }
 
 /// The chart's rows regrouped into its facet panels, with the category and
-/// color fields restored when one of them is itself a facet field.
+/// color fields, the chart's or a layer's, restored when one of them is itself a facet field.
 pub(super) fn facet_panels(r: &BarResolved, rows: &[serde_json::Map<String, Value>]) -> Result<Vec<::bind::multiples::Panel>, String> {
     let mut panels = ::bind::multiples::regroup(&r.panel_axes, rows).map_err(|e| format!("bar: {e}"))?;
-    for field in std::iter::once(r.x.as_str()).chain(r.color.as_deref()) {
+    let layer_colors = r.layers.iter().filter_map(|layer| layer["color"].as_str());
+    for field in std::iter::once(r.x.as_str()).chain(r.color.as_deref()).chain(layer_colors) {
         ::bind::multiples::restamp(&mut panels, &r.panel_axes, field);
     }
     Ok(panels)
@@ -97,9 +99,9 @@ pub(super) fn color_1to1_with_cat(
 /// Small-multiples composite entry point for bar — `render`'s own gate calls
 /// this instead of `render_vertical` whenever `r.multiples` is set.
 ///
-/// Composes N `render_vertical_panel` calls (one per `families::multiples::
-/// regroup` panel) into one faceted card via `facet_layout::grid_layout`
-/// (Vega's own `gridLayout`, `families/facet_layout.rs`), mirroring
+/// Composes N `render_vertical_panel` calls (one per `::bind::multiples::
+/// regroup` panel) into one faceted card via `layout::facet::grid::grid_layout`
+/// (Vega's own `gridLayout`, `layout/src/facet/grid.rs`), mirroring
 /// `vega_lite.py::_apply_facet_layout` (per-panel width/height budget) and
 /// `converters/chart.py::_correct_facet_overshoot` (single-pass shrink to
 /// absorb decoration overshoot) — but measured from a REAL per-panel render
@@ -143,7 +145,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     let legend_edge = if (r.color.is_some() || !r.layers.is_empty()) && r.legend.visible {
         facet_compose::facet_legend_edge(&r.legend.position)
     } else {
-        facet_compose::LegendEdge::Top
+        facet_compose::LegendOrient::Top
     };
     if r.panel_axes.is_empty() {
         return Err(
@@ -165,7 +167,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     // A titled value axis paints once, at the last column of each row.
     // `regroup`'s own panel order is `axes`' cartesian product, rows outer /
     // columns inner (`multiples.rs`'s own doc comment) — `panels[row *
-    // panel_cols_n + col]` is row-major, matching `facet_layout::grid_layout`'s
+    // panel_cols_n + col]` is row-major, matching `layout::facet::grid::grid_layout`'s
     // own `i / ncols` = row, `i % ncols` = col indexing exactly, so no
     // reshaping is needed between `regroup`'s output and the grid composer's
     // input. `axes` carries one `PartitionAxis` per SET dimension (one entry
@@ -199,7 +201,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     // mirror is a production resolve error under it.
     let independent = mc.scale == "independent";
     if independent && has_mirror {
-        return Err(multiples::independent_mirror_error(payload.chart_id()?));
+        return Err(budget::independent_mirror_error(payload.chart_id()?));
     }
     // `multiples.scale: "shared"` (the default) computes the measure domain
     // off the WHOLE chart's rows, fed to `render_vertical_panel` as an
@@ -250,11 +252,11 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
         .as_deref()
         .is_some_and(|color| color_1to1_across_panels(&panels, &r.x, color));
 
-    let layered = CenterStack::splits(r.style.mark.border.radius, &payload.rows, &r.y)
+    let layered = CenterStack::splits(r.style.mark.border.radius, payload.rows.iter().filter_map(|row| ::bind::rows::row_num(row, &r.y)))
         || !r.layers.is_empty()
         || r.style.mark.labels.as_ref().is_some_and(|l| l.visible)
         || r.style.mark.total_label.as_ref().is_some_and(|t| t.visible == Some(true));
-    let whole_chart = CenterStack::over(panels.iter().map(|p| p.rows.as_slice()), &r.x, &r.y, false);
+    let whole_chart = CenterStack::over(panels.iter().map(|p| super::domain::cat_values(p.rows.as_slice(), &r.x, &r.y)), false);
     let center_stack = (r.stack == "center" && !layered).then_some(whole_chart);
     let series = Cell::new(1);
     // `_domain_subset_narrowing_candidates`: a horizontal bar's category rides VL
@@ -275,8 +277,8 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
         && r.layers.is_empty()
         && !has_mirror
         && ::bind::multiples::field_is_proper_subset_in_a_panel(&panels, &r.x)
-        && multiples::extra_axis_is_affordable(
-            multiples::facet_panel_width(payload.width, panel_cols_n, false, 0.0),
+        && budget::extra_axis_is_affordable(
+            budget::facet_panel_width(payload.width, panel_cols_n, false, 0.0),
             cat_axis_px,
         );
     let extra_axis_px = if cat_narrowed { cat_axis_px } else { 0.0 };
@@ -308,7 +310,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     } else {
         payload
     };
-    let title_boxes = multiples::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), has_mirror, extra_axis_px);
+    let title_boxes = budget::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), has_mirror, extra_axis_px);
     let row_axis_placement: RefCell<Option<RowAxisPlacement>> = RefCell::new(None);
     let layers = validate_layers(&r, payload)?;
     // Production's own compile fails on a pinned layer inside small multiples
@@ -415,7 +417,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
                 let facet_opts = BarFacetPanelOpts {
                     title_boxes,
                     legend_w,
-                    decision_w: multiples::facet_panel_width(payload.width, panel_cols_n, has_mirror, extra_axis_px),
+                    decision_w: budget::facet_panel_width(payload.width, panel_cols_n, has_mirror, extra_axis_px),
                     suppress_x_axis: true,
                     cell_x_axis: x_narrowed,
                     paint_value_axis,
@@ -471,7 +473,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
                         val_tick_marks: geom.val_tick_marks,
                         ghost_labels: geom.ghost_labels,
                         mirror_style: Some(GhostStyle {
-                            caption: geom.val_caption,
+                            caption: ::layout::facet::compose::GhostCaption::of(&geom.val_caption)?,
                             val_font_size: geom.val_font_size,
                             val_weight: geom.val_weight,
                             val_style: geom.val_style,
@@ -497,6 +499,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
     let header_font_family =
         r.legend.label.font.family.clone().unwrap_or_else(|| "sans-serif".into());
 
+    let (along, beside) = if horizontal { (&r.style.axis_y, &r.style.axis_x) } else { (&r.style.axis_x, &r.style.axis_y) };
     let spec = facet_compose::FacetSpec {
         family: "bar",
         panels: &panels,
@@ -517,25 +520,18 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
         // A horizontal bar swaps the screen axes: the value axis runs along the
         // footer, the category axis down the row header.
         cell_x_axis: if horizontal { independent } else { x_narrowed },
-        axis_x: if horizontal { &r.style.axis_y } else { &r.style.axis_x },
-        axis_y: if horizontal { &r.style.axis_x } else { &r.style.axis_y },
+        x_style: along,
+        axis_facts: facet_compose::FacetAxes::of(along, beside),
         header_font_family: &header_font_family,
         background: &bg,
-        x_scale: if horizontal { crate::ViewScale::Continuous } else { crate::ViewScale::Discrete },
+        panel_w_guess: crate::families::multiples::panel_width(payload, panel_cols_n, has_mirror, extra_axis_px, if horizontal { crate::ViewScale::Continuous } else { crate::ViewScale::Discrete })?,
     };
     // One chart-level legend: Vega resolves the color scale once for the whole
     // composite, so it hangs above the grid as chrome. Every panel builds the
     // same one (chart-wide domain); the first render at the naive width lifts it.
     let facet_legend = if horizontal || r.color.is_some() || !r.layers.is_empty() {
-        let naive_w = multiples::panel_width(
-            payload,
-            panel_cols_n,
-            has_mirror,
-            extra_axis_px,
-            if horizontal { crate::ViewScale::Continuous } else { crate::ViewScale::Discrete },
-        )?;
         let naive_h = payload.height / panel_rows_n as f64;
-        render_pass(naive_w, naive_h, 0.0)?.into_iter().next().and_then(|g| g.legend)
+        render_pass(spec.panel_w_guess, naive_h, 0.0)?.into_iter().next().and_then(|g| g.legend)
     } else {
         None
     };
@@ -580,7 +576,7 @@ pub(super) fn render_facet(bound: super::bind::Bound<'_>, fonts: &FontBook) -> R
         payload.chart_id()?,
         &r,
         &payload.rows,
-        multiples::facet_panel_width(payload.width, panel_cols_n, has_mirror, 0.0),
+        budget::facet_panel_width(payload.width, panel_cols_n, has_mirror, 0.0),
         series.get(),
         XScale::of(&x_resolution(&r, &payload.rows)?.resolution),
     )?;

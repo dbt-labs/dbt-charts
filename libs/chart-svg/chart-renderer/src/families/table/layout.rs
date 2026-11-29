@@ -6,15 +6,15 @@ use super::bind::cell_text_with_glyph;
 use crate::conditional::coerce_numeric_cell;
 use super::bind::column_font_lanes;
 use super::bind::glyph_possible;
-use super::bind::glyph_run;
-use super::bind::is_date_text;
+use ::bind::table_conditional::glyph_run;
+use ::layout::families::table::{glyph_attrs, list, row_number_attrs, row_number_edge};
+use ::bind::table_numeral::{is_date_text, is_numeric_cell, wants_tabular_font};
 use super::bind::iso_day;
 use super::bind::is_magnitude_suffix;
-use super::bind::is_numeric_cell;
 use super::bind::is_plain_date_lane_cell;
 use super::bind::is_summary_role;
 use super::bind::is_swatch;
-use super::bind::{is_list, list_gutter, list_item_text};
+use super::bind::{is_list, list_gutter};
 use super::bind::measured_cell_text;
 use super::bind::parse_spark_thresholds;
 use super::bind::resolve_cell_glyph;
@@ -24,8 +24,7 @@ use super::bind::spark_series;
 use super::bind::spark_threshold_color;
 use super::bind::swatch_color;
 use super::bind::unpadded_cell_text;
-use crate::href::quote_plus;
-use super::bind::wants_tabular_font;
+use bind::links::quote_plus;
 use super::numeral_paint_family;
 use super::sanitize_color;
 use super::svg_font_family;
@@ -65,8 +64,8 @@ use super::WrappedHeader;
 use super::ANTI_DANGLE_MAX_OVERFLOW;
 use super::ANTI_DANGLE_MAX_SQUEEZE;
 use super::ANTI_DANGLE_MIN_ROW_H;
-use super::COMPACT_DEMAND_CEILING;
-use super::width;
+use super::width::natural_column;
+use layout::families::table::width::{auto_column_demand, is_compact_column, grow_toward_header, natural_auto_width, scale_holding_floors, scroll_plan as scroll_plan_port, NaturalColumn, Pin};
 use super::{
     ColumnOverflow, PaginationMode, ScrollbarTheme, FREEZE_MAX_SHARE, SCROLL_MAX_ROWS,
     SCROLL_MIN_THUMB, SCROLL_SHADOW,
@@ -92,8 +91,8 @@ use column_types::ColumnType;
 use diagnostic::codes;
 use crate::common::card_box;
 use crate::common::css_color;
-use crate::common::Divider;
-use crate::common::Font;
+use ::layout::chrome::divider::Divider;
+use ::layout::chrome::font::Font;
 use crate::common::SUFFIX_GAP;
 use crate::common::TAB_STYLE;
 use diagnostic::py_str;
@@ -384,47 +383,17 @@ pub(super) fn allocate_text_columns(
     final_text
 }
 
-/// Shrinks `demands` to `budget` by one common factor. A wrapping text column
-/// in `held` keeps its word floor when the held floors fit the budget, and the
-/// other columns share the rest: a text column squeezed under its widest word
-/// breaks it mid-glyph, where a numeric one just narrows. Floors that do not
-/// all fit leave every column on the common factor.
+/// `layout::families::table::width::scale_holding_floors` over named columns, in name order.
 fn scale_to_budget_holding_floors(
     demands: &BTreeMap<String, f64>,
     held: &BTreeMap<String, f64>,
     budget: f64,
 ) -> BTreeMap<String, f64> {
-    let uniform = |keys: &BTreeMap<String, f64>, room: f64| -> BTreeMap<String, f64> {
-        let scale = room / sum_values(keys);
-        keys.iter().map(|(c, &d)| (c.clone(), d * scale)).collect()
-    };
-    if sum_values(held) > budget {
-        return uniform(demands, budget);
-    }
-    let mut out: BTreeMap<String, f64> = BTreeMap::new();
-    let mut active = demands.clone();
-    let mut room = budget;
-    loop {
-        let scale = room / sum_values(&active);
-        let squeezed: Vec<String> = active
-            .iter()
-            .filter(|(c, &d)| held.get(*c).is_some_and(|&floor| d * scale < floor))
-            .map(|(c, _)| c.clone())
-            .collect();
-        if squeezed.is_empty() {
-            out.extend(uniform(&active, room));
-            return out;
-        }
-        for c in squeezed {
-            let floor = held[&c];
-            active.remove(&c);
-            room -= floor;
-            out.insert(c, floor);
-        }
-        if active.is_empty() {
-            return out;
-        }
-    }
+    let names: Vec<&str> = demands.keys().map(String::as_str).collect();
+    let floors: Vec<Option<f64>> = names.iter().map(|name| held.get(*name).copied()).collect();
+    let demanded: Vec<f64> = demands.values().copied().collect();
+    let scaled = scale_holding_floors(&demanded, &floors, &names, budget);
+    demands.keys().cloned().zip(scaled).collect()
 }
 
 /// Authored `width:` pins give width back when the room they leave the other
@@ -456,91 +425,28 @@ pub(super) fn yield_pins_to_floors(
     }
 }
 
-/// Cover each column's header gap
-/// first (proportionally when the surplus can't cover them all), then
-/// spread any residual proportionally to current width.
+/// `layout::families::table::width::grow_toward_header` over named columns, in name order.
 pub(super) fn grow_toward_header_width(
     widths: &mut BTreeMap<String, f64>,
     header_demands: &BTreeMap<String, f64>,
     surplus: f64,
 ) {
-    let gaps: BTreeMap<String, f64> = widths
+    let names: Vec<&str> = widths.keys().map(String::as_str).collect();
+    let targets: Vec<f64> = names
         .iter()
-        .filter_map(|(col, &w)| {
-            let target = header_demands.get(col).copied().unwrap_or(0.0);
-            (target > w).then(|| (col.clone(), target - w))
-        })
+        .map(|name| header_demands.get(*name).copied().unwrap_or(0.0))
         .collect();
-    let total_gap = sum_values(&gaps);
-    if total_gap > surplus {
-        for (col, gap) in &gaps {
-            *widths.get_mut(col).unwrap() += surplus * (gap / total_gap);
-        }
-        return;
-    }
-    for (col, gap) in &gaps {
-        *widths.get_mut(col).unwrap() += gap;
-    }
-    let residual = surplus - total_gap;
-    if residual <= 0.1 {
-        return;
-    }
-    let total = sum_values(widths);
-    let keys: Vec<String> = widths.keys().cloned().collect();
-    for col in keys {
-        let share = widths[&col] / total;
-        *widths.get_mut(&col).unwrap() += residual * share;
+    let mut grown: Vec<f64> = widths.values().copied().collect();
+    grow_toward_header(&mut grown, &names, &targets, surplus);
+    for (width, grown) in widths.values_mut().zip(grown) {
+        *width = grown;
     }
 }
 
-/// An auto column's demand
-/// raised to its word floor — folded in, not applied afterwards, because a
-/// column narrower than its widest token splits that word mid-glyph. A
-/// declared `max_width` is the hard bound; a floor never overrides it.
-pub(super) fn auto_column_demand(demand: f64, floor: f64, cap: Option<f64>) -> f64 {
-    let floor_bounded = cap.map_or(floor, |m| floor.min(m));
-    demand.max(floor_bounded).max(1.0)
-}
-
-/// Compact when the demand fits
-/// the ceiling OR the column owns a spark config (spark columns own their own
-/// width regardless of measured demand).
 /// The narrowest a spark mark may be drawn beside its value lane, and the width it
 /// asks for when neither the column nor `spark.width` sets one.
 pub(super) const SPARK_LANE_MIN_WIDTH: f64 = 16.0;
 const SPARK_LANE_AUTO_WIDTH: f64 = 64.0;
-
-pub(super) fn is_compact_column(demand: f64, spark: bool) -> bool {
-    spark || demand <= COMPACT_DEMAND_CEILING
-}
-
-/// The least width that shows
-/// an auto column in full — its demand raised to the word floor, compact
-/// columns inflated by `content_headroom` when text columns exist, at least
-/// the one-line header plus both cell paddings. Only a text column is capped
-/// by `max_width`: the allocator pins a compact column at its demand
-/// regardless of it.
-pub(super) fn natural_auto_width(
-    demand: f64,
-    is_text: bool,
-    text_columns_exist: bool,
-    header_demand: f64,
-    cap: Option<f64>,
-    content_headroom: f64,
-    cell_pad: f64,
-) -> f64 {
-    let factor = if text_columns_exist {
-        1.0 + content_headroom
-    } else {
-        1.0
-    };
-    let width = if is_text { demand } else { demand * factor };
-    let width = width.max(header_demand + 2.0 * cell_pad);
-    match cap {
-        Some(cap) if is_text => width.min(cap),
-        _ => width,
-    }
-}
 
 /// Port of `calculate_column_layout`'s smart phase (demands present,
 /// multiple auto-columns). `pins` are resolved `width:` values; `caps` are
@@ -744,7 +650,7 @@ fn cell_measure_family<'a>(
     row: &serde_json::Map<String, Value>,
     families: &MeasureFonts<'a>,
 ) -> &'a str {
-    if wants_tabular_font(col, row.get(col.name.as_str())) {
+    if wants_tabular_font(col.cfg.format.is_some(), &col.kind, row.get(col.name.as_str())) {
         families.numeral
     } else {
         families.body
@@ -895,30 +801,11 @@ pub(super) fn parse_column_width(
     let Some(hint) = hint else { return Ok(None) };
     match hint {
         WidthHint::Number(n) => Ok((*n > 0.0).then_some(*n)),
-        WidthHint::Text(s) => {
-            let s = s.trim();
-            if s.is_empty() {
-                return Ok(None);
-            }
-            if let Some(pct_str) = s.strip_suffix('%') {
-                let pct: f64 = pct_str
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("table: invalid column width {s:?}"))?;
-                return Ok((pct > 0.0).then(|| available_width * (pct / 100.0)));
-            }
-            if s.len() > 2
-                && s.is_char_boundary(s.len() - 2)
-                && s[s.len() - 2..].eq_ignore_ascii_case("px")
-                && s[..s.len() - 2].trim().parse::<f64>().is_ok()
-            {
-                return Ok(None);
-            }
-            let px: f64 = s
-                .parse()
-                .map_err(|_| format!("table: invalid column width {s:?}"))?;
-            Ok((px > 0.0).then_some(px))
-        }
+        WidthHint::Text(s) => Ok(match bind::bound::ColumnWidth::parse(s)? {
+            None => None,
+            Some(bind::bound::ColumnWidth::Pixels(px)) => Some(px),
+            Some(bind::bound::ColumnWidth::Percent(pct)) => Some(Pin::Percent(pct / 100.0).resolve(available_width)),
+        }),
     }
 }
 
@@ -934,9 +821,6 @@ pub(super) fn page_variable(variables: &serde_json::Map<String, Value>, name: &s
     };
     page.map_or(1, |p| p.max(1) as usize)
 }
-
-/// Width of the gutter left of the first column that holds a list row's chevron.
-pub(super) const LIST_GUTTER: f64 = 14.0;
 
 /// Largest page size whose drawn pages of `row_heights` fit `available`:
 /// every page-sized window for a static export, which draws them all on one
@@ -1015,15 +899,11 @@ pub(super) fn paginator_window(page: i64, total: i64) -> Vec<PageItem> {
     items
 }
 
-/// The static-export pagination toggle script, wrapped for inline SVG
-/// execution. `table_pagination.js` is vendored
-/// under `chart-renderer/assets/` (pinned byte-equal to production's own
-/// copy by `tests/test_table_pagination_asset.py`, a chart-svg pytest, not
-/// a runtime import — this crate stays self-contained per `libs/README.md`)
-/// rather than read from `dbt-charts/src/` at build or run time.
+/// The static-export pagination toggle script, wrapped for inline SVG execution. `table_pagination.js` is
+/// `layout`'s one vendored copy, pinned byte-equal to production's own by `tests/test_table_pagination_asset.py`
+/// (a chart-svg pytest, not a runtime import: this crate stays self-contained per `libs/README.md`).
 pub(super) fn embed_table_pagination_script(tree: &mut Tree) {
-    let stripped = layout::families::table::strip_js_comments(include_str!("../../../assets/table_pagination.js"));
-    tree.script(Attrs::new().quick("type", "text/javascript"), &stripped);
+    tree.script(Attrs::new().quick("type", "text/javascript"), &layout::families::table::table_pagination_script());
 }
 
 /// A scrolling table's geometry and pre-rendered content, split into panes
@@ -1397,9 +1277,6 @@ fn emit_scroll_pagers(
     fonts: &FontBook,
 ) -> Result<(), String> {
     let total = row_ends.len();
-    if page_rows == 0 {
-        return Err("table: the scrolling viewport shows no data row, only summary rows; give the table a taller slot".to_string());
-    }
     let pages = total.div_ceil(page_rows);
     let per_page = pages <= POOL_PAGER_MAX_PAGES;
     let template = page_range_text("{first}", "{last}", "{total}", cut, cut.is_some_and(|c| c.note_fits))?;
@@ -2098,23 +1975,6 @@ fn check_spark_column_type(
     ))
 }
 
-/// `ERR-TABLE-LIST-COLUMN-TYPE` for a `list: true` column the source declares
-/// as other than an array of single values; `json` cells are judged one by one.
-fn check_list_column_type(column: &str, declared: &ColumnType) -> Result<(), Diagnostic> {
-    match declared {
-        ColumnType::Json => Ok(()),
-        ColumnType::List(element) if !matches!(**element, ColumnType::List(_) | ColumnType::Struct(_)) => Ok(()),
-        other => Err(list_column_error(column, format!("the query declares it as {other}"))),
-    }
-}
-
-fn list_column_error(column: &str, found: String) -> Diagnostic {
-    Diagnostic::new(
-        &codes::ERR_TABLE_LIST_COLUMN_TYPE,
-        [("column", json!(column)), ("found", json!(found))],
-    )
-}
-
 /// The inset a spark keeps from each side of its cell.
 pub(super) const SPARK_CELL_PADDING: f64 = 8.0;
 
@@ -2317,10 +2177,6 @@ pub(super) fn render_spark_cell<'a>(
 /// stylesheet hides it and shows the ones the table runtime marks.
 const AFFIX_CLASS: &str = "dbt-table-affix";
 
-fn glyph_attrs(attrs: Attrs, fill: Option<&str>) -> Attrs {
-    attrs.quick_some("fill", fill).quick("data-dbt-glyph", "")
-}
-
 /// One affix tspan; `gate` is its anchor-variant mask and the row's own variant.
 fn affix_tspan(
     tree: &mut Tree,
@@ -2434,16 +2290,6 @@ fn cut_from<'a>(painted: &str, whole: &'a str) -> Option<&'a str> {
     (painted != whole).then_some(whole)
 }
 
-/// Count one cut element for column `name`, keeping columns in first-cut
-/// order: production's warning lists them in the order its sink recorded them.
-pub(super) fn count_cut(truncations: &RefCell<Vec<(String, usize)>>, name: &str) {
-    let mut t = truncations.borrow_mut();
-    match t.iter_mut().find(|(n, _)| n == name) {
-        Some((_, count)) => *count += 1,
-        None => t.push((name.to_string(), 1)),
-    }
-}
-
 impl TableBody<'_> {
     /// Cut `text` to column `ci`'s content area less the glyph run, counting
     /// a cut into WARN-TABLE-TEXT-TRUNCATED. Whitespace normalization alone
@@ -2453,18 +2299,8 @@ impl TableBody<'_> {
             .fonts
             .measure(&glyph_run(glyph), self.measure_family, self.font_size)?;
         let measurer = self.fonts.measurer(self.measure_family)?;
-        let cut = measure::fonts::truncate_text_precise(
-            text,
-            self.col_ws[ci] - 2.0 * self.pad - glyph_w,
-            self.font_size,
-            &measurer,
-            true,
-            true,
-        );
-        if cut != text && !self.chart_id.is_empty() {
-            count_cut(self.truncations, self.cols[ci].name.as_str());
-        }
-        Ok(cut)
+        let counted = (!self.chart_id.is_empty()).then(|| (self.truncations, self.cols[ci].name.as_str()));
+        Ok(::layout::families::table::cut_cell(text, self.col_ws[ci] - 2.0 * self.pad - glyph_w, self.font_size, &measurer, counted))
     }
 
     /// Whether `text` (after the glyph run) is wider than column `ci`'s
@@ -2523,8 +2359,7 @@ impl TableBody<'_> {
             row_roles,
             data_rank,
             row_heights,
-            list_extra,
-            lists_shut,
+            lists,
             summary_gap_unit,
             rows_start_y,
             th,
@@ -2563,7 +2398,7 @@ impl TableBody<'_> {
             ..
         } = *self;
         // A row's height with its lists shut: where its one-line cells sit, open or not.
-        let shut_h = |ri: usize| if lists_shut { row_heights[ri] } else { row_heights[ri] - list_extra[ri] };
+        let shut_h = |ri: usize| lists.shut_height(ri, row_heights[ri]);
         // Body cells top-align: every cell's first line sits on the first baseline of the
         // row's tallest wrapped block, which stays centered in the row. A row with no
         // wrapped block keeps its one-line baseline.
@@ -2603,28 +2438,21 @@ impl TableBody<'_> {
         // against (`local_ri > 0` guards it below, same as production's
         // `row_idx > 0`).
         let mut page_row_y_offset = vec![0.0_f64; page_n_shown];
-        let mut page_summary_gap_at = vec![0.0_f64; page_n_shown];
+        let page_summary_gap_at = ::layout::families::table::gaps_over(
+            row_roles,
+            page_offset..page_offset + page_n_shown,
+            summary_gap_unit,
+            pool_page_rows,
+        );
         {
             let mut acc = 0.0_f64;
-            let mut gap_acc = 0.0_f64;
             for local_ri in 0..page_n_shown {
-                let ri = page_offset + local_ri;
                 // A pooled table's pages share one slot space: each starts afresh.
                 if pool_page_rows.is_some_and(|p| local_ri % p == 0) {
                     acc = 0.0;
-                    gap_acc = 0.0;
-                }
-                let starts_page =
-                    local_ri == 0 || pool_page_rows.is_some_and(|p| local_ri % p == 0);
-                if !starts_page
-                    && is_summary_role(row_roles[ri])
-                    && !is_summary_role(row_roles[ri - 1])
-                {
-                    gap_acc += summary_gap_unit;
                 }
                 page_row_y_offset[local_ri] = acc;
-                page_summary_gap_at[local_ri] = gap_acc;
-                acc += row_heights[ri];
+                acc += row_heights[page_offset + local_ri];
             }
         }
 
@@ -2713,10 +2541,7 @@ impl TableBody<'_> {
                     )
                     .num_some("data-dbt-y", pool_page_rows.map(|_| row_y))
                     .num_some("data-dbt-h", pool_page_rows.map(|_| this_row_h))
-                    .num_some(
-                        "data-dbt-h-open",
-                        (lists_shut && list_extra[ri] > 0.0).then_some(this_row_h + list_extra[ri]),
-                    ),
+                    .num_some("data-dbt-h-open", lists.open_height(ri, this_row_h)),
             );
 
             // Alternating stripe on odd rows (1, 3, …) — suppressed on
@@ -2854,13 +2679,13 @@ impl TableBody<'_> {
                 if let Some(row_href) = resolve_cell_link(link_tpl, &rows[ri], &all_data_columns)?
                     .map(|href| {
                         link_context
-                            .map_or(href.clone(), |ctx| crate::href::resolve_href(&href, ctx))
+                            .map_or(href.clone(), |ctx| ctx.resolve(&href))
                     })
                 {
                     row_has_band = true;
                     let link_color =
                         css_color(link_color.ok_or("table: a link needs board_style.font_color")?)?;
-                    let row_href_checked = crate::href::checked_href_diagnostic(&row_href)?;
+                    let row_href_checked = bind::links::checked_href(&row_href)?;
                     let row_label = row_link_label_col
                         .and_then(|c| rows[ri].get(c))
                         .map(py_str)
@@ -2895,49 +2720,16 @@ impl TableBody<'_> {
             // rules read, never a `pointer-events` attribute they would outrank.
             let cell_pe_class = row_has_band.then_some("dbt-pointer-inert");
 
-            // Over the row's stripe and fills: one chevron per row with a list
-            // to open, in the gutter left of the first column, on the row's
-            // first line. A live table draws both and shows the shut one for
-            // the runtime to swap; any other render draws the open one alone.
-            if list_extra[ri] > 0.0 {
-                let x0 = outer + (LIST_GUTTER - 6.0) / 2.0;
-                let cy = row_y + row_text_baseline(ri) - font_size * 0.35;
-                let open = vec![(x0, cy - 2.5), (x0 + 6.0, cy - 2.5), (x0 + 3.0, cy + 2.5)];
-                if lists_shut {
-                    let shut = vec![(x0 + 0.5, cy - 3.5), (x0 + 5.5, cy), (x0 + 0.5, cy + 3.5)];
-                    for (state, points, hidden) in [("closed", shut, false), ("open", open, true)] {
-                        tree.poly(
-                            Role::Chrome,
-                            points,
-                            true,
-                            Attrs::new()
-                                .quick("class", "dbt-table-list-toggle")
-                                .quick("fill", body_color)
-                                .quick("data-dbt-list-toggle", state)
-                                .set_if(hidden, "display", "none"),
-                        );
-                    }
-                } else {
-                    tree.poly(Role::Chrome, open, true, Attrs::new().quick("fill", body_color));
-                }
-            }
+            // Over the row's stripe and fills, in the gutter left of the first column.
+            tree.extend(lists.chevrons(ri, (outer, row_y + row_text_baseline(ri)), font_size, body_color));
             // The index counts data rows across pages; a summary or total row
             // leaves it blank.
             if let (Some(ink), false) = (row_number_ink, is_summary) {
-                let (x, anchor) = if row_numbers.align == "right" {
-                    (outer + rn_w - pad, "end")
-                } else {
-                    (outer + list_gutter(cols) + pad, "start")
-                };
+                let (x, anchor) = row_number_edge(row_numbers.align == "right", outer, rn_w, list_gutter(cols), pad);
                 tree.text_el(
                     Role::Label,
                     (x, text_y),
-                    Attrs::new()
-                        .quick("data-dct-role", "table-cell")
-                        .quick("font-size", font_size.to_string())
-                        .quick("fill", ink)
-                        .quick("text-anchor", anchor)
-                        .quick("font-family", tab_family)
+                    row_number_attrs("table-cell", font_size, None, ink, anchor, tab_family)
                         .quick("data-col", "0")
                         .set_if(pool_page_rows.is_some(), "data-dbt-row-number", ""),
                     &(data_rank[ri] + 1).to_string(),
@@ -3082,7 +2874,7 @@ impl TableBody<'_> {
                     Some(link_tpl) if !link_tpl.is_empty() => {
                         resolve_cell_link(link_tpl, &rows[ri], &all_data_columns)?.map(|href| {
                             link_context
-                                .map_or(href.clone(), |ctx| crate::href::resolve_href(&href, ctx))
+                                .map_or(href.clone(), |ctx| ctx.resolve(&href))
                         })
                     }
                     _ => rows[ri]
@@ -3147,7 +2939,7 @@ impl TableBody<'_> {
                 // production stamps on it.
                 let link_href = cell_link
                     .as_deref()
-                    .map(crate::href::checked_href_diagnostic)
+                    .map(bind::links::checked_href)
                     .transpose()?;
                 if let Some(href) = link_href {
                     // Only the column's own `link:` follows its mode; the
@@ -3185,7 +2977,7 @@ impl TableBody<'_> {
 
                 let cell_raw = rows[ri].get(col.name.as_str());
                 let plain_in_date_lane = is_plain_date_lane_cell(col, cell_raw);
-                let tabular_text = wants_tabular_font(col, cell_raw);
+                let tabular_text = wants_tabular_font(col.cfg.format.is_some(), &col.kind, cell_raw);
                 let null_body_font = cell.is_null && col.cfg.format.is_none();
                 if (col.is_numeric || col.is_date) && null_body_font {
                     tree.text_el(
@@ -3207,7 +2999,7 @@ impl TableBody<'_> {
                 } else if (col.is_numeric || col.is_date)
                     && !plain_in_date_lane
                     && !is_date_text(&col.kind, cell_raw)
-                    && is_numeric_cell(col, cell_raw)
+                    && is_numeric_cell(col.cfg.format.is_some(), cell_raw)
                 {
                     // The thumbnail redraw reads the raw number off the cell.
                     let lane_value = coerce_numeric_cell(rows[ri].get(col.name.as_str()))
@@ -3241,7 +3033,7 @@ impl TableBody<'_> {
                     // A date-like cell leaves the lane branch for the cutting text
                     // branch, so a date wider than its column is cut, not spilled.
                     let number_text = if col.is_date
-                        && !(is_numeric_cell(col, cell_raw) && !is_date_text(&col.kind, cell_raw))
+                        && !(is_numeric_cell(col.cfg.format.is_some(), cell_raw) && !is_date_text(&col.kind, cell_raw))
                     {
                         self.cut_cell(ci, &cell.text, cell_style.glyph.as_deref())?
                     } else {
@@ -3355,38 +3147,23 @@ impl TableBody<'_> {
                     };
                     match &wrapped_lines[ci][ri] {
                         Some(WrappedCell { lines, .. }) if is_list(col) => {
-                            // The list opens downward from the row's one-line
-                            // baseline, so shutting it moves nothing else in the row.
-                            // A live table hides the lists of a row it can open, for
-                            // the runtime to show; a one-value list always shows.
-                            let first_y = row_y + row_text_baseline(ri);
-                            let hides = lists_shut && list_extra[ri] > 0.0;
-                            tree.open_text(
-                                Role::Label,
-                                (tx, first_y),
-                                Attrs::new()
-                                    .quick_some("class", cell_link_class)
-                                    .quick("font-size", font_size.to_string())
-                                    .quick("fill", fill_color)
-                                    .quick("text-anchor", anchor)
-                                    .quick("font-family", cell_family)
-                                    .quick_some("font-weight", cell_font_weight.as_deref())
-                                    .quick_some("font-style", font_style)
-                                    .quick_some("text-decoration", font_decoration)
-                                    .quick("data-col", data_col.to_string())
-                                    .set_if(hides, "data-dbt-list", "")
-                                    .set_if(hides, "display", "none")
-                                    .quick_some("data-dbt-sort", sort_key.as_deref()),
-                            );
                             // Each value is cut to the column like any one-line cell.
-                            for (li, line) in lines.iter().enumerate() {
-                                let text =
-                                    if self.overruns(ci, line, None)? { self.cut_cell(ci, line, None)? } else { line.clone() };
-                                tree.open_tspan(Span::at(tx, first_y + li as f64 * line_height), Attrs::new());
-                                tree.text(&text);
-                                tree.close(Open::Tspan);
-                            }
-                            tree.close(Open::Text);
+                            let cut = lines
+                                .iter()
+                                .map(|line| if self.overruns(ci, line, None)? { self.cut_cell(ci, line, None) } else { Ok(line.clone()) })
+                                .collect::<Result<Vec<String>, Diagnostic>>()?;
+                            let attrs = Attrs::new()
+                                .quick_some("class", cell_link_class)
+                                .quick("font-size", font_size.to_string())
+                                .quick("fill", fill_color)
+                                .quick("text-anchor", anchor)
+                                .quick("font-family", cell_family)
+                                .quick_some("font-weight", cell_font_weight.as_deref())
+                                .quick_some("font-style", font_style)
+                                .quick_some("text-decoration", font_decoration)
+                                .quick("data-col", data_col.to_string());
+                            let at = (tx, row_y + row_text_baseline(ri));
+                            tree.extend(vec![list::text(attrs, at, font_size + th.text_baseline_offset, &cut, lists.hides(ri), sort_key.as_deref())]);
                         }
                         Some(WrappedCell { lines, cut, warns }) => {
                             let first_y = row_y + row_text_baseline(ri);
@@ -3409,7 +3186,7 @@ impl TableBody<'_> {
                                     .quick_some("data-dbt-full", cut.then_some(cell.text.as_str())),
                             );
                             if *warns && !self.chart_id.is_empty() {
-                                count_cut(self.truncations, self.cols[ci].name.as_str());
+                                ::layout::families::table::count_cut(self.truncations, self.cols[ci].name.as_str());
                             }
                             for (li, line) in lines.iter().enumerate() {
                                 let ly = first_y + li as f64 * line_height;
@@ -3586,18 +3363,14 @@ pub(super) fn title_band(
         },
         None => None,
     };
-    // Title baseline = round(font_size * 0.8), the title ascent ratio, fitted against Vega-Lite's own title baseline
-    // at all three width-tiered sizes (11/14/18px) production can pick.
-    let title_text_y = crate::sizing::title_ascent(title_font_size);
-    // `int(title_bottom - padding + 8)` with
-    // `title_bottom = baseline + font_size * 0.5` (the first two terms are the
-    // padding-free `title_text_y`), which is `font_size + 13` only at 18px.
+    // `compute_table_title_block_layout`: the baselines and the band's height are `layout`'s `band_geometry`, which the
+    // engine's table draws by too. The title baseline is `title_ascent` of the width-tiered size, fitted against
+    // Vega-Lite's own title baseline at all three sizes (11/14/18px) production can pick.
     // `compute_title_limit(table_width, outer_padding)`: `int(width - 2*pad)`.
     let limit = {
         let l = (table_width - 2.0 * th.outer_padding.trunc()).trunc();
         (table_width > 0.0 && l > 0.0).then_some(l.max(1.0))
     };
-    let title_line_h = title_font_size.trunc() + 2.0;
     let (title_lines, title_truncated) = match cased_title.as_deref().filter(|_| has_title) {
         Some(t) => wrap_title(
             t,
@@ -3609,17 +3382,7 @@ pub(super) fn title_band(
         )?,
         None => (Vec::new(), false),
     };
-    let last_title_text_y = title_text_y + (title_lines.len().max(1) - 1) as f64 * title_line_h;
-    let natural_title_area_h_raw = if has_title {
-        (last_title_text_y + title_font_size * 0.5 + 8.0).floor()
-    } else {
-        0.0
-    };
-
     let has_subtitle = subtitle.is_some();
-    // A subtitle with no title is the band's only row: its first baseline
-    // sits where a title's would at the subtitle's size.
-    let subtitle_leads = has_subtitle && !has_title;
     // `table.py:340-355`: the size is asserted only when a subtitle paints;
     // production's own unpainted value is 0.0.
     let subtitle_font_size = if has_subtitle {
@@ -3640,11 +3403,6 @@ pub(super) fn title_band(
     } else {
         String::new()
     };
-    // Mirrors table.py's `_subtitle_baseline_below_title`: title_subtitle_gap
-    // is pure whitespace between the title's descent and the subtitle's
-    // ascent, not a baseline-to-baseline distance — both descent and ascent
-    // are derived from their own font size via the same 0.8 ascent ratio the
-    // title baseline itself approximates (title_text_y above).
     let (subtitle_lines, subtitle_truncated) = match subtitle.filter(|_| has_subtitle) {
         Some(sub) => wrap_title(
             sub,
@@ -3656,58 +3414,22 @@ pub(super) fn title_band(
         )?,
         None => (Vec::new(), false),
     };
-    let subtitle_baseline_below = |title_baseline: f64| {
-        python_round(
-            title_baseline
-                + title_font_size * 0.2
-                + th.title_subtitle_gap
-                + subtitle_font_size * 0.8,
-        )
-    };
-    let subtitle_text_y = if subtitle_leads {
-        crate::sizing::title_ascent(subtitle_font_size)
-    } else {
-        subtitle_baseline_below(last_title_text_y)
-    };
-    // `title.py`'s title_bottom/subtitle_bottom tail term (+8) plus the
-    // subtitle's own descent (font_size * 0.5). Raw/gap-free, same scale as
-    // `natural_title_area_h_raw` and `th.title_row.height` below.
-    let subtitle_area_h_raw = subtitle_text_y
-        + (subtitle_lines.len().max(1) - 1) as f64 * (subtitle_font_size + 2.0)
-        + subtitle_font_size * 0.5
-        + 8.0;
-
     // The title_row.height floor only fires with a subtitle present — see
-    // TitleRowTheme's doc comment. Without one, natural_title_area_h_raw is
-    // unchanged from before this feature existed. All three arms are raw
-    // (gap-free); the gap is folded in once after the max(), never inside
-    // an individual arm — otherwise whichever new term (subtitle_area_h_raw,
-    // title_row.height) wins the max silently drops the compensation every
-    // other arm relies on.
-    // Production truncates each arm of the max to int (`int(title_row.height)`, `int(subtitle_bottom - padding + 8)`):
-    // the subtitle arm lands on x.5 at the shipped 11px subtitle size, and
-    // painting the band un-truncated shifts every header/row/rule 0.5px
-    // below production.
-    let title_area_h = if subtitle_leads {
-        subtitle_area_h_raw.floor()
-    } else if has_subtitle {
-        natural_title_area_h_raw
-            .max(th.title_row.height.floor())
-            .max(subtitle_area_h_raw.floor())
-    } else {
-        natural_title_area_h_raw
-    };
-
-    // The row's title shift (`:4455`): the baselines move down
-    // `title_dy` — the subtitle's rounded afresh from the moved title baseline,
-    // as `_subtitle_baseline_below_title` does — and the header and rows move
-    // down `body_dy`. The band's own natural height above stays the unshifted
-    // `compute_table_title_block_layout` height.
-    let subtitle_drawn_y = if subtitle_leads {
-        subtitle_text_y + shift.title_dy
-    } else {
-        subtitle_baseline_below(last_title_text_y + shift.title_dy)
-    };
+    // TitleRowTheme's doc comment.
+    let geometry = ::layout::families::table::band_geometry(
+        title_font_size,
+        has_title.then_some(title_lines.len()),
+        has_subtitle.then_some(::layout::families::table::BandText {
+            size: subtitle_font_size,
+            lines: subtitle_lines.len(),
+        }),
+        th.title_subtitle_gap,
+        th.title_row.height,
+        ::layout::board::band::TitleShift {
+            title_dy: shift.title_dy,
+            body_dy: shift.body_dy,
+        },
+    );
     Ok(TitleBand {
         has_title,
         cased_title,
@@ -3719,7 +3441,7 @@ pub(super) fn title_band(
         color: title_color.to_string(),
         weight: title_weight,
         style: title_font.style.clone(),
-        text_y: title_text_y + shift.title_dy,
+        text_y: geometry.title_baseline,
         title_lines,
         subtitle_lines,
         title_truncated,
@@ -3728,8 +3450,8 @@ pub(super) fn title_band(
         subtitle_family,
         subtitle_style: subtitle_style.font.style.clone(),
         subtitle_color: subtitle_color.to_string(),
-        subtitle_text_y: subtitle_drawn_y,
-        area_h: title_area_h + shift.body_dy,
+        subtitle_text_y: geometry.subtitle_baseline,
+        area_h: geometry.height,
     })
 }
 
@@ -4154,7 +3876,7 @@ fn measure_numeric_lane(
         // right-aligned date column), sizes the lane; a sentinel beside
         // magnitudes does not.
         let raw_lane = rows[ri].get(col.name.as_str());
-        let is_magnitude = coerce_numeric_cell(raw_lane).is_some() && is_numeric_cell(col, raw_lane);
+        let is_magnitude = coerce_numeric_cell(raw_lane).is_some() && is_numeric_cell(col.cfg.format.is_some(), raw_lane);
         let is_date_cell = is_date_text(&col.kind, raw_lane)
             || (col.is_date
                 && col.cfg.align.as_deref() == Some("right")
@@ -4172,7 +3894,7 @@ fn measure_numeric_lane(
         // A date cell is wrapped/truncated to its column when painted, so
         // its lane width is clamped to the content area.
         let raw_cell = rows[ri].get(col.name.as_str());
-        let numeric_lane_cell = is_numeric_cell(col, raw_cell) && !is_date_text(&col.kind, raw_cell);
+        let numeric_lane_cell = is_numeric_cell(col.cfg.format.is_some(), raw_cell) && !is_date_text(&col.kind, raw_cell);
         max_num_w = max_num_w.max(if col.is_date && !numeric_lane_cell {
             measured.min(col_w - 2.0 * pad)
         } else {
@@ -4436,12 +4158,7 @@ pub(crate) fn lay_out(
     let tab_family: &str = &tab_family_owned;
     let tones = drawn.board_style.as_ref().and_then(|b| b.tones.as_ref());
     let row_roles = &chart.row_roles;
-    let data_rank: Vec<usize> = std::iter::once(0)
-        .chain(row_roles.iter().scan(0, |n, role| {
-            *n += usize::from(!is_summary_role(*role));
-            Some(*n)
-        }))
-        .collect();
+    let data_rank = ::layout::families::table::data_ranks(row_roles);
     let cell_data = &chart.cell_data;
     let force_compact = &chart.force_compact;
     let bar_auto_max = &chart.bar_auto_max;
@@ -4623,66 +4340,41 @@ pub(crate) fn lay_out(
             return Ok((slot_budget, BTreeMap::new()));
         }
         let headroom = th.column_layout.content_headroom;
-        let mut natural: Vec<width::NaturalColumn> = cols
+        let mut natural: Vec<NaturalColumn> = cols
             .iter()
-            .map(|c| width::natural_column(c, inputs))
+            .map(|c| natural_column(c, inputs))
             .collect::<Result<_, _>>()?;
-        if width::natural_content_width(&natural, headroom, pad_now)
-            .is_none_or(|n| n <= slot_budget)
-        {
-            return Ok((slot_budget, BTreeMap::new()));
-        }
-        let one_line: BTreeMap<String, f64> = cols
-            .iter()
-            .zip(&natural)
-            .map(|(col, column)| (col.name.to_string(), column.header_demand + 2.0 * pad_now))
-            .collect();
-        if header_visible {
-            for (col, column) in cols.iter().zip(natural.iter_mut()) {
-                let wraps = !header_max_lines(th, col)?.is_one_line();
-                if wraps && col.header.chars().count() > SHORT_HEADER_CHARS {
-                    let two_lines =
-                        two_line_width(&col.header, header_measure_family, header_now.trunc(), fonts)?;
-                    column.header_demand = column.header_demand.min(two_lines);
+        let wrap_headers = |natural: &mut [NaturalColumn]| -> Result<(), String> {
+            if header_visible {
+                for (col, column) in cols.iter().zip(natural.iter_mut()) {
+                    let wraps = !header_max_lines(th, col)?.is_one_line();
+                    if wraps && col.header.chars().count() > SHORT_HEADER_CHARS {
+                        let two_lines =
+                            two_line_width(&col.header, header_measure_family, header_now.trunc(), fonts)?;
+                        column.header_demand = column.header_demand.min(two_lines);
+                    }
                 }
             }
-        }
-        let mut pins = BTreeMap::new();
-        let mut elastic_columns = false;
-        for (col, layout) in cols.iter().zip(width::natural_auto_layout(&natural, headroom, pad_now)) {
-            match layout {
-                Some((w, true)) => {
-                    pins.insert(col.name.to_string(), w);
-                }
-                Some((_, false)) => elastic_columns = true,
-                None => {}
-            }
-        }
-        if th.max_lines.wraps() {
-            for column in natural.iter_mut().filter(|c| c.pin.is_none()) {
-                let demand = auto_column_demand(column.demand, column.word_floor, column.max_width);
-                if !is_compact_column(demand, column.spark) {
-                    let elastic = COMPACT_DEMAND_CEILING.max(column.word_floor);
-                    column.max_width =
-                        Some(column.max_width.map_or(elastic, |cap| cap.min(elastic)));
-                }
-            }
-        }
-        let needed = width::natural_content_width(&natural, headroom, pad_now);
-        // Wrapped headers that leave the slot room to spare get it back,
-        // unless a text column is there to take it. A `%` column takes its
-        // share of the slot, so the pins grow by the rest.
-        if let Some(spare) = needed.map(|n| slot_budget - n).filter(|&s| s > 0.0 && !elastic_columns) {
-            let percent: f64 = natural
+            Ok(())
+        };
+        let names: Vec<&str> = cols.iter().map(|col| col.name.as_str()).collect();
+        let plan = scroll_plan_port(
+            &mut natural,
+            slot_budget,
+            headroom,
+            pad_now,
+            th.max_lines.wraps(),
+            &names,
+            wrap_headers,
+        )?;
+        Ok(plan.map_or((slot_budget, BTreeMap::new()), |plan| {
+            let pins = plan
+                .compact
                 .iter()
-                .filter_map(|c| match c.pin {
-                    Some(width::Pin::Percent(share)) => Some(share),
-                    _ => None,
-                })
-                .sum();
-            grow_toward_header_width(&mut pins, &one_line, spare * (1.0 - percent));
-        }
-        Ok((needed.map_or(slot_budget, |n| n.max(slot_budget)), pins))
+                .map(|&(i, w)| (cols[i].name.to_string(), w))
+                .collect();
+            (plan.budget, pins)
+        }))
     };
     let (mut inputs, mut pins, mut caps, mut col_ws) =
         allocate(font_size, header_size, pad, table_w - rn_w, &no_pins)?;
@@ -4939,7 +4631,7 @@ pub(crate) fn lay_out(
                 }
                 // A date-like or numeric cell is cut with an ellipsis at paint
                 // time instead of wrapping.
-                if wants_tabular_font(col, rows[ri].get(col.name.as_str())) {
+                if wants_tabular_font(col.cfg.format.is_some(), &col.kind, rows[ri].get(col.name.as_str())) {
                     fitted_cells.push(None);
                     continue;
                 }
@@ -5017,54 +4709,24 @@ pub(crate) fn lay_out(
     // the end draws every row once and lets the host runtime sort, filter, and
     // page them in the page. The runtime pins a trailing run of summary rows;
     // a subtotal between detail rows is the query's placement, so it is not pooled.
-    let first_summary = row_roles.iter().position(|role| is_summary_role(*role));
-    let summary_is_trailing = first_summary
-        .is_none_or(|at| row_roles[at..].iter().all(|role| is_summary_role(*role)));
-    let has_summary_transition = first_summary.is_some_and(|at| at > 0);
+    let (summary_is_trailing, _) = ::layout::families::table::summary_layout(&row_roles);
     let pre_renders_every_page = !chart_id.is_empty() && !drawn.interactive_controls;
     let pool_eligible = drawn.interactive_controls
         && !chart_id.is_empty()
         && (1..=ROW_POOL_CAP).contains(&n_rows)
         && summary_is_trailing;
-    // A list cell paints one value per line, wrap or not. `list_extra` is how
-    // much each row grows when its lists open; a row whose lists hold one value
-    // each has nothing to open. A live (pooled) table draws its lists shut for
-    // the runtime to open; any other render draws them open.
-    let lists_shut = pool_eligible;
-    let mut list_extra: Vec<f64> = vec![0.0; n_rows];
-    {
-        let line_height = font_size + th.text_baseline_offset;
-        for (ci, col) in cols.iter().enumerate() {
-            if !is_list(col) {
-                continue;
-            }
-            check_list_column_type(col.name.as_str(), &col.kind)?;
-            for (ri, row) in rows.iter().enumerate() {
-                let items = match row.get(col.name.as_str()) {
-                    None | Some(Value::Null) => continue,
-                    Some(Value::Array(items)) => items,
-                    Some(other) => {
-                        return Err(list_column_error(&col.name, format!("row {ri} holds {other}")))
-                    }
-                };
-                if let Some(nested) = items.iter().find(|item| matches!(item, Value::Array(_) | Value::Object(_))) {
-                    return Err(list_column_error(&col.name, format!("row {ri} holds {nested} inside its list")));
-                }
-                if items.is_empty() {
-                    continue;
-                }
-                let lines: Vec<String> = items.iter().map(list_item_text).collect();
-                list_extra[ri] =
-                    list_extra[ri].max(python_round((lines.len() - 1) as f64 * line_height));
-                wrapped_lines[ci][ri] = Some(WrappedCell { lines, cut: false, warns: false });
-            }
+    // A list cell paints one value per line, wrap or not, and its row opens to the most any of its lists holds. A live
+    // (pooled) table draws its lists shut for the runtime to open; any other render draws them open.
+    let mut list_lines: Vec<usize> = vec![0; n_rows];
+    for (ci, col) in cols.iter().enumerate().filter(|(_, col)| is_list(col)) {
+        for (ri, lines) in ::bind::table::list_lines(&col.name, &col.kind, rows)?.into_iter().enumerate() {
+            let Some(lines) = lines.filter(|lines| !lines.is_empty()) else { continue };
+            list_lines[ri] = list_lines[ri].max(lines.len());
+            wrapped_lines[ci][ri] = Some(WrappedCell { lines, cut: false, warns: false });
         }
     }
-    if !lists_shut {
-        for (h, extra) in row_heights.iter_mut().zip(&list_extra) {
-            *h += extra;
-        }
-    }
+    let lists = list::Lists::new(&list_lines, font_size + th.text_baseline_offset, pool_eligible);
+    lists.grow(&mut row_heights);
     // For numeric/date-lane columns: fixed per-column lane positions
     // (`numeric_lane_positions`, invariant #11) so prefix/number/suffix each
     // render as their own tspan, every column's numbers sharing one rhythm.
@@ -5295,7 +4957,7 @@ pub(crate) fn lay_out(
     // `page_rows: null` is unlimited: the slot alone bounds the page.
     let page_rows = th.pagination.page_rows.unwrap_or(n_rows.max(1));
     // Open lists vary row heights even with wrapping off.
-    let have_heights = (th.max_lines.wraps() || (!lists_shut && list_extra.iter().any(|extra| *extra > 0.0))) && n_rows > 0;
+    let have_heights = (th.max_lines.wraps() || lists.grows_rows()) && n_rows > 0;
     let mut n_shown = n_rows;
     let mut true_total_pages = 1usize;
     // svg height echoes the slot instead of deriving from content
@@ -5329,22 +4991,16 @@ pub(crate) fn lay_out(
 
     // A scrolling body pins its trailing summary rows under the viewport; they
     // are never scrolled and never counted in the range.
-    let pinned_n = row_roles
-        .iter()
-        .rev()
-        .take_while(|role| is_summary_role(**role))
-        .count()
-        .min(n_rows.saturating_sub(1));
-    let pinned_gap = if pinned_n > 0 {
-        ((row_h * 0.4) as i64 as f64).max(hbar_band)
-    } else {
-        0.0
-    };
-    let pinned_h = if pinned_n > 0 {
-        pinned_gap + row_heights[n_rows - pinned_n..].iter().sum::<f64>()
-    } else {
-        0.0
-    };
+    let ::layout::families::table::PinnedSummary {
+        rows: pinned_n,
+        gap: pinned_gap,
+        height: pinned_h,
+    } = ::layout::families::table::pinned_summary(
+        &row_roles,
+        &row_heights,
+        (row_h * 0.4) as i64 as f64,
+        hbar_band,
+    );
 
     if let (true, Some(slot_h)) = (th.pagination.enabled, slot_h) {
         // header_height in production's budget is the post-pivot-bump total.
@@ -5363,11 +5019,11 @@ pub(crate) fn lay_out(
             - th.bottom_padding
             - hbar_band;
         // A pooled page may hold the summary gap.
-        let pool_gap = if pool_eligible && has_summary_transition {
-            (row_h * 0.4) as i64 as f64
-        } else {
-            0.0
-        };
+        let pool_gap = ::layout::families::table::pool_gap(
+            pool_eligible,
+            &row_roles,
+            (row_h * 0.4) as i64 as f64,
+        );
         let safe_page_rows = |avail: f64| -> usize {
             if have_heights {
                 largest_safe_page_rows(&row_heights, avail - pool_gap, page_rows, scroll_y_mode && !pre_renders_every_page)
@@ -5394,14 +5050,11 @@ pub(crate) fn lay_out(
                 // could gather.
                 let rows_avail = available - pagination_control_height - pinned_h;
                 let n_data = n_rows - pinned_n;
-                n_shown = page_rows.min(n_data);
-                while n_shown > 1
-                    && row_heights[..n_shown].iter().sum::<f64>()
-                        + if n_shown < n_data { row_heights[n_shown] / 2.0 } else { 0.0 }
-                        > rows_avail
-                {
-                    n_shown -= 1;
-                }
+                n_shown = ::layout::families::table::squeeze_viewport(
+                    &row_heights[..n_data],
+                    page_rows.min(n_data),
+                    rows_avail,
+                );
                 let requested = page_rows.min(n_data);
                 if th.pagination.page_rows.is_some() && n_shown < requested {
                     diagnostics.push(Diagnostic::new(
@@ -5485,9 +5138,6 @@ pub(crate) fn lay_out(
     if scroll_y {
         n_shown = n_shown.min(scroll_drawn);
     }
-    // Half of the next row stays in view to say there is more, and trails the
-    // last row so the top of the viewport rests on a row at every offset.
-    let scroll_half = if scroll_y && n_shown < scroll_drawn { row_heights[n_shown] / 2.0 } else { 0.0 };
 
     if let Some(sq) = squeezed {
         // Production returns the squeezed height as `effective_row_height`
@@ -5497,11 +5147,7 @@ pub(crate) fn lay_out(
         // rebuild loses no wrap-grown heights.
         row_h = sq;
         row_heights = vec![row_h; n_rows];
-        if !lists_shut {
-            for (h, extra) in row_heights.iter_mut().zip(&list_extra) {
-                *h += extra;
-            }
-        }
+        lists.grow(&mut row_heights);
         header_body_gap = if header_visible {
             (row_h * 0.25).floor()
         } else {
@@ -5523,16 +5169,19 @@ pub(crate) fn lay_out(
     // transition; `summary_gap_at[i]` is the total gap already applied by
     // row i (added to every row from the transition onward).
     let summary_gap_unit = (row_h * 0.4) as i64 as f64;
-    let mut summary_gap_at = vec![0.0_f64; n_rows];
-    {
-        let mut acc = 0.0_f64;
-        for i in 0..n_rows {
-            if i > 0 && is_summary_role(row_roles[i]) && !is_summary_role(row_roles[i - 1]) {
-                acc += summary_gap_unit;
-            }
-            summary_gap_at[i] = acc;
-        }
-    }
+    let summary_gap_at = ::layout::families::table::gaps_over(&row_roles, 0..n_rows, summary_gap_unit, None);
+    // The scrolled viewport: half of the next row stays in view to say there is more, and trails the last row so the top of
+    // the viewport rests on a row at every offset; its bottom is where the pinned summary rows hang.
+    let scroll_view = scroll_y.then(|| {
+        ::layout::families::table::scroll_view(
+            &row_roles[..scroll_drawn],
+            &row_heights[..scroll_drawn],
+            summary_gap_unit,
+            n_shown,
+            (pinned_h, rows_start_y),
+        )
+    });
+    let scroll_half = scroll_view.map_or(0.0, |view| view.half);
 
     // The y the pagination control bar anchors below. A static export's
     // pre-rendered pages share one canvas sized for the tallest page; each
@@ -5553,12 +5202,10 @@ pub(crate) fn lay_out(
             .copied()
             .unwrap_or(0.0)
     } else {
-        let transitions = live_rows
-            .clone()
-            .skip(1)
-            .filter(|&i| is_summary_role(row_roles[i]) && !is_summary_role(row_roles[i - 1]))
-            .count();
-        transitions as f64 * summary_gap_unit
+        ::layout::families::table::gaps_over(&row_roles, live_rows.clone(), summary_gap_unit, None)
+            .last()
+            .copied()
+            .unwrap_or(0.0)
     };
     // The pager sits off the page actually drawn. A static export sizes the
     // canvas for its tallest page, as every page shares it; a live page fits
@@ -5567,12 +5214,12 @@ pub(crate) fn lay_out(
         + if scroll_y { scroll_half + pinned_h } else { 0.0 };
     // A live page taller than its slot scrolls inside it; what follows the
     // rows stops at the slot.
-    let body_rows_h = rows_cap.map_or(shown_rows_h, |cap| shown_rows_h.min((cap - last_gap).max(0.0)));
-    let live_overflow_y = pool_page_rows.is_none() && body_rows_h < shown_rows_h;
-    let indicator_y = rows_start_y + body_rows_h + last_gap + th.bottom_padding + hbar_band;
     // A pool's pager, x scrollbar and frozen edge end under the open page;
     // the runtime moves them by how far a sort or filter moves this bottom.
-    let pool_rows_end = rows_start_y + body_rows_h + last_gap;
+    let (body_rows_h, pool_rows_end) =
+        ::layout::families::table::body_rows(rows_start_y, shown_rows_h, rows_cap, last_gap);
+    let live_overflow_y = pool_page_rows.is_none() && body_rows_h < shown_rows_h;
+    let indicator_y = pool_rows_end + th.bottom_padding + hbar_band;
     // A zero-row table holds one row of body for its "No results" label, and the filters'
     // line under it, so the label sits below the header instead of over it.
     let empty_line = if n_rows == 0 {
@@ -5589,30 +5236,20 @@ pub(crate) fn lay_out(
     };
     // Every page paints into one canvas, so it holds the gap of whichever
     // page needs the most (`_max_page_summary_gap`).
-    let canvas_gap = if pool_page_rows.is_some() && paginated {
-        // A sort pins summary rows last, so one page can hold the gap.
-        if has_summary_transition {
-            summary_gap_unit
-        } else {
-            0.0
-        }
+    let canvas_pages = if pool_page_rows.is_some() && paginated {
+        ::layout::families::table::CanvasPages::Pooled
     } else if static_multi_page {
-        (0..n_rows.div_ceil(n_shown.max(1)))
-            .map(|page| {
-                let window = page * n_shown..((page + 1) * n_shown).min(n_rows);
-                window
-                    .clone()
-                    .skip(1)
-                    .filter(|&i| {
-                        is_summary_role(row_roles[i]) && !is_summary_role(row_roles[i - 1])
-                    })
-                    .count() as f64
-                    * summary_gap_unit
-            })
-            .fold(0.0, f64::max)
+        ::layout::families::table::CanvasPages::Static
     } else {
-        last_gap
+        ::layout::families::table::CanvasPages::Open
     };
+    let canvas_gap = ::layout::families::table::canvas_gap(
+        &row_roles,
+        summary_gap_unit,
+        n_shown,
+        last_gap,
+        canvas_pages,
+    );
     // A sort or the pager can gather taller rows onto a pooled page than the
     // open one: that page scrolls inside the body the open page sizes.
     let page_overflow = pool_page_rows.is_some() && !scroll_y && {
@@ -5641,7 +5278,7 @@ pub(crate) fn lay_out(
     let svg_w = width;
     // A scrolling table draws one pager per viewport of data rows; a summary
     // row in the pane takes no number.
-    let scroll_page_rows = (0..n_shown).filter(|&i| !is_summary_role(row_roles[i])).count();
+    let scroll_page_rows = data_rank[n_shown] - data_rank[0];
     let (pager_pages, pager_page_rows) = if scroll_y {
         let data_rows = (0..scroll_drawn).filter(|&i| !is_summary_role(row_roles[i])).count();
         (data_rows.div_ceil(scroll_page_rows.max(1)).max(1), scroll_page_rows)
@@ -5661,12 +5298,13 @@ pub(crate) fn lay_out(
         !(pool_page_rows.is_some() || scroll_y) || pager_pages <= POOL_PAGER_MAX_PAGES,
         fonts,
     )?;
-    let rows_slack = (svg_h
-        - (pool_rows_end
-            + th.bottom_padding
-            + hbar_band
-            + if paginated { pagination_control_height } else { 0.0 }))
-        .max(0.0);
+    let rows_slack = list::rows_slack(
+        svg_h,
+        pool_rows_end,
+        th.bottom_padding,
+        hbar_band,
+        if paginated { pagination_control_height } else { 0.0 },
+    );
 
     // ── Emit SVG ──────────────────────────────────────────────────────────────
 
@@ -5732,7 +5370,7 @@ pub(crate) fn lay_out(
                 // publishes it, so no other table ever grows its board; a
                 // table that scrolls grows its scroll range instead.
                 .set_if(
-                    lists_shut && !scroll_y && list_extra.iter().any(|extra| *extra > 0.0),
+                    lists.publishes_slack(scroll_y),
                     "data-dbt-rows-slack",
                     rows_slack.to_string(),
                 )
@@ -5763,53 +5401,13 @@ pub(crate) fn lay_out(
     // covers, with its own separator rule along the span's bottom edge.
     if !pivot_levels.is_empty() {
         let header_measurer = fonts.measurer(measure::stand_in_family(&header_family))?;
-        for (level_idx, level) in pivot_levels.iter().enumerate() {
-            let row_y = header_y + group_row_height * level_idx as f64;
-            if let Some(fill) = header_fill.as_deref() {
-                // The full table
-                // width less the outer padding on both sides.
-                tree.rect(Role::Chrome, (outer, row_y, table_w - 2.0 * outer, group_row_height), Attrs::new().quick("fill", fill));
-            }
-            let label_y = row_y
-                + group_row_height / 2.0
-                + measure::centered_baseline_offset(&header_measurer, header_size.trunc());
-            for (label, first_leaf, n_leaves) in level {
-                let abs_first = pivot_n_row_dims + first_leaf;
-                let abs_last = abs_first + n_leaves - 1;
-                let x_left = col_x[abs_first];
-                let x_right = col_x[abs_last] + col_ws[abs_last];
-                let center_x = (x_left + x_right) / 2.0;
-                if x_right > x_left + pad {
-                    // The span rule is `_render_header_group_rows`' own fixed
-                    // `_RULE_H = 1.0` line: it follows neither
-                    // the header divider's `visible` nor its width. Its color
-                    // is the header font color — `colors.get("label_color")
-                    // or colors["color"]`, `label_color =
-                    // tc.header.font.color`.
-                    let rule_w = 1.0;
-                    let span_rule_y = row_y + group_row_height - rule_w;
-                    tree.rect(
-                        Role::Grid,
-                        (x_left + pad, span_rule_y, x_right - x_left - 2.0 * pad, rule_w),
-                        Attrs::new()
-                            .quick("fill", header_color)
-                            .quick("shape-rendering", "crispEdges"),
-                    );
-                }
-                tree.text_el(
-                    Role::Label,
-                    (center_x, label_y),
-                    Attrs::new()
-                        .quick("data-dct-role", "table-header")
-                        .quick("font-size", header_size.to_string())
-                        .quick("font-weight", header_weight.as_str())
-                        .quick("fill", header_color)
-                        .quick("text-anchor", "middle")
-                        .quick("font-family", header_family.as_str()),
-                    label,
-                );
-            }
-        }
+        let label_offset = measure::centered_baseline_offset(&header_measurer, header_size.trunc());
+        let band_face = ::layout::families::table::BandFace { fill: header_fill.as_deref(), ink: &header_color, family: &header_family, weight: header_weight.as_str(), size: header_size };
+        let columns: Vec<(f64, f64)> = col_x.iter().copied().zip(col_ws.iter().copied()).collect();
+        // The full table width less the outer padding on both sides.
+        let rows = (outer, header_y, table_w - 2.0 * outer, group_row_height);
+        let levels = pivot_levels.iter().map(|level| level.iter().map(|(label, first_leaf, n_leaves)| (label.as_str(), pivot_n_row_dims + first_leaf, *n_leaves)));
+        tree.extend(::layout::families::table::header_bands(&band_face, rows, pad, label_offset, &columns, levels));
     }
 
     // `_render_header_section`'s fill: the header band across
@@ -5870,21 +5468,11 @@ pub(crate) fn lay_out(
     // Header labels, bottom-aligned: every header's last line sits at the
     // same baseline.
     if let (true, true) = (rn.visible, header_visible) {
-        let (x, anchor) = if rn.align == "right" {
-            (outer + rn_w - pad, "end")
-        } else {
-            (outer + list_gutter(cols) + pad, "start")
-        };
+        let (x, anchor) = row_number_edge(rn.align == "right", outer, rn_w, list_gutter(cols), pad);
         tree.text_el(
             Role::Label,
             (x, header_text_y),
-            Attrs::new()
-                .quick("data-dct-role", "table-header")
-                .quick("font-size", header_size.to_string())
-                .quick("font-weight", header_weight.as_str())
-                .quick("fill", header_color)
-                .quick("text-anchor", anchor)
-                .quick("font-family", header_family.as_str()),
+            row_number_attrs("table-header", header_size, Some(header_weight.as_str()), header_color, anchor, header_family.as_str()),
             &rn.header,
         );
     }
@@ -5956,7 +5544,7 @@ pub(crate) fn lay_out(
                     Open::Link,
                     Role::Chrome,
                     Attrs::new()
-                        .quick("href", crate::href::checked_href_diagnostic(link)?)
+                        .quick("href", bind::links::checked_href(link)?)
                         .quick_some("data-dbt-link-open", col.cfg.header_link_open.open_attr())
                         .quick_some("target", col.cfg.header_link_open.target()),
                 );
@@ -5999,8 +5587,7 @@ pub(crate) fn lay_out(
         row_roles: &row_roles,
         data_rank: &data_rank,
         row_heights: &row_heights,
-        list_extra: &list_extra,
-        lists_shut,
+        lists: &lists,
         summary_gap_unit,
         rows_start_y,
         th,
@@ -6314,17 +5901,14 @@ pub(crate) fn lay_out(
     }
 
     // The scrolled viewport's bottom; the pinned summary rows hang below it.
-    let viewport_h = shown_rows_h - if scroll_y { pinned_h } else { 0.0 } + last_gap;
+    let viewport_h = scroll_view.map_or(0.0, |view| view.viewport);
     let mut pinned_tree = Tree::new();
     if scroll_y {
-        let mut ends = Vec::new();
-        let mut bottom = 0.0;
-        for i in 0..scroll_drawn {
-            bottom += row_heights[i];
-            if !is_summary_role(row_roles[i]) {
-                ends.push(bottom + summary_gap_at[i]);
-            }
-        }
+        let ends = ::layout::families::table::scroll_row_ends(
+            &row_roles[..scroll_drawn],
+            &row_heights[..scroll_drawn],
+            summary_gap_unit,
+        );
         if pinned_n > 0 {
             let pinned_rows = scroll_drawn..n_rows;
             let pinned_cells =
@@ -6347,7 +5931,8 @@ pub(crate) fn lay_out(
             indicator_y,
             outer,
             viewport_h,
-            scroll_page_rows,
+            // A page counts data rows: a summary row in the pane takes no number.
+            ::layout::families::table::viewport_page_rows(&data_rank, n_shown)?,
             &ends,
             drawn.interactive_controls,
             cut_note,
@@ -6358,7 +5943,7 @@ pub(crate) fn lay_out(
     if scrolling {
         // The scrolled content's full height: every drawn row and the
         // summary gaps between them.
-        let drawn_rows = if scroll_y { scroll_drawn } else { live_shown };
+        let drawn_rows = live_shown;
         let content_rows_h: f64 = row_heights[live_offset..live_offset + drawn_rows]
             .iter()
             .sum::<f64>()
@@ -6366,8 +5951,7 @@ pub(crate) fn lay_out(
                 summary_gap_at[live_offset + drawn_rows - 1] - summary_gap_at[live_offset]
             } else {
                 0.0
-            }
-            + scroll_half;
+            };
         let body_bottom = rows_start_y
             + if scroll_y {
                 viewport_h
@@ -6395,10 +5979,12 @@ pub(crate) fn lay_out(
                 y_band: scroll_y,
                 svg_w,
                 max_x: if scroll_x { content_w - table_w } else { 0.0 },
-                max_y: if scroll_y || live_overflow_y {
-                    (content_rows_h - (body_bottom - rows_start_y)).max(0.0)
-                } else {
-                    0.0
+                max_y: match scroll_view {
+                    Some(view) => view.max_y,
+                    None if live_overflow_y => {
+                        (content_rows_h - (body_bottom - rows_start_y)).max(0.0)
+                    }
+                    None => 0.0,
                 },
                 scrollbar: &th.scrollbar,
                 header: header_nodes,
@@ -6427,18 +6013,7 @@ pub(crate) fn lay_out(
     }
 
     let truncations = truncations.into_inner();
-    if !truncations.is_empty() {
-        let fields: Vec<&str> = truncations.iter().map(|(name, _)| name.as_str()).collect();
-        let count: usize = truncations.iter().map(|(_, n)| n).sum();
-        diagnostics.push(Diagnostic::new(
-            &codes::WARN_TABLE_TEXT_TRUNCATED,
-            [
-                ("chart_id", json!(chart_id)),
-                ("authored_field", json!(fields.join(", "))),
-                ("truncation_count", json!(count)),
-            ],
-        ));
-    }
+    diagnostics.extend(::layout::families::table::truncation_warning(chart_id, &truncations));
     if n_rows == 0 {
         let empty_font = &th
             .empty_state

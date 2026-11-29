@@ -4,6 +4,24 @@
 //! (AXIS_FREE_EDGE_PAD, VALUE_AXIS_BREATHING_ROOM), and the tabular-numeric
 //! machinery (TAB_FONT/TAB_STYLE/SUFFIX_GAP).
 
+pub(crate) use ::layout::chrome::axis_labels::{label_case, limit_text, truncate_label, truncate_label_with, AxisLabels};
+pub(crate) use ::layout::chrome::axis_ladder::{
+    drawn_tick_values, format_y_label, sub_unit_guarded_format, Labeling, MirrorGhost, TickLabelConfig,
+};
+pub(crate) use ::layout::chrome::axis_style::{AxisStyle, AxisTicks, XEdge};
+pub(crate) use ::layout::chrome::axis_ticks::{above_label_y, required_ink, tick_look, value_ticks, ThresholdRule};
+pub use ::layout::chrome::axis_ticks::{join_rule_to_edges, rule_reaches};
+pub use ::layout::chrome::vega_title::{
+    painted_title_size, prepare_title_lines, subtitle_lines_from, subtitle_nodes, title_block_nodes, title_node, title_truncations,
+    warn_title_truncations, wrap_title_block, TitleBlock,
+};
+pub(crate) use ::layout::chrome::axis_title::{
+    axis_title_at, axis_title_band, axis_title_bottom, axis_title_flat, axis_title_rotated,
+    x_title_extra, y_title_extra,
+};
+use ::layout::chrome::divider::Divider;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use diagnostic::codes;
 use diagnostic::Diagnostic;
 use ::bind::formats::locale::active_number_locale;
@@ -11,10 +29,9 @@ use print::xml_escape_attr;
 use measure::fit::{fit_lines, FittedText};
 use measure::FontBook;
 use board_model::primitives::LineLimit;
-use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape, Transform};
+use scene::{Attrs, Node, Role};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use ::bind::rows::js_to_number;
 
 // Axis-free-edge fixed inset — the small, fixed padding Vega-Lite's own
 // `autosize: fit` reserves on the edge with no label gutter to size (no
@@ -153,39 +170,6 @@ pub fn resolve_stroke_cap<'a>(cap: Option<&'a str>, disconnected: bool, disconne
 }
 
 /// The baked rungs inside the baked domain — production's
-/// `ResolvedAxisStyle.drawn_tick_values` (`axis_cascade.py`), the ladder its
-/// ruler anchor and its measured `labelPadding` read. A rung a merged scale's
-/// nice re-admits is drawn by Vega but never sizes the gutter; a rung past an
-/// unbaked edge (`domain_max: None`) sizes it even though Vega drops it.
-pub fn drawn_tick_values(ax: &AxisStyle) -> Vec<f64> {
-    ax.tick_values
-        .iter()
-        .copied()
-        .filter(|&t| ax.domain_min.is_none_or(|lo| t >= lo) && ax.domain_max.is_none_or(|hi| t <= hi))
-        .collect()
-}
-
-/// Production's weighted measurer, `get_weighted_font_measurer(family,
-/// css_weight).measure(text, size)` (`font_measure.py:133-169`): the family
-/// resolves through the same file `measure::stand_in_family` names, instanced at
-/// the painted CSS weight. A width production bakes into its own layout is
-/// measured this way; a width Vega measures stays on `FontBook::measure`,
-/// which vl-convert does not re-instance.
-pub fn measure_at_css_weight(
-    fonts: &measure::FontBook,
-    text: &str,
-    family: &str,
-    size: f64,
-    css_weight: &str,
-) -> Result<f64, String> {
-    fonts.measure_at_weight(
-        text,
-        measure::stand_in_family(family),
-        size,
-        measure::fonts::css_weight_axis(css_weight)?,
-    )
-}
-
 // Tabular numeric font used for all number cells (table.rs body cells, pie.rs
 // attached-table value column).
 pub const TAB_FONT: &str = "'dbt Sans Tabular', Inter, system-ui, sans-serif";
@@ -202,82 +186,6 @@ pub(crate) fn is_text_format(spec: &str) -> bool {
     TEXT_FORMATS.contains(&spec)
 }
 
-#[derive(Deserialize, Clone, Default)]
-pub struct Font {
-    pub family: Option<String>,
-    pub color: Option<String>,
-    pub size: Option<f64>,
-    /// Arrives as "400" on some models and 400.0 on others.
-    #[serde(default)]
-    pub weight: Option<Value>,
-    pub line_height: Option<f64>,
-    #[serde(default)]
-    pub case: Option<String>,
-    /// `normal` / `italic`: a text mark writes `font-style` only when the
-    /// resolved font carries one (`apply_label_font`'s `fontStyle`).
-    #[serde(default)]
-    pub style: Option<String>,
-    /// The face's digits share one width, so a column of them aligns.
-    #[serde(default)]
-    pub tabular_figures: bool,
-}
-
-impl Font {
-    /// ` font-style="…"` when the resolved font carries a style, else nothing.
-    pub fn style_attr(&self) -> String {
-        self.style
-            .as_deref()
-            .map(|s| format!(" font-style=\"{}\"", print::xml_escape_attr(s)))
-            .unwrap_or_default()
-    }
-
-    pub fn weight_str(&self) -> String {
-        match &self.weight {
-            // `as_f64()` only returns `None` for a `Number` this crate
-            // cannot produce (`arbitrary_precision` is off in Cargo.toml,
-            // so every `Number` is backed by an i64/u64/f64 that always
-            // converts) — a silent 400 here would be a made-up value, not
-            // a real fallback.
-            Some(Value::Number(n)) => format!(
-                "{}",
-                n.as_f64()
-                    .expect("serde_json Number without arbitrary_precision always converts")
-                    as i64
-            ),
-            Some(Value::String(s)) => s.clone(),
-            _ => "400".into(),
-        }
-    }
-    /// `text`'s width at this font's own painted weight
-    /// ([`measure_at_css_weight`]). The resolved style always carries the
-    /// weight, so an absent or non-CSS one is a malformed payload, not a 400.
-    pub fn measure_weighted(
-        &self,
-        fonts: &measure::FontBook,
-        text: &str,
-        size: f64,
-    ) -> Result<f64, String> {
-        if !matches!(self.weight, Some(Value::Number(_) | Value::String(_))) {
-            return Err(format!(
-                "font.weight must be a CSS weight string or a number to measure {text:?}, got {:?}",
-                self.weight
-            ));
-        }
-        measure_at_css_weight(fonts, text, self.family_or("sans-serif"), size, &self.weight_str())
-    }
-    /// The height of this font's capitals at `size`, read from the face the text paints in.
-    pub fn cap_height(&self, fonts: &measure::FontBook, size: f64) -> Result<f64, String> {
-        let measurer = fonts.measurer_at_weight(measure::stand_in_family(self.family_or("sans-serif")), &self.weight_str())?;
-        Ok(measurer.cap_height_em()? * size)
-    }
-    pub fn size_or(&self, d: f64) -> f64 {
-        self.size.unwrap_or(d)
-    }
-    pub fn family_or<'a>(&'a self, d: &'a str) -> &'a str {
-        self.family.as_deref().unwrap_or(d)
-    }
-}
-
 #[derive(Deserialize, Clone)]
 pub struct Stroke {
     pub color: Option<String>,
@@ -285,276 +193,6 @@ pub struct Stroke {
     pub join: Option<String>,
     pub cap: Option<String>,
     pub dasharray: Option<Value>,
-}
-
-/// A separator line's resolved style — `DividerStyle`
-/// (`compile/models/primitives.py`): whether it draws, its color and width, and
-/// an optional dash pattern in pixels ("6 3"; unset is solid). Every slot is
-/// complete in every theme, so nothing here has a default: a payload missing a
-/// key refuses by name rather than drawing a guessed line.
-#[derive(Deserialize, Clone, Debug)]
-pub struct Divider {
-    pub visible: bool,
-    pub color: String,
-    pub width: f64,
-    #[serde(deserialize_with = "de_dasharray")]
-    pub dasharray: Option<String>,
-}
-
-/// A divider that also reserves `gap` pixels between its line and the content
-/// it separates (`style.footer.divider`, `style.charts.support_table.divider`).
-#[derive(Deserialize, Clone, Debug)]
-pub struct GappedDivider {
-    #[serde(flatten)]
-    pub line: Divider,
-    pub gap: f64,
-}
-
-/// Production compiles a divider's dash pattern to space-joined numbers
-/// (`DividerStyle._dasharray_is_numbers`); anything else is a stale payload.
-fn de_dasharray<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let dasharray: Option<String> = Option::deserialize(d)?;
-    if let Some(pattern) = &dasharray {
-        if pattern.is_empty() || pattern.split(' ').any(|part| part.parse::<f64>().is_err()) {
-            return Err(serde::de::Error::custom(format!(
-                "divider dasharray must be space-joined numbers such as \"6 3\", got {pattern:?}"
-            )));
-        }
-    }
-    Ok(dasharray)
-}
-
-impl Divider {
-    /// ` stroke-dasharray="…"` for a line production draws itself
-    /// (`svg_utils.divider_dash_attr`): the compiled pattern fitted to the
-    /// line's `length`, `""` when solid.
-    pub fn dash_attr(&self, length: f64) -> String {
-        match &self.dasharray {
-            None => String::new(),
-            Some(dasharray) => format!(" stroke-dasharray=\"{}\"", xml_escape_attr(&::layout::dash::fit_pattern(dasharray, length, false))),
-        }
-    }
-
-    /// `6,3` for a line Vega serializes (a Vega-Lite `rule` mark's `strokeDash`,
-    /// joined by commas) fitted to the line's `length`, `None` when solid.
-    pub fn vega_dash(&self, length: f64) -> Option<String> {
-        let dasharray = self.dasharray.as_ref()?;
-        let parts: Vec<String> = dasharray
-            .split(' ')
-            .map(|part| part.parse::<f64>().expect("validated in de_dasharray").to_string())
-            .collect();
-        Some(::layout::dash::fit_pattern(&parts.join(","), length, false))
-    }
-}
-
-// ── Ruler overlay ─────────────────────────────────────────────────────────────
-
-/// Ruler overlay on a continuous axis.
-///
-/// The anchor tick (last when anchor_at_start=false, first when true) gets the
-/// magnitude word at the ruler's register (`"K"` for exponent=3,
-/// `ResolvedRulerAxis.suffix_string`, `_base.py:161-163`). All others get the
-/// reservation padding string.
-#[derive(Deserialize, Clone, PartialEq)]
-pub struct RulerConfig {
-    pub exponent: i32,
-    #[serde(default)]
-    pub mode: String,
-    pub digit_spec: String,
-    pub anchor_at_start: bool,
-    pub reservation: String,
-    /// Currency symbol to render on a tick (production's labelExpr:
-    /// `datum.index === <anchor> ? format(v, "$<spec>") : ...`). Carried by
-    /// the anchor tick alone or by every non-zero tick — see `prefix_repeats`
-    /// below, which decides which. Required on `ResolvedRulerAxis` (a
-    /// frozen dataclass field, baked by `ruler_digit_format`) — the empty
-    /// string means "no currency".
-    pub prefix: String,
-    /// Whether the currency `prefix` carries on EVERY non-zero tick
-    /// (`compile/resolve/style/scale.py`: `prefix_repeats=not
-    /// column_forming`) rather than the anchor tick alone — independent of
-    /// `mode`/`suffix_present` (`vl_field_maps.py`'s own `prefix_present`
-    /// ternary, gated on `ruler.prefix_repeats`, never `ruler.mode`).
-    /// `#[serde(default)]` (anchor-only, the pre-#8803 shape) so the many
-    /// hand-built fixtures predating this field keep deserializing; a real
-    /// resolved payload always bakes it explicitly.
-    #[serde(default)]
-    pub prefix_repeats: bool,
-    /// The register the magnitude word is spelled in (`_build_ruler`,
-    /// `scale.py:149-151`: the authored notation, else analytic for an
-    /// ANCHOR-mode scale and narrative for REPEAT), baked on every ruler.
-    pub register: String,
-}
-
-impl RulerConfig {
-    /// Whether the ruler's words are analytic (`"K"`) or narrative (`"k"`),
-    /// per the baked `register`.
-    pub fn analytic(&self) -> Result<bool, String> {
-        match self.register.as_str() {
-            "analytic" => Ok(true),
-            "narrative" => Ok(false),
-            other => Err(format!("ruler register {other:?} is neither analytic nor narrative")),
-        }
-    }
-}
-
-/// The ghost axis `style.axis_y.mirror` asks for ([`AxisStyle::mirror_ghost`]).
-pub struct MirrorGhost {
-    /// The ghost's own `format` (`ResolvedMirrorAxis.format`); `None` repeats
-    /// the primary's labels.
-    pub format: Option<FormatSlot>,
-    /// The ruler baked for the ghost's own edge when it is not the primary's;
-    /// `None` repeats the primary's labels.
-    pub ruler: Option<RulerConfig>,
-    /// The ladder `format` bakes (`ResolvedMirrorAxis.tick_label`); only ever
-    /// beside a `format`.
-    pub tick_label: Option<TickLabelConfig>,
-    /// The authored Vega expression the ghost's labels are spoken through (`ResolvedMirrorAxis.expr`):
-    /// `datum.label` is the label the ghost would otherwise draw.
-    pub expr: Option<String>,
-    /// The axis's `labels.font.case`, which the ghost's labels wear like the primary's.
-    pub case: Option<String>,
-    /// The axis the ghost copies: a ghost with an `expr` and no label of its own repeats the primary's
-    /// text, and the expression reads it before the case is applied.
-    primary: Box<AxisStyle>,
-}
-
-impl MirrorGhost {
-    /// The ghost's own label for each of `ticks`, `None` when it repeats the
-    /// primary's: the ghost's `format` paints as a plain value-axis tick
-    /// ([`FormatSlot::paint_tick`], `compose_axis_format`), its own ruler as
-    /// `compose_axis_label_expr` does.
-    pub fn labels(&self, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
-        self.spoken_labels(ticks, primary)?
-            .map(|labels| labels.iter().map(|label| label_case(self.case.as_deref(), label)).collect())
-            .transpose()
-    }
-
-    fn spoken_labels(&self, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
-        let own = self.own_labels(ticks)?;
-        let Some(src) = &self.expr else { return Ok(own) };
-        let base = match own {
-            Some(own) => own,
-            None => self.uncased_primary(ticks, primary)?,
-        };
-        ticks
-            .iter()
-            .zip(&base)
-            .enumerate()
-            .map(|(i, (&tv, label))| {
-                ::layout::labels_expr::speak_value("y", src, tv, label, i, ticks.len(), &crate::labels_expr::env()).map_err(|e| format!("axis_y.mirror.expr: {e}"))
-            })
-            .collect::<Result<_, _>>()
-            .map(Some)
-    }
-
-    /// The primary's labels before `labels.font.case`, which `primary` (painted, cased) no longer shows.
-    /// A label the primary's own formatter does not reproduce (a normalized percent, a hidden log
-    /// mantissa) is carried as painted: those hold no letters for the case to change.
-    fn uncased_primary(&self, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
-        let axis = &*self.primary;
-        let case = self.case.as_deref();
-        if !matches!(case, Some("upper" | "lower")) {
-            return Ok(primary.to_vec());
-        }
-        ticks
-            .iter()
-            .zip(primary)
-            .enumerate()
-            .map(|(i, (&tv, painted))| {
-                let label = format_y_label(tv, axis.ruler.as_ref(), axis.tick_label.as_ref(), axis.labels.format.as_ref(), i, ticks.len())?;
-                let raw = axis.labels.apply_expr_uncased("y", tv, label, i, ticks.len())?;
-                Ok(if label_case(case, &raw)? == *painted { raw } else { painted.clone() })
-            })
-            .collect()
-    }
-
-    /// The labels the ghost's own `format` or ruler bake; `None` when it repeats the primary's.
-    fn own_labels(&self, ticks: &[f64]) -> Result<Option<Vec<String>>, String> {
-        if let Some(slot) = &self.format {
-            return ticks
-                .iter()
-                .enumerate()
-                .map(|(i, &tv)| {
-                    match &self.tick_label {
-                        Some(tl) => format_y_label(tv, None, Some(tl), Some(slot), i, ticks.len()),
-                        None => slot.paint_tick(tv),
-                    }
-                    .map_err(|e| format!("axis_y.mirror.format: {e}"))
-                })
-                .collect::<Result<_, _>>()
-                .map(Some);
-        }
-        let Some(ruler) = &self.ruler else { return Ok(None) };
-        ticks
-            .iter()
-            .enumerate()
-            .map(|(i, &tv)| format_y_label(tv, Some(ruler), None, None, i, ticks.len()))
-            .collect::<Result<_, _>>()
-            .map(Some)
-    }
-
-    /// [`Self::labels`], falling back to the `primary` labels it repeats.
-    pub fn texts(&self, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
-        match self.labels(ticks, primary)? {
-            Some(labels) => Ok(labels),
-            None => primary.iter().map(|label| label_case(self.case.as_deref(), label)).collect(),
-        }
-    }
-
-    /// The width of each ghost label, `primary_ws` when it repeats the primary's.
-    pub fn widths(
-        &self,
-        ticks: &[f64],
-        primary: &[String],
-        primary_ws: &[f64],
-        measure: impl Fn(&str) -> Result<f64, String>,
-    ) -> Result<Vec<f64>, String> {
-        match self.labels(ticks, primary)? {
-            Some(labels) => labels.iter().map(|label| measure(label)).collect(),
-            None => Ok(primary_ws.to_vec()),
-        }
-    }
-}
-
-/// The edge an x axis hangs from (`axis_x.position`). Every distance away from the plot,
-/// the tick, the label row and the title, flips sign on the top edge; the labels anchor
-/// on their `bottom` baseline there instead of `top`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum XEdge {
-    Bottom,
-    Top,
-}
-
-impl XEdge {
-    /// `+1` below the plot, `-1` above it.
-    pub fn sign(self) -> f64 {
-        match self {
-            XEdge::Bottom => 1.0,
-            XEdge::Top => -1.0,
-        }
-    }
-
-    /// The baseline a flat label anchors on.
-    pub fn baseline(self) -> &'static str {
-        match self {
-            XEdge::Bottom => "top",
-            XEdge::Top => "bottom",
-        }
-    }
-
-    /// The y of the plot edge the axis hangs from, in a plot of height `plot_h`.
-    pub fn edge_y(self, plot_h: f64) -> f64 {
-        match self {
-            XEdge::Bottom => plot_h,
-            XEdge::Top => 0.0,
-        }
-    }
-
-    /// The y of a distance `away` from the plot edge, in a plot of height `plot_h`.
-    pub fn at(self, plot_h: f64, away: f64) -> f64 {
-        self.edge_y(plot_h) + self.sign() * away
-    }
 }
 
 /// What stands past a plot's top and bottom edges in the value axis's gutter. A y tick label whose
@@ -595,556 +233,6 @@ pub fn js_number(text: &str) -> f64 {
     }
 }
 
-/// Where a leading sign sits against a prefix (`SignPlacement`,
-/// `text/format_d3.py:57`).
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SignPlacement {
-    #[default]
-    BeforePrefix,
-    AfterPrefix,
-}
-
-/// A resolved format slot: `ResolvedFormat`'s wire form
-/// (`compile/models/primitives.py`), a bare d3 spec or an object once the slot
-/// carries an affix, a notation, a sign placement, a repeat or its authored
-/// name (`raw`). One parse and one painter serve every slot in every family.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FormatSlot {
-    pub spec: String,
-    pub prefix: String,
-    pub suffix: String,
-    /// `analytic` or `narrative`: the register an SI letter is spelled in.
-    pub notation: Option<String>,
-    pub sign_placement: Option<SignPlacement>,
-    /// `anchor` or `every`: how a ladder (axis, column, strip) repeats the
-    /// affix. A per-value painter ignores it.
-    pub repeat: Option<String>,
-    pub raw: Option<String>,
-    /// Set by resolve on a run of value labels that joins its value axis's unit
-    /// ([`Self::paint_bare`]). Never authored.
-    pub bare: Option<BareRun>,
-}
-
-/// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol
-/// and no letter. The run's ordinary labels (those with
-/// `ordinary_digits` integer digits) print at `pad` places, zeros included; any other label trims
-/// its zeros, up to the `decimals` ceiling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BareRun {
-    pub exponent: i32,
-    pub decimals: u32,
-    pub ordinary_digits: u32,
-    pub pad: u32,
-}
-
-impl FormatSlot {
-    /// The digits the value axis declares the unit of: `value / 10^exponent` with no currency
-    /// symbol, magnitude letter or percent sign, grouped. An ordinary label (the run's most common
-    /// integer-digit count) pads to the run's places; any other trims its trailing zeros, up to
-    /// `decimals`. A nonzero label below 1 in those units takes one significant digit instead
-    /// (`0.8`), so the shared places never print it as `0` or `1`.
-    fn paint_bare(&self, value: f64, run: BareRun) -> Result<String, String> {
-        let BareRun { exponent, decimals, ordinary_digits, pad } = run;
-        let parts = d3rs::format::parse_parts(&self.spec).map_err(|e| format!("mark label format {:?}: {e}", self.spec))?;
-        if !matches!(parts.type_, 's' | '%') {
-            return Err(format!("mark label format {:?}: a bare label needs an SI or percent spec", self.spec));
-        }
-        let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
-        let scaled = if exponent >= 0 { value / 10f64.powi(exponent) } else { value * 10f64.powi(-exponent) };
-        // Half up on the shortest decimal (`0.15` -> `0.2`), which d3's binary `r` rounds down.
-        let (spec, scaled) = if scaled != 0.0 && scaled.abs() < 1.0 {
-            let shortest = format!("{:e}", scaled.abs());
-            let (mantissa, power) = shortest.split_once('e').ok_or_else(|| format!("{scaled} has no exponent form"))?;
-            let mantissa: f64 = mantissa.parse().map_err(|e| format!("{scaled}: {e}"))?;
-            let power: i32 = power.parse().map_err(|e| format!("{scaled}: {e}"))?;
-            let rounded = (mantissa + 0.5).floor() * 10f64.powi(power);
-            (format!("{sign},.{}~f", -power), rounded.copysign(scaled))
-        } else if scaled.abs().log10().floor() as i64 + 1 == i64::from(ordinary_digits) {
-            (format!("{sign},.{pad}f"), scaled)
-        } else {
-            (format!("{sign},.{decimals}~f"), scaled)
-        };
-        let painted = ::bind::formats::locale::d3_format(&spec, scaled).map_err(|e| format!("format {spec:?} on {scaled}: {e}"))?;
-        Ok(format!("{painted}{}", self.suffix))
-    }
-
-    /// The house `percent` / `percent_delta` with its zero-padding spec, as a slot that trims
-    /// (`40%`, not `40.0%`). `None` for any other slot,
-    /// including a redefined name whose spec is not the house one.
-    pub fn trimmed_house_percent(&self) -> Option<FormatSlot> {
-        let raw = self.raw.as_deref().filter(|r| matches!(*r, "percent" | "percent_delta"))?;
-        (predefined_number_spec(raw) == Some(self.spec.as_str()) && !self.has_affix())
-            .then(|| FormatSlot { spec: self.spec.replace('%', "~%"), ..self.clone() })
-    }
-
-    /// The author named a predefined d3 number format (the native names never
-    /// reach a d3-painted slot).
-    pub fn is_house(&self) -> bool {
-        self.raw.as_deref().is_some_and(|r| predefined_number_spec(r).is_some())
-    }
-
-    /// The slot as `format_kpi_parts` reads it (`ResolvedFormat` is its
-    /// `format_input`): the resolved spec, the authored name house rules key
-    /// on, the affixes and the effective sign placement.
-    pub(crate) fn parts(&self) -> FormatParts<'_> {
-        FormatParts {
-            spec: Some(&self.spec),
-            raw: self.raw.as_deref(),
-            prefix: &self.prefix,
-            suffix: &self.suffix,
-            notation: self.notation.as_deref(),
-            placement: self.placement(),
-        }
-    }
-
-    /// Whether the slot authors a prefix or suffix text (no notation).
-    pub fn has_affix_text(&self) -> bool {
-        !self.prefix.is_empty() || !self.suffix.is_empty()
-    }
-
-    /// `ResolvedFormat.has_affix`.
-    pub fn has_affix(&self) -> bool {
-        !self.prefix.is_empty() || !self.suffix.is_empty() || self.notation.is_some()
-    }
-
-    /// `ResolvedFormat.placement`: the authored placement, else a spaced
-    /// prefix is a word or code ("EUR \u{2212}500") and a glued one a symbol
-    /// ("\u{2212}\u{20ac}500") (`default_sign_placement`, `format_d3.py:60`).
-    pub fn placement(&self) -> SignPlacement {
-        self.sign_placement.unwrap_or_else(|| Self::default_placement(&self.prefix))
-    }
-
-    /// `default_sign_placement` (`format_d3.py:60`): a prefix ending in
-    /// whitespace is a word or code, anything else a symbol.
-    pub fn default_placement(prefix: &str) -> SignPlacement {
-        if prefix
-            .chars()
-            .next_back()
-            .is_some_and(d3rs::py_str::is_py_space)
-        {
-            SignPlacement::AfterPrefix
-        } else {
-            SignPlacement::BeforePrefix
-        }
-    }
-
-    /// The keys this slot carries beyond its spec, in `ResolvedFormat` order:
-    /// the ones a painter must either paint or refuse.
-    pub fn carried(&self) -> impl Iterator<Item = &'static str> + '_ {
-        [
-            ("prefix", !self.prefix.is_empty()),
-            ("suffix", !self.suffix.is_empty()),
-            ("notation", self.notation.is_some()),
-            ("sign_placement", self.sign_placement.is_some()),
-            ("repeat", self.repeat.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(key, set)| set.then_some(key))
-    }
-
-    /// The first carried key a value-axis tick painter ([`Self::paint_tick`],
-    /// or [`format_y_label`]'s ladder when `ladder`) leaves unpainted: `repeat`
-    /// paints only as `every` or on a baked ladder.
-    pub fn unpainted_key(&self, ladder: bool) -> Option<&'static str> {
-        let repeat_painted = ladder || self.repeat.as_deref() == Some("every");
-        self.carried().find(|&key| key == "repeat" && !repeat_painted)
-    }
-
-    /// `format_d3(value, spec, prefix, suffix, notation, placement)`
-    /// (`text/format_d3.py:572`): the d3 digits, an SI letter respelled at the
-    /// slot's notation, then the affix with the sign placed against the prefix.
-    pub fn paint(&self, value: f64) -> Result<String, String> {
-        self.paint_as(&self.spec, self.notation.as_deref(), value)
-    }
-
-    /// [`Self::paint`] of a magnitude with `sign` placed against the prefix
-    /// (`sign_affixed_expr`, `vl_field_maps.py:208`): the ranged bar's
-    /// signed `Δ` row.
-    pub fn paint_signed(&self, sign: char, magnitude: f64) -> Result<String, String> {
-        let digits = self.digits(&self.spec, self.notation.as_deref(), magnitude)?;
-        Ok(self.wear(&sign.to_string(), &digits))
-    }
-
-    /// A plain value-axis tick as `compose_axis_format` paints it
-    /// (`vl_field_maps.py:217`): the zero tick stays bare, without the affix
-    /// or the spec's own currency symbol; every other tick wears both
-    /// (`quantitative_tick_labels`, the gutter's twin).
-    pub fn paint_tick(&self, value: f64) -> Result<String, String> {
-        if value == 0.0 {
-            let bare = match self.spec.as_str() {
-                "bytes" | "duration" => self.spec.clone(),
-                spec => d3rs::format::without_symbol(spec)?,
-            };
-            return self.digits(&bare, None, value);
-        }
-        self.paint(value)
-    }
-
-    /// [`Self::paint`] with the digits' spec and notation overridden: the
-    /// house register's sub-unit and narrative variants of one slot.
-    pub fn paint_as(&self, spec: &str, notation: Option<&str>, value: f64) -> Result<String, String> {
-        let digits = self.digits(spec, notation, value)?;
-        let (sign, body) = split_sign(&digits);
-        Ok(self.wear(sign, body))
-    }
-
-    /// A ladder tick's affixed digits (`_affixed_digits_expr`): `spec` paints
-    /// the digits at this slot's notation, the slot's affix wraps them, and an
-    /// anchored affix (one tick per ladder) leads the sign so the anchor's
-    /// digits line up with the bare ticks beside it (`painted_sign_placement`).
-    pub fn paint_anchored(&self, spec: &str, value: f64, anchored: bool) -> Result<String, String> {
-        let digits = self.digits(spec, self.notation.as_deref(), value)?;
-        let (sign, body) = split_sign(&digits);
-        let placement = if anchored { SignPlacement::AfterPrefix } else { self.placement() };
-        Ok(self.wear_at(placement, sign, body))
-    }
-
-    /// A ladder tick's bare digits at this slot's notation and `spec`
-    /// (`numeral_vega_expr(datum.value, tick_label.format, fmt.notation)`):
-    /// the text every tick off the anchor paints.
-    pub fn bare_digits(&self, spec: &str, value: f64) -> Result<String, String> {
-        self.digits(spec, self.notation.as_deref(), value)
-    }
-
-    /// The d3 digits of `value`, an SI letter respelled at `notation`.
-    fn digits(&self, spec: &str, notation: Option<&str>, value: f64) -> Result<String, String> {
-        if spec.is_empty() && (self.has_affix() || notation.is_some()) {
-            return Err("format spec is empty — an affixed or notated slot needs a d3 spec".to_string());
-        }
-        // The two natives with a Vega arm (`VEGA_ARMS`) paint wherever Vega
-        // does; the percent natives have none, so compile refuses them here.
-        // `bytes` takes the board's locale there (Vega's `format` reads
-        // `config.locale.number`); the Python slots print en-US.
-        if spec == "bytes" {
-            let (number, unit) = d3rs::native::bytes(value, ::bind::formats::locale::d3_format)?;
-            return Ok(format!("{number}{unit}"));
-        }
-        if spec == "duration" {
-            let (number, unit) = d3rs::native::predefined_native(spec, value)?.expect("duration is a native");
-            return Ok(format!("{number}{unit}"));
-        }
-        let digits = ::bind::formats::locale::d3_format(spec, value).map_err(|e| format!("format {spec:?} on {value}: {e}"))?;
-        match notation {
-            Some(notation) if d3rs::format::parse_parts(spec)?.type_ == 's' => respell_si(&digits, spec, notation),
-            // d3's raw "G" reads as gigabytes; spell billions as the locale's analytic word, like the ruler.
-            None if d3rs::format::parse_parts(spec)?.type_ == 's' && si_letter(&digits, spec) == "G" => {
-                respell_si(&digits, spec, "analytic")
-            }
-            _ => Ok(digits),
-        }
-    }
-
-    /// `affix_signed` (`text/format_d3.py:546`): `body` wrapped in the prefix
-    /// and suffix, `sign` placed against the prefix. The one reading of the
-    /// sign placement law.
-    fn wear(&self, sign: &str, body: &str) -> String {
-        self.wear_at(self.placement(), sign, body)
-    }
-
-    fn wear_at(&self, placement: SignPlacement, sign: &str, body: &str) -> String {
-        if self.prefix.is_empty() {
-            return format!("{sign}{body}{}", self.suffix);
-        }
-        match placement {
-            SignPlacement::AfterPrefix => format!("{}{sign}{body}{}", self.prefix, self.suffix),
-            SignPlacement::BeforePrefix => format!("{sign}{}{body}{}", self.prefix, self.suffix),
-        }
-    }
-}
-
-/// d3's leading sign and the digits after it (`_affix_signed_expr`'s
-/// `substring(text, 0, 1)` split on `^[−+-]`).
-fn split_sign(digits: &str) -> (&str, &str) {
-    match digits.chars().next() {
-        Some(c @ ('\u{2212}' | '+' | '-')) => digits.split_at(c.len_utf8()),
-        _ => ("", digits),
-    }
-}
-
-#[cfg(test)]
-impl From<&str> for FormatSlot {
-    fn from(spec: &str) -> Self {
-        FormatSlot { spec: spec.to_string(), ..FormatSlot::default() }
-    }
-}
-
-/// `_apply_notation` (`format_d3.py:695`) over `HouseLocale.magnitudes`: d3's
-/// trailing SI letter swapped for the active locale's word at `notation` (the
-/// word carries its own gap). The SI letter ends the digits, ahead of a
-/// currency the locale places after them (`format_d3.py:612`). Any other
-/// letter (milli, ...) is left as d3 wrote it.
-fn si_letter<'a>(digits: &'a str, spec: &str) -> &'a str {
-    let body = digits.strip_suffix(active_number_locale().currency_suffix(spec)).unwrap_or(digits);
-    split_si_suffix(body).1
-}
-
-fn respell_si(digits: &str, spec: &str, notation: &str) -> Result<String, String> {
-    let locale = active_number_locale();
-    let body = digits.strip_suffix(locale.currency_suffix(spec)).unwrap_or(digits);
-    let trailing = &digits[body.len()..];
-    let (number, letter) = split_si_suffix(body);
-    Ok(match locale.magnitude_word(letter, notation)? {
-        Some(word) => format!("{number}{word}{trailing}"),
-        None => digits.to_string(),
-    })
-}
-
-impl<'de> Deserialize<'de> for FormatSlot {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let map = match Value::deserialize(d)? {
-            Value::String(spec) => return Ok(FormatSlot { spec, ..FormatSlot::default() }),
-            Value::Object(map) => map,
-            other => return Err(D::Error::custom(format!("format must be a string or object, got {other}"))),
-        };
-        let mut slot = FormatSlot::default();
-        let (mut exponent, mut decimals, mut ordinary_digits, mut pad) = (None, None, None, None);
-        let bare_count = |val: &Value, key: &str| -> Result<u32, D::Error> {
-            val.as_u64().and_then(|e| u32::try_from(e).ok()).ok_or_else(|| D::Error::custom(format!("format {key} must be a count, got {val}")))
-        };
-        for (key, val) in map {
-            let text = |val: &Value| match val {
-                Value::Null => Ok(None),
-                Value::String(s) => Ok(Some(s.clone())),
-                other => Err(D::Error::custom(format!("format {key:?} must be a string, got {other}"))),
-            };
-            match key.as_str() {
-                "spec" => slot.spec = text(&val)?.unwrap_or_default(),
-                "prefix" => slot.prefix = text(&val)?.unwrap_or_default(),
-                "suffix" => slot.suffix = text(&val)?.unwrap_or_default(),
-                "raw" => slot.raw = text(&val)?,
-                "bare_exponent" => {
-                    exponent = Some(
-                        val.as_i64()
-                            .and_then(|e| i32::try_from(e).ok())
-                            .ok_or_else(|| D::Error::custom(format!("format bare_exponent must be an integer, got {val}")))?,
-                    );
-                }
-                "notation" => {
-                    slot.notation = text(&val)?;
-                    if let Some(n) = &slot.notation {
-                        respell_si("1k", "s", n).map_err(D::Error::custom)?;
-                    }
-                }
-                "repeat" => {
-                    slot.repeat = text(&val)?;
-                    if slot.repeat.as_deref().is_some_and(|r| r != "anchor" && r != "every") {
-                        return Err(D::Error::custom(format!("format repeat {val} is neither anchor nor every")));
-                    }
-                }
-                "sign_placement" => {
-                    slot.sign_placement = Option::<SignPlacement>::deserialize(val).map_err(D::Error::custom)?;
-                }
-                "bare_decimals" => decimals = Some(bare_count(&val, "bare_decimals")?),
-                "bare_ordinary_digits" => ordinary_digits = Some(bare_count(&val, "bare_ordinary_digits")?),
-                "bare_pad" => pad = Some(bare_count(&val, "bare_pad")?),
-                other => return Err(D::Error::custom(format!("unknown format key {other:?}"))),
-            }
-        }
-        slot.bare = match (exponent, decimals, ordinary_digits, pad) {
-            (Some(exponent), Some(decimals), Some(ordinary_digits), Some(pad)) => Some(BareRun { exponent, decimals, ordinary_digits, pad }),
-            (None, None, None, None) => None,
-            _ => return Err(D::Error::custom("format bare_exponent, bare_decimals, bare_ordinary_digits and bare_pad come together")),
-        };
-        Ok(slot)
-    }
-}
-
-/// Non-compacting tick-label decision — `ruler`'s sibling for a ladder that
-/// does NOT abbreviate (`ResolvedTickLabel` in
-/// `compile/models/style/resolved/_base.py`). Mutually exclusive with
-/// `RulerConfig`: a resolved axis carries at most one of the two, and is
-/// baked ONLY for the unauthored plain-digit default — an author who writes
-/// their own non-SI format (e.g. `axis_y.labels.format: currency_whole` →
-/// `"$,.0f"`) gets no `tick_label` at all; production reads `labels.format`
-/// (`axis.format` on the VL spec) directly in that case (measured:
-/// charts/line-graphs_2's revenue_formatted).
-/// `prefix`/`anchor_at_start` mirror `RulerConfig`'s pair for the
-/// non-compacting case: when the author's format carries a currency symbol,
-/// the symbol paints on the anchor tick only. `tick_label.anchor_at_start`
-/// follows the ruler's sign-aware rule over the drawn ticks (largest positive
-/// tick when any exist, else most-negative — baked at resolve; the ruler alone
-/// keeps the largest-magnitude tick on an unbaked top edge) and is set only
-/// when `prefix` is non-empty (None otherwise).
-#[derive(Deserialize, Clone)]
-pub struct TickLabelConfig {
-    pub format: String,
-    #[serde(default)]
-    pub prefix: String,
-    #[serde(default)]
-    pub anchor_at_start: Option<bool>,
-    /// One pad string per possible trimmed-decimal missing length
-    /// (`ResolvedTickLabel.decimal_pad_table`) — appended so every label has
-    /// equal rendered advance under a tabular font. Empty when the axis is
-    /// non-column-forming or every tick sits at the same decimal depth.
-    #[serde(default)]
-    pub decimal_pad_table: Vec<String>,
-    /// Set only for a ladder-less axis (no baked `tick_values`), where
-    /// `format` alone would flatten every tick to plain digits and trade
-    /// away k/M compaction. Mutually exclusive with the
-    /// prefix/anchor/decimal-pad machinery above — see
-    /// `sub_unit_guarded_format`.
-    #[serde(default)]
-    pub si_format: Option<String>,
-    /// The sub-`SUB_UNIT_SCIENTIFIC_FLOOR` register `si_format` falls back
-    /// to. Production's `ResolvedTickLabel.__post_init__` requires this
-    /// whenever `si_format` is set, but `sub_unit_guarded_format` still
-    /// treats it as optional, mirroring `_sub_unit_guarded_format`'s own
-    /// signature exactly.
-    #[serde(default)]
-    pub scientific_format: Option<String>,
-    /// Whether this ladder-less axis's ticks stack into a column (a vertical value axis): the
-    /// ladder drawn at render time is labeled at one shared tier, anchored on the top tick when
-    /// they do, repeated on every tick when they do not. Set with `si_format`.
-    #[serde(default)]
-    pub column_forming: Option<bool>,
-}
-
-/// The ruler and `tick_label` a ladder is labeled with.
-#[derive(Clone, Default)]
-pub struct Labeling {
-    pub ruler: Option<RulerConfig>,
-    pub tick_label: Option<TickLabelConfig>,
-}
-
-impl AxisStyle {
-    /// How the ladder `ticks` is labeled. The baked ruler and `tick_label` describe the ladder resolve
-    /// saw; on an axis a legend view refit ([`Self::refit`]) they are decided again for the ladder
-    /// drawn, by the functions resolve decides with (`d3rs::numeral_scale::decide_ruler` and
-    /// `decide_tick_label`) over the same inputs. Resolve baked nothing for a format the author wrote
-    /// themselves, and that stays as written.
-    pub fn labeling(&self, ticks: &[f64], fonts: &FontBook) -> Result<Labeling, String> {
-        let baked = Labeling { ruler: self.ruler.clone(), tick_label: self.tick_label.clone() };
-        // A ladder-less axis (its ticks are drawn at render time) is labeled as a baked one: one
-        // shared tier for the whole ladder.
-        let ladderless = self.tick_label.as_ref().filter(|tl| tl.si_format.is_some()).and_then(|tl| tl.column_forming);
-        let refitted = self.refit && (self.ruler.is_some() || self.tick_label.is_some());
-        let Some(format) = self.labels.format.as_ref().filter(|_| ticks.len() >= 2 && (refitted || ladderless.is_some())) else {
-            return Ok(baked);
-        };
-        let column_forming = ladderless.unwrap_or(self.column_forming);
-        let parts = d3rs::format::parse_parts(&format.spec).map_err(|e| format!("{}: {e}", format.spec))?;
-        let case = self.labels.font.case.as_deref().unwrap_or("none");
-        let edge = self.position.as_deref().filter(|position| matches!(*position, "left" | "right"));
-        let fallback = d3rs::numeral_scale::label_align_fallback_fires(self.labels.align.as_deref(), edge, case);
-        let inputs = d3rs::numeral_scale::LabelInputs {
-            si_format: (parts.type_ == 's').then_some(format.spec.as_str()),
-            fixed_decimal_format: (format.is_house() && matches!(parts.type_, 'f' | '%') && parts.precision.is_some_and(|p| p > 0)).then_some(format.spec.as_str()),
-            format_is_house: format.is_house(),
-            format_affixed: format.has_affix_text(),
-            notation: format.notation.as_deref(),
-            repeat: format.repeat.as_deref(),
-            label_expr_authored: self.labels.expr.is_some(),
-            column_forming,
-            start_anchored: d3rs::numeral_scale::render_align(self.labels.align.as_deref(), edge, fallback) == Some("left"),
-            tabular: self.labels.font.tabular_figures,
-        };
-        let family = self.labels.font.family.as_deref().unwrap_or_default();
-        let drawn: Vec<f64> =
-            ticks.iter().copied().filter(|&tick| self.domain_min.is_none_or(|lo| tick >= lo) && self.domain_max.is_none_or(|hi| tick <= hi)).collect();
-        let ruler = if self.ruler.is_some() || ladderless.is_some() {
-            d3rs::numeral_scale::decide_ruler(&inputs, ticks).map_err(|e| match e {
-                d3rs::numeral_scale::LabelError::ColumnNeedsTabularFont => "a column-forming axis needs a tabular label font".to_string(),
-                d3rs::numeral_scale::LabelError::Other(message) => message,
-            })?
-        } else {
-            None
-        };
-        if let Some(choice) = &ruler {
-            // The same magnitude and end keep the ruler resolve baked; another takes its word and width.
-            let anchor_at_start = d3rs::numeral_scale::ruler_anchor_at_start(&drawn, self.domain_max.is_some());
-            let mut rescaled = match &self.ruler {
-                Some(baked_ruler) => {
-                    if choice.exponent == baked_ruler.exponent && anchor_at_start == baked_ruler.anchor_at_start {
-                        return Ok(baked);
-                    }
-                    baked_ruler.clone()
-                }
-                None => RulerConfig {
-                    exponent: choice.exponent,
-                    mode: String::new(),
-                    digit_spec: choice.digit_spec.clone(),
-                    anchor_at_start,
-                    reservation: String::new(),
-                    prefix: if choice.currency { "$".to_string() } else { String::new() },
-                    prefix_repeats: choice.prefix_repeats,
-                    register: String::new(),
-                },
-            };
-            rescaled.anchor_at_start = anchor_at_start;
-            rescaled.exponent = choice.exponent;
-            rescaled.mode = choice.mode.as_str().to_string();
-            rescaled.register = choice.register.clone();
-            if choice.reserve {
-                rescaled.reservation = measure::reservation::compose_suffix_reservation(
-                    &*fonts.measurer(family)?,
-                    &suffix_at_register(choice.exponent, rescaled.analytic()?)?,
-                    family,
-                )?;
-            }
-            return Ok(Labeling { ruler: Some(rescaled), tick_label: None });
-        }
-        if ladderless.is_some() && d3rs::numeral_scale::shared_scale_for_ladder(ticks).is_some() {
-            // A compacting ladder the ruler declined (a start-anchored column) stays as resolve baked it.
-            return Ok(baked);
-        }
-        let Some(choice) = d3rs::numeral_scale::decide_tick_label(&inputs, ticks, &drawn)? else {
-            // A ruler that no longer applies to a literal format leaves its ticks to the format as written.
-            return Ok(Labeling { ruler: None, tick_label: self.tick_label.clone() });
-        };
-        let pad_table = if choice.pad_decimals { decimal_pad_table(&choice.digit_spec, choice.precision, ticks, family, fonts)? } else { Vec::new() };
-        Ok(Labeling {
-            ruler: None,
-            tick_label: Some(TickLabelConfig {
-                format: choice.digit_spec,
-                prefix: choice.prefix,
-                anchor_at_start: choice.anchor_at_start,
-                decimal_pad_table: pad_table,
-                si_format: None,
-                scientific_format: None,
-                column_forming: None,
-            }),
-        })
-    }
-}
-
-/// The pad table that aligns the decimals of `values` printed with `digit_spec`; empty when every
-/// value carries the same number of decimals.
-fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], family: &str, fonts: &FontBook) -> Result<Vec<String>, String> {
-    let mut depths = std::collections::HashSet::new();
-    for &value in values {
-        let text = ::bind::formats::locale::d3_format(digit_spec, value)?;
-        depths.insert(text.split_once('.').map_or(0, |(_, fraction)| fraction.len()));
-    }
-    if depths.len() < 2 {
-        return Ok(Vec::new());
-    }
-    let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family)?;
-    Ok(d3rs::numeral_pad::build_decimal_pad_table(precision, &digit_unit, &dot_unit))
-}
-
-/// The lines a title or subtitle draws in `limit` px, and whether the line cap cut text (never
-/// for `all`). A payload that carries no limit takes two lines. A whitespace-only string survives
-/// a one-line limit, so Vega reserves its full band; the wrapping limits join an empty list into
-/// `""`, which reserves nothing (probe: title group origin y 49 for `"   "` against 21 for `""`).
-/// Callers measure with the family production's `get_font_measurer(None)` resolves — Inter —
-/// regardless of the family the text paints in.
-pub fn prepare_title_lines(
-    text: &str,
-    max_lines: Option<LineLimit>,
-    limit: f64,
-    font_size: f64,
-    family: &str,
-    fonts: &measure::FontBook,
-) -> Result<FittedText, String> {
-    let limit_lines = max_lines.unwrap_or(DEFAULT_TITLE_WRAP);
-    let mut fitted = fit_lines(text, limit, &|t| fonts.measure(t, family, font_size), limit_lines.max_lines())?;
-    if fitted.lines.is_empty() && limit_lines.is_one_line() {
-        fitted.lines = vec![text.to_string()];
-    }
-    Ok(fitted)
-}
 
 /// The lines a title or subtitle takes when its payload carries no `max_lines`.
 const DEFAULT_TITLE_WRAP: LineLimit = LineLimit::Lines(std::num::NonZeroU32::new(2).unwrap());
@@ -1182,6 +270,41 @@ mod fit_lines_tests {
         let f = fonts();
         let lines = fit("hello   world", 500.0, 11.0, FAM, &f, Some(2)).unwrap().0;
         assert_eq!(lines, vec!["hello world"]);
+    }
+
+    /// The engine's table wraps its titles through `layout::title::fit` and its headers through
+    /// `measure::fit::fit_with`, under a line limit: each draws the lines `prepare_title_lines` does, over every limit,
+    /// text and width, a word that splits included.
+    #[test]
+    fn the_engine_tables_title_and_header_wraps_draw_the_lines_production_draws() {
+        use super::prepare_title_lines;
+        use board_model::primitives::LineLimit;
+        use layout::title::{fit, TitleText};
+        use measure::shaped::Font;
+        let f = fonts();
+        let texts = [
+            "Expected renewal date",
+            "Expected renewal date for the account owner",
+            "People who joined the company during the last fiscal year People who joined the company during the last fiscal year",
+            "Supercalifragilisticexpialidocious_and/then.some-more words",
+            "a",
+            "Quarterly   revenue \t forecast",
+        ];
+        let family = measure::stand_in_family(FAM);
+        let shaped = measure::shaped::FontBook::load_dir(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/dbt_charts/core/render/fonts"))).expect("shipped fonts load");
+        let measurer = shaped.production_measurer(FAM);
+        for max_lines in [LineLimit::ONE, LineLimit::lines(2).unwrap(), LineLimit::All] {
+            for text in texts {
+                for (limit, size) in [(30.0, 11.0), (46.0, 11.0), (74.0, 11.0), (120.0, 14.0), (200.0, 11.0), (456.0, 14.0), (900.0, 11.0)] {
+                    let produced = prepare_title_lines(text, Some(max_lines), limit, size, FAM, &f).map(|fitted| (fitted.lines, fitted.cut)).unwrap();
+                    let font = Font { family, size, weight: Some(400.0), italic: false };
+                    assert_eq!(fit(&TitleText { text, font, max_lines }, limit, &shaped).unwrap(), produced, "title {max_lines:?} {text:?} in {limit}");
+                    let fitted = measure::fit::fit_with(text, limit, size, &measurer, max_lines.max_lines());
+                    let lines = if fitted.lines.is_empty() { vec![text.to_string()] } else { fitted.lines };
+                    assert_eq!((lines, fitted.cut), produced, "header {max_lines:?} {text:?} in {limit}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1232,95 +355,6 @@ mod fit_lines_tests {
             assert!(f.measure(l, FAM, 11.0).unwrap() <= 40.0, "chunk fits: {l}");
         }
     }
-}
-
-/// The magnitude word for a shared-scale exponent at a register
-/// (`numeral_scale.py::suffix_at_register`): the active locale's word, which
-/// carries its own gap, none for en-US (analytic `"K"`, narrative `"k"`). An
-/// exponent outside the four tiers a shared scale can land on is refused by
-/// name.
-pub fn suffix_at_register(exponent: i32, analytic: bool) -> Result<String, String> {
-    let letter = match exponent {
-        3 => "k",
-        6 => "M",
-        9 => "G",
-        12 => "T",
-        _ => return Err(format!("magnitude exponent {exponent} is not a shared-scale tier (3/6/9/12)")),
-    };
-    let notation = if analytic { "analytic" } else { "narrative" };
-    Ok(active_number_locale()
-        .magnitude_word(letter, notation)?
-        .expect("k, M, G and T are magnitude letters"))
-}
-
-/// The active locale's magnitude word for d3's SI letter at `notation`, as
-/// `format_value` prints it, behind the gap it carries (a no-break space or
-/// none; `display-text/locale/magnitude_words.json`). Any other letter is returned as is.
-fn printed_magnitude_word(d3_suffix: &str, notation: &str) -> Result<String, String> {
-    Ok(active_number_locale().magnitude_word(d3_suffix, notation)?.unwrap_or_else(|| d3_suffix.to_string()))
-}
-
-/// Split a d3-formatted SI string into (number_part, si_char).
-///
-/// d3rs places the SI prefix immediately after the last digit, e.g. "12.3M".
-/// Walk back to find the last digit; everything after is the SI prefix.
-pub fn split_si_suffix(s: &str) -> (&str, &str) {
-    let pos = s.char_indices().rev().find(|(_, c)| c.is_ascii_digit()).map(|(i, _)| i);
-    match pos {
-        Some(i) => s.split_at(i + 1),
-        None => (s, ""),
-    }
-}
-
-/// Format a y-axis tick label using the ruler discipline.
-///
-/// mode "repeat": every non-zero tick carries the magnitude word at the
-/// ruler's register ("50k", or "50K" under an authored analytic
-/// notation); zero stays bare — matching production's repeat-mode labelExpr.
-/// mode "anchor" (default): the anchor tick gets the word, the others the
-/// invisible reservation padding, so the column width is constant.
-/// The exact per-tick choice production's `inject_axis_numeral_expr`
-/// composes into a ladder-less axis's `labelExpr` (`vl_field_maps.py`),
-/// ported here so both the drawn label (`format_y_label`) and its gutter
-/// estimate (`estimated_quantitative_tick_labels`'s own port) measure the
-/// same string the axis actually paints: magnitude >= 1 takes `si_format`
-/// (k/M compaction); below 1 and below `SUB_UNIT_SCIENTIFIC_FLOOR` (and
-/// nonzero) takes `scientific_format`; everything else, including zero,
-/// takes the plain `format_spec` — mirrors production's
-/// `_sub_unit_guarded_format` exactly, `scientific_format` optional and
-/// all (production's own signature, even though `ResolvedTickLabel.
-/// __post_init__` guarantees it whenever `si_format` is set).
-///
-/// `affix` is `Some(anchored)` to wear the authored `labels.format` prefix and suffix on a
-/// nonzero tick (`anchored`: the ladder baked an anchor, which fixes the sign placement), and
-/// `None` for the bare digits.
-pub fn sub_unit_guarded_format(
-    value: f64,
-    format_spec: &str,
-    si_format: &str,
-    scientific_format: Option<&str>,
-    labels_format: Option<&FormatSlot>,
-    affix: Option<bool>,
-) -> Result<String, String> {
-    let sub_unit_sci = scientific_format.filter(|_| value != 0.0 && value.abs() < d3rs::format::SUB_UNIT_SCIENTIFIC_FLOOR);
-    let band_spec = if value.abs() >= 1.0 { si_format } else { sub_unit_sci.unwrap_or(format_spec) };
-    if let (Some(anchored), Some(slot)) = (affix, labels_format.filter(|s| s.has_affix_text())) {
-        if value != 0.0 {
-            return slot
-                .paint_anchored(band_spec, value, anchored)
-                .map_err(|e| format!("tick_label affixed spec {band_spec:?}: {e}"));
-        }
-    }
-    if value.abs() >= 1.0 {
-        // Only the SI arm takes the format's notation (`numeral_vega_expr(..,
-        // tick_label.si_format, fmt.notation)`).
-        return match labels_format {
-            Some(slot) => slot.bare_digits(si_format, value),
-            None => ::bind::formats::locale::d3_format(si_format, value),
-        }
-        .map_err(|e| format!("tick_label si_format {si_format:?}: {e}"));
-    }
-    ::bind::formats::locale::d3_format(band_spec, value).map_err(|e| format!("tick_label format {band_spec:?}: {e}"))
 }
 
 /// Production's `_ESTIMATE_TARGET_COUNTS`.
@@ -1387,7 +421,7 @@ fn log_tick_candidates(axis: &AxisStyle, lo: f64, hi: f64) -> Result<Vec<f64>, S
 /// `si_format`/`scientific_format` guard the baked ladder uses (`sub_unit_guarded_format`) but never a ruler's compaction or an
 /// anchor-index currency prefix — only the baked sibling
 /// `quantitative_tick_labels` takes those. A plain axis (`tick_label` unset)
-/// paints `labels_format`'s affix like the drawn ladder ([`FormatSlot::paint_tick`]).
+/// paints `labels_format`'s affix like the drawn ladder ([`ResolvedFormat::paint_tick`]).
 #[allow(clippy::too_many_arguments)]
 pub fn estimated_tick_label_gutter(
     fonts: &FontBook,
@@ -1395,7 +429,7 @@ pub fn estimated_tick_label_gutter(
     font_size: f64,
     limit: f64,
     tick_label: Option<&TickLabelConfig>,
-    labels_format: Option<&FormatSlot>,
+    labels_format: Option<&ResolvedFormat>,
     axis: &AxisStyle,
     data_min: f64,
     data_max: f64,
@@ -1415,297 +449,13 @@ pub fn estimated_tick_label_gutter(
                 let si = tl.si_format.as_deref().expect("filtered on si_format");
                 sub_unit_guarded_format(v, &tl.format, si, tl.scientific_format.as_deref(), labels_format, Some(tl.anchor_at_start.is_some()))?
             }
-            (None, Some(slot)) => slot.paint_tick(v).map_err(|e| format!("estimated tick label: {e}"))?,
+            (None, Some(slot)) => slot.paint_tick(&active_number_locale(), v).map_err(|e| format!("estimated tick label: {e}"))?,
             (None, None) => ::bind::formats::locale::d3_format(",.0~f", v)
                 .map_err(|e| format!("estimated tick label \",.0~f\": {e}"))?,
         };
         max_w = max_w.max(fonts.measure(&lbl, measure_family, font_size)?);
     }
     Ok(max_w.min(limit) + VALUE_AXIS_BREATHING_ROOM)
-}
-
-/// `stack: normalize` forces `.0%` labels unconditionally, bypassing any
-/// ruler, baked `tick_label`, or authored `labels.format` — production's
-/// `pin_normalize_axis_format` (`emitters/_cartesian.py:1580-1618`) pops
-/// the composed `labelExpr` too, so neither a ruler's compaction nor an
-/// unauthored SI `tick_label` default ever reaches a normalize-stacked
-/// axis; `format_y_label`'s own ruler-first, tick_label-second precedence
-/// must never run for it. Shared by `bar.rs` and `line.rs` so the law
-/// lives in one place, not two independent readings of it.
-pub fn normalize_percent_label(value: f64) -> Result<String, String> {
-    ::bind::formats::locale::d3_format(".0%", value).map_err(|e| format!("normalize tick label: {e}"))
-}
-
-pub fn format_y_label(
-    value: f64,
-    ruler: Option<&RulerConfig>,
-    tick_label: Option<&TickLabelConfig>,
-    labels_format: Option<&FormatSlot>,
-    idx: usize,
-    total: usize,
-) -> Result<String, String> {
-    let Some(ruler) = ruler else {
-        // Non-ruler axes: production bakes `tick_label.format` only for the
-        // *unauthored* default ladder (plain digits, "," grouped — measured:
-        // charts/line-graphs_0's revenue_trend_minimal). An author who wrote
-        // their own non-SI format (e.g. `axis_y.labels.format: currency_whole` →
-        // `"$,.0f"`) gets NO `tick_label` bake at all — production's VL spec
-        // relies on `labels.format` (`axis.format`) directly in that case
-        // (measured: charts/line-graphs_2's revenue_formatted — `tick_label`
-        // is `None`, `labels.format` is `"$,.0f"`, no `labelExpr`). So the
-        // precedence here mirrors the two real resolve-time outcomes:
-        // `tick_label` (baked default) first, then `labels.format` (authored
-        // literal). Bar and line always bake one of the two
-        // (`_base.yaml:220-232`); scatter's resolve path does not (measured:
-        // charts/point-charts_2's team_response_dots resolves with `ruler`,
-        // `tick_label`, and `labels.format` all `None`) — that gap is a
-        // scatter-specific resolve-time fact, not something this renderer
-        // can close, so the plain VL default below is a real fallback for
-        // scatter, not dead code.
-        if let Some(tl) = tick_label {
-            // `si_format` is a THIRD, mutually exclusive shape from the
-            // prefix/anchor/decimal-pad machinery below (`vl_field_maps.py`'s
-            // own docstring): handled first, no ladder to derive a fixed
-            // spec from, so magnitude alone (not a baked tick position)
-            // picks the register.
-            if let Some(si) = tl.si_format.as_deref() {
-                let guarded = |affix| sub_unit_guarded_format(value, &tl.format, si, tl.scientific_format.as_deref(), labels_format, affix);
-                let bare = guarded(None)?;
-                // The authored affix wraps the band's digits (`_affixed_digits_expr`)
-                // on every tick, or on the anchor alone once resolve bakes one;
-                // zero stays the bare digits.
-                let affixed_text = guarded(Some(tl.anchor_at_start.is_some()))?;
-                return Ok(match tl.anchor_at_start {
-                    None => affixed_text,
-                    Some(at_start) if idx == if at_start { 0 } else { total - 1 } => affixed_text,
-                    Some(_) => bare,
-                });
-            }
-            // The ladder's affix — the baked currency symbol (`tl.prefix`,
-            // folded into the d3 spec so the sign leads it, "−$500") and the
-            // authored `labels.format` prefix/suffix — paints on the anchor
-            // tick alone (`anchor_at_start` baked: `datum.index === {0|1}`,
-            // the first or last drawn tick) or, with `anchor_at_start: None`,
-            // on every non-zero tick (`inject_axis_numeral_expr`'s
-            // `prefix_present`); a zero tick never wears one.
-            let affixed_slot = labels_format.filter(|s| s.has_affix_text());
-            let anchor_spec = if tl.prefix.is_empty() {
-                tl.format.clone()
-            } else {
-                d3rs::format::with_symbol(&tl.format, &tl.prefix)
-            };
-            let anchored = tl.anchor_at_start.is_some();
-            let on_anchor = value != 0.0
-                && match tl.anchor_at_start {
-                    Some(true) => idx == 0,
-                    Some(false) => idx + 1 == total,
-                    None => true,
-                };
-            let text = match affixed_slot {
-                Some(slot) if on_anchor => slot
-                    .paint_anchored(&anchor_spec, value, anchored)
-                    .map_err(|e| format!("tick_label affixed spec {anchor_spec:?}: {e}"))?,
-                Some(slot) => slot
-                    .bare_digits(&tl.format, value)
-                    .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
-                None if on_anchor && !tl.prefix.is_empty() => ::bind::formats::locale::d3_format(&anchor_spec, value)
-                    .map_err(|e| format!("tick_label anchor spec {anchor_spec:?}: {e}"))?,
-                None => ::bind::formats::locale::d3_format(&tl.format, value)
-                    .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
-            };
-            if tl.decimal_pad_table.is_empty() {
-                return Ok(text);
-            }
-            // `_apply_decimal_pad`: the pad slot follows the painted text's own
-            // fractional digits (`_decimal_pad_missing_len_expr`), the anchor's
-            // symbol and an authored affix included, then the ternary chain
-            // selects table[i] on an exact match for i in 0..len-1 and the
-            // LAST entry for everything else.
-            let frac = crate::families::table::bind::count_decimals(&text) as i64;
-            let precision = tl.decimal_pad_table.len() as i64 - 2;
-            let missing = if frac == 0 { precision + 1 } else { precision - frac };
-            let table = &tl.decimal_pad_table;
-            let pad = table[..table.len() - 1]
-                .iter()
-                .enumerate()
-                .find_map(|(i, p)| (i as i64 == missing).then_some(p.as_str()))
-                .unwrap_or_else(|| table[table.len() - 1].as_str());
-            return Ok(format!("{text}{pad}"));
-        }
-        if let Some(slot) = labels_format {
-            return slot.paint_tick(value).map_err(|e| format!("labels.format: {e}"));
-        }
-        // Production's default (no ruler, no explicit format) axis emits
-        // labelExpr `format(datum.value, ",.0~f")` — render exactly that
-        // spec (U+2212 minus and all), not a hand-rolled approximation.
-        return ::bind::formats::locale::d3_format(",.0~f", value)
-            .map_err(|e| format!("default axis format ,.0~f: {e}"));
-    };
-    let divisor = 10f64.powi(ruler.exponent);
-    let is_anchor = if ruler.anchor_at_start {
-        idx == 0
-    } else {
-        idx + 1 == total
-    };
-    // Production's `digit_expr_combined` gates the currency symbol on
-    // `prefix_present` (`vl_field_maps.py:722-726`): `datum.value !== 0`
-    // when `ruler.prefix_repeats`, else `datum.value !== 0 && datum.index
-    // === anchor` — independent of `mode`/`suffix_present` (below), which
-    // is what the OLD unconditional `is_anchor` gate here missed (#8803:
-    // "Plain-digit currency axis prefix ignores column_forming on
-    // horizontal bar measure axis"). The "$" goes INTO the d3 spec, exactly
-    // as the expr writes it, so a negative anchor renders "−$1.5", never
-    // "$−1.5".
-    let carries_prefix = value != 0.0 && (ruler.prefix_repeats || is_anchor);
-    // A currency the locale places after the digits goes around the magnitude
-    // word ("12.4M €", not "12.4 €M"): `composed_currency`'s lead precedes the
-    // digits of the anchor tick, its trail follows the word. An authored affix
-    // has no d3 slot: its prefix leads the anchor's digits, its suffix trails
-    // the word ("12.4 M EUR"), both on the ticks the currency rides.
-    let (lead, trail) = active_number_locale().composed_currency(&ruler.prefix, ruler.prefix_repeats);
-    let composed = !lead.is_empty() || !trail.is_empty();
-    let authored = labels_format.filter(|slot| !slot.prefix.is_empty() || !slot.suffix.is_empty());
-    let authored_prefix = authored.map_or("", |slot| slot.prefix.as_str());
-    let authored_suffix = authored.map_or("", |slot| slot.suffix.as_str());
-    let scaled = value / divisor;
-    let numeral = if carries_prefix && (!lead.is_empty() || !authored_prefix.is_empty()) {
-        // The anchored prefix leads the sign (`painted_sign_placement`).
-        let spec = if !ruler.prefix.is_empty() && !composed {
-            d3rs::format::with_symbol(&ruler.digit_spec, &ruler.prefix)
-        } else {
-            ruler.digit_spec.clone()
-        };
-        let slot = FormatSlot {
-            spec,
-            prefix: format!("{authored_prefix}{lead}"),
-            notation: authored.and_then(|slot| slot.notation.clone()),
-            sign_placement: Some(if ruler.prefix_repeats {
-                authored.map_or(SignPlacement::BeforePrefix, FormatSlot::placement)
-            } else {
-                SignPlacement::AfterPrefix
-            }),
-            ..FormatSlot::default()
-        };
-        slot.paint(scaled).map_err(|e| format!("ruler anchor spec {:?}: {e}", slot.spec))?
-    } else if carries_prefix && !ruler.prefix.is_empty() && !composed {
-        let spec = d3rs::format::with_symbol(&ruler.digit_spec, &ruler.prefix);
-        ::bind::formats::locale::d3_format(&spec, scaled)
-            .map_err(|e| format!("ruler anchor spec {spec:?}: {e}"))?
-    } else {
-        ::bind::formats::locale::d3_format(&ruler.digit_spec, scaled)
-            .map_err(|e| format!("ruler digit_spec {:?}: {e}", ruler.digit_spec))?
-    };
-    let trail = if carries_prefix { trail } else { String::new() };
-    let tail = if carries_prefix { authored_suffix } else { "" };
-    let word = suffix_at_register(ruler.exponent, ruler.analytic()?)?;
-    if ruler.mode == "repeat" {
-        // Repeat mode's `suffix_present` is `datum.value !== 0` — every
-        // non-zero tick, not just the anchor — at the ruler's own register
-        // (`ResolvedRulerAxis.suffix_string`).
-        return Ok(if value == 0.0 { numeral } else { format!("{numeral}{word}{trail}{tail}") });
-    }
-    if is_anchor {
-        // The anchor's unit suffix yields to the reservation padding when
-        // the anchor value is 0 — mirroring the labelExpr `(index === a ?
-        // format(v, "$<spec>") : format(v, "<spec>")) + (v !== 0 && index
-        // === a ? "<suffix_string>" : "<pad>")`.
-        if value == 0.0 {
-            Ok(format!("{numeral}{}", ruler.reservation))
-        } else {
-            Ok(format!("{numeral}{word}{trail}{tail}"))
-        }
-    } else {
-        Ok(format!("{numeral}{}{trail}{tail}", ruler.reservation))
-    }
-}
-
-// ── Axis style (the slice of ResolvedAxisStyle the scaffold reads) ────────
-
-#[derive(Deserialize, Clone)]
-pub struct AxisStyle {
-    pub grid: AxisGrid,
-    #[serde(default)]
-    pub line: Option<AxisLine>,
-    pub ticks: AxisTicks,
-    pub labels: AxisLabels,
-    pub title: AxisTitle,
-    pub position: Option<String>,
-    #[serde(default)]
-    pub scale: Value,
-    /// Pre-baked tick positions from the Python resolver (may be empty).
-    #[serde(default)]
-    pub tick_values: Vec<f64>,
-    pub domain_max: Option<f64>,
-    pub domain_min: Option<f64>,
-    /// Ruler overlay: when present, overrides labels.format for this axis.
-    #[serde(default)]
-    pub ruler: Option<RulerConfig>,
-    /// Non-compacting sibling of `ruler` — set when the tick ladder does not
-    /// abbreviate. Mutually exclusive with `ruler`.
-    #[serde(default)]
-    pub tick_label: Option<TickLabelConfig>,
-    /// A legend view cleared the baked ladder, so the ruler and `tick_label` resolve baked for the
-    /// whole chart's ladder no longer describe the one drawn: see [`AxisStyle::labeling`].
-    #[serde(skip)]
-    pub refit: bool,
-    /// The ticks of this axis stack into a column: every axis but a horizontal bar's measure axis.
-    /// Set with `refit`, which is where the renderer re-decides how the ticks are labeled.
-    #[serde(skip)]
-    pub column_forming: bool,
-    /// Temporal cadence field — unsupported in Rust renderer.
-    #[serde(default)]
-    pub time_unit: Option<Value>,
-    /// Authored `axis_x.type` (`resolve_authored_x_type`, `type_inference.
-    /// py`) — deserialize-only, read through `resolved_authored_type()`
-    /// below, never directly: `"ordinal"` forces `resolve_cartesian_x_type`
-    /// ordinal (and `pin_sorted_domain` sorts) on a shape this port's own
-    /// categorical gate would otherwise treat as production-temporal and
-    /// leave unsorted; `"temporal"` forces the OPPOSITE — `pin_sorted_
-    /// domain` no-ops — on a shape this port's own gate would otherwise
-    /// treat as categorical and sort.
-    #[serde(default)]
-    pub r#type: Option<String>,
-    /// Fiscal-year-start month (1=Jan..12=Dec) for year/yearquarter bucket
-    /// anchoring. Required: always present on the resolved axis (1 =
-    /// calendar convention, the default for every axis except an authored
-    /// x-axis override), the same way its non-defaulted neighbors
-    /// (`grid`, `ticks`, `labels`, `position`) are — a fixture stale enough
-    /// to lack it fails to deserialize loudly, matching every other
-    /// always-baked theme value on this struct.
-    pub fiscal_year_start_month: u8,
-    /// Calendar unit (`year`, `yearquarter`, `yearmonth`, `yearweek`) to the
-    /// strftime spec the board redefined that grain's `date_<grain>` name to
-    /// (`ResolvedAxisStyle.grain_formats`); an unredefined grain is absent.
-    #[serde(default)]
-    pub grain_formats: std::collections::BTreeMap<String, String>,
-    /// How production fills a synthesized (missing) time bucket's measures
-    /// (`axis_x.fill`: `"null"`, `"zero"`, an interpolation); the band
-    /// axis's bucket completion keys off it.
-    #[serde(default)]
-    pub fill: Option<String>,
-    /// `false`/`null`, a bare `true`, or production's `ResolvedMirrorAxis`
-    /// object (`{format, expr, ruler, tick_label}`) — read through
-    /// [`AxisStyle::mirror_ghost`] (or its [`AxisStyle::mirror_requested`]
-    /// form), never directly.
-    #[serde(default)]
-    pub mirror: Option<Value>,
-    /// Whether this axis's channel is quantitative (numeric) rather than
-    /// categorical — production's `ResolvedAxisStyle.is_quantitative`,
-    /// baked once at resolve time from the same channel classification
-    /// that decides format/label handling. Required, no default: always
-    /// present on the resolved axis, the same way its non-defaulted
-    /// neighbors (`grid`, `ticks`, `labels`, `position`) are.
-    pub is_quantitative: bool,
-    /// Whether this axis's floor is anchored at 0 — production's
-    /// `ResolvedAxisStyle.zero_anchored`, resolve's own anchor DECISION
-    /// (an explicit author pin, or unpinned data close enough to 0 for the
-    /// axis to reach it on its own). Distinct from `is_zero_anchored()`
-    /// above, which reads the AUTHORED `scale.continuous.zero: true`
-    /// literal only — `zero_anchored` is the resolved outcome, `true` on
-    /// strictly more axes (e.g. one that abstained on `zero` but still
-    /// data-fit to 0). Required, no default, same rationale as
-    /// `is_quantitative`.
-    pub zero_anchored: bool,
 }
 
 /// Where Vega draws a tick or gridline at scale `position`: `tickRound` snaps it to a whole pixel (`Math.round`), and
@@ -1722,21 +472,6 @@ pub fn tick_row(origin: f64, position: f64) -> f64 {
     origin + tick_round(position)
 }
 
-/// The baseline y of an above-gridline value label at `tick` (the row [`tick_row`] snaps its rung to): a fixed gap over
-/// the top edge of the rule it sits on, so a thicker threshold rule painted at the tick lifts its label by the
-/// extra half-width instead of crowding it. Against a gridline of `grid_width` the baseline sits `baseline_shift("bottom")`
-/// over the rule's center, where Vega's own bottom-baseline label would.
-pub fn above_label_y(rules: &[ThresholdRule], tick: f64, grid_width: f64, font_size: f64) -> f64 {
-    let (center, width) = rules.iter().find(|rule| (rule.tick_at - tick).abs() < 1e-6).map_or((tick, grid_width), |rule| (rule.at, rule.width));
-    center - width / 2.0 + grid_width / 2.0 + measure::baseline_shift("bottom", font_size)
-}
-
-/// A gridline or tick ink the resolve stage always fills; its absence refuses
-/// by name rather than painting a guessed color.
-pub fn required_ink<'a>(ink: Option<&'a str>, family: &str, field: &str) -> Result<&'a str, String> {
-    ink.ok_or_else(|| format!("{family}: {field} absent (theme required)"))
-}
-
 /// The rows of a value axis's tick marks: one per rung inside the plot (a
 /// pixel of slack), none when the ticks have no length. `origin` is the plot
 /// top in the frame the marks are emitted in.
@@ -1751,17 +486,6 @@ pub fn value_tick_rows(origin: f64, plot_h: f64, tick_len: f64, positions: impl 
         .collect()
 }
 
-/// A painted threshold rule, for the axis tick that marks its value: that tick is the rule continued
-/// past the plot edge. `at` is the rule's own position along the axis; `tick_at` is where that axis's
-/// tick snap puts the tick for the rule's value, which names the tick to redraw.
-#[derive(Clone, Copy)]
-pub struct ThresholdRule<'a> {
-    pub at: f64,
-    pub tick_at: f64,
-    pub stroke: &'a str,
-    pub width: f64,
-}
-
 /// The rules continued by the value-axis ticks at `positions` (scale positions of each painted rule's datum) on an axis whose
 /// plot top is `origin`, all stroked in `stroke` at `width`.
 pub fn value_axis_rules(origin: f64, positions: impl IntoIterator<Item = f64>, stroke: &str, width: f64) -> Vec<PaintedRule> {
@@ -1769,19 +493,6 @@ pub fn value_axis_rules(origin: f64, positions: impl IntoIterator<Item = f64>, s
         .into_iter()
         .map(|position| PaintedRule { at: origin + position, tick_at: tick_row(origin, position), stroke: stroke.to_string(), width })
         .collect()
-}
-
-/// Whether a baseline rule spanning `(x1, x2)` reaches the value-axis `edge`: it ends less than a pixel short of it.
-/// The one law for both halves of a continued tick: the rule stretches out to a reached edge ([`join_rule_to_edges`])
-/// and only a reached edge's tick is the rule continued; a detached axis keeps ordinary ticks.
-pub fn rule_reaches((x1, x2): (f64, f64), edge: f64) -> bool {
-    edge > x1 - 1.0 && edge < x2 + 1.0
-}
-
-/// A baseline rule's extent `(x1, x2)` joined to every value-axis `edge` it [`rule_reaches`], so the rule and its
-/// continued tick meet with no gap.
-pub fn join_rule_to_edges(span: (f64, f64), edges: &[f64]) -> (f64, f64) {
-    edges.iter().filter(|&&edge| rule_reaches(span, edge)).fold(span, |(lo, hi), &edge| (lo.min(edge), hi.max(edge)))
 }
 
 /// A gridline or threshold rule's extent `(x1, x2)` run out to every value-axis label `edge`, so it passes under
@@ -1808,40 +519,6 @@ impl PaintedRule {
 /// The [`ThresholdRule`]s of painted `rules`.
 pub fn thresholds(rules: &[PaintedRule]) -> Vec<ThresholdRule<'_>> {
     rules.iter().map(PaintedRule::rule).collect()
-}
-
-/// `(position, stroke, width)` of the tick snapped to `pos`: the rule it continues when `rules` paint one at its
-/// value, else the themed `stroke`/`width` at `pos`.
-pub fn tick_look<'a>(rules: &[ThresholdRule<'a>], pos: f64, stroke: &'a str, width: f64) -> (f64, &'a str, f64) {
-    rules.iter().find(|rule| (rule.tick_at - pos).abs() < 1e-6).map_or((pos, stroke, width), |rule| (rule.at, rule.stroke, rule.width))
-}
-
-/// One horizontal tick mark per row in `rows`, `len` long, running outward from
-/// the axis `edge_x` (rightward when `outward` is positive, leftward when
-/// negative), stroked with `ticks`' own color and width unless `rules` paint a
-/// threshold rule at its value. Vega draws a mark per rung on every axis whose
-/// `ticks` is true (`vega-parser/src/parsers/axis.js`).
-pub fn value_ticks(
-    ticks: &AxisTicks,
-    rows: impl IntoIterator<Item = f64>,
-    edge_x: f64,
-    outward: f64,
-    len: f64,
-    rules: &[ThresholdRule],
-) -> Result<Vec<Node>, String> {
-    let (x1, x2) = if outward > 0.0 { (edge_x, edge_x + len) } else { (edge_x - len, edge_x) };
-    let mut rows = rows.into_iter().peekable();
-    if rows.peek().is_none() {
-        return Ok(Vec::new());
-    }
-    let color = required_ink(ticks.color.as_deref(), "axis", "ticks.color")?;
-    let width = ticks.width.unwrap_or(1.0);
-    Ok(rows
-        .map(|row| {
-            let (y, stroke, width) = tick_look(rules, row, color, width);
-            crate::contract::rule(Role::Axis, (x1, y), (x2, y), stroke, width)
-        })
-        .collect())
 }
 
 /// Whether a baseline rule painted at any of `rule_ys` lies on the plot edge `edge_y` the x axis
@@ -1883,6 +560,15 @@ pub fn x_tick_marks(
         .collect())
 }
 
+/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`,
+/// `type_inference.py`): its baked ladder's lowest rung, never an authored
+/// `scale.values` (a statement about tick positions, not the domain). `None` pins
+/// nothing: a literal 0 would sit at the bottom of an all-negative domain.
+pub fn zero_anchor_pinned_floor(axis: &AxisStyle) -> Option<f64> {
+    let authored_values = axis.scale.get("values").is_some_and(|v| !v.is_null());
+    if authored_values { None } else { axis.tick_values.first().copied() }
+}
+
 /// `scale`'s position for `v`. A log scale with a zero floor (an area's fill baseline
 /// joining the domain) puts every value at -Infinity / -Infinity, which Vega's SVG
 /// prints as 0.
@@ -1892,318 +578,6 @@ pub fn zero_floor_position(scale: &d3rs::scale::Continuous, v: f64) -> f64 {
     } else {
         scale.scale(v)
     }
-}
-
-impl AxisStyle {
-    /// The tick length of a value axis: `ticks.length` while its ticks are
-    /// visible, else 0, and the value axis reserves it in its width. An x
-    /// axis does not: its ticks hang into the label gap and add no height, so
-    /// read `ticks.length` directly to draw them.
-    pub fn tick_len(&self) -> f64 {
-        if self.ticks.visible.unwrap_or(true) { self.ticks.length.unwrap_or(6.0) } else { 0.0 }
-    }
-
-    /// Whether this value axis sets its labels above their gridlines, the gridlines running under them.
-    /// Resolve gives only a quantitative value axis a `position`, so a band axis never answers yes; an
-    /// axis with hidden gridlines or rotated labels keeps its labels centered on the tick.
-    pub fn labels_above(&self) -> bool {
-        self.labels.position.as_deref() == Some("above_gridline") && self.grid.visible.unwrap_or(false) && self.labels.upright()
-    }
-
-    /// The Vega baseline of a value label: `bottom` lifts an above-gridline label clear of its rule.
-    pub fn value_label_baseline(&self) -> &'static str {
-        if self.labels_above() { "bottom" } else { "middle" }
-    }
-
-    /// Half the stroke of the rule under an x label at a plot edge: the label reaches to the rule's outer edge,
-    /// so its advance box ends where the rule does. `ticks_drawn` says whether the axis draws its tick marks.
-    pub fn edge_rule_half_width(&self, ticks_drawn: bool) -> f64 {
-        let grid = if self.grid.visible.unwrap_or(false) { self.grid.width.unwrap_or(1.0) } else { 0.0 };
-        let tick = if ticks_drawn { self.ticks.width.unwrap_or(1.0) } else { 0.0 };
-        grid.max(tick) / 2.0
-    }
-
-    /// Whether the axis' domain line is authored visible (hidden by the theme).
-    pub fn line_visible(&self) -> bool {
-        self.line.as_ref().and_then(|l| l.visible) == Some(true)
-    }
-
-    /// The edge `axis_x.position` hangs the x axis from; Vega-Lite's default is the bottom.
-    pub fn x_edge(&self) -> XEdge {
-        match self.position.as_deref() {
-            Some("top") => XEdge::Top,
-            _ => XEdge::Bottom,
-        }
-    }
-
-    /// Whether production's axis carries a `labelExpr` that reads `datum.value`
-    /// (`inject_axis_numeral_expr`, `compose_axis_format`): a baked ruler or
-    /// `tick_label`, an affix, a currency symbol, an SI notation, or one of the
-    /// two natives with a Vega arm. Such an axis paints every tick itself, so a
-    /// log axis keeps the labels d3's `tickFormat` would have blanked.
-    pub fn composes_numeral_expr(&self) -> bool {
-        if self.ruler.is_some() || self.tick_label.is_some() {
-            return true;
-        }
-        let Some(slot) = &self.labels.format else { return false };
-        let parts = d3rs::format::parse_parts(&slot.spec).ok();
-        slot.has_affix_text()
-            || matches!(slot.spec.as_str(), "bytes" | "duration")
-            || parts.as_ref().is_some_and(|p| p.symbol)
-            || (slot.notation.is_some() && parts.is_some_and(|p| p.type_ == 's'))
-    }
-
-    /// A quantitative tick of an axis whose emitter hands `labels.format` to
-    /// Vega as `format` and composes no numeral expression (a vertical bar's
-    /// continuous x): an axis with a baked ruler or `tick_label` ladder paints
-    /// the bare spec (`axis_to_vl`), every other the zero-bare affixed digits
-    /// (`compose_axis_format`).
-    pub fn format_only_label(&self, slot: &FormatSlot, value: f64) -> Result<String, String> {
-        if self.ruler.is_some() || self.tick_label.is_some() {
-            ::bind::formats::locale::d3_format(&slot.spec, value)
-        } else {
-            slot.paint_tick(value)
-        }
-    }
-
-    /// Whether `style.axis_y.mirror` asks for a ghost axis that repaints the
-    /// primary's labels; a ghost `format` refuses by name (see
-    /// [`Self::mirror_ghost`] for the families that paint one).
-    pub fn mirror_requested(&self, family: &str) -> Result<bool, String> {
-        Ok(self.mirror_ghost(family)?.is_some())
-    }
-
-    /// The ghost axis `style.axis_y.mirror` asks for, `None` when there is none.
-    ///
-    /// Production bakes every truthy mirror into a `ResolvedMirrorAxis`
-    /// (`resolved/_base.py`), so `mirror: true` arrives as
-    /// `{format: null, expr: null, ruler, tick_label: null}` where `ruler` is
-    /// built for the ghost's own edge (`axis_cascade.py:693-701`): a ruled
-    /// primary gets an identical ghost ruler, while an unruled primary can still get a ruled
-    /// ghost (a raw SI format or a non-tabular font). The ghost repaints the
-    /// primary's labels unless it carries its own `format`, which only a
-    /// family that `paints_format` accepts; an authored `expr`, the
-    /// `tick_label` ladder that comes with a baked format, a ruled ghost
-    /// format and a `ruler` that is not the primary's own are per-edge
-    /// relabels this port has no model for. A bare `true` is the same
-    /// request with nothing baked.
-    pub fn mirror_ghost(&self, family: &str) -> Result<Option<MirrorGhost>, String> {
-        let resolved = match self.mirror.as_ref() {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => return Ok(None),
-            Some(Value::Bool(true)) => return Ok(Some(MirrorGhost { format: None, ruler: None, tick_label: None, expr: None, case: self.labels.font.case.clone(), primary: Box::new(self.clone()) })),
-            Some(Value::Object(resolved)) => resolved,
-            Some(other) => {
-                return Err(format!(
-                    "{family}: axis_y.mirror {other} is not a valid shape — expected true, false, null, \
-                     or a resolved mirror object"
-                ))
-            }
-        };
-        if let Some(key) =
-            resolved.keys().find(|k| !matches!(k.as_str(), "format" | "expr" | "ruler" | "tick_label"))
-        {
-            return Err(format!("{family}: axis_y.mirror carries {key:?}, which is not a ResolvedMirrorAxis field"));
-        }
-        let set = |key: &str| resolved.get(key).filter(|v| !v.is_null());
-        let expr = set("expr")
-            .map(|e| e.as_str().map(str::to_string).ok_or_else(|| format!("{family}: axis_y.mirror.expr is not a string")))
-            .transpose()?;
-        let ghost_ruler = match set("ruler") {
-            None => None,
-            Some(ruler) => Some(RulerConfig::deserialize(ruler).map_err(|e| {
-                format!("{family}: axis_y.mirror.ruler is not a ResolvedRulerAxis: {e}")
-            })?),
-        };
-        let Some(format) = set("format") else {
-            if set("tick_label").is_some() {
-                return Err(format!("{family}: axis_y.mirror.tick_label without a mirror.format"));
-            }
-            return Ok(Some(MirrorGhost {
-                format: None,
-                ruler: ghost_ruler.filter(|g| Some(g) != self.ruler.as_ref()),
-                tick_label: None,
-                expr,
-                case: self.labels.font.case.clone(),
-                primary: Box::new(self.clone()),
-            }));
-        };
-        if ghost_ruler.is_some() {
-            return Err(format!(
-                "{family}: axis_y.mirror.format on a ruled axis is not supported (the ghost's ruler replaces \
-                 its format, mirror_axis.py)"
-            ));
-        }
-        let slot = FormatSlot::deserialize(format)
-            .map_err(|e| format!("{family}: axis_y.mirror.format is not a ResolvedFormat: {e}"))?;
-        let tick_label = set("tick_label")
-            .map(|tl| TickLabelConfig::deserialize(tl))
-            .transpose()
-            .map_err(|e| format!("{family}: axis_y.mirror.tick_label is not a ResolvedTickLabel: {e}"))?;
-        Ok(Some(MirrorGhost { format: Some(slot), ruler: None, tick_label, expr, case: self.labels.font.case.clone(), primary: Box::new(self.clone()) }))
-    }
-
-    /// The transform of `scale.continuous.type`; Vega's defaults for the
-    /// exponent (1) and the symlog constant (1) when unauthored.
-    pub fn transform(&self) -> d3rs::scale::Transform {
-        use d3rs::scale::Transform;
-        let continuous = self.scale.get("continuous");
-        let param = |kind: &str, key: &str| {
-            continuous.and_then(|c| c.get(kind)).and_then(|p| p.get(key)).and_then(Value::as_f64).unwrap_or(1.0)
-        };
-        match continuous.and_then(|c| c.get("type")).and_then(Value::as_str) {
-            Some("log") => Transform::Log { base: self.log_base() },
-            Some("pow") => Transform::Pow(param("pow", "exponent")),
-            Some("sqrt") => Transform::Pow(0.5),
-            Some("symlog") => Transform::Symlog(param("symlog", "constant")),
-            _ => Transform::Identity,
-        }
-    }
-
-    /// The authored `scale.values`, Vega's explicit tick positions.
-    pub fn authored_scale_values(&self) -> Option<Vec<f64>> {
-        self.scale.get("values")?.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect())
-    }
-
-    /// A log axis's scale over `domain` at the axis's base, onto the unit interval: the one its ticks,
-    /// niced ends and label mask come from.
-    pub fn log_scale(&self, (lo, hi): (f64, f64)) -> d3rs::scale::Continuous {
-        d3rs::scale::Continuous::new(d3rs::scale::Transform::Log { base: self.log_base() }, [lo, hi], [0.0, 1.0])
-    }
-
-    /// `domain` rounded out to powers of the axis's base; a descending pair keeps its order.
-    pub fn log_nice(&self, domain: (f64, f64)) -> (f64, f64) {
-        let nice = self.log_scale(domain).nice(0).domain;
-        (nice[0], nice[1])
-    }
-
-    /// The log scale's authored base, Vega's default 10 when unauthored.
-    pub fn log_base(&self) -> f64 {
-        self.scale
-            .get("continuous")
-            .and_then(|c| c.get("log"))
-            .and_then(|l| l.get("base"))
-            .and_then(Value::as_f64)
-            .unwrap_or(10.0)
-    }
-
-    /// Returns true when the scale type is "log" (scale.continuous.type == "log").
-    pub fn is_log_scale(&self) -> bool {
-        self.scale
-            .get("continuous")
-            .and_then(|c| c.get("type"))
-            .and_then(Value::as_str)
-            == Some("log")
-    }
-
-    /// What the x-type law reads off this axis.
-    pub fn x_axis(&self) -> ::bind::x_type::XAxis<'_> {
-        ::bind::x_type::XAxis {
-            time_unit: self.time_unit.as_ref().and_then(Value::as_str),
-            authored_type: self.resolved_authored_type(),
-            raw_type: self.r#type.as_deref(),
-            fill: self.fill.as_deref(),
-            fiscal_year_start_month: self.fiscal_year_start_month,
-            max_ordinal_buckets: crate::constants::axis::MAX_ORDINAL_BUCKETS,
-        }
-    }
-
-    /// Production's `resolve_authored_x_type` (`type_inference.py:127-142`):
-    /// the explicit `axis_x.type` when set to anything but `"auto"`, else
-    /// `"temporal"` when `axis_x.scale.continuous.type: temporal` is
-    /// authored as a second escape hatch for the same request — an author
-    /// reaches for `scale.type`, not `type`, since that is the field VL
-    /// itself calls "scale type". Only `"temporal"` participates in the
-    /// scale escape hatch; there is no `scale.continuous.type: ordinal`
-    /// equivalent (an author reaches for `type: ordinal` directly).
-    pub fn resolved_authored_type(&self) -> Option<&str> {
-        match self.r#type.as_deref() {
-            None | Some("auto") => {
-                let scale_temporal = self
-                    .scale
-                    .get("continuous")
-                    .and_then(|c| c.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("temporal");
-                scale_temporal.then_some("temporal")
-            }
-            Some(t) => Some(t),
-        }
-    }
-
-    /// True when the resolver baked either domain edge (`domain_min` /
-    /// `domain_max`, production's `apply_domain_headroom_bounds`): Vega-Lite
-    /// then drops `nice` from the compiled scale.
-    pub fn has_baked_edge(&self) -> bool {
-        self.domain_min.is_some() || self.domain_max.is_some()
-    }
-
-    /// Returns true when `scale.continuous.zero` is explicitly `false`.
-    ///
-    /// Narrower than production's `is_zero_anchored` inverse, which is also
-    /// true for `None` and `"auto"` (`type_inference.py:952-961`) — this
-    /// predicate is true only for an authored, literal `zero: false`. Correct
-    /// for its one call site (`resolve_measure_domain`'s zoomed-axis gate);
-    /// a second caller relying on it to cover `None`/`"auto"` would be wrong.
-    pub fn is_zero_false(&self) -> bool {
-        self.scale
-            .get("continuous")
-            .and_then(|c| c.get("zero"))
-            .and_then(Value::as_bool)
-            == Some(false)
-    }
-
-    /// Production's `is_zero_anchored` (`type_inference.py`): true only for
-    /// a literal `scale.continuous.zero: true` — the one state whose axis
-    /// pins its own `domainMin` instead of fitting the data's low edge.
-    pub fn is_zero_anchored(&self) -> bool {
-        self.scale
-            .get("continuous")
-            .and_then(|c| c.get("zero"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    }
-
-    /// The authored pair as Vega's scale reads it: each end through JS
-    /// `Number`, so a numeric string coerces and anything else is `NaN`
-    /// (which leaves a scale with no ticks and every position at 0).
-    pub fn coerced_continuous_domain(&self) -> Option<(f64, f64)> {
-        let pair = self.scale.get("continuous").and_then(|c| c.get("domain")).and_then(Value::as_array)?;
-        let [lo, hi] = pair.as_slice() else { return None };
-        let end = |v: &Value| js_to_number(v).unwrap_or(f64::NAN);
-        Some((end(lo), end(hi)))
-    }
-
-    /// How a chart sizes its series on this measure axis: smallest first when the author runs it backwards
-    /// (`domain: [6, 1]`, a rank where 1 is best); `mean` for a chart whose points, not sums, carry the level.
-    pub fn rank_by(&self, mean: bool) -> ::bind::stack::RankBy<'static> {
-        ::bind::stack::RankBy { mean, ascending: self.authored_continuous_domain().is_some_and(|(lo, hi)| lo > hi), start: None }
-    }
-
-    /// The authored `scale.continuous.domain` `(lo, hi)`, or `None`.
-    ///
-    /// Production's single spelling of "did the author pin this axis's
-    /// domain" (`authored_measure_domain`) — line/area's and scatter's zero
-    /// rule both suppress on an authored domain excluding 0, and neither
-    /// reads the baked `domain_min`/`domain_max` for that guard.
-    pub fn authored_continuous_domain(&self) -> Option<(f64, f64)> {
-        self.scale
-            .get("continuous")
-            .and_then(|c| c.get("domain"))
-            .and_then(Value::as_array)
-            .and_then(|a| match a.as_slice() {
-                [lo, hi] => Some((lo.as_f64()?, hi.as_f64()?)),
-                _ => None,
-            })
-    }
-}
-
-/// The `domainMin` a zero-anchored measure scale pins (`zero_anchor_pinned_floor`,
-/// `type_inference.py`): its baked ladder's lowest rung, never an authored
-/// `scale.values` (a statement about tick positions, not the domain). `None` pins
-/// nothing: a literal 0 would sit at the bottom of an all-negative domain.
-pub fn zero_anchor_pinned_floor(axis: &AxisStyle) -> Option<f64> {
-    let authored_values = axis.scale.get("values").is_some_and(|v| !v.is_null());
-    if authored_values { None } else { axis.tick_values.first().copied() }
 }
 
 /// Production's `effective_measure_domain` (`emitters/_cartesian.py`): the
@@ -2239,21 +613,14 @@ pub fn effective_measure_domain(
     axis: &AxisStyle,
     data_extent: Option<(f64, f64)>,
 ) -> Option<(f64, f64)> {
-    if let Some((a, b)) = axis.authored_continuous_domain() {
-        return Some((a.min(b), a.max(b)));
-    }
-    let (data_lo, data_hi) = data_extent?;
-    // `zero: true` joins 0 to BOTH ends of the fitted extent (Vega-Lite's
-    // `zero`), so an all-negative axis tops out at 0.
-    let hi = axis.domain_max.unwrap_or(if axis.is_zero_anchored() { data_hi.max(0.0) } else { data_hi });
-    let lo = if let Some(domain_min) = axis.domain_min {
-        domain_min
-    } else if axis.is_zero_anchored() {
-        zero_anchor_pinned_floor(axis).unwrap_or_else(|| 0.0_f64.min(data_lo))
-    } else {
-        data_lo
-    };
-    Some((lo, hi))
+    let zero_anchored = axis.is_zero_anchored();
+    ::bind::plot::domain::effective_domain(
+        axis.authored_continuous_domain(),
+        (axis.domain_min, axis.domain_max),
+        zero_anchored,
+        zero_anchored.then(|| axis.zero_anchor_floor()).flatten(),
+        data_extent,
+    )
 }
 
 /// Production's `_resolved_percent_format` (`baseline.py:119`): whether the
@@ -2320,419 +687,7 @@ pub fn x_threshold_fires(
     }
 }
 
-/// A dash pattern as an SVG `stroke-dasharray`; absent or empty is solid.
-pub fn dash_array(dash: Option<&[f64]>) -> Option<String> {
-    match dash {
-        None | Some([]) => None,
-        Some(dash) => Some(dash.iter().map(f64::to_string).collect::<Vec<_>>().join(",")),
-    }
-}
-
-/// The axis domain line (VL `domain`), hidden by the theme.
-#[derive(Deserialize, Clone)]
-pub struct AxisLine {
-    pub visible: Option<bool>,
-    pub width: Option<f64>,
-    pub color: Option<String>,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct AxisGrid {
-    pub visible: Option<bool>,
-    pub opacity: Option<f64>,
-    /// Authored gridline dash pattern (VL `gridDash`).
-    #[serde(default)]
-    pub dash: Option<Vec<f64>>,
-    pub width: Option<f64>,
-    pub color: Option<String>,
-    /// Production's `ResolvedAxisGridStyle.threshold` (renamed from `zero`
-    /// by #8343, generalized to every axis, not just the measure one)
-    /// — the baseline/threshold reference-line style. `Option` for the same
-    /// leniency as this struct's other fields; a production payload always
-    /// bakes it.
-    #[serde(default)]
-    pub threshold: Option<AxisGridThreshold>,
-    /// `None` draws no tear.
-    #[serde(default)]
-    pub torn_baseline: Option<TornBaseline>,
-}
-
-/// RJ Andrews' "tear up your baseline": when a value domain excludes zero,
-/// the edge nearest the off-screen zero is torn like paper so it cannot be
-/// read as a floor at zero. Line charts tear the y-axis and ranged bars their
-/// value axis; every other family ignores it.
-#[derive(Deserialize, Clone)]
-pub struct TornBaseline {
-    pub enabled: bool,
-    /// The deepest bite into the plot, in px.
-    pub amplitude: f64,
-}
-
-impl TornBaseline {
-    /// The tear along `along` resting on `edge` and biting `inward`, seeded by
-    /// the torn edge's value so a chart tears the same way every time.
-    pub fn cubics(&self, along: (f64, f64), edge: f64, inward: f64, value: f64) -> Vec<crate::torn::Cubic> {
-        crate::torn::ragged_to(along, edge, inward, self.amplitude, value.to_bits())
-    }
-
-    /// How far past the domain's end the torn edge sits: the bite plus its clearance, so the
-    /// end draws as a rung of its own above the paper.
-    pub fn pad(&self) -> f64 {
-        self.amplitude + crate::torn::RUNG_CLEARANCE
-    }
-}
-
-impl AxisGrid {
-    /// The `stroke-dasharray` of an authored dash; absent or `[]` draws solid.
-    pub fn dasharray(&self) -> Option<String> {
-        dash_array(self.dash.as_deref())
-    }
-
-    /// A gridline's stroke attributes in this grid's dash.
-    pub fn stroke(&self, color: &str, width: f64) -> Attrs {
-        Attrs::new().set("stroke", color).num("stroke-width", width).quick_some("stroke-dasharray", self.dasharray())
-    }
-
-    /// [`Self::stroke`] plus an authored opacity, for the sites that draw an
-    /// unset or opaque grid with no opacity attribute at all.
-    pub fn faded_stroke(&self, color: &str, width: f64) -> Attrs {
-        self.stroke(color, width).num_some("opacity", self.opacity.filter(|&o| o != 1.0))
-    }
-
-    /// Production's `ResolvedAxisGridThresholdStyle.visible` — the
-    /// independent off-switch `_insert_zero_rule`/`_insert_top_rules`/
-    /// `_apply_unity`/`_apply_x_threshold` all check (`baseline.py`): it
-    /// silences the baseline rule without hiding this axis's other
-    /// gridlines, which `grid.visible` alone could do before. Defaults to
-    /// `true` when a threshold style is present but doesn't spell out
-    /// `visible` (production's own baked theme default), `false` when no
-    /// threshold style resolved onto this axis at all.
-    pub fn threshold_visible(&self) -> bool {
-        self.threshold.as_ref().is_some_and(|t| t.visible.unwrap_or(true))
-    }
-}
-
-#[derive(Deserialize, Clone)]
-pub struct AxisGridThreshold {
-    pub color: Option<String>,
-    pub width: Option<f64>,
-    pub visible: Option<bool>,
-}
-
-impl AxisGridThreshold {
-    pub fn stroke(&self) -> &str {
-        self.color.as_deref().unwrap_or("#8A8C8F")
-    }
-}
-
-#[derive(Deserialize, Clone)]
-pub struct AxisTicks {
-    pub visible: Option<bool>,
-    pub color: Option<String>,
-    pub width: Option<f64>,
-    pub length: Option<f64>,
-    pub count: Option<f64>,
-    /// The resolved measure-axis `ticks.step`: Vega-Lite's `tickMinStep`,
-    /// set where the axis's fixed-decimal format cannot tell closer ticks
-    /// apart and no ladder is baked (`axis_cascade.py` `tick_step`,
-    /// `bake_tick_ladder` in `vl_field_maps.py`). Read by the unbaked
-    /// measure-axis ladders, through `cartesian::unbaked_ticks`, and, beside
-    /// `time_unit`, as the authored calendar step of a temporal x axis.
-    #[serde(default)]
-    pub step: Option<f64>,
-    /// The authored x-axis `ticks.time_unit`: a calendar-bucketing grain that
-    /// names the d3 interval Vega draws ticks at (with `step`), production's
-    /// `axis.tickCount: {interval, step}` (`type_inference.py:1026-1052`).
-    /// Read by every family that draws a temporal x axis; a quantitative or
-    /// band x ignores it, as production's paths that skip
-    /// `build_cartesian_x_encoding` do.
-    #[serde(default)]
-    pub time_unit: Option<String>,
-    /// Axis-group offset from the plot edge — production emits this as the
-    /// VL `axis.offset` (1.0 on the themed category axis, absent on value
-    /// axes), so it shifts the whole label gutter outward.
-    #[serde(default)]
-    pub offset: Option<f64>,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct AxisLabels {
-    pub font: Font,
-    pub padding: Option<f64>,
-    /// Authored `labels.values`: the dates whose labels the axis keeps.
-    #[serde(default)]
-    pub values: Option<Vec<Value>>,
-    #[serde(default)]
-    pub format: Option<FormatSlot>,
-    pub visible: Option<bool>,
-    /// Authored label-width cap (VL `labelLimit`); `None` means Vega-Lite's
-    /// own 180px default (`DEFAULT_VL_LABEL_LIMIT`) applies.
-    #[serde(default)]
-    pub max_width: Option<f64>,
-    /// Minimum gap between adjacent labels; used by bar height derivation.
-    #[serde(default)]
-    pub min_gap: Option<f64>,
-    /// Authored label anchor (VL `labelAlign`); `None` is Vega-Lite's
-    /// away-from-plot default.
-    #[serde(default)]
-    pub align: Option<String>,
-    /// Authored label angle (VL `labelAngle`); wins over the tilt ladder.
-    #[serde(default)]
-    pub angle: Option<f64>,
-    /// The crowding remedies production's `resolve_axis_x_overlap` may
-    /// apply; `None` disables both and keeps `angle`.
-    #[serde(default)]
-    pub overlap: Option<LabelOverlap>,
-    /// The angles `overlap.tilt` walks, shallowest first (theme-baked).
-    #[serde(default)]
-    pub tilt_increments: Option<Vec<f64>>,
-    /// Authored label cadence override (e.g. "yearmonth" on daily data).
-    #[serde(default)]
-    pub time_unit: Option<String>,
-    /// Whether the end labels of a continuous axis are pulled inward (`true`, or a pixel threshold
-    /// as a number), or centered on their ticks (`false`, and an unset `auto`). Typed as the
-    /// documented union (`bool | float | None`) so a numeric `flush: 4` deserializes; every family
-    /// reads it through `families::bar::axes::flush_threshold`.
-    #[serde(default)]
-    pub flush: Option<Value>,
-    /// The clock a sub-day axis reads (`24` or `12`; `None` reads the 12-hour one).
-    #[serde(default)]
-    pub clock: Option<i64>,
-    /// A value axis' `labels.position` (`beside_gridline` or `above_gridline`); read through [`AxisStyle::labels_above`].
-    #[serde(default)]
-    pub position: Option<String>,
-    /// Authored VL `labelExpr` (B5) — production compiles it from
-    /// `axis_x.labels.expr` and rewrites every category label BEFORE it is
-    /// measured and drawn. Evaluated by [`layout::labels_expr`].
-    #[serde(default)]
-    pub expr: Option<String>,
-}
-
-impl AxisLabels {
-    /// Whether the labels stand upright, the one layout a family that paints no tilt has.
-    pub fn upright(&self) -> bool {
-        self.angle.unwrap_or(0.0) == 0.0
-    }
-
-    /// What Vega's label mark fixes for these labels, which a `labels.expr` reads off `item`.
-    pub fn item_style(&self) -> Result<::layout::labels_expr::view::ItemStyle, String> {
-        use ::layout::labels_expr::Val;
-        let styled_text = |s: String| ::layout::labels_expr::Text::new(s).map_err(|e| ::layout::labels_expr::describe(&e, "axis labels.font"));
-        let font = &self.font;
-        let weight = match font.weight.as_ref().ok_or("axis labels.font.weight absent (theme required)")? {
-            Value::Number(n) => Val::Num(n.as_f64().ok_or("axis labels.font.weight is not a number")?),
-            Value::String(w) => match w.parse() {
-                Ok(n) => Val::Num(n),
-                Err(_) => Val::string(w.clone()).map_err(|e| ::layout::labels_expr::describe(&e, "axis labels.font.weight"))?,
-            },
-            other => return Err(format!("axis labels.font.weight {other} is neither a number nor a string")),
-        };
-        Ok(::layout::labels_expr::view::ItemStyle {
-            font: styled_text(font.family.clone().ok_or("axis labels.font.family absent (theme required)")?)?,
-            size: font.size.ok_or("axis labels.font.size absent (theme required)")?,
-            fill: styled_text(font.color.clone().ok_or("axis labels.font.color absent (theme required)")?)?,
-            weight,
-            limit: self.max_width.unwrap_or(crate::vega_fit::DEFAULT_VL_LABEL_LIMIT),
-        })
-    }
-
-    /// The authored `labels.align` production still sends to Vega: an authored
-    /// `labels.expr` cannot be measured, so `measure_axis_to_vl` drops an own-side
-    /// or centered align and the labels take Vega-Lite's away-from-plot default.
-    pub fn align_kept(&self, own_side: &str) -> Option<&str> {
-        match self.align.as_deref() {
-            Some(a) if self.expr.is_some() && (a == own_side || a == "center") => None,
-            a => a,
-        }
-    }
-
-    /// A value tick's text: `label` (the axis's own formatted text) unless an
-    /// authored `labels.expr` rewrites it, with `datum.value` the tick's number.
-    /// The expr wins over the composed label, so an authored format keeps only its
-    /// d3 digits as `datum.label` (`compose_axis_format`): its affix is dropped.
-    pub fn apply_expr(&self, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
-        self.cased(&self.apply_expr_uncased(scale, value, label, index, count)?)
-    }
-
-    /// [`Self::apply_expr`] before the case: what an expression reading the tick's text sees.
-    pub fn apply_expr_uncased(&self, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
-        let Some(src) = self.expr.as_deref() else { return Ok(label) };
-        let label = match self.spec() {
-            Some(spec) => ::bind::formats::locale::d3_format(spec, value).map_err(|e| format!("labels.format {spec:?}: {e}"))?,
-            None => label,
-        };
-        ::layout::labels_expr::speak_value(scale, src, value, &label, index, count, &crate::labels_expr::env())
-    }
-
-    /// `labels.font.case` over text an axis paints. Only `upper` and `lower` change the paint
-    /// (Vega's `upper`/`lower` over the label expression); every other value leaves the text as
-    /// authored. Axis label text is cased here, or through [`label_case`] by a painter that holds the authored case itself.
-    pub fn cased(&self, text: &str) -> Result<String, String> {
-        label_case(self.font.case.as_deref(), text)
-    }
-
-    /// The advance of axis-label text as painted: the cased text at the labels' weight.
-    pub fn measure(&self, fonts: &measure::FontBook, text: &str, size: f64) -> Result<f64, String> {
-        self.font.measure_weighted(fonts, &self.cased(text)?, size)
-    }
-
-    pub fn cased_labels(&self, labels: Vec<crate::families::temporal::TemporalLabel>) -> Result<Vec<crate::families::temporal::TemporalLabel>, String> {
-        labels.into_iter().map(|label| self.cased_temporal(label)).collect()
-    }
-
-    pub fn cased_ticks(&self, ticks: Vec<crate::families::temporal::BareTick>) -> Result<Vec<crate::families::temporal::BareTick>, String> {
-        ticks
-            .into_iter()
-            .map(|tick| {
-                let row2 = tick.row2.as_deref().map(|row| self.cased(row)).transpose()?;
-                Ok(crate::families::temporal::BareTick { text: self.cased(&tick.text)?, row2, ..tick })
-            })
-            .collect()
-    }
-
-    pub fn cased_temporal(&self, label: crate::families::temporal::TemporalLabel) -> Result<crate::families::temporal::TemporalLabel, String> {
-        Ok(crate::families::temporal::TemporalLabel { row1: self.cased(&label.row1)?, row2: self.cased(&label.row2)?, ..label })
-    }
-
-    /// The text Vega draws for an axis label: each line cut to the axis's `labelLimit` with an ellipsis.
-    pub fn clip(&self, text: &str, fonts: &measure::FontBook) -> Result<String, String> {
-        let family = self.font.family.as_deref().unwrap_or("sans-serif");
-        let size = self.font.size_or(11.0);
-        let limit = self.max_width.unwrap_or(crate::vega_fit::DEFAULT_VL_LABEL_LIMIT);
-        text.split(measure::LINE_SEP)
-            .map(|line| truncate_label(line, limit, family, size, fonts, true))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|lines| lines.join(&measure::LINE_SEP.to_string()))
-    }
-
-    /// The d3 spec of the authored format, for a reader that paints digits
-    /// alone: its affix is painted by [`format_y_label`] on a plain value
-    /// axis; an authored `labels.expr` drops it.
-    pub fn spec(&self) -> Option<&str> {
-        self.format.as_ref().map(|f| f.spec.as_str())
-    }
-}
-
-/// [`AxisLabels::cased`] for a painter that holds the authored `labels.font.case` itself.
-pub fn label_case(case: Option<&str>, text: &str) -> Result<String, String> {
-    match case {
-        Some(case @ ("upper" | "lower")) => display_text::case::apply_case(text, case),
-        _ => Ok(text.to_string()),
-    }
-}
-
-/// B6 — Vega's `labelLimit` truncation (vega-scenegraph's `truncate`): the
-/// longest character prefix that FITS is picked by measuring
-/// `prefix.trim_end() + "…"` (Vega ignores a candidate's trailing
-/// whitespace when testing the cutoff) at or under `limit`. Unlike Vega,
-/// which draws the prefix untrimmed (`"Emerging …"`), the emitted string is
-/// the measured candidate, so a word-boundary limit draws `"Emerging…"` and
-/// the width a caller measures off it is the width drawn.
-/// Returns `text` unchanged when it already fits; the bare ellipsis when
-/// nothing else does.
-///
-/// `shaped` picks the measurer per the "which measurer" law: `false`
-/// (raw advance sums) for a width PRODUCTION bakes into the spec as a
-/// number (an axis's own `labelLimit`, computed and baked ahead of
-/// render — the two existing callers); `true` (rustybuzz/GPOS, what
-/// vl-convert's own layout measures) for a width VEGA measures itself at
-/// render time — a title/subtitle text mark, whose `limit` Vega enforces
-/// natively regardless of what any Python pre-pass decided.
-pub fn truncate_label(
-    text: &str,
-    limit: f64,
-    family: &str,
-    size: f64,
-    fonts: &measure::FontBook,
-    shaped: bool,
-) -> Result<String, String> {
-    measure::fit::truncate_label_by(text, limit, |s| {
-        if shaped { fonts.measure_shaped(s, family, size) } else { fonts.measure(s, family, size) }
-    })
-}
-
-#[derive(Deserialize, Clone, Default)]
-pub struct LabelOverlap {
-    #[serde(default)]
-    pub skip: bool,
-    #[serde(default)]
-    pub tilt: bool,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct AxisTitle {
-    pub font: Font,
-    pub padding: Option<f64>,
-    pub visible: Option<bool>,
-}
-
 // ── Title (shared shape across families) ──────────────────────────────────
-
-#[derive(Deserialize, Clone)]
-pub struct TitleStyle {
-    pub font: Font,
-    /// Resolved title placement (`title_style.position`) — `offset` is the
-    /// gap Vega leaves between the title ink and the view bounds (VL
-    /// `title.offset`, themed at 10.0).
-    #[serde(default)]
-    pub position: Option<TitlePosition>,
-    /// Resolved subtitle slot (`title_style.subtitle`).
-    #[serde(default)]
-    pub subtitle: Option<SubtitleStyle>,
-    /// Line limit for the title text (`title_style.max_lines`; production defaults
-    /// to two lines — title_overflow.py `DEFAULT_TITLE_OVERFLOW`).
-    #[serde(default)]
-    pub max_lines: Option<LineLimit>,
-}
-
-/// The title style a family should actually read.
-///
-/// An OBJECT title is sized by the width of its own card, never by board
-/// nesting — a 342px card titles at 11px/600 Inter where the un-tiered
-/// `title_style.font` still reads 18px serif, and `_NARROW_MAX` switches
-/// the FAMILY too (`resolve_title_font` returns the body family below it).
-/// Production resolves all of that (`chart_title_spec`) and hands the answer
-/// over in `style.title_font`; everything else — position, subtitle,
-/// overflow — stays with `title_style`.
-///
-/// Returns `None` when the envelope carries no resolved font, so callers
-/// fall back with `.or(r.title_style.as_ref())`.
-pub fn effective_title_style(
-    title_font: Option<&Font>,
-    title_style: Option<&TitleStyle>,
-) -> Option<TitleStyle> {
-    Some(TitleStyle {
-        font: title_font?.clone(),
-        position: title_style.and_then(|ts| ts.position.clone()),
-        subtitle: title_style.and_then(|ts| ts.subtitle.clone()),
-        max_lines: title_style.and_then(|ts| ts.max_lines),
-    })
-}
-
-/// The size a titled chart's title paints at, from the width-resolved
-/// `title_font`. A chart with a title and no size is a payload error; an
-/// untitled chart has no title to size, so the value is 0 and unread.
-pub fn painted_title_size(titled: bool, style: Option<&TitleStyle>) -> Result<f64, String> {
-    match (titled, style.and_then(|ts| ts.font.size)) {
-        (_, Some(size)) => Ok(size),
-        (true, None) => Err("a titled chart's resolved title font carries no size".to_string()),
-        (false, None) => Ok(0.0),
-    }
-}
-
-#[derive(Deserialize, Clone)]
-pub struct SubtitleStyle {
-    pub font: Font,
-    /// Line limit for the subtitle (the title's vocabulary).
-    #[serde(default)]
-    pub max_lines: Option<LineLimit>,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct TitlePosition {
-    #[serde(default)]
-    pub offset: Option<f64>,
-}
 
 /// `ResolvedChart.canvas`: the chart's opaque composited canvas, always the
 /// 6-digit `#rrggbb` hex `rgb01_to_hex` emits (`compile/resolve/style/palette.py:
@@ -2801,7 +756,7 @@ pub struct MarkLabels {
     pub anchors: Vec<LabelAnchor>,
     /// Label a different column than the measure.
     pub field: Option<String>,
-    pub format: Option<FormatSlot>,
+    pub format: Option<ResolvedFormat>,
     pub dx: Option<f64>,
     pub dy: Option<f64>,
     pub font: Option<Font>,
@@ -2824,7 +779,7 @@ struct MarkLabelsWire {
     #[serde(default)]
     field: Option<String>,
     #[serde(default)]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     #[serde(default)]
     dx: Option<f64>,
     #[serde(default)]
@@ -2848,52 +803,21 @@ pub(crate) enum LabelsVisible {
     Flag(bool),
     Auto(AutoTag),
     Last(LastTag),
-    Anchors(Vec<LabelAnchor>),
+    Anchors(Vec<AnchorWire>),
 }
 
-/// One mark `labels.visible` picks from each series.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum LabelAnchor {
-    First,
-    Last,
-    Min,
-    Max,
-}
+use board_model::style::marks::LabelAnchor;
 
-/// The `(series, axis position)` each anchor picks from `points`, the non-null
-/// `(series, axis position, value)` of a chart. Every series answers for itself,
-/// and `min` or `max` picks every position tied for it.
-pub fn anchored_points(anchors: &[LabelAnchor], points: &[(String, usize, f64)]) -> std::collections::HashSet<(String, usize)> {
-    #[derive(Clone, Copy)]
-    struct Span {
-        first: usize,
-        last: usize,
-        min: f64,
-        max: f64,
+/// One `labels.visible` anchor on the wire.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct AnchorWire(LabelAnchor);
+
+impl TryFrom<String> for AnchorWire {
+    type Error = String;
+    fn try_from(name: String) -> Result<Self, String> {
+        LabelAnchor::try_from(name.as_str()).map(AnchorWire)
     }
-    let mut spans: std::collections::HashMap<&str, Span> = std::collections::HashMap::new();
-    for (series, at, value) in points {
-        let (at, value) = (*at, *value);
-        let span = spans.entry(series).or_insert(Span { first: at, last: at, min: value, max: value });
-        span.first = span.first.min(at);
-        span.last = span.last.max(at);
-        span.min = span.min.min(value);
-        span.max = span.max.max(value);
-    }
-    let mut picked = std::collections::HashSet::new();
-    for (series, at, value) in points {
-        let span = &spans[series.as_str()];
-        if anchors.iter().any(|anchor| match anchor {
-            LabelAnchor::First => *at == span.first,
-            LabelAnchor::Last => *at == span.last,
-            LabelAnchor::Min => *value == span.min,
-            LabelAnchor::Max => *value == span.max,
-        }) {
-            picked.insert((series.clone(), *at));
-        }
-    }
-    picked
 }
 
 #[derive(Deserialize)]
@@ -2918,7 +842,7 @@ impl LabelsVisible {
         match self {
             Self::Flag(_) | Self::Auto(_) => Vec::new(),
             Self::Last(_) => vec![LabelAnchor::Last],
-            Self::Anchors(anchors) => anchors,
+            Self::Anchors(anchors) => anchors.into_iter().map(|AnchorWire(anchor)| anchor).collect(),
         }
     }
 }
@@ -2956,15 +880,11 @@ impl MarkLabels {
     /// non-number, so every value prints verbatim. An unset field labels the
     /// numeric measure; a column with no value anywhere stays on the number path.
     pub fn field_is_text(&self, rows: &[serde_json::Map<String, Value>]) -> bool {
-        self.field.as_deref().is_some_and(|field| {
-            !rows.iter().filter_map(|row| row.get(field)).filter(|v| !v.is_null()).all(Value::is_number)
-        })
+        self.field.as_deref().is_some_and(|field| ::bind::value_labels::field_is_text(rows, field))
     }
 
-    /// `(text, blank)` of one row's label. `labels.field` prints that column,
-    /// formatted when every value is a number, verbatim when any is text, blank
-    /// where it is null (`_house_register_text_encoding`'s `condition`); an unset
-    /// field prints the formatted measure `value`. The error carries no family prefix.
+    /// `(text, blank)` of one row's label: `labels.field`'s cell ([`::bind::value_labels::field_text`]), or
+    /// the formatted measure `value` where no field is set. The error carries no family prefix.
     pub fn field_text(
         &self,
         is_house: bool,
@@ -2975,251 +895,18 @@ impl MarkLabels {
         let Some(field) = self.field.as_deref() else {
             return Ok((format_mark_label(self.format.as_ref(), value, is_house)?, false));
         };
-        match row.and_then(|row| row.get(field)).filter(|v| !v.is_null()) {
-            None => Ok((String::new(), true)),
-            Some(v) if field_is_text => Ok((crate::href::js_string(Some(v))?, false)),
-            Some(v) => {
-                let number = v.as_f64().ok_or_else(|| format!("labels.field {field:?} is not a number"))?;
-                Ok((format_mark_label(self.format.as_ref(), number, is_house)?, false))
-            }
-        }
+        let text = ::bind::value_labels::field_text(row.and_then(|row| row.get(field)), field, field_is_text, |number| format_mark_label(self.format.as_ref(), number, is_house))?;
+        Ok(text.map_or((String::new(), true), |text| (text, false)))
     }
 }
 
-/// The text a value label paints for one point — shared by each family's
-/// emission and by the fit closure that has to measure the SAME text to
-/// reserve its ink before the plot rect is known. No authored format → the
-/// VL text encoding renders the raw quantitative value (Vega string
-/// coercion); production backfills a format at resolve time
-/// (`_label_format_fallback`), so a payload reaching here with
-/// `format: null` is the rare unresolved shape, not the common path.
-///
-/// The error carries no family prefix — callers add their own.
-pub fn format_mark_label(fmt: Option<&FormatSlot>, value: f64, is_house: bool) -> Result<String, String> {
-    match fmt {
-        Some(slot) => {
-            if let Some(run) = slot.bare {
-                return slot.paint_bare(value, run);
-            }
-            let spec = slot.spec.as_str();
-            // Production's `_house_register_expr` (`value_labels.py:335`) over
-            // `sub_unit_guarded_vega_expr` (`numeral_expr.py:106`): an
-            // SI-shaped format alias (`resolve_label_format` set `is_house`)
-            // paints a sub-1 value through the SI spec's `r` sibling — d3's
-            // milli/micro prefixes are not house suffixes — and below
-            // `SUB_UNIT_SCIENTIFIC_FLOOR` (nonzero) through its `e` sibling,
-            // which `d3rs` does not port and so refuses by name. From 1 up the
-            // letter is spelled at the authored notation, else the narrative
-            // register (`_label_notation`); a literal d3 spec, or any non-SI
-            // format, paints the raw d3 output.
-            if is_house && spec.ends_with('s') {
-                if value.abs() < 1.0 {
-                    let (digit, scientific) = d3rs::format::sub_unit_specs(spec)
-                        .map_err(|e| format!("mark label format {spec:?}: {e}"))?;
-                    let sub_unit = if value != 0.0 && value.abs() < d3rs::format::SUB_UNIT_SCIENTIFIC_FLOOR { scientific } else { digit };
-                    return slot.paint_as(&sub_unit, None, value);
-                }
-                return slot.paint_as(spec, Some(slot.notation.as_deref().unwrap_or("narrative")), value);
-            }
-            slot.paint(value)
-        }
-        None => {
-            if value.fract() == 0.0 {
-                Ok(format!("{}", value as i64))
-            } else {
-                Ok(format!("{value}"))
-            }
-        }
-    }
-}
+pub use ::bind::value_labels::format_mark_label;
 
-/// A title block after production's overflow processing: the drawn lines
-/// plus the `TitleInk` the fit margins reserve for them.
-pub struct TitleBlock {
-    pub title_lines: Vec<String>,
-    pub sub_lines: Vec<String>,
-    /// `None` when there is neither title nor subtitle: nothing paints and
-    /// no band is reserved.
-    pub ink: Option<crate::vega_fit::TitleInk>,
-    /// Whether production's pre-pass cut the title / subtitle
-    /// (`prepare_title_text`'s `truncated`); Vega's native clip below it
-    /// does not count.
-    pub title_truncated: bool,
-    pub subtitle_truncated: bool,
-}
-
-/// Production's `apply_title_overflow_to_spec`, run before the chart render:
-/// `limit = int(width − pad_l − pad_r)`, the title wrapped/truncated per its
-/// own `overflow` mode and the subtitle per its own (both default
-/// two-line), each extra line advancing the title block by
-/// `fontSize + 2` — Vega's default text lineHeight.
-///
-/// `cased_title` is the title with `font.case` already applied (production
-/// applies the case at spec-build time; the subtitle never takes one).
-/// Both wraps measure in Inter whatever family the text paints in: the two
-/// production call sites pass no family, so `get_font_measurer(None)`
-/// resolves InterVariable regardless.
-///
-/// `title_font_size` is the size the title PAINTS at (the width-resolved
-/// `style.title_font.size`). The pre-pass wrap, the reserved `ink`, the native
-/// `limit` clip pass, and the subtitle's fallback size all read that one
-/// number, so a title fits exactly when it paints within its limit.
-pub fn wrap_title_block(
-    cased_title: Option<&str>,
-    subtitle: Option<&str>,
-    style: Option<&TitleStyle>,
-    title_font_size: f64,
-    avail_w: f64,
-    fonts: &measure::FontBook,
-) -> Result<TitleBlock, String> {
-    const WRAP_MEASURE_FAMILY: &str = "Inter";
-    // `compute_title_limit`: `int(width − l − r)`, and no processing at all
-    // when that is non-positive.
-    let limit = (avail_w.trunc() > 0.0).then(|| avail_w.trunc());
-    let wrap = |text: &str, limit_lines: Option<LineLimit>, font_size: f64, limit: f64| {
-        prepare_title_lines(text, limit_lines, limit, font_size, WRAP_MEASURE_FAMILY, fonts).map(|f| (f.lines, f.cut))
-    };
-    let (wrap_lines, title_truncated) = match (cased_title, limit) {
-        (None, _) => (vec![], false),
-        (Some(text), None) => (vec![text.to_string()], false),
-        (Some(text), Some(limit)) => wrap(
-            text,
-            style.and_then(|ts| ts.max_lines),
-            title_font_size,
-            limit,
-        )?,
-    };
-    let sub_style = style.and_then(|ts| ts.subtitle.as_ref());
-    // The subtitle falls back to the title's paint size when its slot carries none.
-    let sub_fs = sub_style.and_then(|f| f.font.size).unwrap_or(title_font_size);
-    let (wrap_sub_lines, subtitle_truncated) = match (subtitle, limit) {
-        (None, _) => (vec![], false),
-        (Some(sub), None) => (vec![sub.to_string()], false),
-        (Some(sub), Some(limit)) => {
-            wrap(sub, sub_style.and_then(|f| f.max_lines), sub_fs, limit)?
-        }
-    };
-    let family = style.and_then(|ts| ts.font.family.as_deref()).unwrap_or("serif");
-    let sub_family = sub_style.and_then(|f| f.font.family.as_deref()).unwrap_or("sans-serif");
-    let offset = style
-        .and_then(|ts| ts.position.as_ref())
-        .and_then(|pos| pos.offset)
-        .unwrap_or(10.0);
-    // An overflowing row reserves the `limit` the spec carries, exactly
-    // — Vega bounds the mark at its limit, not at the ellipsized string
-    // it drew (probe: limit 320, the truncated string measures 314
-    // standalone, the laid-out title reserves 320.0). The wrap measures
-    // in Inter and the ink in the row's own family, so a wider family
-    // can keep one line and still overrun. Measured off the pre-native-clip
-    // lines — the reservation is unaffected by whether the DRAWN text below
-    // gets shortened further; it was already `min`-ed to `limit` here
-    // regardless.
-    let widest = |lines: &[String], family: &str, size: f64| -> Result<f64, String> {
-        let mut width = 0.0_f64;
-        for line in lines {
-            width = width.max(fonts.measure(line, family, size)?);
-        }
-        Ok(limit.map_or(width, |l| width.min(l)))
-    };
-    let ink = match (wrap_lines.is_empty(), wrap_sub_lines.is_empty()) {
-        (true, true) => None,
-        // A subtitle with no title is the block's only row: the band a title
-        // of the subtitle's size and line count would reserve.
-        (true, false) => Some(crate::vega_fit::TitleInk::with_lines(
-            sub_fs,
-            wrap_sub_lines.len(),
-            offset,
-            widest(&wrap_sub_lines, sub_family, sub_fs)?,
-        )),
-        (false, true) => Some(crate::vega_fit::TitleInk::with_lines(
-            title_font_size,
-            wrap_lines.len(),
-            offset,
-            widest(&wrap_lines, family, title_font_size)?,
-        )),
-        (false, false) => Some(crate::vega_fit::TitleInk::with_subtitle_lines(
-            title_font_size,
-            wrap_lines.len(),
-            sub_fs,
-            wrap_sub_lines.len(),
-            offset,
-            widest(&wrap_lines, family, title_font_size)?,
-            widest(&wrap_sub_lines, sub_family, sub_fs)?,
-        )),
-    };
-    // Vega draws every title/subtitle text mark with `limit` set and
-    // enforces it NATIVELY at render time, in the row's own paint family —
-    // a separate mechanism from the wrap pass above, which mirrors
-    // production's own Python pre-pass (measured in Inter, mimicking
-    // `prepare_title_text`'s own estimate). A row that fits under Inter's
-    // estimate can still overflow in its own, usually wider, family; Vega
-    // clips it with an ellipsis at render time regardless of what the
-    // pre-pass decided. Probed: `dual-y-axis-lab/revenue_vs_conversion_
-    // auto_split`'s compiled spec carries `limit: 568` with the FULL title
-    // text (Python's own pre-pass measured ~550px in Inter and left it
-    // alone), yet the reference SVG draws "...Only …" — ellipsized by Vega
-    // itself. `truncate_label` already ports Vega's own `truncate` rule;
-    // `shaped` picks the "Vega measures itself" branch of that law. This
-    // runs AFTER `ink` (which reserves the wrap pass's own `limit`-capped
-    // width regardless of what ends up drawn) — the DRAWN row can only get
-    // shorter here, never wider, so the reservation above already covers it.
-    let (title_lines, sub_lines) = match limit {
-        None => (wrap_lines, wrap_sub_lines),
-        Some(l) => {
-            let clip = |lines: Vec<String>, fam: &str, fs: f64| -> Result<Vec<String>, String> {
-                lines.into_iter().map(|line| truncate_label(&line, l, fam, fs, fonts, true)).collect()
-            };
-            (clip(wrap_lines, family, title_font_size)?, clip(wrap_sub_lines, sub_family, sub_fs)?)
-        }
-    };
-    Ok(TitleBlock { title_lines, sub_lines, ink, title_truncated, subtitle_truncated })
-}
-
-/// `WARN-CHART-TITLE-TRUNCATED` for each of the title and subtitle the pre-pass
-/// cut: production's `record_text_truncation(chart_id, "chart_title", text,
-/// field)`, with `cased_title` and `subtitle` as `wrap_title_block` received
-/// them. Each text pairs with whether the pre-pass cut it.
-pub fn warn_title_truncations(
-    chart_id: &str,
-    title: (Option<&str>, bool),
-    subtitle: (Option<&str>, bool),
-) {
-    for diagnostic in title_truncations(chart_id, title, subtitle) {
-        diagnostic::warn(diagnostic);
-    }
-}
-
-/// The `WARN-CHART-TITLE-TRUNCATED` findings for the rows the title pre-pass cut, for a layout
-/// that returns its own.
-pub fn title_truncations(
-    chart_id: &str,
-    (cased_title, title_truncated): (Option<&str>, bool),
-    (subtitle, subtitle_truncated): (Option<&str>, bool),
-) -> Vec<Diagnostic> {
-    let mut found = Vec::new();
-    for (cut, field, text) in [
-        (title_truncated, "title", cased_title),
-        (subtitle_truncated, "subtitle", subtitle),
-    ] {
-        if let (true, Some(text)) = (cut, text) {
-            found.push(Diagnostic::new(
-                &codes::WARN_CHART_TITLE_TRUNCATED,
-                [
-                    ("authored_field", json!(field)),
-                    ("authored_text", json!(text)),
-                    ("chart_id", json!(chart_id)),
-                ],
-            ));
-        }
-    }
-    found
-}
 
 /// A value label's `font.color` that stands for its mark's series color.
 pub const SERIES_INK: &str = "series";
 
-/// The least contrast a label's ink keeps against the canvas it sits on.
-pub const OUTSIDE_INK_CONTRAST: f64 = 4.5;
+pub use ::bind::derived::OUTSIDE_INK_CONTRAST;
 
 /// The board's text color: the ink a value label takes before the ground it sits on moves it,
 /// when nothing authored or inherited names one.
@@ -3261,31 +948,8 @@ pub fn warn_value_labels_crowd(
     layer: Option<usize>,
     labels: impl IntoIterator<Item = (crate::vega_fit::Bounds, Option<f64>)>,
 ) {
-    let mut labels: Vec<_> = labels.into_iter().filter(|(ink, _)| ink.x2 > ink.x1).collect();
-    let mut worst: Option<(f64, f64)> = None;
-    let mut offend = |width: f64, room: f64| {
-        if width > room && worst.is_none_or(|(w, r)| width - room > w - r) {
-            worst = Some((width, room));
-        }
-    };
-    for (ink, bar_width) in &labels {
-        if let Some(bar_width) = bar_width {
-            offend(ink.x2 - ink.x1, *bar_width);
-        }
-    }
-    labels.sort_by(|a, b| a.0.x1.total_cmp(&b.0.x1));
-    let (mut widest, mut tightest) = (0.0_f64, f64::INFINITY);
-    for (i, (a, _)) in labels.iter().enumerate() {
-        for (b, _) in labels[i + 1..].iter().take_while(|(b, _)| b.x1 < a.x2) {
-            if a.y1.max(b.y1) < a.y2.min(b.y2) {
-                widest = widest.max(a.x2 - a.x1).max(b.x2 - b.x1);
-                tightest = tightest.min(((a.x1 + a.x2) - (b.x1 + b.x2)).abs() / 2.0);
-            }
-        }
-    }
-    if tightest.is_finite() {
-        offend(widest, tightest);
-    }
+    let inks = labels.into_iter().map(|(ink, room)| (scene::Bounds { x1: ink.x1, y1: ink.y1, x2: ink.x2, y2: ink.y2 }, room));
+    let worst = ::layout::plot::bar_labels::crowded_worst(inks);
     if let Some((label_width, slot_width)) = worst {
         diagnostic::warn(
             Diagnostic::new(
@@ -3524,34 +1188,6 @@ mod truncate_label_tests {
     }
 }
 
-/// [`emit_title_block_vega`] as nodes.
-pub fn title_block_nodes(
-    block: &TitleBlock,
-    style: Option<&TitleStyle>,
-    x: f64,
-    y: f64,
-    title_font_size: f64,
-) -> Vec<Node> {
-    let advance = title_font_size + crate::vega_fit::TitleInk::LINE_ADVANCE_EXTRA;
-    // Production wraps every title line in ONE `role-title-text` group
-    // (`_stamp_chart_title_kind`'s regex matches the group, not each
-    // line), so `data-authored-kind="title"` appears exactly once
-    // regardless of wrap -- stamp only the first line here too.
-    let mut nodes: Vec<Node> = block
-        .title_lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| title_node(line, style, x, y + i as f64 * advance, i == 0))
-        .collect();
-    if block.title_lines.is_empty() {
-        nodes.extend(subtitle_lines_from(&block.sub_lines, style, x, y, title_font_size));
-    } else if !block.sub_lines.is_empty() {
-        let last_title_y = y + (block.title_lines.len() - 1) as f64 * advance;
-        nodes.extend(subtitle_nodes(&block.sub_lines, style, x, last_title_y, title_font_size));
-    }
-    nodes
-}
-
 /// The band a [`plain_title_node`] reserves above the plot.
 pub fn plain_title_height(style: Option<&TitleStyle>) -> f64 {
     style.and_then(|t| t.font.size).unwrap_or(18.0) + 10.0
@@ -3580,70 +1216,12 @@ pub fn plain_title_node(title: &str, style: Option<&TitleStyle>, x: f64, pad_t: 
     Node::text(Role::Title, (x, y_baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set("data-authored-kind", "title"), cased_title)
 }
 
-/// The wrapped subtitle lines under a title whose last line's top is `title_row_y`.
-pub fn subtitle_nodes(
-    subs: &[String],
-    style: Option<&TitleStyle>,
-    x: f64,
-    title_row_y: f64,
-    title_font_size: f64,
-) -> Vec<Node> {
-    let top = title_row_y + title_font_size + crate::constants::layout::VEGA_SUBTITLE_PADDING;
-    subtitle_lines_from(subs, style, x, top, title_font_size)
-}
-
-/// The wrapped subtitle lines with the first line's top at `top`: under a
-/// title, or alone where a title's first line would sit.
-pub fn subtitle_lines_from(
-    subs: &[String],
-    style: Option<&TitleStyle>,
-    x: f64,
-    top: f64,
-    title_font_size: f64,
-) -> Vec<Node> {
-    let sf = style.and_then(|ts| ts.subtitle.as_ref());
-    // Same fallback the wrap/ink path uses (production's prepare_title_text
-    // falls back to the effective title size) — box and text agree.
-    let sub_fs = sf.and_then(|f| f.font.size).unwrap_or(title_font_size);
-    let sub_family = sf.and_then(|f| f.font.family.as_deref()).unwrap_or("sans-serif");
-    let sub_color = sf.and_then(|f| f.font.color.as_deref()).unwrap_or("#8A8C8F");
-    let sub_weight = sf.map(|f| f.font.weight_str()).unwrap_or_else(|| "400".into());
-    let sy = top + measure::baseline_shift("top", sub_fs);
-    // Extra lines advance by the Vega text mark's default lineHeight
-    // (fontSize + LINE_ADVANCE_EXTRA) — same term the fit margins reserve.
-    subs.iter()
-        .enumerate()
-        .map(|(i, sub)| {
-            let ly = sy + i as f64 * (sub_fs + crate::vega_fit::TitleInk::LINE_ADVANCE_EXTRA);
-            // Same one-group-not-one-per-line law as the title above.
-            Node::text(Role::Title, (x, ly), Attrs::new().set("class", "role-title-subtitle").vega("font-family", sub_family).num("font-size", sub_fs).quick_some("font-style", sf.and_then(|f| f.font.style.as_deref())).set("font-weight", sub_weight.clone()).set("fill", sub_color).set_if(i == 0, "data-authored-kind", "subtitle"), sub.as_str())
-        })
-        .collect()
-}
-
-/// [`emit_title_vega`] as a node.
-pub fn title_node(text: &str, style: Option<&TitleStyle>, x: f64, y: f64, stamp_kind: bool) -> Node {
-    let f = style.map(|t| &t.font);
-    let family = f.and_then(|f| f.family.as_deref()).unwrap_or("serif");
-    let size = f.and_then(|f| f.size).unwrap_or(18.0);
-    let color = f.and_then(|f| f.color.as_deref()).unwrap_or("#1a1a1a");
-    let weight = f.map(|f| f.weight_str()).unwrap_or_else(|| "600".into());
-    let baseline = y + measure::baseline_shift("top", size);
-    Node::text(Role::Title, (x, baseline), Attrs::new().set("class", "role-title-text").vega("font-family", family).num("font-size", size).quick_some("font-style", f.and_then(|f| f.style.as_deref())).set("font-weight", weight).set("fill", color).set_if(stamp_kind, "data-authored-kind", "title"), text)
-}
-
-/// A field name as display text: `display_text::slug_to_text`, then
-/// `apply_case` per the resolved `font.case` (`title` keeps minor words
-/// lowercase: "Avg Days to Complete").
-pub fn slug_to_display(field: &str, font_case: &str) -> Result<String, String> {
-    display_text::case::apply_case(&display_text::slug_to_text(field)?, font_case)
-}
 
 /// A chart's authored `field_labels`: column -> display text, painted verbatim.
 pub type FieldLabels = std::collections::HashMap<String, String>;
 
 /// `core/text/case.py::field_display_text`: the authored `field_labels` entry
-/// verbatim, else `slug_to_display` (derived text takes the slot's case).
+/// verbatim, else `display_text::slug_to_display` (derived text takes the slot's case).
 pub fn field_display_text(
     field: &str,
     field_labels: &FieldLabels,
@@ -3651,7 +1229,7 @@ pub fn field_display_text(
 ) -> Result<String, String> {
     match field_labels.get(field) {
         Some(label) => Ok(label.clone()),
-        None => slug_to_display(field, font_case),
+        None => display_text::slug_to_display(field, font_case),
     }
 }
 
@@ -3670,55 +1248,10 @@ pub fn axis_title_text(
     }
 }
 
-/// `wrap_axis_title` (`emitters/_cartesian.py`): an axis title wraps to at most
-/// two lines inside `axis_title_budget`, measured at the weight it paints.
-/// `extent` is the chart's size along the title's direction and `panels` how
-/// many facet panels share it. Returns the lines and whether authored text was
-/// cut (a word wider than the budget, or a third line).
-pub fn wrap_axis_title(
-    text: &str,
-    extent: f64,
-    panels: f64,
-    font: &Font,
-    fonts: &measure::FontBook,
-) -> Result<(Vec<String>, bool), String> {
-    let budget = (extent - crate::families::bar::CHROME_PX / panels).trunc().max(1.0);
-    let size = font.size_or(11.0);
-    let measure = |t: &str| font.measure_weighted(fonts, t, size);
-    // A word the wrapper would have to break is ellipsized first: a split word
-    // is wrong output in a title.
-    let authored: Vec<&str> = text.split_whitespace().collect();
-    let words = authored
-        .iter()
-        .map(|w| measure::fonts::truncate_by(w, budget, true, &measure))
-        .collect::<Result<Vec<_>, _>>()?;
-    let fitted = measure::fit::fit_lines(&words.join(" "), budget, &measure, Some(2))?;
-    if fitted.lines.is_empty() {
-        return Ok((vec![text.to_string()], false));
-    }
-    Ok((fitted.lines, fitted.cut || words != authored))
-}
 
-/// `WARN-AXIS-TITLE-TRUNCATED`: production's
-/// `record_text_truncation(chart_id, "axis_title", text, authored_field)`.
-pub fn axis_title_truncated(chart_id: &str, authored_field: &str, text: &str) -> Diagnostic {
-    Diagnostic::new(
-        &codes::WARN_AXIS_TITLE_TRUNCATED,
-        [
-            ("authored_field", json!(authored_field)),
-            ("authored_text", json!(text)),
-            ("chart_id", json!(chart_id)),
-        ],
-    )
-}
+pub use ::layout::chrome::wrap::axis_title_truncated;
 
-/// A title's lines past the first, in pixels: Vega draws newline-separated text
-/// as `<tspan>`s `lineHeight` apart, and each extra line grows the axis.
-pub fn extra_title_lines(text: &str, font_size: f64) -> f64 {
-    text.matches('\n').count() as f64 * crate::vega_fit::label_row_advance(font_size)
-}
-
-/// The axis title as it paints: `text` wrapped by [`wrap_axis_title`] and joined
+/// The axis title as it paints: `text` wrapped by [`::layout::chrome::wrap::wrap_axis_title`] and joined
 /// by newlines, with `WARN-AXIS-TITLE-TRUNCATED` when authored text was cut.
 /// `extent` is the chart size along the title's direction and `authored_field`
 /// the YAML key the text came from; `panels` is how many facet panels share the extent. A hidden title still wraps and warns, as
@@ -3750,286 +1283,9 @@ pub fn axis_title_lines(
     if text.is_empty() {
         return Ok((String::new(), None));
     }
-    let (lines, truncated) = wrap_axis_title(text, extent, panels, font, fonts)?;
+    let size = font.size_or(11.0);
+    let (lines, truncated) = ::layout::chrome::wrap::wrap_axis_title(text, extent, panels, &|t| font.measure_weighted(fonts, t, size))?;
     Ok((lines.join("\n"), truncated.then(|| axis_title_truncated(chart_id, authored_field, text))))
-}
-
-/// The widest line of a (possibly wrapped) axis title as Vega measures it
-/// (shaped), for the extent it reaches past the plot.
-pub fn widest_title_line(title: &AxisTitle, text: &str, fonts: &measure::FontBook) -> Result<f64, String> {
-    text.split('\n').try_fold(0.0_f64, |widest, line| {
-        fonts
-            .measure_shaped(line, title.font.family_or("sans-serif"), title.font.size_or(11.0))
-            .map(|w| widest.max(w))
-    })
-}
-
-/// Extra margin (px) an axis title band reserves beyond the tick-label band
-/// it sits outside of — `0.0` when the title is hidden or has no text.
-///
-/// Matches the measured production constant `title.font.size + title.padding`
-/// (golden cases `charts/bar-charts_4` `category_columns_styled`,
-/// `charts/area-charts_0` `signup_area`, `guides/getting-started_0`
-/// `documents_chart` — all three reserve exactly this band beyond their
-/// tick-label row/gutter, confirmed via `vl_convert`-rendered SVG geometry:
-/// bottom-axis title baseline sits at `label_baseline + label_font_size +
-/// title.padding`, and a rotated side-axis title's near edge sits at
-/// `label_edge - (title.padding + 2.0)` — the two font-size terms cancel
-/// exactly whenever `title.font.size == label.font.size`, which every
-/// measured case does).
-pub fn axis_title_band(style: &AxisTitle, text: &str) -> f64 {
-    if text.is_empty() || !style.visible.unwrap_or(true) {
-        0.0
-    } else {
-        let size = style.font.size_or(11.0);
-        size + style.padding.unwrap_or(10.0) + extra_title_lines(text, size)
-    }
-}
-
-/// The pixel nudge a rotated (left/right) axis title sits past the tick
-/// label's near edge, beyond `title.padding`: the `translate(0, -n)` in the
-/// `rotate(...) translate(0,-n)` chain Vega emits after the title's own
-/// placement, `n = round(0.21 * fontSize)` (the "bottom" baseline shift, the
-/// same term `y_title_extra` reserves in the margin).
-pub fn rotated_axis_title_nudge(font_size: f64) -> f64 {
-    (0.21 * font_size).round()
-}
-
-/// A rotated (left/right) axis title's own additive reserve past the tick
-/// label edge — Vega's real `axisTitleLayout`: `title.padding +
-/// round(0.21·fontSize) + round(0.8·fontSize)`, rounding each term
-/// independently rather than `axis_title_band`'s single `fontSize +
-/// padding` sum (the two agree at the theme's default 11px title but
-/// diverge at other sizes, since `0.21 + 0.8 != 1.0` before rounding).
-/// `0.0` when the title is hidden or has no text. Shared by every arm
-/// that reserves room for a rotated y-axis title past the label band, on
-/// whichever edge the axis sits: `render_fit`'s ink union, `empty.rs`, and
-/// both of `render_legacy`'s margin branches (the left one inside
-/// `ceil(label_w + label_pad + y_title_extra)`).
-pub fn y_title_extra(title: &AxisTitle, text: &str) -> f64 {
-    if axis_title_band(title, text) <= 0.0 {
-        return 0.0;
-    }
-    let fs = title.font.size_or(11.0);
-    title.padding.unwrap_or(10.0) + (0.21 * fs).round() + (0.8 * fs).round() + extra_title_lines(text, fs)
-}
-
-/// The title Vega draws on an axis whose theme title is hidden but which
-/// production forces a title onto (a dual axis restores both sides). The
-/// theme's `axis.title` is `null` there, so none of its styling reaches the
-/// axis and Vega's own defaults apply: 11px bold black text at 4px padding,
-/// in the chart's font family.
-pub fn vega_default_axis_title(family: Option<String>) -> AxisTitle {
-    AxisTitle {
-        font: Font {
-            family,
-            color: Some("#000".into()),
-            size: Some(11.0),
-            weight: Some(Value::String("bold".into())),
-            ..Font::default()
-        },
-        padding: Some(4.0),
-        visible: Some(true),
-    }
-}
-
-/// A bottom axis title's additive reserve below the label ink — `axisLayout`
-/// (`vega.js:20353-20408`) places the title at `s + padding` (`axisTitleLayout`,
-/// `vega.js:20422-20432`, `s` the label bounds' `y2`) and unions its bounds:
-/// `title.padding`, then the title's own height, `fontSize` plus the
-/// `round(0.79·fs) − round(0.8·fs)` gap between the "top" and "middle" baseline
-/// shifts. `0.0` when the title is hidden or has no text. The x-axis twin of
-/// `y_title_extra`.
-pub fn x_title_extra(title: &AxisTitle, text: &str) -> f64 {
-    if axis_title_band(title, text) <= 0.0 {
-        return 0.0;
-    }
-    let fs = title.font.size_or(11.0);
-    title.padding.unwrap_or(10.0) + fs + (0.79 * fs).round() - (0.8 * fs).round() + extra_title_lines(text, fs)
-}
-
-/// A horizontal axis title's `<text>` at an already-negotiated `title_y`: the font resolution and
-/// the `+0.5` crisp x every axis-group title inherits, shared by the flat-label law and the
-/// rotated category axis's own Vega `axisTitleLayout` law. `None` when `axis_title_band` would
-/// return `0.0` for this `text`/`style` pair.
-pub fn axis_title_at(
-    text: &str,
-    style: &AxisTitle,
-    center_x: f64,
-    title_y: f64,
-    key: Option<crate::contract::LabelKey>,
-) -> Option<Node> {
-    if axis_title_band(style, text) == 0.0 {
-        return None;
-    }
-    // The title lives inside Vega's axis group, which the ticks and
-    // gridlines already crisp-shift by +0.5 — the title inherits it too.
-    let x = center_x + 0.5;
-    Some(axis_title_group(text, style, (x, title_y), None, x, key))
-}
-
-/// The title group around `text` anchored at `at`, rotated by `turn` degrees about it when given; a
-/// wrapped title's lines after the first step `lineHeight` from `line_x`.
-fn axis_title_group(
-    text: &str,
-    style: &AxisTitle,
-    at: (f64, f64),
-    turn: Option<f64>,
-    line_x: f64,
-    key: Option<crate::contract::LabelKey>,
-) -> Node {
-    let f = &style.font;
-    let size = f.size_or(11.0);
-    let attrs = Attrs::new()
-        .set("text-anchor", "middle")
-        .vega("font-family", f.family_or("sans-serif"))
-        .num("font-size", size).quick_some("font-style", f.style.as_deref())
-        .set("font-weight", f.weight_str())
-        .set("fill", f.color.as_deref().unwrap_or("#8A8C8F"));
-    let lines: Vec<&str> = text.split('\n').collect();
-    let runs = lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            let chars = vec![Run::Chars(Chars::new(*line, Escape::Attr))];
-            match i {
-                0 if lines.len() == 1 => Run::Chars(Chars::new(*line, Escape::Attr)),
-                0 => Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: Attrs::new(), runs: chars },
-                _ => Run::Tspan { x: Some(line_x), y: None, dx: None, dy: Some(crate::vega_fit::label_row_advance(size)), attrs: Attrs::new(), runs: chars },
-            }
-        })
-        .collect();
-    let mut title = Node::new(Role::Axis, attrs, Shape::Text { at, bounds: None, runs });
-    if let Some(deg) = turn {
-        title = title.with_transform(Transform::Rotate { deg, about: Some(at) });
-    }
-    Node::group(Role::Axis, crate::contract::axis_title_attrs(key), vec![title])
-}
-
-/// [`emit_axis_title_bottom`] as a node.
-pub fn axis_title_bottom(
-    text: &str,
-    style: &AxisTitle,
-    center_x: f64,
-    label_baseline_y: f64,
-    label_font_size: f64,
-    key: Option<crate::contract::LabelKey>,
-) -> Option<Node> {
-    let padding = style.padding.unwrap_or(10.0);
-    axis_title_at(text, style, center_x, label_baseline_y + label_font_size + padding, key)
-}
-
-/// [`axis_title_flat`] as a node.
-pub fn axis_title_flat(
-    text: &str,
-    style: &AxisTitle,
-    center_x: f64,
-    label_baseline_y: f64,
-    label_font_size: f64,
-    key: Option<crate::contract::LabelKey>,
-    edge: XEdge,
-) -> Option<Node> {
-    match edge {
-        XEdge::Bottom => axis_title_bottom(text, style, center_x, label_baseline_y, label_font_size, key),
-        XEdge::Top => axis_title_at(
-            text,
-            style,
-            center_x,
-            label_baseline_y - label_font_size - style.padding.unwrap_or(10.0),
-            key,
-        ),
-    }
-}
-
-/// A rotated (vertical) axis title for a left- or right-side axis,
-/// centered on the plot's extent in that direction.
-///
-/// `label_edge_x` is the tick label band's outer edge (away from the plot) —
-/// for a left axis, its leftmost pixel; for a right axis, its rightmost.
-/// `sign` is `-1.0` for a left-side axis (rotate -90°, title sits further
-/// left) and `1.0` for a right-side axis (rotate 90°, title sits further
-/// right). No-op when `axis_title_band` would return `0.0`.
-pub fn axis_title_rotated(
-    text: &str,
-    style: &AxisTitle,
-    label_edge_x: f64,
-    center_y: f64,
-    sign: f64,
-    key: Option<crate::contract::LabelKey>,
-) -> Option<Node> {
-    if axis_title_band(style, text) == 0.0 {
-        return None;
-    }
-    let size = style.font.size_or(11.0);
-    let padding = style.padding.unwrap_or(10.0);
-    let angle = if sign < 0.0 { -90.0 } else { 90.0 };
-    // Extra lines grow the title away from the plot; the last line keeps the
-    // single-line baseline.
-    let extra_lines = (text.split('\n').count() - 1) as f64 * crate::vega_fit::label_row_advance(size);
-    let title_x = label_edge_x + sign * (padding + rotated_axis_title_nudge(size) + extra_lines);
-    // The title lives inside Vega's axis group, which already crisp-shifts
-    // by +0.5 in both coordinates — the title's y (its position ALONG the
-    // axis) inherits it too, same as the bottom title's x above.
-    let y = center_y + 0.5;
-    Some(axis_title_group(text, style, (title_x, y), Some(angle), title_x, key))
-}
-
-/// `_LINE_POS_MAP` and `_POINT_POS_MAP` (`features/value_labels.py`, identical but
-/// for `middle`'s align): the (align, baseline, dx, dy) of a point value label at an authored `position`; `None` for an unknown one.
-pub fn value_label_anchor(position: &str) -> Option<(&'static str, &'static str, f64, f64)> {
-    Some(match position {
-        "top" => ("center", "bottom", 0.0, -4.0),
-        "bottom" => ("center", "top", 0.0, 4.0),
-        "left" => ("right", "middle", -4.0, 0.0),
-        "right" => ("left", "middle", 4.0, 0.0),
-        "middle" => ("center", "middle", 0.0, 0.0),
-        _ => return None,
-    })
-}
-
-/// Where one value-label caption sits: `edge` is the fraction across its band
-/// the caption anchors at (`None`: the datum's own position), then the text's
-/// alignment, baseline and offset.
-#[derive(Clone, Copy)]
-pub struct CaptionSpot {
-    pub edge: Option<f64>,
-    pub align: &'static str,
-    pub baseline: &'static str,
-    pub dx: f64,
-    pub dy: f64,
-}
-
-impl CaptionSpot {
-    /// `top`'s anchor and offsets.
-    pub fn top() -> CaptionSpot {
-        let (align, baseline, dx, dy) = value_label_anchor("top").expect("top is a value-label position");
-        CaptionSpot { edge: None, align, baseline, dx, dy }
-    }
-
-    /// The spot of `ml`'s captions: the authored position's anchor
-    /// (`_POINT_POS_MAP`/`_LINE_POS_MAP`), an authored `dx`/`dy` replacing the
-    /// anchor's own offset. On a band-width mark `band` says whether the
-    /// caption's band is the domain's `(leading, trailing)` one: `left`/`right`
-    /// anchor at their band's edge, and a caption whose band has no room on
-    /// that side falls back to `top` at the band's center with `top`'s own
-    /// offsets (`build_line_text_layers`, `_BAND_EDGE_FALLBACK`).
-    pub fn of(ml: &MarkLabels, band: Option<(bool, bool)>) -> Result<CaptionSpot, String> {
-        let position = ml.position.as_deref().unwrap_or("top");
-        let (align, baseline, dx, dy) = value_label_anchor(position).ok_or_else(|| {
-            format!("value labels position {position:?} is none of top, bottom, left, right or middle")
-        })?;
-        let anchored = CaptionSpot { edge: None, align, baseline, dx: ml.dx.unwrap_or(dx), dy: ml.dy.unwrap_or(dy) };
-        let Some((leading, trailing)) = band else { return Ok(anchored) };
-        let (blocked, edge) = match position {
-            "left" => (leading, 0.0),
-            "right" => (trailing, 1.0),
-            _ => return Ok(anchored),
-        };
-        if blocked {
-            return Ok(CaptionSpot::top());
-        }
-        Ok(CaptionSpot { edge: Some(edge), ..anchored })
-    }
 }
 
 /// One point value label's `<text>`: `baseline_y` already carries the anchor's
@@ -4073,13 +1329,13 @@ mod axis_title_text_tests {
     /// apart: 13px at the theme's 11px.
     #[test]
     fn a_wrapped_title_steps_by_vegas_line_height() {
-        let style: AxisTitle = serde_json::from_value(serde_json::json!({
+        let style: ::layout::chrome::axis_style::AxisTitleStyle = serde_json::from_value(serde_json::json!({
             "font": {"family": "sans-serif", "size": 11.0, "weight": "600"}, "padding": 10.0, "visible": true
         }))
         .unwrap();
         let out = print::print(&axis_title_at("first\nsecond", &style, 50.0, 30.0, None).into_iter().collect::<Vec<_>>());
         assert!(out.contains("dy=\"13\""), "{out}");
-        assert_eq!(extra_title_lines("first\nsecond", 11.0), 13.0);
+        assert_eq!(::layout::chrome::axis_title::extra_title_lines("first\nsecond", 11.0), 13.0);
     }
 
     #[test]
@@ -4101,20 +1357,7 @@ mod axis_title_text_tests {
 // other law runs — `y` is already `WIDE_VALUE_FIELD` by construction, since
 // the resolver bakes it onto the payload's own `y` (`bake_wide_measures_kwargs`).
 
-/// Y-axis title fallback for a folded multi-measure chart — mirrors
-/// `wide_measures_title`: each measure's label (`wide_measure_labels`),
-/// joined with ", ". An authored `y_label` always overrides this.
-pub fn wide_measures_title(
-    measures: &[String],
-    field_labels: &FieldLabels,
-) -> Result<String, String> {
-    let labels = display_text::wide_measure_labels(measures, field_labels)?.labels;
-    Ok(measures
-        .iter()
-        .map(|m| labels[m].as_str())
-        .collect::<Vec<_>>()
-        .join(&display_text::language::tr("controls.list_join", None, &[])?))
-}
+pub use display_text::wide_measures_title;
 
 /// The value axis's title: the authored `y_label`, else the measure's own
 /// title, which on a folded multi-measure chart (`field` is then the synthetic
@@ -4146,349 +1389,18 @@ pub fn hover_label(label: Option<&str>) -> Option<&str> {
 // a bare `~s` renders 50752.9 as `50.7529 K`, six significant figures under a name
 // that promises brevity. `compact` and `currency_compact` are the deliberate
 // two-figure exception (`1.2M`, `45K`).
+pub use ::bind::formats::{
+    check_percent_range, format_kpi_parts, py_lstrip, py_rstrip, suffix_at_register, FormatParts,
+    KpiParts, Notation, PartsOptions, Repeat, ResolvedFormat, ScaledColumn, SignPlacement,
+};
+
 pub fn predefined_number_spec(name: &str) -> Option<&'static str> {
     d3rs::format::predefined_spec(name).map(|spec| spec.d3)
-}
-
-/// Python's `str.strip()` / `.lstrip()` / `.rstrip()`: the whitespace set is
-/// `str.isspace`, not Rust's `trim`. `format_kpi_parts` merges an affix lane
-/// with `.lstrip()` (prefix) and `.rstrip()` (suffix) under `keep_affix_gaps`
-/// (`compile/format_value.py:379-382`) and with `.strip()` otherwise; the KPI
-/// and the table share these.
-pub(crate) fn py_strip(s: &str) -> &str {
-    s.trim_matches(d3rs::py_str::is_py_space)
-}
-
-pub(crate) fn py_lstrip(s: &str) -> &str {
-    s.trim_start_matches(d3rs::py_str::is_py_space)
-}
-
-pub(crate) fn py_rstrip(s: &str) -> &str {
-    s.trim_end_matches(d3rs::py_str::is_py_space)
-}
-
-/// The affix step of `format_kpi_parts` (`compile/format_value.py:379-390`):
-/// the `(prefix, suffix)` lanes of a numeric cell from its authored and
-/// d3-embedded pieces. Under `keep_affix_gaps` only the far edge of each lane
-/// is stripped (`.lstrip()` / `.rstrip()`), so an authored gap against the
-/// number survives; otherwise both edges go and the locale's own gap between
-/// digits and its currency or percent sign is put back. The KPI and the table
-/// share it.
-pub(crate) fn merge_affix_lanes(
-    explicit_prefix: &str,
-    d3_prefix: &str,
-    magnitude_suffix: &str,
-    d3_suffix: &str,
-    explicit_suffix: &str,
-    keep_affix_gaps: bool,
-) -> (String, String) {
-    let prefix = format!("{explicit_prefix}{d3_prefix}");
-    let suffix = format!("{magnitude_suffix}{d3_suffix}{explicit_suffix}");
-    if keep_affix_gaps {
-        return (py_lstrip(&prefix).to_string(), py_rstrip(&suffix).to_string());
-    }
-    let mut prefix = py_strip(&prefix).to_string();
-    let mut suffix = py_strip(&suffix).to_string();
-    if !py_strip(d3_prefix).is_empty() {
-        prefix.push_str(&d3_prefix[py_rstrip(d3_prefix).len()..]);
-    }
-    if !py_strip(d3_suffix).is_empty() && py_strip(magnitude_suffix).is_empty() {
-        suffix = format!("{}{suffix}", &d3_suffix[..d3_suffix.len() - py_lstrip(d3_suffix).len()]);
-    }
-    (prefix, suffix)
-}
-
-/// The affix step of a native formatter (`format_value.py:272-275`): the
-/// authored prefix is `.lstrip()`ped under `keep_affix_gaps` (`.strip()`ped
-/// otherwise) and the suffix is the unit followed by the `.rstrip()`ped
-/// authored suffix.
-pub(crate) fn native_affix_lanes(
-    explicit_prefix: &str,
-    unit: &str,
-    explicit_suffix: &str,
-    keep_affix_gaps: bool,
-) -> (String, String) {
-    let prefix = if keep_affix_gaps { py_lstrip(explicit_prefix) } else { py_strip(explicit_prefix) };
-    (prefix.to_string(), format!("{unit}{}", py_rstrip(explicit_suffix)))
-}
-
-/// A format's fields as `format_kpi_parts` reads them (`resolve_format_parts`);
-/// the default is no format.
-#[derive(Default)]
-pub(crate) struct FormatParts<'a> {
-    pub spec: Option<&'a str>,
-    /// The predefined name the spec was resolved from (`ResolvedFormat.raw`);
-    /// the house rules (analytic notation, the sub-unit floor) key on it.
-    pub raw: Option<&'a str>,
-    pub prefix: &'a str,
-    pub suffix: &'a str,
-    pub notation: Option<&'a str>,
-    pub placement: SignPlacement,
-}
-
-/// A table column's shared magnitude as one row sees it
-/// (`ResolvedColumnSharedScale`). Production's authored
-/// `notation` overrides the scale's register (`format_value.py:319-323`):
-/// `FormatParts.notation` picks the word's register over the mode's.
-pub(crate) struct ScaledColumn<'a> {
-    pub exponent: i32,
-    pub digit_spec: &'a str,
-    /// `SuffixMode.REPEAT` picks the narrative register; else analytic. Every
-    /// nonzero row paints the word either way: a magnitude changes the value.
-    pub repeat: bool,
-}
-
-/// `format_kpi_parts`' switches.
-#[derive(Default)]
-pub(crate) struct PartsOptions<'a> {
-    /// d3's raw SI letter stays the magnitude suffix (`native=`).
-    pub native: bool,
-    pub keep_affix_gaps: bool,
-    pub sign_in_prefix: bool,
-    /// The column declares its unit once, so a `$` leads the digits whatever
-    /// the locale's placement (`anchored=`).
-    pub anchored: bool,
-    pub shared_scale: Option<ScaledColumn<'a>>,
-    /// The board's plain-digit sibling of each adaptive member (`currency`,
-    /// `number`), resolved against its `style.formats`
-    /// (`board_style.sub_unit_specs`); a member without an entry refuses. None
-    /// reads the engine's predefined siblings.
-    pub sub_unit_specs: Option<&'a std::collections::BTreeMap<String, String>>,
-    /// The cell's own JSON number, for a caller whose production twin keeps an
-    /// integer cell an `int` (the table; the KPI coerces to float first). A
-    /// refusal quotes it as that type's `repr`.
-    pub cell: Option<&'a serde_json::Number>,
-}
-
-/// `format_kpi_parts`' lanes, and the same pieces as `format_value` wraps
-/// them (`format_d3(value, spec, prefix, suffix)`): the authored affixes raw,
-/// outer whitespace included, around the number and its magnitude word, which
-/// is what a width measurement reads.
-pub(crate) struct KpiParts {
-    pub prefix: String,
-    pub number: String,
-    pub suffix: String,
-    pub measured_prefix: String,
-    pub measured_suffix: String,
-}
-
-/// Format a numeric cell into its `(prefix, number, suffix)` lanes.
-///
-/// Mirrors `format_kpi_parts` (`compile/format_value.py:194-391`), the one
-/// reading of the lane law for the KPI (`kpi.py:364-371`: no shared scale, no
-/// anchor, the sign placed into the prefix) and the table's numeric lanes
-/// (`table.py:2618-2626`: `keep_affix_gaps`, `anchored`, the column's shared
-/// scale). The currency and percent affixes are the active locale's: d3 never
-/// sees the `$`, so a suffix currency (`1.235 €`) and a percent with a gap
-/// (`50,0 %`) land in the suffix lane with their gap.
-pub(crate) fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result<KpiParts, Diagnostic> {
-    let (explicit_prefix, explicit_suffix) = (f.prefix, f.suffix);
-    // The spec is resolved; the house rules key on the predefined name it was
-    // resolved from (`parts.raw` / `is_house`, format_value.py:255-256).
-    let is_house = f.raw.is_some_and(|raw| predefined_number_spec(raw).is_some());
-    let mut format_spec = f.spec.unwrap_or("").to_string();
-
-    // A shared scale has baked the column's one magnitude, so a per-row
-    // decision would second-guess that vote (format_value.py:258-262).
-    if o.shared_scale.is_none() {
-        if let Some((raw, fallback)) = f.raw.and_then(|raw| Some((raw, d3rs::format::sub_unit_fallback(raw)?))) {
-            let sibling = match o.sub_unit_specs {
-                Some(siblings) => siblings
-                    .get(raw)
-                    .map(String::as_str)
-                    .ok_or_else(|| format!("payload carries no sub-unit spec for {raw:?}"))?,
-                None => d3rs::format::sub_unit_engine_spec(fallback),
-            };
-            format_spec = d3rs::format::sub_unit_spec_for_value(&format_spec, sibling, value)?;
-        }
-    }
-
-    // format_value.py:264-275: a native formatter knows its own unit; the
-    // authored affix rides around number-and-unit.
-    if let Some((number, unit)) = d3rs::native::predefined_native(&format_spec, value).map_err(Diagnostic::refused)? {
-        let (prefix, number) = if o.sign_in_prefix {
-            let (prefix, _, number) = sign_into_prefix(explicit_prefix, "", &number, f.placement);
-            (prefix, number)
-        } else {
-            (explicit_prefix.to_string(), number)
-        };
-        let (prefix_lane, suffix_lane) = native_affix_lanes(&prefix, &unit, explicit_suffix, o.keep_affix_gaps);
-        return Ok(KpiParts {
-            prefix: prefix_lane,
-            number,
-            suffix: suffix_lane,
-            measured_prefix: explicit_prefix.to_string(),
-            measured_suffix: format!("{unit}{explicit_suffix}"),
-        });
-    }
-
-    check_percent_range(value, o.cell, &format_spec)?;
-
-    let locale = active_number_locale();
-    let mut d3_prefix = String::new();
-    // As `format_value` prints it, gap included; the lanes carry it stripped.
-    let mut magnitude_word = String::new();
-    let mut d3_suffix = String::new();
-    let mut number_str;
-    if format_spec.is_empty() {
-        // format_value.py:363-372: no spec is exact digits, an integral value
-        // below 1e15 through d3's `,d` (a negative zero is `0`) and every
-        // other float through `,.2f`, under the board's locale; d3 supplies
-        // the house minus.
-        number_str = if value == value.trunc() && value.abs() < 1e15 {
-            ::bind::formats::locale::d3_format(",d", if value == 0.0 { 0.0 } else { value })?
-        } else {
-            ::bind::formats::locale::d3_format(d3rs::format::SUB_UNIT_NUMBER_SPEC, value)?
-        };
-    } else {
-        if format_spec.contains('$') {
-            [d3_prefix, d3_suffix] =
-                if o.anchored { [locale.currency_front(), String::new()] } else { locale.locale.currency.clone() };
-        }
-        let format_spec_clean = format_spec.replace('$', "");
-        let effective_notation: Option<String> = f.notation.map(str::to_string).or_else(|| {
-            if is_house {
-                Some("analytic".to_string())
-            } else {
-                None
-            }
-        });
-        if let Some(scale) = &o.shared_scale {
-            // The column's one baked magnitude, never the value's own SI
-            // letter (format_value.py:300-331).
-            number_str = ::bind::formats::locale::d3_format(scale.digit_spec, value / 10_f64.powi(scale.exponent))?;
-            if value != 0.0 && !number_str.chars().any(|c| ('1'..='9').contains(&c)) {
-                // Too small for the column's decimals: the grid's smallest
-                // step as a bound, never a bare zero.
-                let decimals = d3rs::format::parse_parts(scale.digit_spec)?
-                    .precision
-                    .ok_or_else(|| format!("baked digit spec {:?} has no precision", scale.digit_spec))?;
-                let step = 10_f64.powi(-(decimals as i32)).copysign(value);
-                let bound = if value > 0.0 { "<" } else { ">" };
-                number_str = format!("{bound}{}", ::bind::formats::locale::d3_format(scale.digit_spec, step)?);
-            }
-            if value != 0.0 {
-                let analytic = match f.notation {
-                    None => !scale.repeat,
-                    Some("analytic") => true,
-                    Some("narrative") => false,
-                    Some(other) => {
-                        return Err(Diagnostic::refused(format!(
-                            "format notation {other:?} is neither analytic nor narrative"
-                        )))
-                    }
-                };
-                magnitude_word = suffix_at_register(scale.exponent, analytic)?;
-            }
-        } else if format_spec_clean.ends_with('s') {
-            let raw_formatted = ::bind::formats::locale::d3_format(&format_spec_clean, value)?;
-            let (num_part, si_char) = split_si_suffix(&raw_formatted);
-            number_str = num_part.to_string();
-            if !MAGNITUDE_CHARS.contains(&si_char) {
-                // Not a recognized magnitude prefix (e.g. milli/micro) — stays
-                // glued to the number string, matching production's loop that
-                // only substitutes for a key it has a table entry for
-                // (the locale's `magnitudes`). Checked before the
-                // native/notation branch below: an unrecognized char must stay
-                // glued regardless of notation, not just on the native path.
-                number_str = raw_formatted;
-            } else if o.native || effective_notation.is_none() {
-                magnitude_word = si_char.to_string();
-            } else {
-                magnitude_word = printed_magnitude_word(si_char, effective_notation.as_deref().unwrap_or(""))?;
-            }
-        } else {
-            number_str = ::bind::formats::locale::d3_format(&format_spec_clean, value)?;
-        }
-        if format_spec.contains('%') {
-            if let Some(stripped) = number_str.strip_suffix(locale.locale.percent.as_str()) {
-                d3_suffix = locale.locale.percent.clone();
-                number_str = stripped.to_string();
-            }
-        }
-    }
-
-    // The lane drops the word's leading gap: the painter carries it as
-    // geometry (format_value.py's `.strip()`).
-    let magnitude_suffix = py_strip(&magnitude_word);
-    let measured_prefix = format!("{explicit_prefix}{d3_prefix}");
-    let measured_suffix = format!("{magnitude_word}{d3_suffix}{explicit_suffix}");
-    // format_value.py:374-391.
-    let (explicit_prefix, d3_prefix, number) = if o.sign_in_prefix {
-        sign_into_prefix(explicit_prefix, &d3_prefix, py_strip(&number_str), f.placement)
-    } else {
-        (explicit_prefix.to_string(), d3_prefix, py_strip(&number_str).to_string())
-    };
-    let (prefix, suffix) = merge_affix_lanes(
-        &explicit_prefix,
-        &d3_prefix,
-        magnitude_suffix,
-        &d3_suffix,
-        explicit_suffix,
-        o.keep_affix_gaps,
-    );
-    Ok(KpiParts { prefix, number, suffix, measured_prefix, measured_suffix })
-}
-
-// SI prefixes production splits out of a magnitude suffix (format_d3.py's
-// _D3_TO_ANALYTIC/_D3_TO_NARRATIVE keys). Anything else stays glued to the
-// number string, unstripped — matches the production loop, which only
-// recognizes these characters.
-const MAGNITUDE_CHARS: [&str; 8] = ["k", "M", "G", "T", "P", "E", "Z", "Y"];
-
-/// `_check_percent_range` (`format_value.py:78-93`): a `%` spec that does not
-/// open with `+` (the delta formats) is fed ratios, so a value of 10 or more
-/// is a forgotten division by 100 and refuses; a negative value is a real loss ratio and never does. The refusal quotes the value
-/// as production holds it (`{value!r}`): the cell's own number when the caller
-/// kept it, else the float compared.
-pub(crate) fn check_percent_range(
-    value: f64,
-    cell: Option<&serde_json::Number>,
-    format_spec: &str,
-) -> Result<(), Diagnostic> {
-    let ratio_shaped = value >= 10.0;
-    if !format_spec.ends_with('%') || format_spec.starts_with('+') || !ratio_shaped {
-        return Ok(());
-    }
-    let quoted = cell.map_or_else(|| serde_json::json!(value), |n| serde_json::Value::Number(n.clone()));
-    Err(Diagnostic::new(&codes::ERR_PERCENT_RANGE, [("format_spec", serde_json::json!(format_spec)), ("value", quoted)]))
-}
-
-/// `_sign_into_prefix` (`format_value.py:178-191`): the number's leading sign
-/// (`split_leading_sign`, `text/format_d3.py:539-543`: `−`, `+` or `-`) moves
-/// ahead of both prefixes, or, `after_prefix` with an authored prefix, sits
-/// between it and d3's `$`, which joins the number lane. No prefix: untouched.
-fn sign_into_prefix(
-    explicit_prefix: &str,
-    d3_prefix: &str,
-    number: &str,
-    placement: SignPlacement,
-) -> (String, String, String) {
-    if explicit_prefix.is_empty() && d3_prefix.is_empty() {
-        return (String::new(), String::new(), number.to_string());
-    }
-    let (sign, digits) = match number.chars().next() {
-        Some(c @ ('\u{2212}' | '+' | '-')) => number.split_at(c.len_utf8()),
-        _ => ("", number),
-    };
-    if !explicit_prefix.is_empty() && placement == SignPlacement::AfterPrefix {
-        return (explicit_prefix.to_string(), String::new(), format!("{sign}{d3_prefix}{digits}"));
-    }
-    (format!("{sign}{explicit_prefix}"), d3_prefix.to_string(), digits.to_string())
 }
 
 #[cfg(test)]
 mod axis_title_tests {
     use super::*;
-
-    fn title_style(size: f64, padding: f64, visible: Option<bool>) -> AxisTitle {
-        serde_json::from_value(serde_json::json!({
-            "font": {"size": size, "case": "title"},
-            "padding": padding,
-            "visible": visible,
-        }))
-        .unwrap()
-    }
 
     #[test]
     fn axis_title_text_prefers_axis_label_then_field_label() {
@@ -4503,107 +1415,6 @@ mod axis_title_tests {
         let labels = FieldLabels::from([("seg".to_string(), "customer SEG".to_string())]);
         assert_eq!(field_display_text("seg", &labels, "title").unwrap(), "customer SEG");
         assert_eq!(field_display_text("revenue_usd", &labels, "title").unwrap(), "Revenue ($)");
-    }
-
-    #[test]
-    fn value_ticks_run_outward_from_the_axis_edge_on_each_row() {
-        let t = ticks(serde_json::json!({"visible": true, "color": "#112233", "width": 2.0}));
-        let left = print::print(&value_ticks(&t, [tick_row(10.0, 3.4)], 50.5, -1.0, 6.0, &[]).unwrap());
-        assert_eq!(
-            left,
-            "<line x1=\"44.5\" y1=\"13.5\" x2=\"50.5\" y2=\"13.5\" \
-             stroke=\"#112233\" stroke-width=\"2\"/>"
-        );
-        let right = print::print(&value_ticks(&t, [13.5], 50.5, 1.0, 6.0, &[]).unwrap());
-        assert!(right.contains("x1=\"50.5\"") && right.contains("x2=\"56.5\""));
-    }
-
-    #[test]
-    fn a_tick_without_an_ink_refuses_by_name() {
-        let t = ticks(serde_json::json!({"visible": true}));
-        let err = value_ticks(&t, [13.5], 50.5, 1.0, 6.0, &[]).unwrap_err();
-        assert_eq!(err, "axis: ticks.color absent (theme required)");
-    }
-
-    fn ticks(json: serde_json::Value) -> AxisTicks {
-        serde_json::from_value(json).unwrap()
-    }
-
-    #[test]
-    fn axis_title_band_matches_measured_production_constant() {
-        // charts/bar-charts_4 category_columns_styled / charts/area-charts_0
-        // signup_area / guides/getting-started_0 documents_chart all resolve
-        // title.font.size=11.0, title.padding=10.0 — measured band is exactly
-        // 21.0 (deleting either term from the sum must fail this).
-        let style = title_style(11.0, 10.0, Some(true));
-        assert_eq!(axis_title_band(&style, "revenue"), 21.0);
-    }
-
-    #[test]
-    fn a_restored_axis_title_reserves_fifteen_pixels_beside_its_axis() {
-        // Vega's default title (11px, 4px padding): 4 + round(2.31) + round(8.8).
-        let title = vega_default_axis_title(None);
-        assert_eq!(y_title_extra(&title, "Conversion"), 15.0);
-        assert_eq!(y_title_extra(&title, ""), 0.0);
-    }
-
-    #[test]
-    fn axis_title_band_is_zero_when_hidden_or_textless() {
-        let visible = title_style(11.0, 10.0, Some(true));
-        assert_eq!(axis_title_band(&visible, ""), 0.0);
-        let hidden = title_style(11.0, 10.0, Some(false));
-        assert_eq!(axis_title_band(&hidden, "revenue"), 0.0);
-    }
-
-    #[test]
-    fn emit_axis_title_bottom_places_baseline_at_measured_offset() {
-        // Measured production: bar-charts_4's x-axis title baseline sits at
-        // val tick label baseline (14.8, from val_pad=6 + val_font_size*0.8)
-        // + label_font_size (11) + title.padding (10) = 35.8, within 0.2px of
-        // the golden's 36.0 (see axis_title_band's doc for the residual).
-        // The title lives inside Vega's axis group, which the ticks and
-        // gridlines already crisp-shift by +0.5, so its x is `center_x +
-        // 0.5`.
-        let style = title_style(11.0, 10.0, Some(true));
-        let out = print::print(&axis_title_bottom("revenue", &style, 239.0, 14.8, 11.0, None).into_iter().collect::<Vec<_>>());
-        assert!(out.contains("y=\"35.8\""), "expected baseline near 35.8: {out}");
-        assert!(out.contains("x=\"239.5\""), "plot_x + 0.5 + pw/2: {out}");
-        assert!(out.contains(">revenue<"));
-    }
-
-    /// The bottom title's x carries the axis group's +0.5 crisp translate
-    /// (the same shift `tickRound`'d gridlines already take) — isolated
-    /// here from the baseline math above so a regression that drops just
-    /// the 0.5 term fails on its own.
-    #[test]
-    fn emit_axis_title_bottom_x_carries_the_axis_groups_crisp_translate() {
-        let style = title_style(11.0, 10.0, Some(true));
-        let out = print::print(&axis_title_bottom("revenue", &style, 100.0, 14.8, 11.0, None).into_iter().collect::<Vec<_>>());
-        assert!(out.contains("x=\"100.5\""), "center_x + 0.5: {out}");
-    }
-
-    #[test]
-    fn axis_title_rotated_places_title_past_the_label_edge() {
-        // Measured production: bar-charts_4's category title x is exactly
-        // 10.0px (title.padding) further from the plot than the label's own
-        // left edge, plus the fixed 2.0px rotate nudge — deleting either term
-        // collapses the title onto the label. The title's y (its position
-        // ALONG the axis) carries the same +0.5 crisp translate as the x
-        // does on a bottom title.
-        let style = title_style(11.0, 10.0, Some(true));
-        let out = print::print(&axis_title_rotated("category", &style, 16.0, 167.0, -1.0, None).into_iter().collect::<Vec<_>>());
-        assert!(out.contains("x=\"4\""), "expected 16 - (10 + 2): {out}");
-        assert!(out.contains("rotate(-90 4 167.5)"), "plot_y + 0.5 + ph/2: {out}");
-    }
-
-    /// The rotated title's y carries the axis group's +0.5 crisp translate,
-    /// isolated from the label-edge math above.
-    #[test]
-    fn axis_title_rotated_y_carries_the_axis_groups_crisp_translate() {
-        let style = title_style(11.0, 10.0, Some(true));
-        let out = print::print(&axis_title_rotated("category", &style, 16.0, 100.0, -1.0, None).into_iter().collect::<Vec<_>>());
-        assert!(out.contains("y=\"100.5\""), "center_y + 0.5: {out}");
-        assert!(out.contains("rotate(-90 4 100.5)"), "rotate pivot uses the shifted y too: {out}");
     }
 }
 
@@ -4628,10 +1439,10 @@ mod format_y_label_tests {
             scientific_format: None,
             column_forming: None,
         };
-        let slot = |json: &str| serde_json::from_str::<FormatSlot>(json).unwrap();
+        let slot = |json: &str| serde_json::from_str::<ResolvedFormat>(json).unwrap();
         let usd = slot(r#"{"spec": ",.0f", "prefix": "US$"}"#);
         let chf = slot(r#"{"spec": ",.0f", "suffix": " CHF"}"#);
-        let label = |tl: &TickLabelConfig, slot: &FormatSlot, v: f64, idx: usize| {
+        let label = |tl: &TickLabelConfig, slot: &ResolvedFormat, v: f64, idx: usize| {
             format_y_label(v, None, Some(tl), Some(slot), idx, 4).unwrap()
         };
         let last = tl(Some(false));
@@ -4730,7 +1541,7 @@ mod format_y_label_tests {
         // (`axis_y.labels.format: currency_whole`): resolve bakes no `tick_label`
         // for an author-written non-SI format — production's VL spec reads
         // `labels.format` ("$,.0f") directly, with no labelExpr override.
-        assert_eq!(format_y_label(30000.0, None, None, Some(&FormatSlot::from("$,.0f")), 0, 1).unwrap(), "$30,000");
+        assert_eq!(format_y_label(30000.0, None, None, Some(&ResolvedFormat::from("$,.0f")), 0, 1).unwrap(), "$30,000");
     }
 
     #[test]
@@ -4740,7 +1551,7 @@ mod format_y_label_tests {
         // is the more specific/authoritative signal when it does.
         let tl = TickLabelConfig { format: ",.1f".to_string(), ..default_tick_label() };
         assert_eq!(
-            format_y_label(30000.0, None, Some(&tl), Some(&FormatSlot::from("$,.0f")), 0, 1).unwrap(),
+            format_y_label(30000.0, None, Some(&tl), Some(&ResolvedFormat::from("$,.0f")), 0, 1).unwrap(),
             "30,000.0"
         );
     }
@@ -4875,12 +1686,12 @@ mod format_y_label_tests {
         assert_eq!(format_y_label(2.0, None, Some(&tl), None, 2, 3).unwrap(), "2CCC");
     }
 
-    fn currency_ruler() -> RulerConfig {
+    fn currency_ruler() -> ::layout::chrome::axis_ladder::RulerConfig {
         // playground/chart-lab-import-review's line_multi_2_review: the
         // compiled labelExpr is `(datum.index === 1 ?
         // format(v/1000, "$,.1~f") : format(v/1000, ",.1~f")) +
         // (v !== 0 && datum.index === 1 ? " K" : "<pad>")`.
-        RulerConfig {
+        ::layout::chrome::axis_ladder::RulerConfig {
             exponent: 3,
             mode: "anchor".to_string(),
             digit_spec: ",.1~f".to_string(),
@@ -4904,8 +1715,8 @@ mod format_y_label_tests {
         );
     }
 
-    fn affixed_slot(prefix: &str, suffix: &str) -> FormatSlot {
-        FormatSlot { spec: ",.0f".to_string(), prefix: prefix.to_string(), suffix: suffix.to_string(), ..FormatSlot::default() }
+    fn affixed_slot(prefix: &str, suffix: &str) -> ResolvedFormat {
+        ResolvedFormat { spec: ",.0f".to_string(), prefix: prefix.to_string(), suffix: suffix.to_string(), ..ResolvedFormat::default() }
     }
 
     /// `inject_axis_numeral_expr`'s ruler arm: an authored prefix leads the
@@ -5018,7 +1829,7 @@ mod format_y_label_tests {
         );
     }
 
-    fn repeat_currency_ruler() -> RulerConfig {
+    fn repeat_currency_ruler() -> ::layout::chrome::axis_ladder::RulerConfig {
         // playground/chart-lab-import-review's bar_review (B7): the resolved
         // payload's axis_y.ruler carries `mode: "repeat"`, `reserve: false`
         // (so `reservation` bakes to ""), a `$` prefix, and `prefix_repeats:
@@ -5030,7 +1841,7 @@ mod format_y_label_tests {
         // semantics pin `ruler` to `axis_y` even when the measure axis
         // renders on a horizontal bar's visual x — this ladder is the one
         // `format_tick_labels` reads for both orientations.
-        RulerConfig {
+        ::layout::chrome::axis_ladder::RulerConfig {
             exponent: 3,
             mode: "repeat".to_string(),
             digit_spec: ",.1~f".to_string(),
@@ -5157,28 +1968,19 @@ pub struct ScaleTarget {
 
 /// Board-wide value→palette-slot binding for one categorical field, deserialized straight off the
 /// resolved chart's `category_colors` list. Bind owns it and the laws that read it.
-pub use ::bind::category_colors::{color_at as category_color, CategoryColorScale};
+pub use ::bind::category_colors::{category_scale_for, color_at as category_color, CategoryColorScale};
 
-/// The board-wide scale for `field`, if this chart's own (already-narrowed)
-/// `category_colors` list carries one — mirrors `category_scale_for`.
-pub fn category_scale_for<'a>(
-    category_colors: &'a [CategoryColorScale],
-    field: &str,
-) -> Option<&'a CategoryColorScale> {
-    category_colors.iter().find(|s| s.field == field)
-}
-
-/// [`category_color`] as a [`crate::pattern::Paint`]: the tile of the value's palette slot when
+/// [`category_color`] as a [`::layout::pattern::Paint`]: the tile of the value's palette slot when
 /// `plan` patterns it. A pinned value of an unpatterned chart needs no slot.
 pub fn category_paint(
     scale: &CategoryColorScale,
     value: &str,
     palette: &[String],
-    plan: &crate::pattern::PatternPlan,
-) -> Result<crate::pattern::Paint, String> {
+    plan: &::layout::pattern::PatternPlan,
+) -> Result<::layout::pattern::Paint, String> {
     let hue = category_color(scale, value, palette)?;
     if !plan.is_active() {
-        return Ok(crate::pattern::Paint::Color(hue));
+        return Ok(::layout::pattern::Paint::Color(hue));
     }
     let rung = scale.slots.get_index_of(value).ok_or_else(|| format!("`{value}` has no place in the board's `{}` category-color scale.", scale.field))?;
     plan.category(::bind::category_colors::slot_for(scale, value, palette.len())?, rung, scale.slots.len(), &hue)
@@ -5212,7 +2014,7 @@ pub fn category_ink(
 /// alphabetical, dash-cycle, whatever the family already builds). Every
 /// family's series-fill lookup routes through this one function so the
 /// precedence lives in exactly one place. `plan` swaps in the value's pattern tile; a family with
-/// no pattern channel passes the default plan and takes [`Paint::color`](crate::pattern::Paint::color). A `value` absent from
+/// no pattern channel passes the default plan and takes [`Paint::color`](::layout::pattern::Paint::color). A `value` absent from
 /// `palette_domain` refuses — the same guarantee bar.rs's pre-#7167 "series
 /// {s} not in palette domain" error made, since every wired caller's domain
 /// is built from the same rows the value comes from. `palette` is a
@@ -5222,8 +2024,8 @@ pub fn series_color(
     palette_domain: &[String],
     palette: &[String],
     scale: Option<&CategoryColorScale>,
-    plan: &crate::pattern::PatternPlan,
-) -> Result<crate::pattern::Paint, String> {
+    plan: &::layout::pattern::PatternPlan,
+) -> Result<::layout::pattern::Paint, String> {
     if let Some(scale) = scale {
         return category_paint(scale, value, palette, plan);
     }
@@ -5233,7 +2035,7 @@ pub fn series_color(
         .ok_or_else(|| format!("internal error — {value:?} not in this chart's own color domain"))?;
     let hue = ::bind::category_colors::position_fill(palette, idx)?;
     if !plan.is_active() {
-        return Ok(crate::pattern::Paint::Color(hue.to_string()));
+        return Ok(::layout::pattern::Paint::Color(hue.to_string()));
     }
     plan.category(idx, idx, palette_domain.len(), hue)
 }
@@ -5272,15 +2074,7 @@ pub fn series_ink(
     }
 }
 
-/// `companion_color_for_fill`: the companion ink occupying `fill`'s palette
-/// slot, else the fill itself.
-pub fn companion_for_fill(fill: &str, palette: &[String], companions: &[String]) -> String {
-    palette
-        .iter()
-        .position(|c| c == fill)
-        .and_then(|idx| companions.get(idx))
-        .map_or_else(|| fill.to_string(), Clone::clone)
-}
+pub use ::bind::layers::companion_for_fill;
 
 /// A non-stacked per_series cell's ink: the companion at the series' rank in
 /// the sorted series list, wrapping past the list's end
@@ -5348,14 +2142,14 @@ mod category_color_tests {
     /// slot the board's scale seats the value in.
     #[test]
     fn series_color_is_the_plain_color_without_a_pattern_and_the_slot_tile_with_one() {
-        use crate::pattern::{Paint, PatternPlan};
+        use ::layout::pattern::{Paint, PatternPlan};
         let s = scale(json!({"field": "region", "slots": {"North": 0, "East": 1}, "overrides": {}}));
         let palette = pal(&["#aa0000", "#00aa00"]);
         let domain = vec!["East".to_string(), "North".to_string()];
         let plain = PatternPlan::default();
         assert_eq!(series_color("East", &domain, &palette, Some(&s), &plain).unwrap(), Paint::Color("#00aa00".into()));
         let resolved = json!({"id": "c", "pattern": {"field": "region", "scale": "category", "motifs": ["hatch-45", "crosshatch"], "ground": "background", "inverse": false}, "canvas": "#ffffff"});
-        let plan = PatternPlan::from_resolved(&resolved).unwrap();
+        let plan = crate::pattern::plan(&resolved).unwrap();
         let east = series_color("East", &domain, &palette, Some(&s), &plan).unwrap();
         assert!(east.for_mark(100.0, "none", 0.0).fill.contains("crosshatch-00aa00-ffffff"), "East is slot 1");
         let north = series_color("North", &domain, &palette, None, &plan).unwrap();
@@ -5366,12 +2160,11 @@ mod category_color_tests {
     /// slot: a pin gives slot 5 to the first of three values, which is still the first rung.
     #[test]
     fn a_ladder_follows_the_scale_s_value_order_not_the_palette_slot() {
-        use crate::pattern::PatternPlan;
         let s = scale(json!({"field": "region", "slots": {"C": 5, "A": 0, "B": 1}, "overrides": {}}));
         let palette = pal(&["#222222"; 10]);
         let domain = vec!["A".to_string(), "B".to_string(), "C".to_string()];
         let resolved = json!({"id": "c", "pattern": {"field": "region", "scale": "category", "ladder": "one-ink", "color": "#222222", "ground": "background", "inverse": false}, "canvas": "#ffffff"});
-        let plan = PatternPlan::from_resolved(&resolved).unwrap();
+        let plan = crate::pattern::plan(&resolved).unwrap();
         let fill = |value: &str| series_color(value, &domain, &palette, Some(&s), &plan).unwrap().for_mark(100.0, "none", 0.0).fill;
         assert_eq!(fill("C"), "#222222", "the first value is solid");
         assert!(fill("A").starts_with("url(#"), "the second is the loose dots");
@@ -5504,17 +2297,17 @@ mod format_slot_tests {
     use super::*;
     use serde_json::json;
 
-    fn slot(v: Value) -> FormatSlot {
+    fn slot(v: Value) -> ResolvedFormat {
         serde_json::from_value(v).unwrap()
     }
 
     fn slot_err(v: Value) -> String {
-        serde_json::from_value::<FormatSlot>(v).unwrap_err().to_string()
+        serde_json::from_value::<ResolvedFormat>(v).unwrap_err().to_string()
     }
 
     #[test]
     fn a_bare_string_and_a_raw_carrying_object_read_as_the_same_spec() {
-        assert_eq!(slot(json!(",.2~f")), FormatSlot::from(",.2~f"));
+        assert_eq!(slot(json!(",.2~f")), ResolvedFormat::from(",.2~f"));
         let named = slot(json!({"spec": ".3~s", "raw": "number"}));
         assert_eq!((named.spec.as_str(), named.raw.as_deref()), (".3~s", Some("number")));
         assert!(!named.has_affix());
@@ -5530,7 +2323,7 @@ mod format_slot_tests {
         }))
         .unwrap();
         let notated = slot(json!({"spec": "$.3~s", "notation": "analytic", "raw": "currency_compact"}));
-        let paint = |value: f64, format: Option<&FormatSlot>| {
+        let paint = |value: f64, format: Option<&ResolvedFormat>| {
             format_y_label(value, None, Some(&tick_label), format, 0, 1).unwrap()
         };
         assert_eq!(paint(2000.0, None), "$2k");
@@ -5546,15 +2339,15 @@ mod format_slot_tests {
         }));
         assert_eq!(
             full,
-            FormatSlot {
+            ResolvedFormat {
                 spec: ".3~s".into(),
                 prefix: "CHF ".into(),
                 suffix: " net".into(),
-                notation: Some("analytic".into()),
+                notation: Some(Notation::Analytic),
                 sign_placement: Some(SignPlacement::BeforePrefix),
-                repeat: Some("every".into()),
+                repeat: Some(Repeat::Every),
                 raw: Some("number".into()),
-                bare: None,
+                ..ResolvedFormat::default()
             }
         );
         // `FormatConfig` dumps unset fields as null.
@@ -5586,7 +2379,7 @@ mod format_slot_tests {
         ] {
             let parsed = slot(wire);
             assert_eq!((parsed.spec.as_str(), parsed.prefix.as_str()), ("", "US$"));
-            assert!(parsed.paint(5.0).unwrap_err().contains("needs a d3 spec"));
+            assert!(parsed.paint(&active_number_locale(), 5.0).unwrap_err().contains("needs a d3 spec"));
         }
     }
 
@@ -5613,7 +2406,7 @@ mod format_slot_tests {
             (json!({"spec": ",.0f", "suffix": " CHF"}), ["\u{2212}1,000 CHF", "0", "1,000 CHF"]),
         ] {
             let slot = slot(fmt.clone());
-            let ticks: Vec<String> = [-1000.0, 0.0, 1000.0].iter().map(|&v| slot.paint_tick(v).unwrap()).collect();
+            let ticks: Vec<String> = [-1000.0, 0.0, 1000.0].iter().map(|&v| slot.paint_tick(&active_number_locale(), v).unwrap()).collect();
             assert_eq!(ticks, expected, "{fmt}");
         }
     }
@@ -5621,7 +2414,7 @@ mod format_slot_tests {
     #[test]
     fn a_plain_axis_si_tick_spells_billions_b_never_g() {
         let slot = slot(json!({"spec": ".3~s"}));
-        let ticks: Vec<String> = [0.0, 1.0e6, 1.0e9, 1.0e10].iter().map(|&v| slot.paint_tick(v).unwrap()).collect();
+        let ticks: Vec<String> = [0.0, 1.0e6, 1.0e9, 1.0e10].iter().map(|&v| slot.paint_tick(&active_number_locale(), v).unwrap()).collect();
         assert_eq!(ticks, ["0", "1M", "1B", "10B"]);
     }
 
@@ -5630,7 +2423,7 @@ mod format_slot_tests {
         let es = ::bind::formats::locale::en_us_with_words(["K", "M", "\u{a0}mil M", "\u{a0}B"], ["k", "m", "bn", "trn"]);
         let ticks = ::bind::formats::locale::with_number_locale(&es, || {
             let slot = slot(json!({"spec": ".3~s"}));
-            [1.0e3, 1.0e9, 1.0e12].map(|v| slot.paint_tick(v).unwrap())
+            [1.0e3, 1.0e9, 1.0e12].map(|v| slot.paint_tick(&active_number_locale(), v).unwrap())
         });
         assert_eq!(ticks, ["1k", "1\u{a0}mil M", "1T"]);
     }
@@ -5640,7 +2433,7 @@ mod format_slot_tests {
     #[test]
     fn a_plain_axis_zero_tick_drops_the_spec_currency_symbol() {
         let slot = slot(json!({"spec": "$,.0f"}));
-        let ticks: Vec<String> = [-1000.0, 0.0, 1000.0].iter().map(|&v| slot.paint_tick(v).unwrap()).collect();
+        let ticks: Vec<String> = [-1000.0, 0.0, 1000.0].iter().map(|&v| slot.paint_tick(&active_number_locale(), v).unwrap()).collect();
         assert_eq!(ticks, ["\u{2212}$1,000", "0", "$1,000"]);
     }
 
@@ -5649,11 +2442,11 @@ mod format_slot_tests {
     #[test]
     fn a_signed_magnitude_places_its_sign_against_the_prefix() {
         let glued = slot(json!({"spec": ",.0f", "prefix": "US$", "suffix": "/mo"}));
-        assert_eq!(glued.paint_signed('+', 500.0).unwrap(), "+US$500/mo");
+        assert_eq!(glued.paint_signed(&active_number_locale(), '+', 500.0).unwrap(), "+US$500/mo");
         let after = slot(json!({"spec": ",.0f", "prefix": "US$", "sign_placement": "after_prefix"}));
-        assert_eq!(after.paint_signed('\u{2212}', 500.0).unwrap(), "US$\u{2212}500");
+        assert_eq!(after.paint_signed(&active_number_locale(), '\u{2212}', 500.0).unwrap(), "US$\u{2212}500");
         let bare = slot(json!({"spec": ",.0f", "suffix": " CHF"}));
-        assert_eq!(bare.paint_signed('+', 500.0).unwrap(), "+500 CHF");
+        assert_eq!(bare.paint_signed(&active_number_locale(), '+', 500.0).unwrap(), "+500 CHF");
     }
 
     /// Oracle: `format_d3(value, spec, prefix, suffix, notation, placement)`
@@ -5662,46 +2455,46 @@ mod format_slot_tests {
     #[test]
     fn a_prefix_leads_a_sign_by_default_only_when_glued() {
         let glued = slot(json!({"spec": ",.0f", "prefix": "US$", "raw": "integer"}));
-        assert_eq!(glued.paint(1200.0).unwrap(), "US$1,200");
-        assert_eq!(glued.paint(-500.0).unwrap(), "\u{2212}US$500");
-        assert_eq!(glued.paint(0.0).unwrap(), "US$0");
+        assert_eq!(glued.paint(&active_number_locale(), 1200.0).unwrap(), "US$1,200");
+        assert_eq!(glued.paint(&active_number_locale(), -500.0).unwrap(), "\u{2212}US$500");
+        assert_eq!(glued.paint(&active_number_locale(), 0.0).unwrap(), "US$0");
         let spaced = slot(json!({"spec": ",.0f", "prefix": "CHF ", "raw": "integer"}));
-        assert_eq!(spaced.paint(1200.0).unwrap(), "CHF 1,200");
-        assert_eq!(spaced.paint(-500.0).unwrap(), "CHF \u{2212}500");
+        assert_eq!(spaced.paint(&active_number_locale(), 1200.0).unwrap(), "CHF 1,200");
+        assert_eq!(spaced.paint(&active_number_locale(), -500.0).unwrap(), "CHF \u{2212}500");
     }
 
     #[test]
     fn an_authored_sign_placement_wins_over_the_prefix_default() {
         let after = slot(json!({"spec": ",.0f", "prefix": "US$", "sign_placement": "after_prefix"}));
-        assert_eq!(after.paint(-500.0).unwrap(), "US$\u{2212}500");
+        assert_eq!(after.paint(&active_number_locale(), -500.0).unwrap(), "US$\u{2212}500");
         let before = slot(json!({"spec": ",.0f", "prefix": "CHF ", "sign_placement": "before_prefix"}));
-        assert_eq!(before.paint(-500.0).unwrap(), "\u{2212}CHF 500");
+        assert_eq!(before.paint(&active_number_locale(), -500.0).unwrap(), "\u{2212}CHF 500");
     }
 
     #[test]
     fn a_suffix_trails_the_digits() {
         let suffix = slot(json!({"spec": ",.0f", "suffix": " CHF", "raw": "integer"}));
-        assert_eq!(suffix.paint(1200.0).unwrap(), "1,200 CHF");
-        assert_eq!(suffix.paint(-500.0).unwrap(), "\u{2212}500 CHF");
+        assert_eq!(suffix.paint(&active_number_locale(), 1200.0).unwrap(), "1,200 CHF");
+        assert_eq!(suffix.paint(&active_number_locale(), -500.0).unwrap(), "\u{2212}500 CHF");
         let pct = slot(json!({"spec": ".1%", "suffix": " YoY", "raw": ".1%"}));
-        assert_eq!(pct.paint(0.123).unwrap(), "12.3% YoY");
-        assert_eq!(pct.paint(-0.05).unwrap(), "\u{2212}5.0% YoY");
+        assert_eq!(pct.paint(&active_number_locale(), 0.123).unwrap(), "12.3% YoY");
+        assert_eq!(pct.paint(&active_number_locale(), -0.05).unwrap(), "\u{2212}5.0% YoY");
     }
 
     #[test]
     fn a_notation_respells_the_si_letter_and_only_an_si_spec() {
         let analytic = slot(json!({"spec": ".3~s", "prefix": "US$", "notation": "analytic"}));
-        assert_eq!(analytic.paint(1_234_567.0).unwrap(), "US$1.23M");
-        assert_eq!(analytic.paint(2500.0).unwrap(), "US$2.5K");
+        assert_eq!(analytic.paint(&active_number_locale(), 1_234_567.0).unwrap(), "US$1.23M");
+        assert_eq!(analytic.paint(&active_number_locale(), 2500.0).unwrap(), "US$2.5K");
         let narrative = slot(json!({"spec": ".3~s", "prefix": "US$", "notation": "narrative"}));
-        assert_eq!(narrative.paint(1_234_567.0).unwrap(), "US$1.23m");
-        assert_eq!(narrative.paint(2500.0).unwrap(), "US$2.5k");
+        assert_eq!(narrative.paint(&active_number_locale(), 1_234_567.0).unwrap(), "US$1.23m");
+        assert_eq!(narrative.paint(&active_number_locale(), 2500.0).unwrap(), "US$2.5k");
         let bare = slot(json!({"spec": ".3~s", "notation": "analytic", "raw": ".3~s"}));
-        assert_eq!(bare.paint(1_234_567.0).unwrap(), "1.23M");
+        assert_eq!(bare.paint(&active_number_locale(), 1_234_567.0).unwrap(), "1.23M");
         let fixed = slot(json!({"spec": ",.0f", "notation": "analytic"}));
-        assert_eq!(fixed.paint(1_234_567.0).unwrap(), "1,234,567");
+        assert_eq!(fixed.paint(&active_number_locale(), 1_234_567.0).unwrap(), "1,234,567");
         // d3's milli letter has no house word and stays as d3 wrote it.
-        assert_eq!(analytic.paint(0.67).unwrap(), "US$670m");
+        assert_eq!(analytic.paint(&active_number_locale(), 0.67).unwrap(), "US$670m");
     }
 
     /// The letters past trillions (`_SI_PAST_TRILLIONS`, `format_d3.py:141`)
@@ -5713,10 +2506,10 @@ mod format_slot_tests {
     fn the_letters_past_trillions_glue_to_the_digits_at_both_registers() {
         for notation in ["analytic", "narrative"] {
             let slot = slot(json!({"spec": ".3~s", "prefix": "US$", "notation": notation}));
-            assert_eq!(slot.paint(2.5e15).unwrap(), "US$2.5P", "{notation}");
-            assert_eq!(slot.paint(-1.5e18).unwrap(), "\u{2212}US$1.5E", "{notation}");
-            assert_eq!(slot.paint(3e21).unwrap(), "US$3Z", "{notation}");
-            assert_eq!(slot.paint(4e24).unwrap(), "US$4Y", "{notation}");
+            assert_eq!(slot.paint(&active_number_locale(), 2.5e15).unwrap(), "US$2.5P", "{notation}");
+            assert_eq!(slot.paint(&active_number_locale(), -1.5e18).unwrap(), "\u{2212}US$1.5E", "{notation}");
+            assert_eq!(slot.paint(&active_number_locale(), 3e21).unwrap(), "US$3Z", "{notation}");
+            assert_eq!(slot.paint(&active_number_locale(), 4e24).unwrap(), "US$4Y", "{notation}");
         }
         let house = slot(json!({"spec": ".3~s", "prefix": "US$", "raw": "number"}));
         assert_eq!(format_mark_label(Some(&house), 2.5e15, true).unwrap(), "US$2.5P");
@@ -5725,14 +2518,14 @@ mod format_slot_tests {
     #[test]
     fn a_literal_spec_without_notation_keeps_d3s_letters() {
         let literal = slot(json!({"spec": ".3~s", "prefix": "CHF ", "raw": ".3~s"}));
-        assert_eq!(literal.paint(1_234_567.0).unwrap(), "CHF 1.23M");
-        assert_eq!(literal.paint(2500.0).unwrap(), "CHF 2.5k");
-        assert_eq!(literal.paint(0.67).unwrap(), "CHF 670m");
+        assert_eq!(literal.paint(&active_number_locale(), 1_234_567.0).unwrap(), "CHF 1.23M");
+        assert_eq!(literal.paint(&active_number_locale(), 2500.0).unwrap(), "CHF 2.5k");
+        assert_eq!(literal.paint(&active_number_locale(), 0.67).unwrap(), "CHF 670m");
     }
 
     #[test]
     fn an_affixed_slot_with_no_spec_refuses_by_name() {
-        let err = slot(json!({"spec": "", "prefix": "CHF "})).paint(5.0).unwrap_err();
+        let err = slot(json!({"spec": "", "prefix": "CHF "})).paint(&active_number_locale(), 5.0).unwrap_err();
         assert!(err.contains("needs a d3 spec"), "{err}");
     }
 
@@ -5804,7 +2597,7 @@ mod estimated_gutter_tests {
     }
 
     fn gutter(axis: &AxisStyle, format: &str, lo: f64, hi: f64) -> Result<f64, String> {
-        estimated_tick_label_gutter(&fonts(), FAMILY, 11.0, 180.0, None, Some(&FormatSlot::from(format)), axis, lo, hi)
+        estimated_tick_label_gutter(&fonts(), FAMILY, 11.0, 180.0, None, Some(&ResolvedFormat::from(format)), axis, lo, hi)
     }
 
     /// Production bakes `labelPadding = 56.02978515625` for `revenue_log`
@@ -5841,10 +2634,10 @@ mod estimated_gutter_tests {
             "format": ",.0f", "si_format": ".3~s", "scientific_format": ".2e"
         }))
         .unwrap();
-        let bare = FormatSlot::from(",.0f");
-        let affixed = FormatSlot { prefix: "USD ".to_string(), ..FormatSlot::from(",.0f") };
+        let bare = ResolvedFormat::from(",.0f");
+        let affixed = ResolvedFormat { prefix: "USD ".to_string(), ..ResolvedFormat::from(",.0f") };
         let linear = axis(json!({"type": null}));
-        let measure = |slot: &FormatSlot| {
+        let measure = |slot: &ResolvedFormat| {
             estimated_tick_label_gutter(&fonts(), FAMILY, 11.0, 180.0, Some(&tick_label), Some(slot), &linear, 0.0, 75739.0).unwrap()
         };
         assert!(measure(&affixed) > measure(&bare) + 20.0, "{} vs {}", measure(&affixed), measure(&bare));
@@ -5864,41 +2657,10 @@ mod estimated_gutter_tests {
     }
 }
 
-/// `svg_utils.border_dash_attrs` (`svg_utils.py:353-366`): the one builder of a
-/// dashed border's stroke attributes. Empty (solid, the default) when
-/// `dash_array` is unset, gated on that field alone, never on the border's
-/// width. Otherwise `stroke-dasharray`, then `stroke-linecap` and
-/// `stroke-dashoffset` when set. Dashes and the offset print as `{:g}`
-/// (`format_g`).
-pub fn border_dash_pairs(
-    dash_array: Option<&[f64]>,
-    line_cap: Option<&str>,
-    dash_offset: Option<f64>,
-    perimeter: Option<f64>,
-) -> Vec<(&'static str, String)> {
-    let Some(dash_array) = dash_array else {
-        return Vec::new();
-    };
-    // A closed outline's pattern is stretched to whole periods around its `perimeter`; `None` is a
-    // stroke that is not a closed box (a tab bar's rail), which keeps the authored pattern.
-    let dashes = match perimeter {
-        Some(perimeter) => ::layout::dash::fit_list(dash_array, perimeter, true),
-        None => dash_array.to_vec(),
-    };
-    let mut pairs = vec![("stroke-dasharray", dashes.iter().map(|v| d3rs::py_float::format_g(*v)).collect::<Vec<_>>().join(","))];
-    if let Some(line_cap) = line_cap {
-        pairs.push(("stroke-linecap", line_cap.to_string()));
-    }
-    if let Some(dash_offset) = dash_offset {
-        pairs.push(("stroke-dashoffset", d3rs::py_float::format_g(dash_offset)));
-    }
-    pairs
-}
-
-/// [`border_dash_pairs`] as attribute text for hand-written markup, each
+/// [`::layout::dash::border_dash_pairs`] as attribute text for hand-written markup, each
 /// pair with a leading space so the string follows a rect's `stroke-width`.
 pub fn border_dash_attrs(dash_array: Option<&[f64]>, line_cap: Option<&str>, dash_offset: Option<f64>, perimeter: Option<f64>) -> String {
-    border_dash_pairs(dash_array, line_cap, dash_offset, perimeter)
+    ::layout::dash::border_dash_pairs(dash_array, line_cap, dash_offset, perimeter)
         .into_iter()
         .map(|(name, value)| format!(r#" {name}="{}""#, print::xml_escape_attr(&value)))
         .collect()
@@ -6046,7 +2808,7 @@ mod ladderless_labeling_tests {
         axis.tick_values = Vec::new();
         axis.domain_min = None;
         axis.domain_max = None;
-        axis.labels.format = Some(FormatSlot { raw: Some("number".to_string()), ..FormatSlot::from(",.2~s") });
+        axis.labels.format = Some(ResolvedFormat { raw: Some("number".to_string()), ..ResolvedFormat::from(",.2~s") });
         axis.tick_label = Some(
             serde_json::from_value(json!({
                 "format": ",.0f", "si_format": ",.2~s", "scientific_format": ",.2~e", "column_forming": column_forming
@@ -6106,5 +2868,42 @@ mod role_token_tests {
         }
         let subs = printed(&subtitle_nodes(&["by region".to_string(), "and year".to_string()], None, 0.0, 0.0, 18.0));
         assert_eq!(subs.matches(r#"class="role-title-subtitle""#).count(), 2, "{subs}");
+    }
+
+    /// Production's baselines under the block's top, at sizes where Vega's `round(0.79 * size)` text
+    /// baseline and `round(0.8 * size)` ascent part: the title row sits at `-dy_quirk`, so the
+    /// subtitle stacks `-dy_quirk` of its title lower than the title's pitch alone puts it.
+    /// `layout/tests/it/chart_title.rs` pins these values for the engine's `ChartTitle`.
+    #[test]
+    fn title_and_subtitle_baselines_under_the_block_top_at_quirky_sizes() {
+        let style = |title: f64, sub: f64| -> TitleStyle {
+            serde_json::from_value(serde_json::json!({
+                "font": {"family": "Inter", "size": title},
+                "subtitle": {"font": {"family": "Inter", "size": sub}}
+            }))
+            .expect("title style")
+        };
+        let baselines = |title: &[&str], sub: &[&str], t: f64, s: f64| -> Vec<f64> {
+            let block = TitleBlock {
+                title_lines: title.iter().map(|l| l.to_string()).collect(),
+                sub_lines: sub.iter().map(|l| l.to_string()).collect(),
+                ink: Some(if title.is_empty() {
+                    crate::vega_fit::TitleInk::with_lines(s, sub.len(), 10.0, 50.0)
+                } else {
+                    crate::vega_fit::TitleInk::with_subtitle_lines(t, title.len(), s, sub.len(), 10.0, 100.0, 50.0)
+                }),
+                title_truncated: false,
+                subtitle_truncated: false,
+            };
+            let top = -block.ink.as_ref().expect("ink").dy_quirk;
+            let printed = print::print(&title_block_nodes(&block, Some(&style(t, s)), 0.0, top, t));
+            printed.split(r#" y=""#).skip(1).map(|rest| rest.split('"').next().unwrap().parse().unwrap()).collect()
+        };
+        assert_eq!(baselines(&["a"], &["c"], 12.0, 11.0), [10.0, 25.0]);
+        assert_eq!(baselines(&["a", "b"], &["c", "d"], 12.0, 11.0), [10.0, 24.0, 39.0, 52.0]);
+        assert_eq!(baselines(&["a"], &["c"], 17.0, 12.0), [14.0, 30.0]);
+        assert_eq!(baselines(&["a", "b"], &["c"], 17.0, 12.0), [14.0, 33.0, 49.0]);
+        assert_eq!(baselines(&["a"], &["c"], 14.0, 12.0), [11.0, 26.0]);
+        assert_eq!(baselines(&[], &["c", "d"], 18.0, 12.0), [10.0, 24.0]);
     }
 }

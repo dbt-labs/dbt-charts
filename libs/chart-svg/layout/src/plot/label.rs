@@ -66,7 +66,7 @@ pub(crate) fn vega_row(size: f64) -> f64 {
 
 /// The box production reserves for a label of `rows` rows spanning `x1..x2`: its Vega line
 /// ([`vega_line`]) plus a row height for each row after the first, turned `angle` degrees about
-/// its anchor `(x, y)` as `vega_fit::Bounds::rotate` turns it. Gutters are decided on it; the
+/// its anchor `(x, y)` as `vega_bounds::Bounds::rotate` turns it. Gutters are decided on it; the
 /// ink is the face's own.
 pub(crate) fn vega_space(
     (x1, x2): (f64, f64),
@@ -86,7 +86,7 @@ pub(crate) fn vega_space(
     vega_turn(flat, angle, (x, y))
 }
 
-/// `vega_fit::Bounds::rotate`: `b` turned `degrees` about `(x, y)`, flat when 0.
+/// `vega_bounds::Bounds::rotate`: `b` turned `degrees` about `(x, y)`, flat when 0.
 pub(crate) fn vega_turn(b: Bounds, degrees: f64, (x, y): (f64, f64)) -> Bounds {
     if degrees == 0.0 {
         return b;
@@ -98,12 +98,13 @@ pub(crate) fn vega_turn(b: Bounds, degrees: f64, (x, y): (f64, f64)) -> Bounds {
         .expect("four corners")
 }
 
-/// The width Vega's parity pass judges a label's text by: production sums the raw advances of
-/// the face's upright default instance in the family as authored (`FontBook::measure`), whatever
-/// the painted weight and style.
+/// The width Vega's parity pass judges a label's text by on the axes that measure it raw (a band
+/// axis, a continuous x, a y axis): production sums the raw advances of the face's upright default
+/// instance in the family as authored (`FontBook::measure`), whatever the painted weight and style.
+/// A horizontal bar's value axis judges by shaped advances instead (`ValueAxis::shaped_parity`).
 pub(crate) fn parity_advance(book: &FontBook, text: &str, font: &Font) -> Result<f64, Diagnostic> {
     let upright = Font {
-        weight: 400.0,
+        weight: Some(400.0),
         italic: false,
         ..*font
     };
@@ -194,24 +195,49 @@ pub(crate) fn drawn_labels(scale: ValueScale, texts: &[&str], ink: &[Bounds], se
     visible
 }
 
-/// Vega-Lite's default label anchor on a bottom axis for an angle: centered and
-/// hanging at 0° and 180°, else the text's start or end on the anchor by which
-/// half-turn the angle is in, its middle on the anchor within 45° of vertical.
-pub(crate) fn tilted_anchor(angle: f64) -> (Align, Baseline) {
-    let angle = angle.rem_euclid(360.0);
+/// Vega-Lite's default label anchor on a bottom or top axis for an angle in `[0, 360)`
+/// (`defaultLabelAlign` and `defaultLabelBaseline`): centered at 0° and 180°, else the text's
+/// start or end on the anchor by which half-turn the angle is in, its middle on the anchor within
+/// 45° of vertical and hanging or standing by the side of the axis. The one copy, which
+/// chart-renderer's `vega_fit::vl_x_label_anchor` reads.
+pub fn tilted_anchor(angle: f64, orient_bottom: bool) -> (Align, Baseline) {
     let align = if angle % 180.0 == 0.0 {
         Align::Center
-    } else if 0.0 < angle && angle < 180.0 {
+    } else if (0.0 < angle && angle < 180.0) == orient_bottom {
         Align::Left
     } else {
         Align::Right
     };
     let baseline = if (45.0 < angle && angle < 135.0) || (225.0 < angle && angle < 315.0) {
         Baseline::Middle
-    } else if angle <= 45.0 || 315.0 <= angle {
-        Baseline::Top
-    } else {
+    } else if (angle <= 45.0 || 315.0 <= angle) == !orient_bottom {
         Baseline::Bottom
+    } else {
+        Baseline::Top
+    };
+    (align, baseline)
+}
+
+/// Vega-Lite's default label anchor on a left or right axis for an angle in `[0, 360)`
+/// (`defaultLabelAlign` and `defaultLabelBaseline`; production's `vega_fit::vl_y_label_anchor`):
+/// centered at 90° and 270°, else the text's start or end on the anchor by which half-turn the
+/// angle is in relative to the axis side, and the baseline at the edge facing away from the plot
+/// between 45° and 135° (and its mirror), else the middle. The one copy, which chart-renderer's
+/// `vega_fit::vl_y_label_anchor` reads.
+pub fn tilted_y_anchor(angle: f64, orient_left: bool) -> (Align, Baseline) {
+    let align = if (angle - 90.0) % 180.0 == 0.0 {
+        Align::Center
+    } else if (90.0 < angle && angle < 270.0) == orient_left {
+        Align::Left
+    } else {
+        Align::Right
+    };
+    let baseline = if 45.0 < angle && angle < 135.0 {
+        if orient_left { Baseline::Top } else { Baseline::Bottom }
+    } else if 225.0 < angle && angle < 315.0 {
+        if orient_left { Baseline::Bottom } else { Baseline::Top }
+    } else {
+        Baseline::Middle
     };
     (align, baseline)
 }

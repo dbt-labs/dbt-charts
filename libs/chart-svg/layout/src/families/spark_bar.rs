@@ -1,16 +1,19 @@
 //! A spark_bar: an optional title row, a label column, a proportional bar track per row and a
-//! tabular count column. `plan` decides what a width and the style decide (the card's width, the
-//! bar area, its least height); `draw` places the nodes in a slot of a given height.
+//! tabular count column. Its natural pass decides the card's width floor and each label's cut; a
+//! later pass freezes them and draws in the height it is given, never below the card's natural one.
 //!
 //! The rules are `chart-renderer/src/families/spark_bar.rs`'s (`vertical`, `layout`), cited at
 //! each constant; the card's `<svg>` is part of the DOM contract and is emitted here.
 
 use bind::bound::SparkBar;
-use board_model::primitives::PaletteChoice;
-use board_model::style::board::EmojiMode;
 use board_model::style::spark_bar::SparkBarChartStyle;
 use board_model::style::style::Style;
+use crate::family::{Constraints, Family, Layout};
+use crate::placeholder::Overlay;
+use bind::table_spark::signed_fraction;
+use crate::title::TitleMetrics;
 use diagnostic::{diag, Diagnostic};
+use measure::shaped::FontBook;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run, Shape};
 
 use super::failed::{Face, Weight};
@@ -32,7 +35,7 @@ const MORE_ROWS_BOTTOM_PADDING: f64 = 8.0;
 const TITLE_ROW: f64 = 24.0;
 const TITLE_BASELINE: f64 = 16.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SparkBarCard<'a> {
     /// The chart's public id, which a warning names.
     pub id: &'a str,
@@ -42,17 +45,27 @@ pub struct SparkBarCard<'a> {
     pub face: &'a Face,
     /// The bar fill: [`fill_of`].
     pub fill: &'a str,
+    /// The overlay a placeholder card draws faded under: [`overlay_of`].
+    pub placeholder: Option<Overlay<'a>>,
+}
+
+/// The overlay of a spark_bar the host asked placeholders for (spark_bar.rs:`bind`'s `Placeholder`), in the
+/// card's own font family and case.
+pub fn overlay_of<'a>(spark: &SparkBar, placed: &'a Style, face: &'a Face) -> Result<Option<Overlay<'a>>, Diagnostic> {
+    if !spark.faded {
+        return Ok(None);
+    }
+    crate::placeholder::overlay(&placed.placeholder, Some(placed.charts.spark_bar.font.case.as_str()), face.family.as_str()).map(Some)
 }
 
 /// A spark_bar's title and subtitle above its rows (spark_bar.rs:`title_block`, `vertical`), in the
-/// fixed title row, moved by its `cols` row's shift.
+/// fixed title row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
     title: Option<TitleLine>,
     subtitle: Option<SubtitleLine>,
     /// The title's whole-pixel size, which a subtitle under it moves down by.
     title_size: f64,
-    shift: TitleShift,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,16 +89,14 @@ impl Heading {
     /// The `title` and `subtitle` as drawn (an empty one is none) of a chart whose slot is `width`
     /// wide. The title paints in `chart_title_spec`'s face at that width with the title slot's slant,
     /// cased as the board title is; the subtitle in `charts.spark_bar.subtitle.font`.
-    pub fn of(title: Option<&str>, subtitle: Option<&str>, placed: &Style, width: f64, shift: TitleShift) -> Result<Self, Diagnostic> {
-        let (size, weight, family) = crate::title::chart_title_spec(placed, width)?;
+    pub fn of(title: Option<&str>, subtitle: Option<&str>, placed: &Style, width: f64) -> Result<Self, Diagnostic> {
+        let (size, weight, family) = crate::title::chart_title_spec(placed, &placed.charts.title, width)?;
         let title = title
             .filter(|text| !text.is_empty())
             .map(|text| {
                 // The board title's case, not the chart title slot's: chart-renderer spark_bar.rs:`bind` reads
                 // `board_style.title_case`, which engine.py fills from `board_style.title.font.case`.
                 let text = display_text::case::apply_case(text, placed.title.font.case.as_str()).map_err(diag::err_internal)?;
-                // The title's stack paints under the board's emoji mode, as every face does.
-                let family = Face::of(&family, size, &weight, "", &placed.font.emoji).family;
                 Ok::<_, Diagnostic>(TitleLine { text, size, weight: Weight::of(&weight).attr(), slant: placed.charts.title.font.style.as_str().to_string(), family })
             })
             .transpose()?;
@@ -102,7 +113,7 @@ impl Heading {
                 })
             })
             .transpose()?;
-        Ok(Self { title, subtitle, title_size: size.trunc(), shift })
+        Ok(Self { title, subtitle, title_size: size.trunc() })
     }
 
     /// The block's height before the shift: a row for a title or a subtitle, and a subtitle under a
@@ -115,14 +126,9 @@ impl Heading {
         }
     }
 
-    /// How much taller its row's band makes the card than the slot it is given.
-    pub fn body_dy(&self) -> f64 {
-        self.shift.body_dy
-    }
-
-    /// Where the rows start: under the shifted block, at the top when there is none.
-    fn top(&self) -> f64 {
-        if self.title.is_some() || self.subtitle.is_some() { self.block() + self.shift.body_dy } else { 0.0 }
+    /// Where the rows start: under the block shifted by its row's band, at the top when there is none.
+    fn top(&self, shift: TitleShift) -> f64 {
+        if self.title.is_some() || self.subtitle.is_some() { self.block() + shift.body_dy } else { 0.0 }
     }
 
     /// A titled card's `(ascent, tail)` in its row's band from the card's top (title_band.py:
@@ -131,8 +137,8 @@ impl Heading {
         self.title.as_ref().map(|_| (TITLE_BASELINE, self.block() - TITLE_BASELINE))
     }
 
-    fn nodes(&self, ink: &str, body_family: &str) -> Vec<Node> {
-        let baseline = TITLE_BASELINE + self.shift.title_dy;
+    fn nodes(&self, ink: &str, body_family: &str, shift: TitleShift) -> Vec<Node> {
+        let baseline = TITLE_BASELINE + shift.title_dy;
         let mut nodes = Vec::new();
         if let Some(title) = &self.title {
             let attrs = Attrs::new().num("font-size", title.size).quick("font-style", title.slant.as_str()).quick("font-weight", title.weight.as_str()).quick("fill", ink).quick("font-family", title.family.as_str()).quick("data-authored-kind", "title");
@@ -152,37 +158,25 @@ impl Heading {
 }
 
 /// The face every label and count paints in: the family's body font.
-pub fn face_of(style: &SparkBarChartStyle, emoji: &EmojiMode) -> Face {
+pub fn face_of(style: &SparkBarChartStyle) -> Face {
     let font = &style.font;
-    Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str(), emoji)
+    Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str())
 }
 
-/// The bar fill: the chart's own color, else the first stop of the board's single-series palette
-/// (production's `_seed_spark_colors`, which no chart rhythm slot touches).
+/// The bar fill: the chart's own color, else the first stop of the board's single-series palette.
 pub fn fill_of(placed: &Style) -> Result<String, Diagnostic> {
-    if let Some(color) = &placed.charts.spark_bar.bar.color {
-        return Ok(color.as_str().to_string());
-    }
-    let categorical = placed.charts.color.categorical.as_ref().ok_or_else(|| diag::err_internal("the total style holds `charts.color.categorical`"))?;
-    match &categorical.single_series_palette.0 {
-        PaletteChoice::Colors(colors) => colors.first().map(|c| c.as_str().to_string()).ok_or_else(|| diag::err_internal("a single-series palette has a color")),
-        PaletteChoice::Name(name) => Err(diag::err_internal(format!("a palette name {name:?} reaches layout unresolved"))),
+    match &placed.charts.spark_bar.bar.color {
+        Some(color) => Ok(color.as_str().to_string()),
+        None => bind::single_series_ink(placed),
     }
 }
 
+/// What the natural pass decides and every later pass keeps: the card's width, floored at the style's
+/// `min_width`, and each row's label as drawn, cut to its column.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Plan {
+pub struct Decisions {
     width: f64,
-    left: f64,
-    bar_area: f64,
-    /// Each row's label as drawn: cut to its column.
     labels: Vec<String>,
-    /// The "+N" note of a chart cut to `max_bars`.
-    more: Option<MoreNote>,
-    /// The card's least height: its rows and the padding under them.
-    pub natural_height: f64,
-    /// `WARN-SPARK-LABEL-TRUNCATED`, when a label is cut.
-    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,12 +193,12 @@ pub fn estimated_height(style: &SparkBarChartStyle, titled: bool) -> f64 {
     if titled { body + TITLE_ROW } else { body }
 }
 
-/// spark_bar.rs:`vertical`: the shifted title block, the rows and the padding under the last, or,
-/// for a chart cut to `max_bars`, the "+N" note's baseline under the rows and the room under it.
-/// Production adds the row's shift to the block even when the card has no title.
-pub fn natural_height(spark: &SparkBar, heading: &Heading, style: &SparkBarChartStyle) -> f64 {
+/// spark_bar.rs:`vertical`: the title block shifted by its row's `shift`, the rows and the padding under
+/// the last, or, for a chart cut to `max_bars`, the "+N" note's baseline under the rows and the room
+/// under it. Production adds the row's shift to the block even when the card has no title.
+pub fn natural_height(spark: &SparkBar, heading: &Heading, style: &SparkBarChartStyle, shift: TitleShift) -> f64 {
     let bars = spark.rows.len() as f64 * (style.bar.height + style.bar.padding);
-    if spark.more > 0 { heading.top() + bars + MORE_ROWS_OFFSET_Y + MORE_ROWS_BOTTOM_PADDING } else { heading.block() + heading.shift.body_dy + bars + style.bar.padding }
+    if spark.more > 0 { heading.top(shift) + bars + MORE_ROWS_OFFSET_Y + MORE_ROWS_BOTTOM_PADDING } else { heading.block() + shift.body_dy + bars + style.bar.padding }
 }
 
 /// spark_bar.rs:`layout`: a label is cut by character count, not measured, to two characters
@@ -224,26 +218,15 @@ fn more_note(style: &SparkBarChartStyle) -> Result<MoreNote, Diagnostic> {
     })
 }
 
-/// The card at `width`: the label column, the bar area and the least height.
-pub fn plan(card: &SparkBarCard, width: f64) -> Result<Plan, Diagnostic> {
+/// The card at `width`: its floored width and the label column's cuts, with the warning a cut raises.
+fn decide(card: &SparkBarCard, width: f64) -> (Decisions, Vec<Diagnostic>) {
     let style = card.style;
     // Production counts a cut (and warns) whether or not the label column is drawn.
     let max_chars = (style.label.width / AVG_CHAR_WIDTH_PX) as usize;
     let mut truncated = 0;
     let labels = card.spark.rows.iter().map(|row| cut_label(&row.label, max_chars).inspect(|_| truncated += 1).unwrap_or_else(|| row.label.clone())).collect();
     let diagnostics = if truncated > 0 { vec![diag::warn_spark_label_truncated(card.id, truncated)] } else { Vec::new() };
-    let more = if card.spark.more > 0 { Some(more_note(style)?) } else { None };
-    let width = width.max(style.min_width);
-    let left = if style.label.visible { style.label.width } else { SIDE_PADDING };
-    let right = if style.count.visible { style.count.width } else { SIDE_PADDING };
-    Ok(Plan { width, left, bar_area: (width - left - right).max(MIN_BAR_AREA), labels, more, natural_height: natural_height(card.spark, card.heading, style), diagnostics })
-}
-
-/// A bar's fraction of its span and whether it lies left of the midline: a negative anywhere puts
-/// every bar on a shared midline, and an unsigned layout never has one.
-fn fraction(value: f64, max: f64, signed: bool) -> (f64, bool) {
-    let clamped = if signed { value.clamp(-max, max) } else { value.clamp(0.0, max) };
-    (clamped.abs() / max, clamped < 0.0)
+    (Decisions { width: width.max(style.min_width), labels }, diagnostics)
 }
 
 fn text(role: Role, at: (f64, f64), attrs: Attrs, body: &str) -> Node {
@@ -251,9 +234,9 @@ fn text(role: Role, at: (f64, f64), attrs: Attrs, body: &str) -> Node {
     Node::new(role, attrs, Shape::Text { at, bounds: None, runs })
 }
 
-/// The card as nodes: its root `<svg>`, drawn in a slot `height` tall, or, cut to `max_bars`, at its
-/// natural height (spark_bar.rs:`layout`: the note's bottom edge replaces the slot's).
-pub fn draw(card: &SparkBarCard, plan: &Plan, height: f64) -> Vec<Node> {
+/// The card as nodes: its root `<svg>`, `height` tall. A chart cut to `max_bars` (`more`) is drawn at its
+/// natural height whatever it is given (spark_bar.rs:`layout`: the note's bottom edge replaces the slot's).
+fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift: TitleShift, height: f64) -> Vec<Node> {
     let (style, face) = (card.style, card.face);
     let row_height = style.bar.height + style.bar.padding;
     // spark_bar.rs:`layout`: the row renderer takes `int(bar_height)`, and baselines derive from it.
@@ -262,49 +245,60 @@ pub fn draw(card: &SparkBarCard, plan: &Plan, height: f64) -> Vec<Node> {
     let rect = |role: Role, x: f64, y: f64, w: f64, fill: &str| {
         Node::new(role, Attrs::new().quick("fill", fill), Shape::Rect { x, y, w, h: bar_height, rx: radius(w) })
     };
-    let (track_x, half) = (plan.left.trunc(), plan.bar_area / 2.0);
-    let top = card.heading.top();
-    let mut nodes = card.heading.nodes(face.color.as_str(), face.family.as_str());
-    for (i, (row, label)) in card.spark.rows.iter().zip(&plan.labels).enumerate() {
+    let left = if style.label.visible { style.label.width } else { SIDE_PADDING };
+    let right = if style.count.visible { style.count.width } else { SIDE_PADDING };
+    let bar_area = (decided.width - left - right).max(MIN_BAR_AREA);
+    let (track_x, half) = (left.trunc(), bar_area / 2.0);
+    let top = card.heading.top(shift);
+    let mut nodes = card.heading.nodes(face.color.as_str(), face.family.as_str(), shift);
+    for (i, (row, label)) in card.spark.rows.iter().zip(&decided.labels).enumerate() {
         let y = top + i as f64 * row_height;
-        let (share, negative) = fraction(row.value, card.spark.max_value, card.spark.signed);
+        let (share, negative) = signed_fraction(row.value, card.spark.max_value, card.spark.signed);
         let (width, x) = match card.spark.signed {
             true => (share * half, track_x + if negative { half - share * half } else { half }),
-            false => (share * plan.bar_area, track_x),
+            false => (share * bar_area, track_x),
         };
         let baseline = y + bar_height / 2.0 + TEXT_BASELINE_OFFSET;
         let ink = || Attrs::new().num("font-size", face.size).quick("fill", face.color.as_str()).quick("font-family", face.family.as_str());
         if style.label.visible {
             nodes.push(text(Role::Label, (0.0, baseline), ink(), label));
         }
-        nodes.push(rect(Role::Chrome, track_x, y, plan.bar_area, style.bar.background.as_str()));
+        nodes.push(rect(Role::Chrome, track_x, y, bar_area, style.bar.background.as_str()));
         if width > 0.0 {
             let mark = Role::Mark { layer: 0, series: None, datum: Some(i) };
             nodes.push(rect(mark, x, y, width, card.fill));
         }
         if let Some(count) = &row.count {
             let attrs = ink().quick("text-anchor", "end").quick("style", TABULAR_NUMS);
-            nodes.push(text(Role::Label, (plan.width - SIDE_PADDING, baseline), attrs, count));
+            nodes.push(text(Role::Label, (decided.width - SIDE_PADDING, baseline), attrs, count));
         }
     }
-    if let Some(note) = &plan.more {
-        let at = (plan.width / 2.0, top + card.spark.rows.len() as f64 * row_height + MORE_ROWS_OFFSET_Y);
+    if let Some(note) = &more {
+        let at = (decided.width / 2.0, top + card.spark.rows.len() as f64 * row_height + MORE_ROWS_OFFSET_Y);
         let attrs = Attrs::new().num("font-size", note.size).quick("fill", note.color.as_str()).quick("text-anchor", "middle").quick("font-style", note.slant).quick("font-family", face.family.as_str()).quick("style", TABULAR_NUMS);
         nodes.push(text(Role::Label, at, attrs, &format!("+{}", card.spark.more)));
     }
-    let height = if plan.more.is_some() { plan.natural_height } else { height };
-    let extent = Extent { width: plan.width, height };
-    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children: nodes })]
+    let extent = Extent { width: decided.width, height };
+    let children = match &card.placeholder {
+        Some(overlay) => crate::placeholder::faded(nodes, (extent.width, extent.height), overlay),
+        None => nodes,
+    };
+    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children })]
 }
 
-impl crate::family::Family for SparkBarCard<'_> {
-    type Plan = Plan;
+impl Family for SparkBarCard<'_> {
+    type Decisions = Decisions;
 
-    fn plan(&self, _env: &crate::family::Env, width: f64) -> Result<Plan, Diagnostic> {
-        plan(self, width)
-    }
-
-    fn draw(&self, plan: Plan, height: f64) -> Result<Vec<Node>, Diagnostic> {
-        Ok(draw(self, &plan, height))
+    fn layout(&self, c: &Constraints<Decisions>, _book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
+        c.align.refuse_unhonored("a spark_bar")?;
+        let shift = c.band.unwrap_or_default();
+        let (decided, diagnostics) = c.decided(|| Ok(decide(self, c.width)))?;
+        let more = if self.spark.more > 0 { Some(more_note(self.style)?) } else { None };
+        let natural = natural_height(self.spark, self.heading, self.style, shift);
+        let height = c.height.resolve(self.id, natural, natural)?;
+        let drawn = if more.is_some() { natural } else { height };
+        let nodes = draw(self, &decided, more, shift, drawn);
+        let title = self.heading.band().map(|(ascent, tail)| TitleMetrics { ascent, tail });
+        Layout::card(nodes, natural, title, decided, diagnostics)
     }
 }

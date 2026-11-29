@@ -4,7 +4,7 @@
 //! when the chart names one; this draws what Vega drew from it:
 //!
 //! - the projection fitted to the basemap and the points the way Vega-Lite assembles
-//!   it ([`super::projection`]); the circles are clipped to the view;
+//!   it ([`::layout::families::geo::projection`]); the circles are clipped to the view;
 //! - a `size` measure on a zero-based area scale over `[0, 1000]`, or with `collapse`
 //!   the count of rows sharing an exact coordinate, biggest pile drawn first;
 //! - a color channel: a nominal one takes the palette in sorted order, a quantitative
@@ -25,6 +25,9 @@
 //!
 //! `bind` holds what the data decides; `layout` fits it to the cell and returns nodes.
 
+use ::bind::formats::locale::active_number_locale;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use ::layout::scene_path::scene_path;
 use std::collections::HashMap;
 
@@ -34,20 +37,18 @@ use serde_json::{json, Map, Value};
 
 use ::bind::geo_source::{decode, GeoSource};
 use super::js_cell;
-use super::projection;
+use ::layout::families::geo::projection;
 use diagnostic::codes;
-use crate::common::{
-    category_scale_for, series_color, CategoryColorScale, FieldLabels, FormatSlot, Font,
-    TitleStyle,
-};
+use crate::common::{category_scale_for, series_color, CategoryColorScale, FieldLabels, ResolvedFormat};
 use crate::contract;
 use diagnostic::{warn, Diagnostic};
 use crate::families::color_scale::{ContinuousColor, GradientAt};
 use crate::families::legend::{color_channel_title, legend_fit_bounds, legend_origin, stack_legends, symbol_legend, vega_default_legend, vega_legend, LegendConfig, LegendEntry, LegendSymbol, SizeLegend, SizePaint, SizeRows, SizeScale, SizeScaleType, VEGA_LEGEND_SYMBOL_LIMIT};
-use ::bind::legend::{fold_limit, legend_order};
+use ::bind::legend::{fold_symbol_limit, legend_order};
 use crate::families::heatmap::date_cell_day;
 use ::bind::temporal::{infer_vega_type, VegaType};
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::href::LinkOpen;
 use crate::layout::{Layout, Rect};
 use scene::{Attrs, Node, PathData, Role, Shape};
@@ -126,10 +127,10 @@ struct Style {
     point_mark: PointMark,
     point_map: PointMapSlot,
     single_series_fill: String,
-    tooltip_format: FormatSlot,
+    tooltip_format: ResolvedFormat,
     /// A named point prints its size in this value-label format, not the tooltip's.
     #[serde(default)]
-    named_format: Option<FormatSlot>,
+    named_format: Option<ResolvedFormat>,
     #[serde(default)]
     named_is_house: bool,
     title_font: Option<Font>,
@@ -418,7 +419,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
         (None, _) => None,
         (Some(_), None) => return Err("point_map: `tints` color the basemap, and the map has none".into()),
         (Some(_), Some(_)) => {
-            let plan = crate::pattern::PatternPlan::from_resolved(&payload.resolved)?.tinted();
+            let plan = crate::pattern::plan(&payload.resolved)?.tinted();
             plan.refuse_unsequential_tints()?;
             let ink = plan.spec().and_then(|spec| spec.color.clone()).ok_or("point_map: `tints` resolve a pattern ink (resolver required)")?;
             Some(plan.step(0, &ink)?.color().to_string())
@@ -523,11 +524,8 @@ fn bind_marks(
                 }
             }
         }
-        groups.sort_by_key(|g| std::cmp::Reverse(g.count));
         // Vega lists a group the projection drops ahead of the groups it ties with.
-        if albers && groups.iter().any(|g| !g.in_fit && groups.iter().filter(|o| o.count == g.count).count() > 1) {
-            return Err(diagnostic::refuse!("a collapsed albersUsa map whose null or non-numeric coordinates tie another group in count is not supported").into());
-        }
+        groups.sort_by_key(|g| (std::cmp::Reverse(g.count), g.in_fit));
     }
 
     let size_values: Vec<f64> = match r.size.as_deref() {
@@ -563,7 +561,7 @@ fn bind_marks(
         match &coloring {
             Some(Coloring::Gradient { scale, .. }) if scale.is_dated() => {
                 let day = row.get(field).and_then(date_cell_day).expect("filtered above");
-                if affixed { affixed_date_label(day, scale.is_aware()) } else { crate::families::heatmap::legend_date_label(day, scale.is_aware()) }
+                if affixed { affixed_date_label(day, scale.is_aware()) } else { ::bind::temporal::date_label(day, scale.is_aware(), true) }
             }
             Some(Coloring::Gradient { .. }) => ::bind::formats::locale::d3_format("", number(row, field, "color")?),
             _ => row.get(field).map(|cell| list_text(cell, affixed)).ok_or_else(|| format!("point_map: a row lacks the field {field:?}")),
@@ -661,7 +659,7 @@ fn bind_marks(
                 Some(cell) => match date_cell_day(cell) {
                     None => Ok(" NaN, 0NaN".to_string()),
                     Some(day) if affixed => affixed_date_label(day, aware_others[field]),
-                    Some(day) => crate::families::heatmap::legend_date_label(day, aware_others[field]),
+                    Some(day) => ::bind::temporal::date_label(day, aware_others[field], true),
                 },
             },
             _ => row.get(field).map(|cell| list_text(cell, affixed)).ok_or_else(|| format!("point_map: a row lacks the field {field:?}")),
@@ -681,7 +679,7 @@ fn bind_marks(
                 rows_described.push((lon_title.clone(), coordinate_text(lon_field)?));
             }
             if let Some(field) = r.size.as_deref() {
-                rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(size_values[i])?));
+                rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(&active_number_locale(), size_values[i])?));
             }
             if let Some(field) = color_field {
                 rows_described.push((field_title(r, field)?, color_text(row, field)?));
@@ -711,7 +709,7 @@ fn bind_marks(
             rows_described.push((lon_title.clone(), coordinate_text(lon_field)?));
         }
         if let (Some(field), Some(_)) = (r.size.as_deref(), &size_title) {
-            rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(size_values[i])?));
+            rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(&active_number_locale(), size_values[i])?));
         }
         if let Some(field) = color_field {
             rows_described.push((field_title(r, field)?, color_text(row, field)?));
@@ -743,7 +741,7 @@ fn list_text(cell: &Value, affixed: bool) -> String {
 /// A date in the card an affixed size format writes (`NativeTooltipAffixFeature`): `%b %-d, %Y`, where
 /// the Vega-Lite description writes `%b %d, %Y`.
 fn affixed_date_label(day: f64, aware: bool) -> Result<String, String> {
-    let padded = crate::families::heatmap::legend_date_label(day, aware)?;
+    let padded = ::bind::temporal::date_label(day, aware, true)?;
     let (head, year) = padded.rsplit_once(", ").ok_or_else(|| format!("point_map: date label {padded:?} has no year"))?;
     let (month, date) = head.rsplit_once(' ').ok_or_else(|| format!("point_map: date label {padded:?} has no day"))?;
     Ok(format!("{month} {}, {year}", date.trim_start_matches('0')))
@@ -769,25 +767,25 @@ fn href_of(
     if row.is_none() {
         crate::href::refuse_row_columns(template, "a counted point")?;
     }
-    let href = crate::href::resolve_channel_href(template, |channel| {
+    let href = bind::links::expand_channels(template, |channel| {
         let value = match (channel, row, color_field) {
             ("color", Some(row), Some(field)) => row.get(field),
             (column, Some(row), _) if !::bind::links::MARK_CHANNELS.contains(&column) => {
-                return crate::href::row_column(row, column)
+                return bind::links::row_column(row, column)
             }
             _ => {
-                return Err(format!(
+                return Err(Diagnostic::refused(format!(
                     "link template references channel '{{{{ {channel} }}}}' but chart has no '{channel}' encoding assigned"
-                ))
+                )))
             }
         };
-        crate::href::js_string(value)
+        bind::links::js_string(value)
     })?;
     let href = match &payload.link_context {
-        Some(ctx) => crate::href::resolve_href(&href, ctx),
+        Some(ctx) => ctx.resolve(&href),
         None => href,
     };
-    crate::href::checked_href(&href)?;
+    bind::links::checked_href(&href).map_err(|refusal| refusal.to_string())?;
     Ok(Some(href))
 }
 
@@ -843,7 +841,7 @@ fn bind_color(
                 let palette = payload.series_palette(&r.palette);
                 // The board's slots apply only to a chart that carries its own palette.
                 let scale = if r.palette.is_empty() { None } else { category_scale_for(&r.category_colors, field) };
-                labels.iter().map(|v| series_color(v, &labels, &palette, scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color)).collect::<Result<Vec<_>, _>>()?
+                labels.iter().map(|v| series_color(v, &labels, &palette, scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color)).collect::<Result<Vec<_>, _>>()?
             };
             let slots = rows.iter().map(|row| domain.iter().position(|d| js_cell::same_value(d, &row[field]))).collect();
             Ok((Coloring::Categories { domain: labels, fills, title }, slots))
@@ -894,19 +892,18 @@ pub fn layout(bound: &Bound, frame: &ChartFrame, title: &FrameTitle, fonts: &Fon
     let fitter = projection::Fitter::new(&r.geo_projection_type, r.geo_projection_params.as_ref(), fit_layers);
 
     let grad_id = format!("geo_grad-{}", contract::scoped_id(&r.id));
-    let folded_label;
+    let (folded_label, folded_entries);
     let symbol_entries: Vec<LegendEntry> = match &bound.coloring {
         Some(Coloring::Categories { domain, fills, .. }) => {
             let names: Vec<&str> = domain.iter().map(String::as_str).collect();
-            let mut entries: Vec<LegendEntry> = legend_order(r.legend.values.as_deref(), &names)
+            let mut entries: Vec<LegendEntry> = legend_order(r.legend.values.as_deref(), &names, None)
                 .into_iter()
                 .map(|i| LegendEntry { label: &domain[i], fill: &fills[i], symbol: Some(LegendSymbol::FilledCircle), series_key: None, recede: None, action: None })
                 .collect();
-            if let Some((kept, label)) = fold_limit(entries.len(), VEGA_LEGEND_SYMBOL_LIMIT as usize) {
+            if let Some((kept, label)) = fold_symbol_limit(entries.len(), VEGA_LEGEND_SYMBOL_LIMIT as usize) {
                 folded_label = label;
-                let folded = LegendEntry { label: &folded_label, symbol: Some(LegendSymbol::Overflow), ..entries[kept] };
-                entries.truncate(kept);
-                entries.push(folded);
+                folded_entries = entries.split_off(kept);
+                entries.push(LegendEntry { label: &folded_label, symbol: Some(LegendSymbol::Overflow(&folded_entries)), ..folded_entries[0] });
             }
             entries
         }
@@ -1145,18 +1142,18 @@ pub fn layout(bound: &Bound, frame: &ChartFrame, title: &FrameTitle, fonts: &Fon
         let on_a_dot = |b: &Bounds| {
             drawn.iter().filter(|&&j| j != i).any(|&j| {
                 let (x, y, dot) = dot_at(j);
-                (x - x.clamp(b.x1, b.x2)).hypot(y - y.clamp(b.y1, b.y2)) < dot + crate::placement::LABEL_PAD
+                (x - x.clamp(b.x1, b.x2)).hypot(y - y.clamp(b.y1, b.y2)) < dot + ::layout::plot::placement::LABEL_PAD
             })
         };
-        let free = spots.iter().find(|(_, _, b)| in_card(b) && !on_a_dot(b) && crate::placement::overlap(b, &taken) == 0.0);
+        let free = spots.iter().find(|(_, _, b)| in_card(b) && !on_a_dot(b) && taken.iter().all(|o| ::layout::plot::annotation::intersection(b, o) == 0.0));
         if let Some((edge, to_the_left, b)) = free {
             names.push(name_node((*edge, baseline), font, &text, *to_the_left));
-            taken.push(b.expand(crate::placement::LABEL_GAP));
+            taken.push(b.expand(::layout::plot::placement::LABEL_GAP));
         } else {
             dropped += 1;
         }
     }
-    crate::placement::warn_value_labels_thinned(&r.id, dropped, named_points.len());
+    ::layout::plot::placement::warn_value_labels_thinned(&r.id, dropped, named_points.len());
     let points_clip = &clip_ids[usize::from(layered)];
     layers.push(group(
         if layered { "layer_1_marks" } else { "marks" },
@@ -1235,7 +1232,7 @@ pub fn render(payload: &Payload, fonts: &FontBook) -> Result<String, Diagnostic>
     }
     let mut svg = String::new();
     frame.open(&mut svg);
-    title.paint(&mut svg, laid.title_pos, (laid.data_box.x, laid.data_box.y));
+    svg.push_str(&print(&title.nodes(laid.title_pos, (laid.data_box.x, laid.data_box.y))));
     svg.push_str(&print(&laid.nodes));
     svg.push_str("</svg>");
     Ok(svg)

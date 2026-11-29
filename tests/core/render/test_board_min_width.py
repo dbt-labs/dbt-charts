@@ -255,7 +255,7 @@ _TWENTY_LINES = "\n\n".join(f"  Line {n} of prose." for n in range(20))
 
 def _columns(svg: str) -> int:
     return len(
-        {0.0} | {float(m) for m in re.findall(r"translate\((\d[\d.]*), 0\)", svg)}
+        {0.0} | {float(m) for m in re.findall(r"translate\((\d[\d.]*), ?0\)", svg)}
     )
 
 

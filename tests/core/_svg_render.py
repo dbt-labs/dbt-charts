@@ -67,7 +67,7 @@ def render_board_svg_result(
     )
     return render(
         result.board,
-        executor.ctx,
+        executor.under(variables),
         executor.ledger,
         format="svg",
         controls=controls,
@@ -129,7 +129,7 @@ def cumulative_ink_x(svg: str, authored_path: str, until: str) -> float:
             total += float(m.group(1))
             rest = rest[m.end() :]
             continue
-        m = re.match(r'<rect class="dbt-box-(?:outer|inner)"[^>]*/>\s*', rest)
+        m = re.match(r'<rect [^>]*class="dbt-box-(?:outer|inner)"[^>]*/>\s*', rest)
         if m:
             rest = rest[m.end() :]
             continue
@@ -225,6 +225,14 @@ def _translate_walk(
         stack.append((x, y, named.group(1) if named else path))
 
 
+def _rect_with(*attributes: str) -> re.Pattern[str]:
+    """A ``<rect>`` tag carrying every attribute pattern, in whatever order the
+    serializer wrote them (attribute order is formatting); capture groups come
+    out in argument order."""
+    lookaheads = "".join(rf"(?=[^>]*\s{attribute})" for attribute in attributes)
+    return re.compile(rf"<rect{lookaheads}[^>]*>")
+
+
 def authored_boxes(
     svg: str, box_class: str
 ) -> dict[str, tuple[float, float, float, float]]:
@@ -240,9 +248,12 @@ def authored_boxes(
 
     Returns ``authored_path -> (x, y, width, height)``.
     """
-    box = re.compile(
-        rf'<rect class="{box_class}" x="(-?[\d.]+)" y="(-?[\d.]+)"'
-        r'[^>]*?width="([\d.]+)" height="([\d.]+)"'
+    box = _rect_with(
+        f'class="{box_class}"',
+        r'x="(-?[\d.]+)"',
+        r'y="(-?[\d.]+)"',
+        r'width="([\d.]+)"',
+        r'height="([\d.]+)"',
     )
     boxes: dict[str, tuple[float, float, float, float]] = {}
     for x, y, found, path in _translate_walk(svg, box):
@@ -264,7 +275,7 @@ def variables_box_x(svg: str) -> float:
     resolution ``authored_boxes`` does for authored blocks, but keyed to this
     unpathed anchor instead of a ``data-authored-path`` group.
     """
-    box = re.compile(r'<rect data-dbt-variables-box="true"[^>]*\sx="(-?[\d.]+)"')
+    box = _rect_with('data-dbt-variables-box="true"', r'x="(-?[\d.]+)"')
     for x, _y, found, _path in _translate_walk(svg, box):
         return x + float(found.group(1))
     raise AssertionError("no data-dbt-variables-box rect found in svg")

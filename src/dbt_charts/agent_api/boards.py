@@ -21,13 +21,20 @@ from pydantic import (
     model_validator,
 )
 
+from dbt_charts import _engine
 from dbt_charts.agent_api._paths import resolve_board_or_error
 from dbt_charts.agent_api.query import (
     VariableBinding,
     variables_to_dict as _vars_to_dict,
 )
 from dbt_charts.core.board import BoardRenderResult as BoardRenderResult
-from dbt_charts.core.compile import Board, compile_file
+from dbt_charts.core.compile.document import Document, parse_document
+from dbt_charts.core.compile.engine import (
+    engine_compile,
+    refusal_diagnostics,
+    wire_diagnostic,
+)
+from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.markers import Content, Extends
 from dbt_charts.core.compile.schema import board_keys_with
 from dbt_charts.core.diagnostics import Diagnostic
@@ -107,7 +114,7 @@ class CompiledBoard(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     success: bool
-    board: Board | None = None
+    board: Document | None = None
     errors: list[Diagnostic] = []
     warnings: list[Diagnostic] = []
     raw_yaml: str | None = None
@@ -312,17 +319,32 @@ def get_board(
     project: Project,
     include_raw: bool = False,
 ) -> CompiledBoard:
-    """Get the compiled structure of a dashboard."""
+    """Get the compiled structure of a dashboard: its board document (`core/compile/document.py`)."""
     # One boards-first resolve/exists/is-file seam, shared with the render path.
     board = resolve_board_or_error(path, project)
     if isinstance(board, Diagnostic):
         return CompiledBoard(success=False, errors=[board])
-    result = compile_file(board)
-
+    raw_yaml = board.content if include_raw else None
+    try:
+        compiled = engine_compile(board.path, board.named, board.content)
+    except _engine.CompileError as refusal:
+        return CompiledBoard(
+            success=False,
+            errors=refusal_diagnostics(refusal),
+            warnings=[wire_diagnostic(w) for w in refusal.warnings],
+            raw_yaml=raw_yaml,
+        )
+    except CompilationError as exc:
+        return CompiledBoard(
+            success=False, errors=[exc.to_diagnostic()], raw_yaml=raw_yaml
+        )
     return CompiledBoard(
-        success=result.success,
-        board=result.board if result.success else None,
-        errors=list(result.errors),
-        warnings=result.warnings,
-        raw_yaml=board.content if include_raw else None,
+        success=True,
+        board=parse_document(compiled.document_json()),
+        warnings=[
+            d
+            for d in map(wire_diagnostic, compiled.diagnostics())
+            if d.level == "warning"
+        ],
+        raw_yaml=raw_yaml,
     )

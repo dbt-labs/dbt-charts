@@ -1,5 +1,5 @@
 //! A continuous time axis over times of day: production's sub-day treatment (`families/subday.rs`,
-//! `bare_temporal_ticks`, `SubdayPlan::with_points`).
+//! `bare_temporal_ticks`, `with_points`).
 //!
 //! The plan reads the distinct instants of the data: with a time of day among them, a single clock
 //! (all naive, or all absolute; a mix is Vega's own axis) and at least two instants, the axis
@@ -16,7 +16,7 @@
 //! What layout cannot see and production reads is the caller's to refuse: `labels.values`, `labels.expr`
 //! and `scale.continuous.domain` (each makes production keep Vega's own labels or extent).
 
-use bind::bound::TimeDomain;
+use bind::plot::time::ClockExtent;
 use bind::temporal::TimeUnit;
 use d3rs::calendar::MS_PER_DAY;
 use d3rs::time::Unit;
@@ -83,9 +83,13 @@ pub struct Clock<'a> {
     /// Midnight and noon in the board language (`bind::time_locale::clock_words`).
     pub words: &'a [String; 2],
     /// Whether the axis names points beside its ticks: day labels and the data's first and last
-    /// instants (`SubdayPlan::with_points`). A line or area axis does (`line/layout.rs:2646`); a
+    /// instants (`with_points`). A line or area axis does (`line/layout.rs:2646`); a
     /// scatter draws only the ticks (`scatter_axis.rs:908-934`).
     pub points: bool,
+    /// The data's first and last instants may be named: no authored `scale.continuous.domain`.
+    pub edge_points: bool,
+    /// Authored `labels.values`: production keeps the axis's own ticks and the labels it names.
+    pub authored_values: bool,
 }
 
 /// How a tick paints: both, a boundary with no label between, or a label no tick marks.
@@ -97,13 +101,14 @@ pub(super) enum Mark {
 }
 
 /// A tick of the continuous axis before it is placed: its instant, fraction of the extent and the
-/// rows it paints (`row2` is empty off a midnight).
+/// rows it paints. `row2` is `Some("")` off a midnight on an axis with a date row: a scatter's or a bar's draws that
+/// empty second row, a line's drops it (`line.rs`, `filter(|row| !row.is_empty())`).
 #[derive(Debug, Clone)]
 pub(super) struct Bare {
     pub day: f64,
     pub frac: f64,
     pub row1: String,
-    pub row2: String,
+    pub row2: Option<String>,
     pub mark: Mark,
 }
 
@@ -115,32 +120,26 @@ struct Vocab {
     hour_boundary: bool,
 }
 
-/// How production ticks and labels a continuous axis over timed values (`SubdayPlan`).
+/// How production ticks and labels a continuous axis over timed values (`time_unit_detect.py`'s
+/// `default_subday_tick_interval` and `default_subday_label_expr_for`), over a pure extent and width.
 #[derive(Debug, Clone)]
-pub(super) struct ClockPlan {
+pub struct ClockPlan {
     ladder: Option<(Unit, i64)>,
     vocab: Option<Vocab>,
     day_labels: DayLabels,
+    edge_points: bool,
+    words: [String; 2],
 }
 
 impl ClockPlan {
-    /// `SubdayPlan::of`; `None` where production keeps Vega's own ticks and labels: no time of day among
-    /// the values, a mix of clocks, fewer than two instants, or an authored interval (a day or coarser,
-    /// so every tick lands on midnight).
-    pub(super) fn of(
-        domain: &TimeDomain,
+    /// `None` where production keeps Vega's own ticks and labels: an authored interval (a day or
+    /// coarser, so every tick lands on midnight).
+    pub fn of(
+        extent: &ClockExtent,
         clock: &Clock,
         cadence: Option<AuthoredTickCadence>,
         aware: bool,
     ) -> Result<Option<Self>, Diagnostic> {
-        let Some(extent) = domain.clock_extent() else {
-            return Ok(None);
-        };
-        if domain.unit.is_some() {
-            return Err(diag::err_internal(
-                "a calendar grain keys a time of day to its bucket, so a grained domain holds none",
-            ));
-        }
         let (first, last, absolute) = (extent.first, extent.last, extent.absolute);
         let span = last - first;
         let (ladder, count, ceiling) = match cadence {
@@ -148,7 +147,9 @@ impl ClockPlan {
             Some(AuthoredTickCadence::Count(n) | AuthoredTickCadence::UncappedCount(n)) => {
                 (None, Some(n), Some(n))
             }
-            None => match default_ladder(span, absolute, clock.available_width) {
+            None => match default_ladder(span, absolute, clock.available_width)
+                .filter(|_| !clock.authored_values)
+            {
                 Some((step, n)) => (Some(step), Some(n), Some(n)),
                 None => {
                     let width = clock.available_width - ESTIMATED_Y_AXIS_CHROME_PX;
@@ -189,8 +190,8 @@ impl ClockPlan {
                     <= last_wall,
             })
         });
-        // Authored ticks or `labels.values` keep the clock axis over day labels; the caller refused values.
-        let day_labels = if cadence.is_none() {
+        // Authored ticks or `labels.values` keep the clock axis over day labels.
+        let day_labels = if cadence.is_none() && !clock.authored_values {
             clock.day_labels
         } else {
             DayLabels::Off
@@ -199,19 +200,53 @@ impl ClockPlan {
             ladder,
             vocab,
             day_labels,
+            edge_points: clock.edge_points,
+            words: clock.words.clone(),
         }))
     }
 
     /// The instants the clock ladder ticks, `None` where the axis keeps d3's own.
-    pub(super) fn ticks(&self, lo: f64, hi: f64) -> Option<Result<Vec<f64>, String>> {
+    pub fn ticks(&self, lo: f64, hi: f64) -> Option<Result<Vec<f64>, String>> {
         // Only a naive column steps a clock ladder, so its clock is UTC's.
         self.ladder
             .map(|(unit, step)| every_instants(unit, step, &TimeZone::UTC, lo, hi))
     }
 
     /// Whether every label stacks a date row under its text.
-    pub(super) fn stacked(&self) -> bool {
+    pub fn stacked(&self) -> bool {
         self.vocab.is_some_and(|v| v.date_row)
+    }
+
+    /// Whether the labels name each midnight-bounded day.
+    pub fn day_labels(&self) -> DayLabels {
+        self.day_labels
+    }
+
+    /// The text of the tick at wall instant `at` (days), `index` counting the ticks drawn: one row, and the
+    /// date row where the axis crosses a midnight. `None` where no clock vocabulary applies.
+    pub fn label(
+        &self,
+        at: f64,
+        index: usize,
+    ) -> Result<Option<(String, Option<String>)>, Diagnostic> {
+        self.vocab
+            .map(|vocab| vocab.label(at, index, &self.words))
+            .transpose()
+    }
+
+    /// An instant no tick marks: its time to the minute, and the date row where the axis crosses a midnight.
+    /// `None` where the axis names no end point: no clock vocabulary or ladder, or an authored domain.
+    pub fn point_label(
+        &self,
+        at: f64,
+        with_date: bool,
+    ) -> Result<Option<(String, Option<String>)>, Diagnostic> {
+        match self.vocab {
+            Some(vocab) if self.ladder.is_some() && self.edge_points => {
+                vocab.point_label(at, with_date).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -266,7 +301,7 @@ impl Vocab {
         at: f64,
         index: usize,
         words: &[String; 2],
-    ) -> Result<(String, String), Diagnostic> {
+    ) -> Result<(String, Option<String>), Diagnostic> {
         let ms = ms_of(at).rem_euclid(DAY_MS);
         let (hour, minute) = (ms / HOUR_MS, ms / MINUTE_MS % 60);
         let core = if self.hours24 {
@@ -284,26 +319,29 @@ impl Vocab {
                 _ => format!("{}{}", clock_text("%-I", at)?, meridiem(at)?),
             }
         };
-        let row2 = if self.date_row && hour == 0 {
-            clock_text("%b %-d", at)?
-        } else {
-            String::new()
-        };
+        let row2 = self
+            .date_row
+            .then(|| {
+                if hour == 0 {
+                    clock_text("%b %-d", at)
+                } else {
+                    Ok(String::new())
+                }
+            })
+            .transpose()?;
         Ok((core, row2))
     }
 
     /// An instant no tick marks: its time to the minute, and the date row where the axis crosses a midnight.
-    fn point_label(self, at: f64, with_date: bool) -> Result<(String, String), Diagnostic> {
+    fn point_label(self, at: f64, with_date: bool) -> Result<(String, Option<String>), Diagnostic> {
         let text = if self.hours24 {
             clock_text("%H:%M", at)?
         } else {
             format!("{}{}", clock_text("%-I:%M", at)?, meridiem(at)?)
         };
-        let row2 = if self.date_row && with_date {
-            clock_text("%b %-d", at)?
-        } else {
-            String::new()
-        };
+        let row2 = (self.date_row && with_date)
+            .then(|| clock_text("%b %-d", at))
+            .transpose()?;
         Ok((text, row2))
     }
 }
@@ -327,12 +365,12 @@ impl TimeAxis<'_> {
                 } else {
                     day
                 };
-                let (row1, row2) = match plan.vocab {
-                    Some(vocab) => vocab.label(wall, index, self.labels.clock.words)?,
+                let (row1, row2) = match plan.label(wall, index)? {
+                    Some(rows) => rows,
                     None => (
                         d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale)
                             .map_err(diag::err_internal)?,
-                        String::new(),
+                        None,
                     ),
                 };
                 Ok(Bare {
@@ -354,7 +392,7 @@ impl TimeAxis<'_> {
 
     /// The widest row of a tick.
     fn widest(&self, tick: &Bare) -> Result<f64, Diagnostic> {
-        Ok(self.decided(&tick.row1)?.max(self.decided(&tick.row2)?))
+        Ok(self.decided(&tick.row1)?.max(self.decided(tick.row2.as_deref().unwrap_or_default())?))
     }
 
     /// `SubdayPlan::with_points`: a label per midnight-bounded day, centered between midnight ticks,
@@ -378,24 +416,22 @@ impl TimeAxis<'_> {
                 None => Ok(ticks),
             };
         }
-        let (Some(vocab), Some(_)) = (plan.vocab, plan.ladder) else {
-            return Ok(ticks);
-        };
         let n = ticks.len();
         if n < 2 {
             return Ok(ticks);
         }
-        let point = |at: f64, with_date: bool, frac: f64| -> Result<Bare, Diagnostic> {
-            let (row1, row2) = vocab.point_label(at, with_date)?;
-            Ok(Bare {
+        let point = |at: f64, with_date: bool, frac: f64| -> Result<Option<Bare>, Diagnostic> {
+            Ok(plan.point_label(at, with_date)?.map(|(row1, row2)| Bare {
                 day: at,
                 frac,
                 row1,
                 row2,
                 mark: Mark::LabelOnly,
-            })
+            }))
         };
-        let (first, last) = (point(lo, true, 0.0)?, point(hi, false, 1.0)?);
+        let (Some(first), Some(last)) = (point(lo, true, 0.0)?, point(hi, false, 1.0)?) else {
+            return Ok(ticks);
+        };
         let pitch = (
             ticks[1].frac - ticks[0].frac,
             ticks[n - 1].frac - ticks[n - 2].frac,
@@ -441,7 +477,7 @@ impl TimeAxis<'_> {
             day,
             frac: frac(day),
             row1: String::new(),
-            row2: String::new(),
+            row2: None,
             mark: Mark::TickOnly,
         });
         let labels = spans.into_iter().map(|span| {
@@ -450,7 +486,7 @@ impl TimeAxis<'_> {
                 day,
                 frac: frac(day),
                 row1: span.rows.0,
-                row2: span.rows.1,
+                row2: (!span.rows.1.is_empty()).then_some(span.rows.1),
                 mark: Mark::LabelOnly,
             }
         });

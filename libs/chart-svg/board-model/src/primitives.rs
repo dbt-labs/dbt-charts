@@ -772,6 +772,7 @@ pub struct PatternStyle {
     #[model(absent = "the theme's single-series color")]
     pub color: Option<Color>,
     /// What the pattern is drawn on: `background` (default), `tint` (a pale tint of the pattern color, drawn with a darker shade of it), a color, or the name of a color palette, whose nth color is the nth series' ground.
+    #[model(color_keywords = "crate::palette::is_pattern_ground_keyword")]
     pub ground: Color,
     /// Swap the pattern's ink and ground.
     pub inverse: bool,

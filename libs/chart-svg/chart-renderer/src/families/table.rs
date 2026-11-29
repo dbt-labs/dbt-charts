@@ -31,11 +31,10 @@ use crate::Padding;
 use crate::Payload;
 use crate::TitleShift;
 use crate::TonesStyle;
-use diagnostic::codes;
 use ::column_types::CellRow;
-use crate::common::Divider;
-use crate::common::Font;
-use crate::common::FormatSlot;
+use ::layout::chrome::divider::Divider;
+use ::layout::chrome::font::Font;
+use crate::common::ResolvedFormat;
 use crate::common::ScaleTarget;
 use diagnostic::Diagnostic;
 use diagnostic::warn;
@@ -65,6 +64,8 @@ mod coded_error_tests;
 // House null sentinel for a numeric/date cell with no value — matches
 // format_d3.py's NULL_DISPLAY (an em-dash, never a blank cell).
 pub(crate) use d3rs::native::NULL_DISPLAY;
+use ::bind::bound::RowRole;
+use ::bind::table_pivot::{PivotLevel, Spanner};
 
 /// Port of `_svg_font_family`'s quote-stripping half only:
 /// SVG's `font-family` presentation attribute treats a single/double quote
@@ -84,14 +85,7 @@ fn svg_font_family(family: &str) -> String {
     normalized
 }
 
-/// The family a numeral paints in: a Source Serif one gains the bundled-web alias.
-pub(crate) fn numeral_paint_family(numeral_family: &str) -> String {
-    if numeral_family.contains("Source Serif") {
-        svg_font_family(numeral_family)
-    } else {
-        numeral_family.to_string()
-    }
-}
+pub(crate) use ::layout::families::table::numeral_paint_family;
 
 // ── Deserialization types (only fields we consume) ────────────────────────────
 
@@ -143,19 +137,13 @@ struct Resolved {
     spanners: Option<Vec<Spanner>>,
 }
 
-#[derive(Deserialize)]
-struct Spanner {
-    label: String,
-    columns: Vec<String>,
-}
-
 /// Table-level defaults applied to a pivot leaf that has no `style.columns`
 /// entry of its own (no leaf-keyed entry, and — single-measure pivots only —
 /// no measure-keyed fallback either). Mirrors `TableColumnDefaultsConfig`.
 #[derive(Deserialize, Default)]
 struct ColumnDefaults {
     #[serde(default, deserialize_with = "column_format")]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     #[serde(default)]
     width: Option<WidthHint>,
     #[serde(default)]
@@ -166,7 +154,7 @@ struct ColumnDefaults {
     font: Option<ColumnFont>,
 }
 
-// Table-local title style: `common::TitleStyle` doesn't carry `subtitle` (no
+// Table-local title style: `layout::chrome::title_style::TitleStyle` doesn't carry `subtitle` (no
 // other family renders one), so table.rs deserializes its own superset
 // rather than growing the shared type for one consumer.
 #[derive(Deserialize)]
@@ -460,22 +448,7 @@ struct TableColumnDefaults {
     font: Option<ColumnFont>,
 }
 
-/// `colors.sanitize_color`: empty is unset, a color `bind::table::sanitized_color` accepts stands, anything else
-/// is an authored configuration error.
-fn sanitize_color(color: Option<&str>) -> Result<Option<String>, Diagnostic> {
-    let Some(color) = color.filter(|c| !c.is_empty()) else {
-        return Ok(None);
-    };
-    ::bind::table::sanitized_color(color).map(Some).ok_or_else(|| {
-        Diagnostic::new(
-            &codes::ERR_CSS_COLOR_INVALID_AT_RENDER,
-            [
-                ("value", json!(color)),
-                ("detail", json!("expected a hex color, a CSS color name, transparent or none")),
-            ],
-        )
-    })
-}
+use ::bind::table::sanitize_color;
 
 #[derive(Deserialize)]
 struct RowNumbersTheme {
@@ -743,7 +716,7 @@ struct ColConfig {
     // shared_scale, the format alone decides (precision-0 specs, pivot leaf
     // columns — see `_as_resolved_table_column`'s docstring in table.py).
     #[serde(default, deserialize_with = "column_format")]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     // Authored/resolved column width hint — table.py's `TableColumnConfig.width`
     // (int px, or a string that is either a bare px number or a "NN%" of the
     // available data-column budget). Resolved through `parse_column_width`.
@@ -848,13 +821,13 @@ impl Drop for BoardFormats {
 
 /// `TableColumnConfig.format` (`FormatAlias | str | FormatConfig`) as the
 /// resolved `ResolvedFormat` slot: a bare string or an object, read by the one
-/// `FormatSlot` parser. The table paints `spec`, `prefix`, `suffix` and
+/// `ResolvedFormat` parser. The table paints `spec`, `prefix`, `suffix` and
 /// `notation` (the register an SI letter is spelled in) in their own lanes
 /// (`format_kpi_parts`); `raw` names the predefined format the sub-unit floor
 /// and the house register key on; `repeat` overrides the table's `symbol_mode`
 /// for this column ([`column_symbol_mode`]); `sign_placement` refuses, as
 /// production's resolve does (`compile/resolve/chart/_table.py:614-616`).
-fn column_format<'de, D>(d: D) -> Result<Option<FormatSlot>, D::Error>
+fn column_format<'de, D>(d: D) -> Result<Option<ResolvedFormat>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -869,7 +842,7 @@ where
             obj.insert("spec".into(), "number".into());
         }
     }
-    let slot = FormatSlot::deserialize(raw).map_err(serde::de::Error::custom)?;
+    let slot = ResolvedFormat::deserialize(raw).map_err(serde::de::Error::custom)?;
     if slot.sign_placement.is_some() {
         return Err(serde::de::Error::custom(
             "table column format: sign_placement is not painted here — a column keeps its sign \
@@ -1125,9 +1098,6 @@ mod resolve_cell_link_tests {
 // (+) and its helpers. Demands/floors/headers arrive
 // padded (content + cell_pad*2), matching production's inputs.
 
-/// A column whose padded demand fits under this
-/// is compact (pinned to demand); above it, text (competes for budget).
-const COMPACT_DEMAND_CEILING: f64 = 220.0;
 /// No single column may claim more than this fraction
 /// of the budget in proportional allocation.
 const PROPORTIONAL_CAP: f64 = 0.6;
@@ -1183,15 +1153,6 @@ impl ColMeta {
     }
 }
 
-/// Per-row semantic role from `style.row.role`, collapsed to the two bits
-/// table.rs needs (summary, total).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RowRole {
-    Value,
-    Summary,
-    Total,
-}
-
 /// Formatted cell value: the number/text plus optional prefix and suffix
 /// lanes. The three-lane split: a currency prefix ("$")
 /// and a unit/magnitude suffix ("%", "K", "M", …) each render as their own
@@ -1242,57 +1203,10 @@ enum WidthHint {
 
 // ── Pivot reshape ──────────────────────────────────────────────────────────────
 
-// Not valid in a SQL alias — the only producer of a key carrying it is this
-// module's own leaf-key construction.
-const PIVOT_LEAF_SEP: &str = "\u{1e}";
-
-/// One column-dimension group-header span: `(label, first_leaf_idx, n_leaves)`,
-/// `first_leaf_idx` 0-indexed into the leaf portion of the final column list.
-type PivotLevel = (String, usize, usize);
-
-struct PivotResult {
-    rows: Vec<serde_json::Map<String, Value>>,
-    /// Final visible column order: row-dim fields, then leaf columns.
-    col_order: Vec<String>,
-    n_row_dims: usize,
-    /// Group-header rows drawn above the leaf header row. Empty for the
-    /// single-dim single-measure shape (no group row needed:
-    /// no levels).
-    levels: Vec<Vec<PivotLevel>>,
-    /// The single measure name, when this pivot has exactly one `values`
-    /// entry — a measure-keyed `style.columns` entry fans out to every leaf
-    /// that has no leaf-keyed entry of its own (the `elif pivot_columns and data` branch; `None` for the multi-measure
-    /// shape, which already keys leaves by measure name directly).
-    single_measure: Option<String>,
-    /// The effective measures: the authored `values`, else the inferred ones.
-    values: Vec<String>,
-    /// The declared type of each column of `rows`: a row dimension keeps its
-    /// source's, a leaf holds its measure's cells.
-    types: ColumnTypes,
-    /// What each leaf column is, in `col_order`'s leaf order.
-    leaves: Vec<LeafKind>,
-    /// The column-dimension values of each column tuple as headers print them,
-    /// in tuple order (`label_column_dimensions`).
-    col_labels: Vec<Vec<String>>,
-}
-
-struct LeafKind {
-    measure: String,
-    /// Some column-dimension value is NULL: a GROUPING SETS total column.
-    total: bool,
-}
-
 /// Painted swatch square size;
 /// `SWATCH_CELL_DEMAND` adds 4px of breathing room to the square.
 const SWATCH_SIZE: f64 = 14.0;
 const SWATCH_CELL_DEMAND: f64 = 18.0;
-
-/// How one pivot dimension's values order: chronological, ascending, or not at
-/// all (first-seen).
-enum DimOrder {
-    Instant(std::collections::HashMap<String, (u32, u32, u32, u32, u32, u32, u32)>),
-    Number(std::collections::HashMap<String, f64>),
-}
 
 /// A row-dimension cell as a Python dict key: `None`, a
 /// number under Python's cross-type equality (`True == 1 == 1.0`, an int
@@ -1340,11 +1254,9 @@ struct TableBody<'a> {
     /// take no number, so the index and the pager count only these.
     data_rank: &'a [usize],
     row_heights: &'a [f64],
-    /// How much each row grows when its list cells open; zero for a row with
-    /// nothing to open, which draws no chevron.
-    list_extra: &'a [f64],
-    /// The lists are drawn shut (a live table); `row_heights` then excludes `list_extra`.
-    lists_shut: bool,
+    /// How much each row grows when its list cells open, and whether they draw shut (a live table), where
+    /// `row_heights` excludes the growth.
+    lists: &'a ::layout::families::table::list::Lists,
     summary_gap_unit: f64,
     rows_start_y: f64,
     th: &'a TableTheme,
@@ -1387,7 +1299,7 @@ struct TableBody<'a> {
     /// to `?col=value` (`resolve_filter_cell_link`).
     filter_variables: &'a [String],
     /// The host's board URL space: authored links are rewritten through it.
-    link_context: Option<&'a crate::href::LinkContext>,
+    link_context: Option<&'a ::bind::links::LinkContext>,
     fonts: &'a FontBook,
     /// `get_font_measurer(cell_font.family)`: the family a cell is cut in.
     measure_family: &'a str,
@@ -1573,8 +1485,8 @@ struct Drawn {
     variables: serde_json::Map<String, Value>,
     filter_variables: Vec<String>,
     interactive_controls: bool,
+    link_context: Option<::bind::links::LinkContext>,
     truncation: Option<crate::Truncation>,
-    link_context: Option<crate::href::LinkContext>,
     title_shift: TitleShift,
     pagination_control_height: f64,
     /// The filters under a zero-row body's "No results" (`no_results::context_line`).
@@ -7544,8 +7456,8 @@ pub(crate) mod tests {
         };
         let (plain_header, plain_number) = first_x(false);
         let (list_header, list_number) = first_x(true);
-        assert!((list_header - plain_header - super::layout::LIST_GUTTER).abs() < 1e-9, "{list_header} {plain_header}");
-        assert!((list_number - plain_number - super::layout::LIST_GUTTER).abs() < 1e-9, "{list_number} {plain_number}");
+        assert!((list_header - plain_header - ::layout::families::table::list::GUTTER).abs() < 1e-9, "{list_header} {plain_header}");
+        assert!((list_number - plain_number - ::layout::families::table::list::GUTTER).abs() < 1e-9, "{list_number} {plain_number}");
     }
 
     /// With wrapping off, a static slotted table still sizes its pages for the
@@ -8275,7 +8187,7 @@ pub(crate) mod tests {
             name: "amount".to_string(),
             header: "Amount".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot::from("currency")),
+                format: Some(ResolvedFormat::from("currency")),
                 ..Default::default()
             },
             kind: column_types::ColumnType::Float,
@@ -10208,7 +10120,7 @@ mod allocator_tests {
 
     #[test]
     fn force_compact_pins_a_high_demand_spark_column_despite_the_ceiling() {
-        // "v" demands 300px (> COMPACT_DEMAND_CEILING) but carries a spark
+        // "v" demands 300px (above the compact ceiling) but carries a spark
         // config pins it compact regardless of measured demand, same as a
         // swatch column. Without `force_compact` it would compete as text
         // instead of pinning to its own 300px demand.
@@ -10868,6 +10780,7 @@ mod demand_affix_tests {
     use super::tests::{resolved_title_font, resolved_title_style};
     use super::tests::base_table_theme;
     use super::*;
+    use crate::common::{Notation, Repeat};
     use super::layout::column_demand;
     use super::bind::format_numeric_col;
     use super::bind::build_cell_data;
@@ -10889,7 +10802,7 @@ mod demand_affix_tests {
             name: "days_since_close".to_string(),
             header: "Days".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot { suffix: " d".into(), ..FormatSlot::from(",.0f") }),
+                format: Some(ResolvedFormat { suffix: " d".into(), ..ResolvedFormat::from(",.0f") }),
                 ..ColConfig::default()
             },
             kind: column_types::ColumnType::Float,
@@ -10922,7 +10835,7 @@ mod demand_affix_tests {
             name: "amt".to_string(),
             header: "Amt".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot { prefix: "~ ".into(), ..FormatSlot::from(",.0f") }),
+                format: Some(ResolvedFormat { prefix: "~ ".into(), ..ResolvedFormat::from(",.0f") }),
                 ..ColConfig::default()
             },
             kind: column_types::ColumnType::Float,
@@ -10956,7 +10869,7 @@ mod demand_affix_tests {
             name: "amt".to_string(),
             header: "Amt".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot { prefix: "~ ".into(), ..FormatSlot::from("$,.0f") }),
+                format: Some(ResolvedFormat { prefix: "~ ".into(), ..ResolvedFormat::from("$,.0f") }),
                 ..ColConfig::default()
             },
             kind: column_types::ColumnType::Float,
@@ -10987,10 +10900,10 @@ mod demand_affix_tests {
             name: "v".to_string(),
             header: "V".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot {
+                format: Some(ResolvedFormat {
                     prefix: prefix.into(),
                     suffix: suffix.into(),
-                    ..FormatSlot::from(spec)
+                    ..ResolvedFormat::from(spec)
                 }),
                 ..ColConfig::default()
             },
@@ -11159,7 +11072,7 @@ mod demand_affix_tests {
         );
     }
 
-    /// The column format is read by the one `FormatSlot` parser: `repeat`
+    /// The column format is read by the one `ResolvedFormat` parser: `repeat`
     /// (the table's `symbol_mode`) and `raw` parse, a key the slot does not
     /// know refuses by name instead of vanishing, and so does
     /// `sign_placement`, which a column never paints: production raises
@@ -11173,7 +11086,7 @@ mod demand_affix_tests {
         }}))
         .expect("parses");
         let slot = cfg.format.expect("a format");
-        assert_eq!((slot.prefix.as_str(), slot.repeat.as_deref(), slot.raw.as_deref()), ("US$", Some("every"), Some("integer")));
+        assert_eq!((slot.prefix.as_str(), slot.repeat.map(Repeat::as_str), slot.raw.as_deref()), ("US$", Some("every"), Some("integer")));
         let err = |format| serde_json::from_value::<ColConfig>(json!({ "format": format })).err().unwrap().to_string();
         assert!(err(json!({"spec": ",.0f", "bogus": 1})).contains("unknown format key \"bogus\""));
         let placed =
@@ -11181,7 +11094,7 @@ mod demand_affix_tests {
         assert!(placed.contains("sign_placement") && placed.contains("not painted"), "{placed}");
         let notated = crate::families::table::tests::col_config(json!({"format": {"spec": ",.0f", "notation": "narrative"}}))
             .expect("parses");
-        assert_eq!(notated.format.expect("a format").notation.as_deref(), Some("narrative"));
+        assert_eq!(notated.format.expect("a format").notation, Some(Notation::Narrative));
     }
 
     /// Oracle: `format_kpi_parts(0.67, ResolvedFormat(spec="$.3~s",
@@ -11195,7 +11108,7 @@ mod demand_affix_tests {
             name: "amt".to_string(),
             header: "Amt".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot { raw: Some("currency".into()), ..FormatSlot::from("$.3~s") }),
+                format: Some(ResolvedFormat { raw: Some("currency".into()), ..ResolvedFormat::from("$.3~s") }),
                 ..ColConfig::default()
             },
             kind: column_types::ColumnType::Float,
@@ -11278,14 +11191,14 @@ mod demand_affix_tests {
     /// (`column_symbol_mode`, `compile/format.py:488`).
     #[test]
     fn a_column_repeat_overrides_the_tables_symbol_mode() {
-        let col = |name: &str, repeat: Option<&str>| ColMeta {
+        let col = |name: &str, repeat: Option<Repeat>| ColMeta {
             name: name.to_string(),
             header: name.to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot {
+                format: Some(ResolvedFormat {
                     prefix: "US$".into(),
-                    repeat: repeat.map(str::to_string),
-                    ..FormatSlot::from(",.0f")
+                    repeat,
+                    ..ResolvedFormat::from(",.0f")
                 }),
                 ..ColConfig::default()
             },
@@ -11297,7 +11210,7 @@ mod demand_affix_tests {
             row_rules: Default::default(),
             pivot_leaf: None,
         };
-        let cols = [col("balance", None), col("budget", Some("every"))];
+        let cols = [col("balance", None), col("budget", Some(Repeat::Every))];
         let rows: Vec<serde_json::Map<String, Value>> = [(168000.0, 150000.0), (-41500.0, -30000.0), (-12000.0, -10000.0)]
             .iter()
             .map(|(b, g)| json!({"balance": b, "budget": g}).as_object().unwrap().clone())
@@ -11307,12 +11220,12 @@ mod demand_affix_tests {
         let prefixes = |column: usize| cells[column].iter().map(|c| c.prefix.as_deref()).collect::<Vec<_>>();
         assert_eq!(prefixes(0), [Some("US$"), None, None]);
         assert_eq!(prefixes(1), [Some("US$"), Some("US$"), Some("US$")]);
-        let anchored = |repeat: &str| {
+        let anchored = |repeat: Repeat| {
             let cols = [col("balance", Some(repeat))];
             let cells = build_cell_data(&rows, &cols, "all", &roles).expect("formats");
             cells[0].iter().map(|c| c.prefix.is_some()).collect::<Vec<_>>()
         };
-        assert_eq!(anchored("anchor"), [true, false, false], "an anchored column overrides an `all` table");
+        assert_eq!(anchored(Repeat::Anchor), [true, false, false], "an anchored column overrides an `all` table");
     }
 }
 
@@ -12441,7 +12354,7 @@ mod padded_column_tests {
             name: "amt".to_string(),
             header: "Amt".to_string(),
             cfg: ColConfig {
-                format: Some(FormatSlot::from(",.2~f")),
+                format: Some(ResolvedFormat::from(",.2~f")),
                 decimal_pad_table: vec!["\u{2007}\u{2007}".into(), "\u{2007}".into(), String::new(), "\u{2007}\u{2007}\u{2007}".into()],
                 ..ColConfig::default()
             },
@@ -12491,8 +12404,7 @@ mod padded_column_tests {
 #[cfg(test)]
 mod pivot_shape_tests {
     use super::*;
-    use super::bind::pivot_table_data;
-    use super::bind::pivot_leaf_keys;
+    use ::bind::table_pivot::{pivot_leaf_keys, pivot_table_data, PivotResult, PIVOT_LEAF_SEP};
     use serde_json::json;
 
     fn rows(values: Vec<Value>) -> Vec<serde_json::Map<String, Value>> {
@@ -12645,7 +12557,7 @@ mod pivot_shape_tests {
             json!({"r": "x", "c": {"non_finite": "nan", "text": "NaN"}, "v": 1}),
             json!({"r": "x", "c": {"decimal": "1"}, "v": 1}),
         ]);
-        let cell_text = ::bind::rows::decode_cells(&mut raw).unwrap();
+        let cell_text = ::bind::rows::decode_cells(&mut raw, &::column_types::ColumnTypes::default()).unwrap().text;
         let dims = strings(&["c"]);
         let pivot = pivot_table_data(&raw, &crate::payload_schema::test_schema_of(&raw), &cell_text, &strings(&["r"]), &dims, &strings(&["v"]), None).unwrap();
         assert_eq!(leaves(&pivot), ["2", "NaN", "1"]);
@@ -12660,7 +12572,7 @@ mod pivot_shape_tests {
             json!({"r": "x", "c": {"decimal": "2023"}, "v": 2}),
             json!({"r": "y", "c": {"decimal": "2.50"}, "v": 3}),
         ]);
-        let cell_text = ::bind::rows::decode_cells(&mut raw).unwrap();
+        let cell_text = ::bind::rows::decode_cells(&mut raw, &::column_types::ColumnTypes::default()).unwrap().text;
         let dims = strings(&["c"]);
         let pivot = pivot_table_data(&raw, &crate::payload_schema::test_schema_of(&raw), &cell_text, &strings(&["r"]), &dims, &strings(&["v"]), None).unwrap();
         assert_eq!(leaves(&pivot), ["2.50", "2023", "2024"]);
@@ -12866,7 +12778,7 @@ mod board_format_tests {
                 name: "v".to_string(),
                 header: "V".into(),
                 cfg: ColConfig {
-                    format: Some(FormatSlot { suffix: suffix.into(), ..FormatSlot::from(",.2~f") }),
+                    format: Some(ResolvedFormat { suffix: suffix.into(), ..ResolvedFormat::from(",.2~f") }),
                     decimal_pad_table: vec!["".into(), "\u{2007}".into(), "\u{2007}\u{2007}".into(), "\u{2007}\u{2007}\u{2007}".into()],
                     ..ColConfig::default()
                 },

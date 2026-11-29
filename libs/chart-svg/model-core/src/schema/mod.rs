@@ -10,6 +10,7 @@
 
 mod at;
 mod build;
+mod dump;
 mod json;
 pub mod theme;
 mod walk;

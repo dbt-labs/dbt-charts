@@ -1,0 +1,3 @@
+kind: Fixes
+body: A dual axis draws its titles in the theme's title style whether the text came from y_label or the column name.
+time: 2026-11-23T22:31:03.642924-08:00

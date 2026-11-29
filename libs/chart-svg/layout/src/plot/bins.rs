@@ -1,14 +1,17 @@
-//! A histogram layer's marks in plot-local coordinates: one bar per populated bin, as production paints
-//! them (`histogram/layout.rs`: `bar_edges`, `stack_segment`). A bin spans its edges on the linear x scale
-//! and a bar fills `band_width` of that span (`bucket_bar_extent`); a bar's top corners take the authored
-//! radius, held to a quarter of its width and half its height (`bar_corner_radius`). Bind draws bins only
-//! as one solid series on a linear x of fixed ladder, so anything else reaching the painter is an engine bug.
+//! A histogram layer's marks in plot-local coordinates: one stack per populated bin, a segment per series, as
+//! production paints them (`histogram/layout.rs`: `bar_edges`, `stack_segment`). A bin spans its edges on the
+//! linear x scale and its stack fills `band_width` of that span (`bucket_bar_extent`); the stack's top corners
+//! take the authored radius, held to a quarter of its width and half its height (`bar_corner_radius`), and a
+//! segment that reaches into the curve follows it. A null color's segment is unfilled (Vega leaves it under its
+//! root group's `fill: none`). Bind draws bins only on a linear x of fixed ladder, so anything else reaching
+//! the painter is an engine bug. A datum that carries an `href` is wrapped in its `<a>`, its mirror rule too
+//! (`href::linked`).
 
-use bind::bound::{Datum, Mark, MarkLayer, Paint, Plane, Pos};
+use bind::bound::{Datum, Mark, MarkLayer, Plane, Pos, SeriesKey};
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, PathData, Role};
 
-use crate::contract::{aria_attrs, mark_group, ItemRole};
+use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, mark_group, GhostRule, GhostRun, ItemRole};
 use crate::geom::Size;
 use crate::plot::points::linear;
 use crate::plot::value_axis::fraction;
@@ -19,9 +22,37 @@ const MIN_BAR_PX: f64 = 1.0;
 /// A corner is at most this share of the bar's width (`BAR_CORNER_THICKNESS_SHARE`).
 const CORNER_THICKNESS_SHARE: f64 = 0.25;
 
-/// `bucket_bar_extent`: the left edge and width of the bar over the pixel span `[start, end]`. A bucket
-/// under a pixel wide draws whole, a pixel wide at least, so a dense series stays visible.
-fn bar_extent(start: f64, end: f64, band_width: f64) -> (f64, f64) {
+/// Days a bucket spans in the reference month Vega-Lite sizes a grouped bar's offset scale against;
+/// probe-pinned per grain by the `bar-continuous-time-x` grouped fixtures (month, quarter, year, week, day).
+pub fn canonical_days(unit: bind::temporal::TimeUnit) -> f64 {
+    use bind::temporal::TimeUnit;
+    match unit {
+        TimeUnit::Year => 365.0,
+        TimeUnit::YearQuarter => 90.0,
+        TimeUnit::YearMonth => 31.0,
+        TimeUnit::YearWeek => 7.0,
+        TimeUnit::YearMonthDate => 1.0,
+    }
+}
+
+/// The reference bucket a grouped time bar's offset scale divides: the grain's canonical days, scaled by the pixels
+/// `span` the first bucket covers over its days `[start, end)`.
+pub fn bucket_reference(unit: bind::temporal::TimeUnit, span: f64, start: f64, end: f64) -> f64 {
+    canonical_days(unit) * span / (end.floor() - start.floor())
+}
+
+/// The grouped columns of a time bucket as `(step, width, pad)`: Vega-Lite divides `0.8` of the grain's `reference`
+/// bucket among `slots` series, ignoring the mark's `band_width`, and widens each column by the overlap's `steps`.
+pub fn offset_columns(reference: f64, slots: usize, steps: f64) -> (f64, f64, f64) {
+    let step = 0.8 * reference / slots as f64;
+    let width = steps * step;
+    (step, width, 0.1 * reference + (step - width) / 2.0)
+}
+
+/// A time bucket's bar as `(left, width)` over its pixel edges `[start, end]`: its inner `band_width` share,
+/// offset by Vega-Lite so it is `span * band_width - 1` wide. A bucket whose bar would be under a pixel wide draws
+/// whole, a pixel wide at least, so a dense series stays visible.
+pub fn bucket_bar_extent(start: f64, end: f64, band_width: f64) -> (f64, f64) {
     let span = (end - start).abs();
     if span * band_width - 1.0 < MIN_BAR_PX {
         return (start.min(end), span.max(MIN_BAR_PX));
@@ -31,14 +62,16 @@ fn bar_extent(start: f64, end: f64, band_width: f64) -> (f64, f64) {
     (from.min(to), (to - from).abs())
 }
 
-/// The bar from `top` down to `bottom` over `[x, x + w]`, its top corners rounded by `r`: a rect, or the
-/// path that follows the corner circles centered `r` below the top and `r` in from each side.
-fn bar(role: Role, (x, w): (f64, f64), (top, bottom): (f64, f64), r: f64, attrs: Attrs) -> Node {
-    if r <= 0.0 {
+/// The segment from `top` down to `bottom` over `[x, x + w]`, of a stack whose top is `stack_top` and whose top
+/// corners are rounded by `r`: a rect, or, where it reaches into the curve, the path that follows the clip's
+/// corner circles centered `r` below the stack's top and `r` in from each side, down to where the curve ends
+/// and straight below it.
+fn stack_segment(role: Role, (x, w): (f64, f64), (top, bottom): (f64, f64), (stack_top, r): (f64, f64), attrs: Attrs) -> Node {
+    if r <= 0.0 || top >= stack_top + r {
         return Node::rect(role, (x, top, w, bottom - top), attrs);
     }
-    let arc_end = bottom.min(top + r);
-    let side = |y: f64| r - (r * r - (top + r - y).powi(2)).max(0.0).sqrt();
+    let arc_end = bottom.min(stack_top + r);
+    let side = |y: f64| r - (r * r - (stack_top + r - y).powi(2)).max(0.0).sqrt();
     let x2 = x + w;
     let straight = bottom > arc_end;
     let start = if straight {
@@ -52,7 +85,10 @@ fn bar(role: Role, (x, w): (f64, f64), (top, bottom): (f64, f64), r: f64, attrs:
 }
 
 /// The datums of `marks`, the plot's layer `layer`, in one panel on a plot of `size`, under the plot's bin
-/// style. `group` is the mark group's name.
+/// style: each bin's segments are contiguous, base first. `group` is the mark group's name. A mirrored count
+/// axis adds the invisible rule layer production's mirror draws after the marks: a rule per segment at the bin's
+/// center and the segment's own count (the rules do not stack), described as its bar, stroked in the segment's
+/// fill on a colored chart and in the count labels' ink otherwise.
 pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {
     if marks.mark != Mark::Bins {
         return Err(diag::err_internal(format!("bins painting a {:?} layer", marks.mark)));
@@ -62,30 +98,62 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
     };
     let x = &linear(plot.x(), "x")?.domain;
     let y = &linear(&plot.y()[marks.y_scale], "y")?.domain;
-    let Paint::Solid(fill) = plot.series()[0].paint;
-    if fill.3 != 1.0 {
-        return Err(diag::err_internal(format!("a translucent bin fill {fill:?}")));
-    }
-    let fill = dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2);
-    let bars = datums
-        .iter()
-        .map(|datum| {
-            let Datum { x: Pos::Span(start, end), y0, y1, tooltip, row, .. } = datum else {
-                return Err(diag::err_internal(format!("a bin at x {:?}", datum.x)));
-            };
-            if *y0 != 0.0 {
-                return Err(diag::err_internal(format!("a bin that starts at {y0}, not at the count axis's zero")));
+    let mirrored = plot.axis_styles().y[marks.y_scale].mirror;
+    let (mut bars, mut ghosts) = (Vec::new(), Vec::new());
+    for stack in datums.chunk_by(|a, b| a.row == b.row) {
+        let Pos::Span(start, end) = stack[0].x else {
+            return Err(diag::err_internal(format!("a bin at x {:?}", stack[0].x)));
+        };
+        let y0 = stack[0].y0;
+        if y0 != 0.0 {
+            return Err(diag::err_internal(format!("a bin that starts at {y0}, not at the count axis's zero")));
+        }
+        let (left, width) = bucket_bar_extent(fraction(x, start) * size.width, fraction(x, end) * size.width, style.band_width);
+        let stack_top = (1.0 - fraction(y, stack[stack.len() - 1].y1)) * size.height;
+        let radius = style.radius.min(CORNER_THICKNESS_SHARE * width).min((size.height - stack_top) / 2.0);
+        for datum in stack {
+            // An undrawn segment (a continuous color's null) still stacks, and the stack's top counts it.
+            if !datum.defined {
+                continue;
             }
-            let (left, width) = bar_extent(fraction(x, *start) * size.width, fraction(x, *end) * size.width, style.band_width);
-            let top = (1.0 - fraction(y, *y1)) * size.height;
-            let radius = style.radius.min(CORNER_THICKNESS_SHARE * width).min((size.height - top) / 2.0);
+            let fill = plot.series()[datum.series].paint.rgba();
+            // A transparent series (a nominal color's null) is unfilled.
+            let fill = if fill.3 == 0.0 {
+                "none".to_string()
+            } else if fill.3 != 1.0 {
+                return Err(diag::err_internal(format!("a translucent bin fill {fill:?}")));
+            } else {
+                dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2)
+            };
             let attrs = Attrs::new()
                 .set("fill", fill.as_str())
                 .set("stroke-width", "0")
-                .extend(aria_attrs(Some(&tooltip.text()), ItemRole::Bar).map_err(diag::err_internal)?);
-            let role = Role::Mark { layer, series: None, datum: Some(row.0) };
-            Ok(bar(role, (left, width), (top, size.height), radius, attrs))
-        })
-        .collect::<Result<Vec<_>, Diagnostic>>()?;
-    Ok(vec![mark_group("rect", group, bars).map_err(diag::err_internal)?])
+                .extend(aria_attrs(Some(&datum.tooltip.text()), ItemRole::Bar).map_err(diag::err_internal)?);
+            let role = Role::Mark { layer, series: None, datum: Some(datum.row.0) };
+            let edges = ((1.0 - fraction(y, datum.y1)) * size.height, (1.0 - fraction(y, datum.y0)) * size.height);
+            bars.push(linked(datum.href.as_ref(), style.link_open, stack_segment(role, (left, width), edges, (stack_top, radius), attrs)));
+            if mirrored {
+                let stroke = if matches!(plot.series()[datum.series].key, SeriesKey::Value(_)) {
+                    fill.clone()
+                } else {
+                    let Some(labels) = &plot.axis_styles().y[marks.y_scale].labels else {
+                        return Err(diag::err_internal("a mirrored count axis with no labels"));
+                    };
+                    labels.face.color.clone()
+                };
+                let (center, count) = ((fraction(x, start) + fraction(x, end)) / 2.0 * size.width, (1.0 - fraction(y, datum.y1 - datum.y0)) * size.height);
+                ghosts.push((datum.tooltip.text(), center, count, stroke, datum.href.as_ref()));
+            }
+        }
+    }
+    let mut nodes = vec![mark_group("rect", group, bars).map_err(diag::err_internal)?];
+    if mirrored {
+        let rules = ghosts
+            .iter()
+            .map(|(label, x, y, stroke, href)| ghost_rule(&GhostRule { aria: Some(label), x: *x, y: *y, stroke }, GhostRun::Down(size.height)).map(|rule| linked(*href, style.link_open, rule)))
+            .collect::<Result<_, _>>()
+            .map_err(diag::err_internal)?;
+        nodes.push(ghost_layer(rules).map_err(diag::err_internal)?);
+    }
+    Ok(nodes)
 }

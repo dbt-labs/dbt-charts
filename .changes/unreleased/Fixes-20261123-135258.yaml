@@ -1,0 +1,3 @@
+kind: Fixes
+body: Weekly rows on a Monday now draw, tick and label on that Monday, and weekly rows on any other day, or off the week a board's time locale starts, say so and name regional.locale.time.week_start.
+time: 2026-11-23T13:52:58.617365-08:00

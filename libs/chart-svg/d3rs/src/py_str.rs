@@ -120,3 +120,17 @@ mod json_string_tests {
         assert_eq!(json_string("\u{1f600}"), r#""\ud83d\ude00""#);
     }
 }
+
+/// Pydantic's parse of a `float` key: Python's `float(str)` over the text between whitespace, a single `_` allowed between
+/// two ASCII digits (pydantic rejects the Unicode digits `float()` accepts).
+pub fn py_float(text: &str) -> Option<f64> {
+    let text = text.trim_matches(is_py_space);
+    let chars: Vec<char> = text.chars().collect();
+    let digit_at = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(char::is_ascii_digit);
+    let underscores_between_digits =
+        chars.iter().enumerate().all(|(i, &c)| c != '_' || (digit_at(i.checked_sub(1)) && digit_at(i.checked_add(1))));
+    if !underscores_between_digits {
+        return None;
+    }
+    text.replace('_', "").parse::<f64>().ok()
+}

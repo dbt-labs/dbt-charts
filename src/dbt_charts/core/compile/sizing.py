@@ -41,6 +41,7 @@ from dbt_charts.core.compile.resolve.chart._kwargs import _FAMILY_SLOT
 from dbt_charts.core.compile.resolve.style.chart_context import (
     build_chart_style_context,
 )
+from dbt_charts.core.compile.resolve.style.fonts import expand_chart_fonts
 from dbt_charts.core.compile.resolve.style.markdown_style import (
     prose_content_widths,
     prose_measure,
@@ -48,7 +49,10 @@ from dbt_charts.core.compile.resolve.style.markdown_style import (
     title_min_content_width,
 )
 from dbt_charts.core.compile.resolve.style.typography import resolve_title_font
-from dbt_charts.core.diagnostics.codes_compile import ERR_COLS_WIDTH_BELOW_GAP
+from dbt_charts.core.diagnostics.codes_compile import (
+    ERR_COLS_WIDTH_BELOW_GAP,
+    ERR_FONT_UNKNOWN,
+)
 from dbt_charts.core.font_measure import get_font_measurer, get_weighted_font_measurer
 from dbt_charts.core.text.case import apply_case
 from dbt_charts.core.text.format_d3 import portable_strftime
@@ -133,6 +137,13 @@ def _one_line_title_width(
     if slot not in PAINTS_MARKS or not isinstance(title, str) or not title:
         return 0.0
     if "{{" in title or "{%" in title:
+        return 0.0
+    try:
+        chart = expand_chart_fonts(chart, chart.id, chart_style_context)
+    except CompilationError as error:
+        if error.code is not ERR_FONT_UNKNOWN:
+            raise
+        # Resolve fails this chart with the same error on its own card.
         return 0.0
     ctx = build_chart_style_context(chart_style_context, chart)
     if ctx.title.max_lines != 1:
@@ -373,6 +384,67 @@ def item_grid_span(item: LayoutItem) -> tuple[int, int]:
     return item.col_span or 1, item.row_span or 1
 
 
+def grid_cells(items: list[LayoutItem], columns: int) -> list[tuple[int, int]]:
+    """Each grid item's ``(row, col)``: the one law for where a grid draws it.
+
+    An item with both ``row`` and ``col`` is pinned there. An item with only
+    ``col`` takes that column at the first row, from the cursor's, where all the
+    cells its spans cover are free; one with only ``row`` takes that row at the
+    first free column its span fits in, or past the last column when none
+    does. Every other item, in order, takes the first position from the cursor
+    where its cells are free, wrapping to column 0 of the next row where its
+    span would pass the last column. A span wider than the grid starts at
+    column 0 and overhangs, as the width math clamps it. Pass the drawn items
+    only: a hidden item takes no cell.
+    """
+    occupied: set[tuple[int, int]] = set()
+
+    def footprint(item: LayoutItem, row: int, col: int) -> set[tuple[int, int]]:
+        col_span, row_span = item_grid_span(item)
+        return {
+            (r, c)
+            for r in range(row, row + row_span)
+            for c in range(col, col + col_span)
+        }
+
+    for item in items:
+        if item.row is not None and item.col is not None:
+            occupied |= footprint(item, item.row, item.col)
+    cells: list[tuple[int, int]] = []
+    row = col = 0
+    for item in items:
+        col_span, _ = item_grid_span(item)
+        if item.row is not None and item.col is not None:
+            cells.append((item.row, item.col))
+            continue
+        if item.col is not None:
+            at_row = row
+            while footprint(item, at_row, item.col) & occupied:
+                at_row += 1
+            cell = (at_row, item.col)
+        elif item.row is not None:
+            at_col = 0
+            while (at_col > 0 and at_col + col_span > columns > at_col) or (
+                footprint(item, item.row, at_col) & occupied
+            ):
+                at_col += 1
+            cell = (item.row, at_col)
+        else:
+            while True:
+                if col > 0 and col + col_span > columns:
+                    row, col = row + 1, 0
+                    continue
+                if footprint(item, row, col) & occupied:
+                    col += 1
+                    continue
+                break
+            cell = (row, col)
+            col += col_span
+        occupied |= footprint(item, *cell)
+        cells.append(cell)
+    return cells
+
+
 def grid_span_width(track_width: float, span: int, gap: float) -> float:
     """Return the arranged width of a span in an equal-track grid."""
     return track_width * span + gap * (span - 1)
@@ -474,10 +546,10 @@ def _fold_layout(
         columns = layout.columns if layout.columns is not None else DEFAULT_GRID_COLUMNS
         required_track_width = 0.0
         has_measured_item = False
-        for item, width in zip(items, values, strict=True):
+        cells = grid_cells(items, columns)
+        for (_, start), item, width in zip(cells, items, values, strict=True):
             if width is None:
                 continue
-            start = item.col if item.col is not None else 0
             span = item.col_span if item.col_span is not None else 1
             end = min(start + span, columns)
             if end <= start:

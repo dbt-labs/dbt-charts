@@ -40,7 +40,9 @@ def _path_str(path: StylePath) -> str:
     return ".".join(path)
 
 
-def _unwrap_model(annotation: Any) -> type[BaseModel] | None:
+def unwrap_model(
+    annotation: Any,  # type-state: explicit_any — a field annotation, any type form
+) -> type[BaseModel] | None:
     """Return the sole BaseModel subclass from annotation, or None.
 
     Handles ``T``, ``T | None``, and ``Optional[T]``.  Returns None when the
@@ -74,7 +76,7 @@ def _collect_paths(
     paths: set[str] = set()
     for field_name, field_info in model_cls.model_fields.items():
         current: StylePath = prefix + (field_name,)
-        nested = _unwrap_model(field_info.annotation)
+        nested = unwrap_model(field_info.annotation)
         if nested is not None:
             paths.update(_collect_paths(nested, current, seen))
         else:
@@ -120,7 +122,7 @@ def _build_graph(
             (m for m in metadata if isinstance(m, SkipInheritSlots)), None
         )
 
-        nested = _unwrap_model(field_info.annotation)
+        nested = unwrap_model(field_info.annotation)
 
         if nested is not None:
             if skip_marker is not None:
@@ -320,7 +322,7 @@ def _build_slot_graph(
             (m for m in metadata if isinstance(m, Inherit)), None
         )
 
-        nested = _unwrap_model(field_info.annotation)
+        nested = unwrap_model(field_info.annotation)
 
         if nested is not None:
             if skip_marker is not None:

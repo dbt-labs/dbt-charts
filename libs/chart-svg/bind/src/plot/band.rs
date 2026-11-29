@@ -8,7 +8,7 @@ use diagnostic::{diag, refuse, Diagnostic};
 use serde_json::{Map, Value};
 
 use crate::bound::{BandDomain, Key};
-use crate::rows::{raw_x_order, vega_ascending_sort};
+use crate::rows::{min_ranked, vega_ascending_sort, ChartSort, SortDir};
 
 /// How a category's rows fold to the one value it ranks by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +36,11 @@ pub struct Sort<'a> {
 /// The distinct non-null `categories` (one decoded key per row of `rows`) in their final order;
 /// `text` prints each key.
 ///
-/// Without a sort that is first appearance. With one, the categories holding a value of `sort.by`
-/// are ranked by their aggregate (ties keep first appearance) and the others follow in first
-/// appearance, whichever the direction. A column that mixes numbers and text ranks nothing and
-/// keeps first appearance.
+/// Without a sort that is first appearance. With one, the categories are ranked by their aggregate,
+/// ties keeping first appearance. The minimum is Vega's `op: min` sort (`rows::min_ranked`): a
+/// category with no value ranks first ascending and last descending, and a column that mixes
+/// numbers and text ranks as V8's sort leaves it. The sum ranks the categories holding a total and
+/// the others follow, whichever the direction.
 pub fn band_domain(
     rows: &[Map<String, Value>],
     categories: &[Key],
@@ -47,11 +48,7 @@ pub fn band_domain(
     text: impl Fn(&Key) -> String,
 ) -> Result<BandDomain, Diagnostic> {
     if let Some(sort) = sort {
-        if let Some(row) = rows.iter().find(|row| !row.contains_key(sort.by)) {
-            let mut available: Vec<&str> = row.keys().map(String::as_str).collect();
-            available.sort();
-            return Err(diag::err_sort_field_not_found(sort.by, available.join(", ")));
-        }
+        check_sort_field(rows, sort.by)?;
     }
     let mut first_seen: Vec<Key> = Vec::new();
     let mut seen: HashSet<Key> = HashSet::new();
@@ -66,6 +63,16 @@ pub fn band_domain(
     };
     let text = keys.iter().map(text).collect();
     Ok(BandDomain::new(keys, text).expect("distinct keys, one text each"))
+}
+
+/// An authored `sort:` names a column every row carries: the first row without it is `ERR-SORT-FIELD-NOT-FOUND`.
+pub fn check_sort_field(rows: &[Map<String, Value>], by: &str) -> Result<(), Diagnostic> {
+    if let Some(row) = rows.iter().find(|row| !row.contains_key(by)) {
+        let mut available: Vec<&str> = row.keys().map(String::as_str).collect();
+        available.sort();
+        return Err(diag::err_sort_field_not_found(by, Value::from(available)));
+    }
+    Ok(())
 }
 
 /// The domain of a point scale Vega orders with no authored sort, which is how a scatter's category axis
@@ -91,6 +98,31 @@ pub fn ascending_domain(categories: &[Option<&str>]) -> Result<BandDomain, Diagn
             _ => (Key::Null, "null".to_string()),
         })
         .unzip();
+    Ok(BandDomain::new(keys, text).expect("distinct categories, one text each"))
+}
+
+/// [`ascending_domain`] under an authored `sort:` (`scatter.rs::point_scale_domain`): the point scale is built over the
+/// UNFILTERED rows, `categories` one per row of `rows`, and ranked by `op: min` of the sort column (`rows::min_ranked`), ties
+/// keeping first appearance. A category no row draws still owns its band, and a null category ranks with the rest.
+pub fn sorted_point_domain(rows: &[Map<String, Value>], categories: &[Option<&str>], sort: Sort) -> Result<BandDomain, Diagnostic> {
+    check_sort_field(rows, sort.by)?;
+    let key_of = |category: &Option<&str>| category.map_or(Key::Null, |text| Key::Text(text.to_string()));
+    let mut first_seen: Vec<Key> = Vec::new();
+    for key in categories.iter().map(key_of) {
+        if !first_seen.contains(&key) {
+            first_seen.push(key);
+        }
+    }
+    if first_seen.contains(&Key::Null) && first_seen.contains(&Key::Text("null".to_string())) {
+        return Err(Diagnostic::refused(refuse!("a category column holding both a null and the text `null` is not supported")));
+    }
+    let named: Vec<(Key, &Map<String, Value>)> = rows.iter().zip(categories).map(|(row, category)| (key_of(category), row)).collect();
+    let order = if sort.descending { SortDir::Desc } else { SortDir::Asc };
+    let keys = min_ranked(first_seen, &named, &ChartSort { by: sort.by.to_string(), order }).map_err(diag::err_internal)?;
+    let text = keys.iter().map(|key| match key {
+        Key::Text(text) => text.clone(),
+        _ => "null".to_string(),
+    }).collect();
     Ok(BandDomain::new(keys, text).expect("distinct categories, one text each"))
 }
 
@@ -124,26 +156,10 @@ fn ranked(
         ranked.extend(unranked);
         return Ok(ranked);
     }
-    let mut folded: HashMap<Key, Value> = HashMap::new();
-    for (category, cells) in &values {
-        // A value that cannot be compared against the running minimum is passed over.
-        let min = cells.iter().skip(1).fold(cells[0], |min, cell| {
-            if raw_x_order(cell, min).is_ok_and(std::cmp::Ordering::is_lt) { cell } else { min }
-        });
-        folded.insert(category.clone(), min.clone());
-    }
-    let (mut ranked, unranked): (Vec<Key>, Vec<Key>) = first_seen.iter().cloned().partition(|k| folded.contains_key(k));
-    let numeric = ranked.iter().all(|k| matches!(folded[k], Value::Number(_) | Value::Bool(_)));
-    let textual = ranked.iter().all(|k| folded[k].is_string());
-    if !numeric && !textual {
-        return Ok(first_seen);
-    }
-    ranked.sort_by(|a, b| {
-        let order = raw_x_order(&folded[a], &folded[b]).expect("one kind of value is ordered");
-        if sort.descending { order.reverse() } else { order }
-    });
-    ranked.extend(unranked);
-    Ok(ranked)
+    // The minimum's rank is Vega's `op: min` domain sort, one law with production's bar, heatmap and scatter.
+    let named: Vec<(Key, &Map<String, Value>)> = rows.iter().zip(categories).filter(|(_, key)| **key != Key::Null).map(|(row, key)| (key.clone(), row)).collect();
+    let order = if sort.descending { SortDir::Desc } else { SortDir::Asc };
+    min_ranked(first_seen, &named, &ChartSort { by: sort.by.to_string(), order }).map_err(diag::err_internal)
 }
 
 #[cfg(test)]
@@ -160,7 +176,7 @@ mod tests {
 
     fn keys_of(rows: &[Map<String, Value>], declared: &ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([("c".to_string(), declared.clone())]));
-        let dataset = Dataset { rows: rows.to_vec().into(), schema, cell_text: Vec::new() };
+        let dataset = Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new(), lost: Vec::new() };
         decode(&dataset).unwrap().keys("c").unwrap().to_vec()
     }
 
@@ -183,15 +199,16 @@ mod tests {
     }
 
     #[test]
-    fn a_sort_ranks_by_the_aggregate_ties_keep_appearance_and_unranked_trail_both_ways() {
+    fn a_sort_ranks_by_the_aggregate_and_ties_keep_appearance() {
         let r = rows(json!([
             {"c": "a", "v": 2}, {"c": "x", "v": null}, {"c": "b", "v": 5},
             {"c": "b", "v": 1}, {"c": "d", "v": 2}
         ]));
-        // min: b=1, a=2, d=2 (tie keeps a before d); x has no value.
-        assert_eq!(order(&r, Some(Sort { descending: false, ..MIN_DESC })).unwrap(), ["b", "a", "d", "x"]);
+        // min: b=1, a=2, d=2 (tie keeps a before d); x has no value, which Vega's `ascending`
+        // ranks below every value: first ascending, last descending (`rows::min_ranked`).
+        assert_eq!(order(&r, Some(Sort { descending: false, ..MIN_DESC })).unwrap(), ["x", "b", "a", "d"]);
         assert_eq!(order(&r, Some(MIN_DESC)).unwrap(), ["a", "d", "b", "x"]);
-        // sum: b=6, a=2, d=2.
+        // sum: b=6, a=2, d=2; a category with no total trails.
         let sum = Sort { aggregate: Aggregate::Sum, ..MIN_DESC };
         assert_eq!(order(&r, Some(sum)).unwrap(), ["b", "a", "d", "x"]);
     }
@@ -209,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_of_numbers_and_text_ranks_nothing() {
+    fn a_column_of_numbers_and_text_ranks_as_v8_sorts_it() {
         let r = rows(json!([{"c": "a", "v": 2}, {"c": "b", "v": "z"}]));
         assert_eq!(order(&r, Some(MIN_DESC)).unwrap(), ["a", "b"]);
     }

@@ -1,5 +1,6 @@
 """Type stub for the PyO3 extension `dbt_charts._engine` (crate at libs/chart-svg/python)."""
 
+from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, Protocol, TypedDict
 
 class RenderDiagnostic(TypedDict):
@@ -23,6 +24,7 @@ class CompileDiagnostic(TypedDict):
 class RenderDiagnosticError(ValueError):
     code: str
     params: dict[str, Any]
+    cause_params: dict[str, Any] | None
 
 class Rows:
     """One query result parsed by the engine, shared by every call that draws from it."""
@@ -47,6 +49,7 @@ class CompiledBoard:
     def diagnostics(self) -> list[CompileDiagnostic]: ...
     def index_json(self) -> str: ...
     def host_facts_json(self) -> str: ...
+    def document_json(self) -> str: ...
     def validate_findings(self) -> list[CompileDiagnostic]: ...
 
 class SqlAnalyzer(Protocol):
@@ -76,6 +79,8 @@ def compile(
     zones: dict[str, tuple[str, str | None]],
     sql: SqlAnalyzer | None = None,
     named: bool = False,
+    markdown_metadata_table: bool = False,
+    chart_focus: str | None = None,
     text: str | None = None,
     anchor: str | None = None,
 ) -> CompiledBoard: ...
@@ -105,7 +110,7 @@ def plan(
 class RenderedBoard:
     svg: str
     charts: dict[str, str]
-    diagnostics: list[dict[str, Any]]
+    diagnostics: list[CellDiagnostic]
     boxes: dict[str, dict[str, float]]
     width: float
     height: float
@@ -121,37 +126,125 @@ class RenderedCell:
 class ShapedFonts: ...
 
 def load_shaped_fonts(fonts_dir: str) -> ShapedFonts: ...
-def render_board(
-    board: CompiledBoard,
-    datasets: str,
-    chart_errors: str,
-    empty_filters: str,
-    automatic_links: str,
-    variables: str,
-    presets: str,
-    overridden: list[str],
-    fonts: ShapedFonts,
-    rendered_at: str,
-    link_context: str | None,
-) -> RenderedBoard: ...
 
-class PreparedBoard:
-    """One render's board and run, prepared once for every chart the host draws in a cell.
-    The arguments are `render_board`'s, less `empty_filters` and `automatic_links`, which each draw carries, and `datasets`, the
-    results `load_rows` parsed by plan key; `geo` is the geo sources' JSON, `{source: {descriptor, document}}`."""
+class Datasets:
+    """The query results of a run by plan key, from the `Rows` `load_rows` parsed (shared, not copied)."""
+
+    def __init__(self, rows: dict[str, Rows]) -> None: ...
+
+class DataAsOf:
+    """The oldest cache hit among the board's queries, which the root's timestamp prints."""
+
+    class NoCacheHit(DataAsOf):
+        def __init__(self) -> None: ...
+
+    class At(DataAsOf):
+        def __init__(self, instant: str) -> None: ...  # RFC 3339
+
+class LinkContext:
+    """The host's link context: `Served` when it serves boards."""
+
+    class Unserved(LinkContext):
+        def __init__(self) -> None: ...
+
+    class Served(LinkContext):
+        def __init__(self, root: str, current_board_slug: str, origin: str) -> None: ...
+
+class DefaultView:
+    """The rows of the queries a colored chart reads under the board's variable defaults, which rank
+    the category colors: `SameAsRun` when the render runs under them."""
+
+    class SameAsRun(DefaultView):
+        def __init__(self) -> None: ...
+
+    class Rows(DefaultView):
+        def __init__(self, datasets: Datasets) -> None: ...
+
+class Clock:
+    def __init__(
+        self, *, rendered_at: str, data_as_of: DataAsOf
+    ) -> None: ...  # RFC 3339
+
+class Host:
+    """Whether the host ships the page runtime, acts on the controls it draws, draws a flat export,
+    and what the board's template output budget has left."""
 
     def __init__(
         self,
-        board: CompiledBoard,
-        datasets: dict[str, Rows],
-        chart_errors: str,
-        variables: str,
-        presets: str,
+        *,
+        page_runtime: bool,
+        interactive_controls: bool,
+        flat_export: bool,
+        template_output_bytes: int,
+    ) -> None: ...
+
+class RunVariables:
+    """The values `plan` returned (`{name: tagged value}`, in declaration order), its
+    `variables.presets` and the names the caller set."""
+
+    values: dict[str, Any]
+
+    def __init__(
+        self,
+        *,
+        values: Mapping[str, Any],
+        presets: Mapping[str, str],
         overridden: list[str],
-        fonts: ShapedFonts,
-        rendered_at: str,
-        link_context: str | None,
-        geo: str,
+    ) -> None: ...
+
+class RunFacts:
+    """What the host measured about one render. `chart_errors` is `{chart id: execute error}`;
+    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`;
+    `images` / `image_failures` the project images the board's text writes and why the others failed;
+    `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
+    `preset_windows` each daterange preset's `(start, end)` today. A `PreparedBoard` draws each
+    chart with its own `empty_filters` and `automatic_link`."""
+
+    variables: RunVariables
+
+    def __init__(
+        self,
+        *,
+        datasets: Datasets,
+        chart_errors: Mapping[str, Mapping[str, Any]],
+        empty_filters: Mapping[str, list[tuple[str, str]]],
+        automatic_links: Mapping[str, str],
+        fk_column_links: Mapping[str, Mapping[str, str]],
+        variables: RunVariables,
+        clock: Clock,
+        link_context: LinkContext,
+        host: Host,
+        images: Mapping[str, str],
+        image_failures: Mapping[str, str],
+        builtins: Mapping[str, Any],
+        derived_formats: Mapping[str, Mapping[str, str]],
+        preset_windows: Mapping[str, Sequence[str]],
+        default_view: DefaultView,
+    ) -> None: ...
+
+class Chrome:
+    """How one render is painted: `stylesheet` is the body of the board's `<style>`
+    (empty when the host draws the page's chrome)."""
+
+    def __init__(self, *, stylesheet: str) -> None: ...
+
+class BoardRequest:
+    """One board render: the compiled board, the run's facts and how it is painted."""
+
+    run: RunFacts
+
+    def __init__(
+        self, board: CompiledBoard, *, run: RunFacts, chrome: Chrome
+    ) -> None: ...
+
+def render_board(request: BoardRequest, fonts: ShapedFonts) -> RenderedBoard: ...
+
+class PreparedBoard:
+    """One render's board and run, prepared once for every chart the host draws in a cell.
+    `run` is the whole-board render's `RunFacts`. `geo` is the geo sources' JSON, `{source: {descriptor, document}}`."""
+
+    def __init__(
+        self, board: CompiledBoard, run: RunFacts, fonts: ShapedFonts, geo: str
     ) -> None: ...
     def draw(
         self,

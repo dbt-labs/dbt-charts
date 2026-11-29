@@ -124,21 +124,19 @@ pub fn grid_span_width(track_width: f64, span: i64, gap: f64) -> f64 {
     track_width * span as f64 + gap * (span - 1) as f64
 }
 
-/// compile/sizing.py::cols_item_width (its ERR-COLS-WIDTH-BELOW-GAP mirrored as text)
+/// compile/sizing.py::cols_item_width; the percent arithmetic and its
+/// ERR-COLS-WIDTH-BELOW-GAP live in `layout::board::width::cols_item_width`.
 pub fn cols_item_width(
     user_width: Option<&str>,
     row_width: f64,
     gap: f64,
 ) -> Result<Option<f64>, String> {
-    match user_width {
-        Some(v) if v.trim().ends_with('%') => match parse_dimension(Some(v), row_width + gap) {
-            Some(share) if share <= gap => Err(format!(
-                "A cols item's width: {v} is {}px in a {row_width}px row with a {gap}px gap. \
-                 A percentage is a share of the row with its gap counted in, so it must be \
-                 wider than one gap; raise it, or give the item a px width.",
-                share - gap
-            )),
-            share => Ok(share.map(|share| share - gap)),
+    match user_width.map(str::trim) {
+        Some(v) if v.ends_with('%') => match parse_dimension(Some(v), 100.0) {
+            Some(percent) => layout::board::width::cols_item_width(layout::board::tree::Dim::Percent(percent), row_width, gap)
+                .map(Some)
+                .map_err(|err| err.to_string()),
+            None => Ok(None),
         },
         _ => Ok(parse_dimension(user_width, row_width)),
     }
@@ -696,64 +694,6 @@ fn spark_bar_natural_height(
 }
 
 
-/// layout_sizing.py::_make_data_aware_height_provider's width correction — the
-/// floor/shrink arithmetic for a support_table chart whose first render's outer
-/// width overshoots the requested slot (autosize:pad adds axis-label/legend overhead beyond
-/// spec.width). Isolated from the render calls so it's unit-testable
-/// without a real chart render, same pattern as `clamp_render_first_height`.
-/// Returns `Ok(None)` when there's no overhead to correct, `Ok(Some(shrunk_width))`
-/// when a correction is needed, `Err` when a horizontal bar's corrected width
-/// would fall below the readability floor (the same `provider()` block).
-pub(crate) fn support_table_width_correction(
-    chart_id: &str,
-    chart_type: &str,
-    orientation: Option<&str>,
-    width: f64,
-    actual_width: f64,
-    plot_width_floor_ratio: f64,
-) -> Result<Option<f64>, String> {
-    let overhead = actual_width - width;
-    if overhead <= 0.0 {
-        return Ok(None);
-    }
-    let would_be_width = width - overhead;
-    // Gated on the same category-axis-vertical condition
-    // apply_chart_support_table_post_pass uses to pick the column path — a
-    // top/bottom row strip reserves no width at all, so this floor is meant
-    // only for the column block a horizontal bar's plot competes with.
-    let category_axis_vertical = chart_type == "bar" && orientation == Some("horizontal");
-    let floor_px = width * plot_width_floor_ratio;
-    if category_axis_vertical && would_be_width < floor_px {
-        return Err(format!(
-            "chart {chart_id:?}: attaching support_table leaves the plot an \
-             estimated {would_be_width:.0}px wide on a {width:.0}px card, below \
-             the {floor_px:.0}px floor it needs to stay readable. A plot this \
-             narrow is a missing chart, not a squeezed one, and would paint \
-             values beside nothing. Drop a support_table column, widen the \
-             card, or move the block to `position: right`."
-        ));
-    }
-    Ok(Some(would_be_width.max(1.0)))
-}
-
-/// layout_sizing.py::_correct_support_table_height: a
-/// support_table chart's `autosize:pad` canvas can overshoot its target slot
-/// height the same way `support_table_width_correction` overshoots width, and
-/// production re-renders once at `target - overhead` to land back on target.
-/// The title offset is not part of this correction: it is a closed-form term
-/// on `plot_top` itself
-/// (`support_table_strip::support_table_title_offset_correction`).
-/// Isolated from the render call so it's unit-testable without a real chart
-/// render, same pattern as `support_table_width_correction`. Returns `None`
-/// when there's no overhead to correct.
-pub(crate) fn support_table_height_correction(target: f64, actual_height: f64) -> Option<f64> {
-    let overhead = actual_height - target;
-    if overhead <= 0.0 {
-        return None;
-    }
-    Some((target - overhead).max(1.0))
-}
-
 /// layout_sizing.py's `_get_table_height_from_data`: the height the table
 /// draws at the slot's inner width with nothing bounding it, `None` for a
 /// table the engine cannot draw (the caller sizes it as any chart whose
@@ -1037,14 +977,7 @@ pub fn resolve_chart_item_height(
             board_composed: false,
             authored_height: None,
         };
-        let natural_height = crate::families::callout::bind(&payload)
-            .and_then(|bound| {
-                crate::families::callout::height_for_width(
-                    &bound,
-                    payload.width,
-                    &measure::Measure { fonts: ctx.fonts },
-                )
-            })
+        let natural_height = crate::families::callout_card::natural_height(&payload)
             .map_err(|e| format!("chart refused during sizing: {e}"))?;
         return Ok(natural_height);
     }
@@ -2170,23 +2103,16 @@ mod tests {
     // ---- layout_sizing.py's render-first clamp/trust split ----
 
     #[test]
-    fn clamp_render_first_height_non_pie_clamps_undershoot() {
-        assert_eq!(clamp_render_first_height("bar", 340.0, 350.0), 350.0);
-    }
-
-    #[test]
-    fn clamp_render_first_height_non_pie_clamps_small_overshoot() {
-        assert_eq!(clamp_render_first_height("bar", 351.5, 350.0), 350.0);
-    }
-
-    #[test]
-    fn clamp_render_first_height_non_pie_trusts_real_overshoot() {
-        assert_eq!(clamp_render_first_height("line", 420.0, 350.0), 420.0);
-    }
-
-    #[test]
-    fn clamp_render_first_height_pie_clamps_only_tiny_overshoot() {
-        assert_eq!(clamp_render_first_height("pie", 351.5, 350.0), 350.0);
+    fn clamp_render_first_height_clamps_small_misses_and_trusts_real_overshoot() {
+        for (kind, rendered, target, want) in [
+            ("bar", 340.0, 350.0, 350.0),
+            ("bar", 351.5, 350.0, 350.0),
+            ("line", 420.0, 350.0, 420.0),
+            ("pie", 351.5, 350.0, 350.0),
+            ("arc", 500.0, 350.0, 500.0),
+        ] {
+            assert_eq!(clamp_render_first_height(kind, rendered, target), want, "{kind} {rendered}");
+        }
     }
 
     #[test]
@@ -2197,120 +2123,13 @@ mod tests {
         assert_eq!(clamp_render_first_height("pie", 300.0, 350.0), 300.0);
     }
 
-    #[test]
-    fn clamp_render_first_height_pie_trusts_real_overshoot_past_two_px() {
-        assert_eq!(clamp_render_first_height("arc", 500.0, 350.0), 500.0);
-    }
-
-    // ---- layout_sizing.py's support_table width correction ----
-
-    #[test]
-    fn support_table_width_correction_no_overhead_returns_none() {
-        assert_eq!(
-            support_table_width_correction("x", "bar", None, 400.0, 400.0, 0.30).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn support_table_width_correction_negative_overhead_returns_none() {
-        assert_eq!(
-            support_table_width_correction("x", "bar", None, 400.0, 380.0, 0.30).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn support_table_width_correction_line_shrinks_regardless_of_orientation() {
-        // A vertical line/area/bar has no category-axis-vertical floor —
-        // the floor is gated to horizontal bar's column block only.
-        assert_eq!(
-            support_table_width_correction("x", "line", None, 400.0, 460.0, 0.30).unwrap(),
-            Some(340.0)
-        );
-    }
-
-    #[test]
-    fn support_table_width_correction_horizontal_bar_above_floor_shrinks() {
-        // width=400, overhead=60 -> would_be=340, floor=400*0.30=120: clears it.
-        assert_eq!(
-            support_table_width_correction(
-                "x",
-                "bar",
-                Some("horizontal"),
-                400.0,
-                460.0,
-                0.30
-            )
-            .unwrap(),
-            Some(340.0)
-        );
-    }
-
-    #[test]
-    fn support_table_width_correction_horizontal_bar_below_floor_errors() {
-        // width=400, overhead=320 -> would_be=80, floor=400*0.30=120: below it.
-        let err = support_table_width_correction(
-            "narrow_chart",
-            "bar",
-            Some("horizontal"),
-            400.0,
-            720.0,
-            0.30,
-        )
-        .unwrap_err();
-        assert!(err.contains("narrow_chart"), "error names the chart: {err}");
-        assert!(err.contains("below"), "error states the floor violation: {err}");
-    }
-
-    #[test]
-    fn support_table_width_correction_floors_shrunk_width_at_one_pixel() {
-        // An extreme overhead would drive would_be_width negative; the
-        // corrected width never goes below 1.0px.
-        assert_eq!(
-            support_table_width_correction("x", "line", None, 100.0, 5000.0, 0.30).unwrap(),
-            Some(1.0)
-        );
-    }
-
-    // ---- layout_sizing.py::_correct_support_table_height (height half) ----
-
-    #[test]
-    fn support_table_height_correction_no_overhead_returns_none() {
-        assert_eq!(support_table_height_correction(400.0, 400.0), None);
-    }
-
-    #[test]
-    fn support_table_height_correction_negative_overhead_returns_none() {
-        assert_eq!(support_table_height_correction(400.0, 380.0), None);
-    }
-
-    #[test]
-    fn support_table_height_correction_shrinks_by_the_overhead() {
-        // target=400, actual=460 -> overhead=60 -> corrected=340.
-        assert_eq!(support_table_height_correction(400.0, 460.0), Some(340.0));
-    }
-
-    #[test]
-    fn support_table_height_correction_floors_shrunk_height_at_one_pixel() {
-        assert_eq!(support_table_height_correction(100.0, 5000.0), Some(1.0));
-    }
-
     // ---- compile/sizing.py::parse_dimension ----
 
     #[test]
-    fn parse_dimension_percent() {
-        assert_eq!(parse_dimension(Some("30%"), 1000.0), Some(300.0));
-    }
-
-    #[test]
-    fn parse_dimension_px() {
-        assert_eq!(parse_dimension(Some("200px"), 1000.0), Some(200.0));
-    }
-
-    #[test]
-    fn parse_dimension_bare_number() {
-        assert_eq!(parse_dimension(Some("200"), 1000.0), Some(200.0));
+    fn parse_dimension_reads_percent_px_and_bare_numbers() {
+        for (text, want) in [("30%", 300.0), ("200px", 200.0), ("200", 200.0)] {
+            assert_eq!(parse_dimension(Some(text), 1000.0), Some(want), "{text}");
+        }
     }
 
     #[test]
@@ -2363,7 +2182,7 @@ mod tests {
         // compile/sizing.py::cols_item_width raises ERR-COLS-WIDTH-BELOW-GAP:
         // 0.01 * (1128 + 16) - 16 leaves the card no width.
         let err = cols_item_widths(&[Some("1%"), None], 1128.0, 16.0).unwrap_err();
-        assert!(err.contains("width: 1%"), "{err}");
+        assert!(err.contains("ERR-COLS-WIDTH-BELOW-GAP"), "{err}");
     }
 
     #[test]
@@ -2402,12 +2221,8 @@ mod tests {
     }
 
     #[test]
-    fn rows_item_width_chart_width_fallback() {
+    fn rows_item_width_falls_back_to_the_chart_width_capped_at_available() {
         assert_eq!(rows_item_width(None, Some(400.0), 600.0), 400.0);
-    }
-
-    #[test]
-    fn rows_item_width_never_exceeds_available() {
         assert_eq!(rows_item_width(None, Some(900.0), 600.0), 600.0);
     }
 
@@ -2697,18 +2512,10 @@ mod tests {
     // ---- render/sizing.py::_clamp_to_authored_ceiling ----
 
     #[test]
-    fn clamp_to_authored_ceiling_shrinks_to_shorter_content() {
-        assert_eq!(clamp_to_authored_ceiling(300.0, 200.0), 200.0);
-    }
-
-    #[test]
-    fn clamp_to_authored_ceiling_keeps_authored_when_content_overflows() {
-        assert_eq!(clamp_to_authored_ceiling(300.0, 400.0), 300.0);
-    }
-
-    #[test]
-    fn clamp_to_authored_ceiling_keeps_authored_when_no_content_signal() {
-        assert_eq!(clamp_to_authored_ceiling(300.0, 0.0), 300.0);
+    fn clamp_to_authored_ceiling_shrinks_only_to_shorter_content() {
+        for (content, want) in [(200.0, 200.0), (400.0, 300.0), (0.0, 300.0)] {
+            assert_eq!(clamp_to_authored_ceiling(300.0, content), want, "content {content}");
+        }
     }
 
     // ---- calculate_layout_height ----

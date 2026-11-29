@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::board::{px, translate_group};
-use crate::common::Divider;
+use ::layout::chrome::divider::Divider;
 use crate::embed_fonts::{record_painted_italics, PaintedItalics};
 use crate::svg::num_full;
 
@@ -560,17 +560,10 @@ fn prose_flow(
         crate::title::case_blocks(&mut blocks, case)?;
     }
     crate::title::style_prose_headings(&mut blocks, heading_case, &style)?;
-    // `html_policy: trusted-raw` (`allow_raw_html`) is the one tier where
-    // production renders raw HTML via `foreignObject` and nh3 instead of
-    // painting its source as escaped text (`boards.py`'s
-    // `_render_text_svg(..., allow_raw_html=...)`); `none` and `safe-subset`
-    // both reach mdsvg's escaped-paragraph arm. That render is not ported, and
-    // mdsvg would paint the escaped form for it too, so the refusal is named
-    // here, tied to the policy, at every block depth.
-    if allow_raw_html && mdsvg::types::contains_raw_html(&blocks) {
-        return Err("board text raw HTML not modeled (html_policy: trusted-raw)".to_string());
-    }
-    let renderer = mdsvg::renderer::SVGRenderer::new(style, fonts)?.with_dash_fit(|dashes, length| ::layout::dash::fit_pattern(dashes, length, false));
+    // `html_policy: trusted-raw` is the one tier where raw HTML is a sanitized `foreignObject`, not the text of its source.
+    let renderer = mdsvg::renderer::SVGRenderer::new(style, fonts)?
+        .with_allow_raw_html(allow_raw_html)
+        .with_dash_fit(|dashes, length| ::layout::dash::fit_pattern(dashes, length, false));
 
     let pad = card_padding;
     let mut boxes = span_boxes(width + 2.0 * pad, plan);

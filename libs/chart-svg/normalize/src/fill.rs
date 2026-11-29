@@ -12,6 +12,7 @@ use board_model::variable::{DefaultValue, OptionsQuery, StaticOptions};
 use diagnostic::{diag, Diagnostic};
 use model_core::{Engine, Leaf, Tri};
 use project::ProjectPath;
+use std::collections::BTreeSet;
 use std::fmt;
 
 type Patch = <Board as Leaf>::Patch;
@@ -98,10 +99,11 @@ pub fn fill_queries(patch: &mut Patch) -> Result<(), FillError> {
 /// Python's `detect_variable_input_type` for an `auto` input, from the variable's own fields
 /// in its order of signals: a list default, then a slider field, a bool default, options or a
 /// column binding, else text. A variable is a patch in the root body and authored in a nested
-/// one, with the same fields.
+/// one, with the same fields. The name of each one settled as a select lands in `$auto` (`input_auto_detected`):
+/// production refines only those, never a multiselect.
 macro_rules! settle_input {
-    ($var:expr) => {{
-        let var = $var;
+    ($auto:expr, $name:expr, $var:expr) => {{
+        let (auto, name, var) = ($auto, $name, $var);
         if matches!(var.input, None | Some(Engine::Rule(Auto::Auto))) {
             let has_options = match &var.options {
                 Tri::Value(o) => match (&o.r#static, &o.query) {
@@ -116,16 +118,18 @@ macro_rules! settle_input {
             let slider = [&var.min, &var.max, &var.step]
                 .iter()
                 .any(|t| matches!(t, Tri::Value(_)));
-            var.input = Some(Engine::Value(
-                board_model::variable::InputSignals {
+            let detected = board_model::variable::InputSignals {
                     list_default: matches!(var.default, Tri::Value(DefaultValue::List(_))),
                     slider_field: slider,
                     bool_default: matches!(var.default, Tri::Value(DefaultValue::Bool(_))),
                     has_options,
                     has_column: matches!(&var.column, Tri::Value(c) if !c.is_empty()),
                 }
-                .detect(),
-            ));
+                .detect();
+            if detected == board_model::variable::InputType::Select {
+                auto.insert(name.clone());
+            }
+            var.input = Some(Engine::Value(detected));
         }
     }};
 }
@@ -183,19 +187,19 @@ pub fn html_policy_ceiling(files: &dyn ProjectFiles) -> Result<HtmlPolicy, FillE
 /// What a nested board takes from its parent or refuses: a board that leaves `html_policy` unset
 /// takes the parent's (Python's `parent_context`: the root's own, else the default every body
 /// builds to; a tab's boards take the tabs' parent's), every policy is held to `ceiling` (Python's
-/// `cap_html_policy`), and `card_gap: true` is Python's error.
-pub fn fill_nested(patch: &mut Patch, ceiling: HtmlPolicy) -> Result<(), FillError> {
+/// `cap_html_policy`), and `card_gap: true` is Python's error. Returns the names of the variables
+/// whose `input` was left to detection, in the whole tree.
+pub fn fill_nested(patch: &mut Patch, ceiling: HtmlPolicy) -> Result<BTreeSet<String>, FillError> {
     let root = patch.body.html_policy.map(|p| cap(p, ceiling));
     patch.body.html_policy = root;
-    patch
-        .body
-        .variables
-        .values_mut()
-        .for_each(|v| settle_input!(v));
-    match patch.body.layout.as_mut() {
-        Some(layout) => inherit(layout, root, ceiling),
-        None => Ok(()),
+    let mut auto = BTreeSet::new();
+    for (name, var) in patch.body.variables.iter_mut() {
+        settle_input!(&mut auto, name, var);
     }
+    if let Some(layout) = patch.body.layout.as_mut() {
+        inherit(layout, root, ceiling, &mut auto)?;
+    }
+    Ok(auto)
 }
 
 fn cap(p: HtmlPolicy, ceiling: HtmlPolicy) -> HtmlPolicy {
@@ -210,9 +214,12 @@ fn inherit(
     layout: &mut LayoutAuthored,
     parent: Option<HtmlPolicy>,
     ceiling: HtmlPolicy,
+    auto: &mut BTreeSet<String>,
 ) -> Result<(), FillError> {
     let mut item = |item: &mut LayoutItemAuthored| match item {
-        LayoutItemAuthored::Board(nested) => inherit_board(&mut nested.body, parent, ceiling),
+        LayoutItemAuthored::Board(nested) => {
+            inherit_board(&mut nested.body, parent, ceiling, &mut *auto)
+        }
         _ => Ok(()),
     };
     match layout {
@@ -227,7 +234,7 @@ fn inherit(
             .try_for_each(&mut item),
         LayoutAuthored::Tabs(tabs) => tabs
             .values_mut()
-            .try_for_each(|tab| inherit_board(&mut tab.body, parent, ceiling)),
+            .try_for_each(|tab| inherit_board(&mut tab.body, parent, ceiling, &mut *auto)),
     }
 }
 
@@ -235,18 +242,18 @@ fn inherit_board(
     body: &mut BoardBodyAuthored,
     parent: Option<HtmlPolicy>,
     ceiling: HtmlPolicy,
+    auto: &mut BTreeSet<String>,
 ) -> Result<(), FillError> {
     if body.card_gap == Some(true) {
         return Err(FillError::NestedCardGap);
     }
     let own = body.html_policy.or(parent);
     body.html_policy = own.map(|p| cap(p, ceiling));
-    body
-        .variables
-        .values_mut()
-        .for_each(|v| settle_input!(v));
+    for (name, var) in body.variables.iter_mut() {
+        settle_input!(&mut *auto, name, var);
+    }
     match body.layout.as_mut() {
-        Some(inner) => inherit(inner, body.html_policy, ceiling),
+        Some(inner) => inherit(inner, body.html_policy, ceiling, auto),
         None => Ok(()),
     }
 }

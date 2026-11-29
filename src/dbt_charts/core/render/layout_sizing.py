@@ -51,11 +51,13 @@ from dbt_charts.core.compile.models.style.resolved import effective_padding
 from dbt_charts.core.compile.resolve import preferred_chart_width
 from dbt_charts.core.compile.resolve.style.typography import own_title_fonts
 from dbt_charts.core.compile.sizing import (
+    DEFAULT_GRID_COLUMNS,
     ChartWidth,
     IntrinsicWidth,
     board_container_width,
     config_chart_width,
     get_board_gap,
+    grid_cells,
     table_width_is_pinned,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -1204,18 +1206,17 @@ def _align_cols_heights(
         )
 
 
-def _align_grid_rows(items: list[LayoutItem], render_ctx: SizingRenderCtx) -> None:
+def _align_grid_rows(layout: Layout, render_ctx: SizingRenderCtx) -> None:
     """Align Vega chart heights within each row of a grid layout.
 
-    Groups items by (row, height). Items with the same row and row_span share
-    the same height and form one visual row band to align.
+    Groups the drawn items by (placed row, height). Items with the same row
+    and row_span share the same height and form one visual row band to align.
     """
+    drawn = active_layout_items(layout, render_ctx.variable_values)
+    columns = layout.columns if layout.columns is not None else DEFAULT_GRID_COLUMNS
     row_groups: dict[tuple[int, float], list[LayoutItem]] = {}
-    for item in items:
-        key = (item.row or 0, item.height)
-        if key not in row_groups:
-            row_groups[key] = []
-        row_groups[key].append(item)
+    for item, (row, _) in zip(drawn, grid_cells(drawn, columns), strict=True):
+        row_groups.setdefault((row, item.height), []).append(item)
     for (_, row_height), row_items in row_groups.items():
         if len(row_items) > 1:
             _align_cols_heights(row_items, row_height, render_ctx)
@@ -1525,7 +1526,7 @@ def _align_all_cols_in_tree(layout: Layout, render_ctx: SizingRenderCtx) -> None
                         )
                 _align_cols_heights(layout.items, chart_target, render_ctx)
         elif layout.type == "grid":
-            _align_grid_rows(layout.items, render_ctx)
+            _align_grid_rows(layout, render_ctx)
 
     # Nested layouts are always modeled as nested boards in the Board tree;
     # board-only recursion is correct and complete.

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A scatter whose y-axis domain has a text end now reports ERR-AXIS-DOMAIN-NOT-NUMBERS instead of drawing a blank chart.
+time: 2026-11-28T22:51:57.9025931Z

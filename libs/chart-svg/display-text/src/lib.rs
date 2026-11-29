@@ -173,6 +173,15 @@ pub fn field_title(
     }
 }
 
+/// Y-axis title fallback for a folded multi-measure chart: each measure's label
+/// (`wide_measure_labels`), joined with the language's list join. An authored `y_label`
+/// always overrides this (`wide_measures_title`).
+pub fn wide_measures_title(measures: &[String], field_labels: &HashMap<String, String>) -> Result<String, String> {
+    let labels = wide_measure_labels(measures, field_labels)?.labels;
+    let named = measures.iter().map(|m| labels.get(m).map(String::as_str).ok_or_else(|| format!("no label for measure {m:?}"))).collect::<Result<Vec<_>, _>>()?;
+    Ok(named.join(&language::tr("controls.list_join", None, &[])?))
+}
+
 /// Each wide measure's label and the labels its measures shared on the way there.
 #[derive(Debug, PartialEq)]
 pub struct WideLabels {
@@ -221,6 +230,12 @@ pub fn wide_measure_labels(
             return Ok(WideLabels { labels, collisions });
         }
     }
+}
+
+/// A field name as display text: [`slug_to_text`], then `apply_case` per the resolved `font.case`
+/// (`title` keeps minor words lowercase: "Avg Days to Complete").
+pub fn slug_to_display(field: &str, font_case: &str) -> Result<String, String> {
+    case::apply_case(&slug_to_text(field)?, font_case)
 }
 
 #[cfg(test)]

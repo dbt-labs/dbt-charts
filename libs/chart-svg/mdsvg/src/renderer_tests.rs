@@ -23,7 +23,6 @@ use measure::fonts::{FontMeasurer, FontSlot};
 use print::xml_escape_attr;
 use crate::parser::parse;
 use crate::style::TextAlign;
-use crate::types::contains_raw_html;
 use std::path::PathBuf;
 
 type StyleMutation<'a> = Box<dyn Fn(&mut Style) + 'a>;
@@ -458,14 +457,10 @@ fn test_escapes_angle_brackets() {
 }
 
 #[test]
-fn test_escapes_ampersand() {
-    assert!(render_default("A & B").contains("&amp;"));
-}
-
-#[test]
-fn test_escapes_quotes() {
-    let svg = render_default(r#"Text with "quotes""#);
-    assert!(svg.contains("&quot;") || !svg.contains(r#""quotes""#));
+fn test_escapes_ampersand_and_quotes() {
+    let svg = render_default(r#"A & B "quoted""#);
+    assert!(svg.contains("&amp;"));
+    assert!(svg.contains("&quot;") || !svg.contains(r#""quoted""#));
 }
 
 // --- TestEdgeCases ---
@@ -826,59 +821,28 @@ fn test_code_block_stroke_present_when_color_set() {
 // --- TestCodeFontOverrides ---
 
 #[test]
-fn test_code_font_weight_appears_in_svg() {
-    let style = Style {
-        code_font_weight: "700".to_string(),
-        ..Style::default()
-    };
-    assert!(render("Use `code` here", 400.0, style).contains("font-weight: 700"));
+fn test_each_authored_code_font_property_reaches_inline_code_and_fences() {
+    let styles = [
+        Style { code_font_weight: "700".to_string(), ..Style::default() },
+        Style { code_font_style: "italic".to_string(), ..Style::default() },
+        Style { code_font_family: "'My Code Font', monospace".to_string(), ..Style::default() },
+        Style { code_font_size: 11.0, ..Style::default() },
+        Style { code_font_decoration: "underline".to_string(), ..Style::default() },
+    ];
+    let inline = ["font-weight: 700", "font-style: italic", "My Code Font", "font-size: 11", "text-decoration: underline"];
+    let fence = ["font-weight", "font-style", "My Code Font", r#"font-size="11""#, r#"text-decoration="underline""#];
+    for ((style, inline), fence) in styles.into_iter().zip(inline).zip(fence) {
+        assert!(render("Use `code` here", 400.0, style.clone()).contains(inline), "{inline}");
+        assert!(render("```\nhello\n```", 400.0, style).contains(fence), "{fence}");
+    }
 }
 
 #[test]
-fn test_code_font_style_italic_appears_in_svg() {
-    let style = Style {
-        code_font_style: "italic".to_string(),
-        ..Style::default()
-    };
-    assert!(render("Use `code` here", 400.0, style).contains("font-style: italic"));
-}
-
-#[test]
-fn test_code_font_family_overrides_mono() {
-    let style = Style {
-        code_font_family: "'My Code Font', monospace".to_string(),
-        ..Style::default()
-    };
-    assert!(render("Use `code` here", 400.0, style).contains("My Code Font"));
-}
-
-#[test]
-fn test_code_font_size_override_applies() {
-    let style = Style {
-        code_font_size: 11.0,
-        ..Style::default()
-    };
-    assert!(render("Use `code` here", 400.0, style).contains("font-size: 11"));
-}
-
-#[test]
-fn test_code_font_decoration_underline_appears() {
-    let style = Style {
-        code_font_decoration: "underline".to_string(),
-        ..Style::default()
-    };
-    assert!(render("Use `code` here", 400.0, style).contains("text-decoration: underline"));
-}
-
-#[test]
-fn test_code_font_case_upper_transforms_text() {
-    let style = Style {
-        code_font_case: "upper".to_string(),
-        ..Style::default()
-    };
-    let svg = render("Use `hello` here", 400.0, style);
-    assert!(svg.contains("HELLO"));
-    assert!(!svg.contains("hello"));
+fn test_code_font_case_upper_transforms_inline_code_and_fences() {
+    let style = Style { code_font_case: "upper".to_string(), ..Style::default() };
+    let svg = render("Use `hello` here", 400.0, style.clone());
+    assert!(svg.contains("HELLO") && !svg.contains("hello"));
+    assert!(render("```\nhello world\n```", 400.0, style).contains("HELLO WORLD"));
 }
 
 #[test]
@@ -889,51 +853,6 @@ fn test_code_unset_falls_back_to_mono_family() {
         ..Style::default()
     };
     assert!(render("Use `code` here", 400.0, style).contains("Test Mono"));
-}
-
-#[test]
-fn test_code_block_font_weight_applies() {
-    let style = Style {
-        code_font_weight: "700".to_string(),
-        ..Style::default()
-    };
-    assert!(render("```\nhello\n```", 400.0, style).contains("font-weight"));
-}
-
-#[test]
-fn test_code_block_font_case_upper_transforms() {
-    let style = Style {
-        code_font_case: "upper".to_string(),
-        ..Style::default()
-    };
-    assert!(render("```\nhello world\n```", 400.0, style).contains("HELLO WORLD"));
-}
-
-#[test]
-fn test_code_block_font_family_applies() {
-    let style = Style {
-        code_font_family: "'My Code Font', monospace".to_string(),
-        ..Style::default()
-    };
-    assert!(render("```\nhello\n```", 400.0, style).contains("My Code Font"));
-}
-
-#[test]
-fn test_code_block_font_size_applies() {
-    let style = Style {
-        code_font_size: 11.0,
-        ..Style::default()
-    };
-    assert!(render("```\nhello\n```", 400.0, style).contains(r#"font-size="11""#));
-}
-
-#[test]
-fn test_code_block_font_decoration_applies() {
-    let style = Style {
-        code_font_decoration: "underline".to_string(),
-        ..Style::default()
-    };
-    assert!(render("```\nhello\n```", 400.0, style).contains(r#"text-decoration="underline""#));
 }
 
 // --- TestCodeFontScale (non-table subset) ---
@@ -1038,30 +957,17 @@ fn test_chip_box_is_sized_off_the_code_size_not_the_host() {
 // --- TestBlockquoteFontOverrides ---
 
 #[test]
-fn test_blockquote_font_weight_appears_in_svg() {
-    let style = Style {
-        blockquote_font_weight: "700".to_string(),
-        ..Style::default()
-    };
-    assert!(render("> A quote", 400.0, style).contains("font-weight: 700"));
-}
-
-#[test]
-fn test_blockquote_font_style_italic_appears_in_svg() {
-    let style = Style {
-        blockquote_font_style: "italic".to_string(),
-        ..Style::default()
-    };
-    assert!(render("> A quote", 400.0, style).contains("font-style: italic"));
-}
-
-#[test]
-fn test_blockquote_font_family_applies() {
-    let style = Style {
-        blockquote_font_family: "'My Quote Font', serif".to_string(),
-        ..Style::default()
-    };
-    assert!(render("> A quote", 400.0, style).contains("My Quote Font"));
+fn test_each_authored_blockquote_font_property_reaches_the_svg() {
+    let cases = [
+        (Style { blockquote_font_weight: "700".to_string(), ..Style::default() }, "font-weight: 700"),
+        (Style { blockquote_font_style: "italic".to_string(), ..Style::default() }, "font-style: italic"),
+        (Style { blockquote_font_family: "'My Quote Font', serif".to_string(), ..Style::default() }, "My Quote Font"),
+        (Style { blockquote_font_size: 13.0, ..Style::default() }, "font-size: 13"),
+        (Style { blockquote_font_decoration: "line-through".to_string(), ..Style::default() }, "text-decoration: line-through"),
+    ];
+    for (style, want) in cases {
+        assert!(render("> A quote", 400.0, style).contains(want), "{want}");
+    }
 }
 
 #[test]
@@ -1156,24 +1062,6 @@ fn render_refuses_a_css_breaking_style_value_instead_of_painting_it() {
     };
     let err = render_full("hello", 400.0, 20.0, style, test_fonts()).unwrap_err();
     assert!(err.starts_with("ERR-STYLE-CSS-VALUE-INVALID: "), "{err}");
-}
-
-#[test]
-fn test_blockquote_font_size_applies() {
-    let style = Style {
-        blockquote_font_size: 13.0,
-        ..Style::default()
-    };
-    assert!(render("> A quote", 400.0, style).contains("font-size: 13"));
-}
-
-#[test]
-fn test_blockquote_font_decoration_line_through_appears() {
-    let style = Style {
-        blockquote_font_decoration: "line-through".to_string(),
-        ..Style::default()
-    };
-    assert!(render("> A quote", 400.0, style).contains("text-decoration: line-through"));
 }
 
 #[test]
@@ -1279,16 +1167,26 @@ fn ordered_list_refusal(markdown: &str) -> String {
 }
 
 #[test]
-fn test_ordered_list_number_past_u128_refuses_by_name() {
+fn test_ordered_list_counts_past_u128_like_pythons_unbounded_int() {
+    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
     let digits = format!("{}0", u128::MAX);
-    let err = ordered_list_refusal(&format!("{digits}. item"));
-    assert!(err.contains(&digits) && err.contains("not supported"), "{err}");
+    let svg = svg_of(&renderer, &parse(&format!("{digits}. item")), 400.0, 20.0).unwrap();
+    assert!(svg.contains(&format!("{digits}.")));
+    let svg = svg_of(&renderer, &parse(&format!("{}. a\n2. b", u128::MAX)), 400.0, 20.0).unwrap();
+    assert!(svg.contains("340282366920938463463374607431768211456."), "{svg}");
 }
 
 #[test]
-fn test_ordered_list_numbers_that_overflow_while_counting_refuse_by_name() {
-    let err = ordered_list_refusal(&format!("{}. a\n2. b", u128::MAX));
-    assert!(err.contains(&u128::MAX.to_string()) && err.contains("not supported"), "{err}");
+fn test_ordered_list_past_pythons_int_limit_refuses_by_name() {
+    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap();
+    let at_limit = "9".repeat(4300);
+    assert!(svg_of(&renderer, &parse(&format!("{at_limit}. item")), 400.0, 20.0).is_ok());
+    for past in ["9".repeat(4301), format!("0{at_limit}")] {
+        let err = ordered_list_refusal(&format!("{past}. item"));
+        assert!(err.contains("not supported"), "{err}");
+    }
+    let err = ordered_list_refusal(&format!("{}. a\n2. b", "9".repeat(4300)));
+    assert!(err.contains("not supported"), "{err}");
 }
 
 #[test]
@@ -1489,42 +1387,24 @@ fn test_paragraph_to_paragraph_unchanged() {
 // --- TestLinkSanitization ---
 
 #[test]
-fn test_javascript_href_is_stripped() {
-    let svg = render_default("[click](javascript:alert(document.cookie))");
-    assert!(!svg.contains("javascript:"));
-    assert!(svg.contains(r##"href="#""##));
-}
-
-#[test]
-fn test_data_href_is_stripped() {
-    let svg = render_default("[img](data:text/html,<script>alert(1)</script>)");
-    assert!(!svg.contains("data:text"));
-    assert!(svg.contains(r##"href="#""##));
-}
-
-#[test]
-fn test_https_href_is_preserved() {
-    let svg = render_default("[docs](https://example.com/guide)");
-    assert!(svg.contains("https://example.com/guide"));
-}
-
-#[test]
-fn test_relative_href_is_preserved() {
-    let svg = render_default("[page](/dashboard/index)");
-    assert!(svg.contains("/dashboard/index"));
-}
-
-#[test]
-fn test_anchor_href_is_preserved() {
-    let svg = render_default("[section](#intro)");
-    assert!(svg.contains("#intro"));
-}
-
-#[test]
-fn test_colon_free_relative_href_is_preserved() {
-    let svg = render_default("[guide](guide/setup)");
-    assert!(svg.contains("guide/setup"));
-    assert!(!svg.contains(r##"href="#""##));
+fn test_unsafe_hrefs_are_stripped_and_the_rest_preserved() {
+    for (md, leaked) in [
+        ("[click](javascript:alert(document.cookie))", "javascript:"),
+        ("[img](data:text/html,<script>alert(1)</script>)", "data:text"),
+    ] {
+        let svg = render_default(md);
+        assert!(!svg.contains(leaked), "{md}");
+        assert!(svg.contains(r##"href="#""##), "{md}");
+    }
+    for (md, kept) in [
+        ("[docs](https://example.com/guide)", "https://example.com/guide"),
+        ("[page](/dashboard/index)", "/dashboard/index"),
+        ("[section](#intro)", "#intro"),
+        ("[guide](guide/setup)", "guide/setup"),
+    ] {
+        assert!(render_default(md).contains(kept), "{md}");
+    }
+    assert!(!render_default("[guide](guide/setup)").contains(r##"href="#""##));
 }
 
 // --- TestInlineCodeChip (table-cell case excluded — table rendering isn't
@@ -2827,8 +2707,8 @@ fn fenced_code_with_an_unported_language_refuses_by_name_while_highlighting_is_o
         code_highlight: true,
         ..Style::default()
     };
-    let md = "```json\n{\"x\": 1}\n```";
-    let want = "mdsvg-rs: fenced code highlighting for language `json` is not supported";
+    let md = "```toml\nx = 1\n```";
+    let want = "mdsvg-rs: fenced code highlighting for language `toml` is not supported";
     let err = render_full(md, 400.0, 20.0, style, test_fonts()).unwrap_err();
     assert_eq!(err, want);
 }
@@ -2877,8 +2757,7 @@ fn a_yaml_fence_paints_one_tspan_per_pygments_token() {
 // The constructor default, and the only value board prose reaches for the
 // `none` and `safe-subset` tiers (`boards.py` passes `allow_raw_html=
 // board.html_policy == "trusted-raw"`): a raw block is one plain-text
-// paragraph of its source, never parsed, sanitized, or dropped. The
-// `foreignObject` arm (`allow_raw_html=True`) is not ported.
+// paragraph of its source, never parsed, sanitized, or dropped.
 
 fn raw_html_as_paragraph(html: &str) -> Vec<AnyBlock> {
     vec![AnyBlock::Paragraph(Paragraph {
@@ -2933,33 +2812,6 @@ fn raw_html_block_inside_a_blockquote_paints_the_same_way() {
     let svg = render_default("> <div>quoted</div>");
     assert!(svg.contains("&lt;div&gt;quoted&lt;/div&gt;"), "{svg}");
     assert!(!svg.contains("<div"), "{svg}");
-}
-
-#[test]
-fn contains_raw_html_finds_a_block_at_any_depth() {
-    assert!(contains_raw_html(&parse("<div>x</div>")));
-    assert!(contains_raw_html(&parse("intro\n\n> <div>x</div>")));
-    assert!(contains_raw_html(&parse("::: html\nx\n:::")));
-    assert!(!contains_raw_html(&parse("plain <b>inline</b> and a < b")));
-    assert!(!contains_raw_html(&parse("> quoted <b>inline</b>")));
-}
-
-// A block that follows a nested item is re-parsed as that item's children, so
-// a list item can hold a raw block; so can a quote inside a quote or a list
-// inside a quote.
-#[test]
-fn contains_raw_html_walks_list_item_children_and_nested_containers() {
-    for markdown in [
-        "- a\n  - b\n  <div>x</div>",
-        "1. a\n   - b\n   <div>x</div>",
-        "1. a\n   1. b\n   <div>x</div>",
-        "> > <div>x</div>",
-        "> - a\n>   - b\n>   <div>x</div>",
-        "- a\n  - b\n  > <div>x</div>",
-    ] {
-        assert!(contains_raw_html(&parse(markdown)), "{markdown:?}");
-    }
-    assert!(!contains_raw_html(&parse("- a\n  - b <i>inline</i>\n- c")));
 }
 
 #[test]
@@ -3489,22 +3341,53 @@ fn a_list_measures_one_advance_per_item_and_windows_by_item() {
     assert!(text.contains("5.") && !text.contains("3."));
 }
 
+/// A table cell lays its inline image out on the prose line model (`_layout_lines`, `_emit_lines`): the
+/// image's bottom on the cell's baseline, its line grown by what it stands above the text. Each line is
+/// Python's (`SVGRenderer(fonts=...).render_content(..., 400, 20)` over the same fonts).
 #[test]
-fn inline_image_beyond_the_ported_line_model_refuses_by_name() {
-    // A table cell's lines and a packed paragraph whose lines differ in
-    // height refuse.
-    let table = "| a |\n| --- |\n| ![x](SQ12) |";
-    assert_eq!(
-        inline(table, Style::default(), 400.0).unwrap_err(),
-        "mdsvg-rs: inline image in a table cell not supported"
+fn an_inline_image_in_a_table_cell_sits_on_the_cells_baseline() {
+    assert_inline(
+        "| a |\n| --- |\n| ![x](SQ12) |",
+        Style::default(),
+        400.0,
+        &[
+            r##"  <rect x="20" y="20" width="28" height="37" fill="#f9fafb"/>"##,
+            r##"  <text x="28" y="42" class="text" font-size="14" font-weight="bold" text-anchor="start"><tspan style="font-weight: bold">a</tspan></text>"##,
+            r##"  <image x="28" y="67" width="12" height="12" href="SQ12" preserveAspectRatio="xMidYMid meet"/>"##,
+            "  <title>x</title>",
+            r##"  <rect x="20" y="20" width="28" height="74" fill="none" stroke="#e5e7eb"/>"##,
+        ],
+        114.0,
+        28.0,
     );
+    assert_inline(
+        "| a | b |\n| --- | ---: |\n| one ![x](SQ40) two | r |",
+        Style::default(),
+        400.0,
+        &[
+            r##"  <rect x="20" y="20" width="137.72" height="37" fill="#f9fafb"/>"##,
+            r##"  <text x="28" y="42" class="text" font-size="14" font-weight="bold" text-anchor="start"><tspan style="font-weight: bold">a</tspan></text>"##,
+            r##"  <text x="149.72" y="42" class="text" font-size="14" font-weight="bold" text-anchor="end"><tspan style="font-weight: bold">b</tspan></text>"##,
+            r##"  <text x="28" y="105" class="text" font-size="14" font-weight="normal" text-anchor="start">one </text>"##,
+            r##"  <image x="56.77" y="65" width="40" height="40" href="SQ40" preserveAspectRatio="xMidYMid meet"/>"##,
+            "  <title>x</title>",
+            r##"  <text x="100.7" y="105" class="text" font-size="14" font-weight="normal" text-anchor="start">two</text>"##,
+            r##"  <text x="149.72" y="79" class="text" font-size="14" font-weight="normal" text-anchor="end">r</text>"##,
+            r##"  <rect x="20" y="20" width="137.72" height="100" fill="none" stroke="#e5e7eb"/>"##,
+        ],
+        140.0,
+        137.72,
+    );
+}
+
+#[test]
+fn a_paragraph_line_an_image_makes_taller_measures_at_its_own_height() {
     let renderer = SVGRenderer::new(Style::default(), test_fonts())
         .unwrap();
+    // A line an image makes taller than the rest advances by its own height (Python's
+    // `measure_blocks` over the same paragraph and fonts: `(21.0, 45.4072265625)`).
     let tall = parse(&format!("word word word word ![x]({SQ40}) word"));
-    assert_eq!(
-        renderer.measure_blocks(&tall, 120.0).unwrap_err(),
-        "mdsvg-rs: inline image taller than its line in measure_blocks not supported"
-    );
+    assert_eq!(renderer.measure_blocks(&tall, 120.0).unwrap()[0].line_advances, [21.0, 45.4072265625]);
     // One image line alone is uniform...
     let single = parse(&format!("logo: ![x]({SQ40})"));
     let metrics = renderer.measure_blocks(&single, 120.0).unwrap();
@@ -3947,4 +3830,39 @@ fn test_a_trailing_chip_keeps_its_right_padding_under_an_end_anchor() {
     let right = caps[1].parse::<f64>().unwrap() + caps[2].parse::<f64>().unwrap();
     assert!((right - 300.0).abs() < 0.01, "{svg}");
     assert!(svg.contains(&format!(r#"<text x="{}""#, 300.0 - pad)), "{svg}");
+}
+
+// --- Raw HTML under `allow_raw_html=True` (`renderer.py::_render_raw_html_block`, `_sanitize_html`) ---
+//
+// Each row is a raw block, the `<foreignObject>` production draws for it at width 400 and padding 20, and the height it
+// reserves: the strings are `SVGRenderer(allow_raw_html=True).render_content`'s for the same markdown (nh3 0.3.3).
+
+#[test]
+fn a_raw_html_block_is_the_sanitized_foreign_object_production_draws() {
+    let rows: &[(&str, &str, f64)] = &[
+        (r#"<div style="display:flex">hello</div>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div style="display:flex">hello</div></div></foreignObject>"#, 77.0),
+        (r"<div>
+  <p>a &amp; b &nbsp; c &lt;x&gt; &quot;q&quot; &#169; &copy; &hellip;</p>
+</div>", r#"<foreignObject x="20" y="20" width="360" height="79"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div>
+  <p>a &amp; b   c &lt;x&gt; "q" © © …</p>
+</div></div></foreignObject>"#, 119.0),
+        (r"<img src=x onerror=alert(1)>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><img src="x"/></div></foreignObject>"#, 77.0),
+        (r#"<img src="https://e.com/a.png?x=1&y=2" alt="a &amp; b" width=10 loading=lazy><br><hr>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><img src="https://e.com/a.png?x=1&amp;y=2" alt="a &amp; b" width="10" loading="lazy"/><br/><hr/></div></foreignObject>"#, 77.0),
+        (r#"<a href="javascript:alert(1)">bad</a> <a href="http://e.com/a b?q='1'" target="_blank" title='say "hi"'>ok</a> <a href="/rel">rel</a> <a href="mailto:a@b.c">m</a>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><a rel="noopener noreferrer">bad</a> <a href="http://e.com/a b?q=&#x27;1&#x27;" target="_blank" title="say &quot;hi&quot;" rel="noopener noreferrer">ok</a> <a href="/rel" rel="noopener noreferrer">rel</a> <a href="mailto:a@b.c" rel="noopener noreferrer">m</a></div></foreignObject>"#, 77.0),
+        (r"<script>alert(1)</script><style>p{color:red}</style><div>kept<!-- gone --></div>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div>kept</div></div></foreignObject>"#, 77.0),
+        (r#"<custom-tag a=1>inner <b>bold</b></custom-tag><svg><use href="x"/></svg><iframe src=x></iframe>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;">inner <b>bold</b></div></foreignObject>"#, 77.0),
+        (r"<table><thead><tr><th scope=col colspan=2>H</th></tr></thead><tbody><tr><td rowspan=2>1</td><td>2</td></tr></tbody></table>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><table><thead><tr><th scope="col" colspan="2">H</th></tr></thead><tbody><tr><td rowspan="2">1</td><td>2</td></tr></tbody></table></div></foreignObject>"#, 77.0),
+        (r#"<DIV CLASS="A" ID=b>Up</DIV><p>unclosed<p>two"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div class="A" id="b">Up</div><p>unclosed</p><p>two</p></div></foreignObject>"#, 77.0),
+        (r"<p>  </p><div></div><span></span><colgroup span=2><col span=1></colgroup>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><p>  </p><div></div><span></span></div></foreignObject>"#, 77.0),
+        (r"<div>日本語 ☃  nbsp  emoji 😀</div>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><div>日本語 ☃  nbsp  emoji 😀</div></div></foreignObject>"#, 77.0),
+        (r"<p>a < b > c & d</p>", r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><p>a &lt; b &gt; c &amp; d</p></div></foreignObject>"#, 77.0),
+        (r#"<abbr title=x>a</abbr><time datetime="2020-01-01">t</time><q cite="http://x">q</q><blockquote cite="/y">b</blockquote>"#, r#"<foreignObject x="20" y="20" width="360" height="37"><div xmlns="http://www.w3.org/1999/xhtml" style="font-family: system-ui, -apple-system, BlinkMacSystemFont, &#x27;Segoe UI&#x27;, sans-serif; font-size: 14px; color: #1a1a1a;"><abbr title="x">a</abbr><time datetime="2020-01-01">t</time><q cite="http://x">q</q><blockquote cite="/y">b</blockquote></div></foreignObject>"#, 77.0),
+    ];
+    let renderer = SVGRenderer::new(Style::default(), test_fonts()).unwrap().with_allow_raw_html(true);
+    for (markdown, expected, height) in rows {
+        let rendered = renderer.render_content(&parse(markdown), 400.0, 20.0).unwrap();
+        let drawn: Vec<String> = rendered.elements.iter().map(|e| print::print_content(&[Child::Element(e.clone())])).collect();
+        assert_eq!(drawn, [expected.to_string()], "{markdown}");
+        assert_eq!(rendered.height, *height, "{markdown}");
+    }
 }

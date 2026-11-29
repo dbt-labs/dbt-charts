@@ -7,16 +7,21 @@
 //! as production sanitizes it. A rule over an aggregate is the author's error (`aggregate_operand`),
 //! raised before any rule is read.
 
-use board_model::chart::conditional_formatting::{Between, Bound, Operand, Predicate, Threshold};
+use board_model::chart::annotation::AggregateFn;
+use board_model::chart::conditional_formatting::{Aggregate, Between, Bound, Operand, Predicate, Threshold};
+use board_model::chart::ChartQuery;
 use board_model::chart::kpi::Good;
 use board_model::facet::{Color, FontWeightValue};
 use board_model::ids::ChartId;
 use board_model::primitives::Tone;
 use board_model::style::font::NamedFont;
 use board_model::style::kpi::{KpiChartStyleConditional, KpiGlyphSet, KpiTonesStyle, SingleLineFontStyleConditional};
-use diagnostic::{diag, refuse, Diagnostic};
+use column_types::{ColumnType, Dataset};
+use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use serde_json::Value;
+
+use crate::run::RunResult;
 
 /// What `good` draws for a cell: the sign's glyph and the color of its tone.
 #[derive(Debug, Default, PartialEq)]
@@ -75,9 +80,9 @@ fn orders_dates(p: &Predicate) -> bool {
     [&p.lt, &p.lte, &p.gt, &p.gte].into_iter().flatten().any(date) || p.between.as_ref().is_some_and(|b| b.0.iter().any(date))
 }
 
-/// `match_predicate`. `value` is `None` for a null cell.
-fn matches(rule: &KpiChartStyleConditional, column: &str, value: Option<&Value>) -> Result<bool, Diagnostic> {
-    let p = &rule.predicate;
+/// `match_predicate` (chart-renderer `conditional.rs`). `value` is the cell as the caller reads it:
+/// a KPI passes `None` for a null cell, a mark family the row's own `row.get(column)`.
+fn matches(p: &Predicate, column: &str, value: Option<&Value>, family: &str) -> Result<bool, Diagnostic> {
     if p.default.is_some() {
         return Ok(true);
     }
@@ -92,11 +97,11 @@ fn matches(rule: &KpiChartStyleConditional, column: &str, value: Option<&Value>)
     }
     if let Some(candidates) = &p.r#in {
         if candidates.0.iter().any(|c| matches!(c.0, Value::Array(_) | Value::Object(_))) {
-            return Err(Diagnostic::refused(refuse!("a KPI conditional rule `in` with a non-scalar candidate is not supported")));
+            return Err(Diagnostic::refused(format!("{family}: conditional rule 'in' with a non-scalar candidate not supported")));
         }
         return Ok(candidates.0.iter().any(|c| same_kind_eq(value, &c.0)));
     }
-    let v = match value {
+    let v = match value.filter(|cell| !cell.is_null()) {
         Some(cell) if orders_dates(p) => date_cell_day(column, cell)?,
         _ => match value.and_then(Value::as_f64).filter(|v| v.is_finite()) {
             Some(v) => v,
@@ -118,42 +123,248 @@ fn matches(rule: &KpiChartStyleConditional, column: &str, value: Option<&Value>)
     if let Some(Between([low, high])) = &p.between {
         return Ok(key(low)? <= v && v <= key(high)?);
     }
-    Err(Diagnostic::refused(refuse!("a KPI conditional rule with no predicate is not supported")))
+    Err(diag::err_internal("a conditional rule sets one predicate (the model requires exactly one)"))
+}
+
+/// `matching`: the rules to apply for `value`, in order: every non-default rule that matches, or,
+/// when none did, the `default: true` rule.
+/// `family` words an `in` list's non-scalar candidate as chart-renderer's `match_predicate` does under that family's name.
+pub fn matching<'a, R>(rules: &'a [R], predicate: impl Fn(&R) -> &Predicate, column: &str, value: Option<&Value>, family: &str) -> Result<Vec<&'a R>, Diagnostic> {
+    let (mut hits, mut default_rule) = (Vec::new(), None);
+    for rule in rules {
+        let p = predicate(rule);
+        if p.default.is_some() {
+            default_rule = Some(rule);
+        } else if matches(p, column, value, family)? {
+            hits.push(rule);
+        }
+    }
+    if hits.is_empty() {
+        hits.extend(default_rule);
+    }
+    Ok(hits)
 }
 
 /// `_validate_kpi_conditional`: a KPI reads one row, so a rule comparing to an aggregate (`has_aggregate`
 /// over `eq`, `ne`, `lt`, `lte`, `gt`, `gte` and `between`) is the author's error, raised for the first
 /// column holding one whether or not its rule matches.
 pub fn aggregate_operand(id: &ChartId, conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>) -> Option<Diagnostic> {
-    let aggregate = |p: &Predicate| {
-        [&p.eq, &p.ne].into_iter().flatten().any(|o| matches!(o, Operand::Extreme(_)))
-            || [&p.lt, &p.lte, &p.gt, &p.gte].into_iter().flatten().chain(p.between.iter().flat_map(|b| b.0.iter())).any(|b| matches!(b, Bound::Aggregate(_)))
-    };
     conditional
         .iter()
-        .find(|(_, rules)| rules.iter().any(|rule| aggregate(&rule.predicate)))
+        .find(|(_, rules)| rules.iter().any(|rule| has_aggregate(&rule.predicate)))
         .map(|(column, _)| diag::err_kpi_conditional_aggregate(id.as_str(), column.as_str()))
+}
+
+/// `has_aggregate`: `p` compares to an aggregate of the column, in `eq`, `ne`, `lt`, `lte`, `gt`,
+/// `gte` or `between`.
+pub fn has_aggregate(p: &Predicate) -> bool {
+    [&p.eq, &p.ne].into_iter().flatten().any(|o| matches!(o, Operand::Extreme(_)))
+        || [&p.lt, &p.lte, &p.gt, &p.gte].into_iter().flatten().chain(p.between.iter().flat_map(|b| b.0.iter())).any(|b| matches!(b, Bound::Aggregate(_)))
+}
+
+/// `resolve_mark_conditional`: the rules with their aggregate operands computed over the query's rows
+/// ([`resolve_rule_aggregates`]), after the checks compile raises and this engine refuses by name: a rule column the
+/// query lacks, and two columns patching one property. `properties` lists what a rule sets, each with whether it is set;
+/// `unmodeled` words a refusal in the family's own name.
+pub(crate) fn check_mark_rules<R: Clone>(
+    id: &ChartId,
+    query: Option<&ChartQuery>,
+    run: &RunResult,
+    rules: &IndexMap<String, Vec<R>>,
+    predicate: impl Fn(&mut R) -> &mut Predicate,
+    properties: impl Fn(&R) -> Vec<(&'static str, bool)>,
+    unmodeled: impl Fn(&str) -> Diagnostic,
+) -> Result<IndexMap<String, Vec<R>>, Diagnostic> {
+    if rules.is_empty() {
+        return Ok(IndexMap::new());
+    }
+    let dataset = run.rows_of(crate::hoisted(query)?, id)?;
+    let rows = dataset.rows.as_slice();
+    if let Some(row) = rows.first() {
+        if let Some(column) = rules.keys().find(|column| !row.contains_key(column.as_str())) {
+            return Err(unmodeled(&format!("a conditional rule on column `{column}`, which the query does not return")));
+        }
+    }
+    let mut owner: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (column, column_rules) in rules {
+        for (property, _) in column_rules.iter().flat_map(&properties).filter(|(_, set)| *set) {
+            if *owner.entry(property).or_insert(column.as_str()) != column.as_str() {
+                return Err(unmodeled("conditional rules on two columns that set one property"));
+            }
+        }
+    }
+    let mut resolved = IndexMap::new();
+    for (column, column_rules) in rules {
+        let cells: Vec<&Value> = rows.iter().filter_map(|row| row.get(column.as_str())).filter(|cell| !cell.is_null()).collect();
+        let dated = !cells.is_empty()
+            && column_rules.iter().any(|rule| has_aggregate(predicate(&mut rule.clone())))
+            && matches!(dataset.schema.get(column).map_err(Diagnostic::refused)?, ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz);
+        let kept = resolve_rule_aggregates(column_rules, &predicate, column, &cells, dated, &unmodeled)?;
+        if !kept.is_empty() {
+            resolved.insert(column.clone(), kept);
+        }
+    }
+    Ok(resolved)
+}
+
+/// `resolve_rule_aggregates` over `column`'s non-null cells in `dataset`, after `aggregate_error`, production's `ValueError` for
+/// a column an aggregate cannot read; `at` is the block the rules sit in. Rules holding no aggregate pass through untouched.
+pub(crate) fn resolve_column_aggregates<R: Clone>(rules: &[R], predicate: impl Fn(&R) -> &Predicate, predicate_mut: impl Fn(&mut R) -> &mut Predicate, column: &str, dataset: &Dataset, at: &str) -> Result<Vec<R>, Diagnostic> {
+    if !rules.iter().any(|rule| has_aggregate(predicate(rule))) {
+        return Ok(rules.to_vec());
+    }
+    let cells: Vec<&Value> = dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).collect();
+    let dated = !cells.is_empty() && matches!(dataset.schema.get(column).map_err(diag::err_internal)?, ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz);
+    if let Some(error) = rules.iter().filter(|rule| has_aggregate(predicate(rule))).find_map(|rule| aggregate_error(predicate(rule), &cells, dated, at)) {
+        return Err(error);
+    }
+    resolve_rule_aggregates(rules, predicate_mut, column, &cells, dated, |why| diag::err_internal(why))
+}
+
+/// Production's `ValueError` for a rule column the query's rows lack, listing the columns they have.
+pub(crate) fn missing_column(column: &str, row: &serde_json::Map<String, Value>) -> Diagnostic {
+    let mut available: Vec<&str> = row.keys().map(String::as_str).collect();
+    available.sort_unstable();
+    let available = available.iter().map(|name| diagnostic::py_str_repr(name)).collect::<Vec<_>>().join(", ");
+    diag::err_internal(format!("ValueError: style.conditional targets column '{column}' which is not in the query result. Available: [{available}]"))
+}
+
+/// `_computed`'s `ValueError` for the first aggregate operand of `p` that reads a cell it cannot: a column that is not numeric
+/// (nor, for `min()` and `max()`, `dated`), named by its first cell that is no number. `at` is the block the rule sits in.
+pub(crate) fn aggregate_error(
+    p: &Predicate,
+    cells: &[&Value],
+    dated: bool,
+    at: &str,
+) -> Option<Diagnostic> {
+    let operands = [&p.eq, &p.ne].into_iter().flatten().filter_map(|o| {
+        if let Operand::Extreme(call) = o {
+            Some(call)
+        } else {
+            None
+        }
+    });
+    let bounds = [&p.lt, &p.lte, &p.gt, &p.gte]
+        .into_iter()
+        .flatten()
+        .chain(p.between.iter().flat_map(|b| b.0.iter()))
+        .filter_map(|b| {
+            if let Bound::Aggregate(call) = b {
+                Some(call)
+            } else {
+                None
+            }
+        });
+    let bad = cells
+        .iter()
+        .find(|cell| crate::rows::coerce_numeric_cell(Some(cell)).is_none())?;
+    operands.chain(bounds).find_map(|call| {
+        let function = call.r#fn?;
+        let extreme = matches!(function, AggregateFn::Min | AggregateFn::Max);
+        if extreme && dated {
+            return None;
+        }
+        let name = match model_core::first_set([call.percent.as_ref()])
+            .copied()
+            .filter(|_| function == AggregateFn::Percentile)
+        {
+            Some(percent) => format!("percentile({})", d3rs::py_float::format_g(percent)),
+            None => format!("{}()", function.as_str()),
+        };
+        let reads = if extreme {
+            "a numeric or date"
+        } else {
+            "a numeric"
+        };
+        Some(diag::err_internal(format!(
+            "ValueError: {at}: {name} needs {reads} column, got {}",
+            diagnostic::py_repr(bad)
+        )))
+    })
+}
+
+/// `resolve_rule_aggregates`: `rules` with each aggregate operand computed over `cells`, the column's non-null values
+/// (`dated`: a declared date or timestamp column). A rule with an aggregate over a column that holds no value matches no
+/// row, so it is dropped.
+pub(crate)
+fn resolve_rule_aggregates<R: Clone>(rules: &[R], predicate: impl Fn(&mut R) -> &mut Predicate, column: &str, cells: &[&Value], dated: bool, unmodeled: impl Fn(&str) -> Diagnostic) -> Result<Vec<R>, Diagnostic> {
+    let mut out = Vec::new();
+    for rule in rules {
+        let mut rule = rule.clone();
+        let p = predicate(&mut rule);
+        if !has_aggregate(p) {
+            out.push(rule);
+            continue;
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        for operand in [&mut p.eq, &mut p.ne].into_iter().flatten() {
+            if let Operand::Extreme(call) = operand {
+                *operand = Operand::Value(computed(call, column, cells, dated, &unmodeled)?.0);
+            }
+        }
+        let bounds = [&mut p.lt, &mut p.lte, &mut p.gt, &mut p.gte].into_iter().flatten().chain(p.between.iter_mut().flat_map(|b| b.0.iter_mut()));
+        for bound in bounds {
+            if let Bound::Aggregate(call) = bound {
+                *bound = Bound::Threshold(computed(call, column, cells, dated, &unmodeled)?.1);
+            }
+        }
+        out.push(rule);
+    }
+    Ok(out)
+}
+
+/// `_computed`: `call` over `cells`, as the cell an `eq` compares with and the threshold a bound orders by. `min()` and
+/// `max()` give the extreme cell itself, the first that holds it, over numbers or, in a `dated` column, over instants; the
+/// rest compute over the numbers (`_annotation_stats.aggregate`). Production raises on any other text; this engine refuses it
+/// by name.
+fn computed(call: &Aggregate, column: &str, cells: &[&Value], dated: bool, unmodeled: impl Fn(&str) -> Diagnostic) -> Result<(Value, Threshold), Diagnostic> {
+    let function = call.r#fn.ok_or_else(|| diag::err_internal("an aggregate operand names its function"))?;
+    let numbers: Option<Vec<f64>> = cells.iter().map(|cell| crate::rows::coerce_numeric_cell(Some(cell))).collect();
+    let extreme = matches!(function, AggregateFn::Min | AggregateFn::Max);
+    let Some(numbers) = numbers else {
+        if extreme && dated {
+            let days = cells.iter().map(|cell| Ok((date_cell_day(column, cell)?, cell))).collect::<Result<Vec<_>, Diagnostic>>()?;
+            let pick = days.iter().copied().reduce(|best, next| match function {
+                AggregateFn::Min if next.0 < best.0 => next,
+                AggregateFn::Max if next.0 > best.0 => next,
+                _ => best,
+            });
+            let (day, cell) = pick.ok_or_else(|| diag::err_internal("an aggregate runs over a value"))?;
+            let text = cell.as_str().ok_or_else(|| diag::err_internal("a date column's cell is date text"))?.to_string();
+            return Ok(((*cell).clone(), Threshold::Date { text, day }));
+        }
+        return Err(unmodeled("a conditional rule over an aggregate of a column that is not numeric"));
+    };
+    if extreme {
+        let pick = crate::annotation::aggregate(function, None, &numbers)?;
+        let at = numbers.iter().position(|n| *n == pick).ok_or_else(|| diag::err_internal("an extreme is one of its values"))?;
+        let cell = cells.get(at).ok_or_else(|| diag::err_internal("one cell per number"))?;
+        return Ok(((*cell).clone(), Threshold::Number(pick)));
+    }
+    let value = crate::annotation::aggregate(function, model_core::first_set([call.percent.as_ref()]).copied(), &numbers)?;
+    Ok((serde_json::json!(value), Threshold::Number(value)))
 }
 
 fn literal(operand: &Operand) -> Result<&Value, Diagnostic> {
     match operand {
         Operand::Value(v) => Ok(v),
-        Operand::Extreme(_) => Err(diag::err_internal("a KPI conditional aggregate operand reaches its match".to_string())),
+        Operand::Extreme(_) => Err(diag::err_internal("a conditional aggregate operand reaches its match".to_string())),
     }
 }
 
 fn key(bound: &Bound) -> Result<f64, Diagnostic> {
     match bound {
         Bound::Threshold(t) => Ok(t.key()),
-        Bound::Aggregate(_) => Err(diag::err_internal("a KPI conditional aggregate bound reaches its match".to_string())),
+        Bound::Aggregate(_) => Err(diag::err_internal("a conditional aggregate bound reaches its match".to_string())),
     }
 }
 
 /// A rule's color as chart-renderer `kpi.rs`'s `explicit_color` reads it (`sanitized_color`): a hex
-/// color as written, `transparent` or `none` as `transparent`. Production errors on any other text too.
+/// color as written, a CSS color name as its hex, `transparent` or `none` as `transparent`. Production errors on any other text too.
 fn rule_color(color: &str) -> Result<String, Diagnostic> {
-    crate::table::sanitized_color(color)
-        .ok_or_else(|| Diagnostic::refused(refuse!("a KPI conditional rule color that is not a hex color, a CSS color name, transparent or none is not supported")))
+    crate::kpi::sanitized_color(color)
 }
 
 /// The board's color for `tone`.
@@ -166,23 +377,26 @@ pub fn tone_color(tones: &KpiTonesStyle, tone: Tone) -> &str {
     }
 }
 
-/// A rule font's color and weight: its own, over those of the named font it extends
-/// (`expand_named_fonts`; the registry's own chains are folded by the cascade). An unknown name is
-/// the registry's error, raised for every rule, matched or not, as compile raises it.
-fn rule_font(extends: Option<&String>, color: Option<&Color>, weight: Option<&FontWeightValue>, fonts: &IndexMap<String, NamedFont>, column: &str) -> Result<(Option<Color>, Option<FontWeightValue>), Diagnostic> {
-    let named = match extends {
-        None => None,
-        Some(name) => Some(fonts.get(name).ok_or_else(|| {
-            let known = fonts.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-            diag::err_font_unknown(format!("Unknown font '{name}' at style.conditional.{column}. Known fonts: {known}."))
-        })?),
-    };
+/// A rule font's color and weight: its own, over those of the named font it extends ([`named_font`]).
+pub fn rule_font(extends: Option<&String>, color: Option<&Color>, weight: Option<&FontWeightValue>, fonts: &IndexMap<String, NamedFont>, at: &str) -> Result<(Option<Color>, Option<FontWeightValue>), Diagnostic> {
+    let named = named_font(extends, fonts, at)?;
     Ok((color.or(named.and_then(|font| font.color.as_ref())).cloned(), weight.or(named.and_then(|font| font.weight.as_ref())).cloned()))
+}
+
+/// The registry font a slot extends (`expand_named_fonts`), every field of which the slot takes under its own; an unknown name
+/// is the registry's error, naming the slot's authored path `at`.
+pub fn named_font<'a>(extends: Option<&String>, fonts: &'a IndexMap<String, NamedFont>, at: &str) -> Result<Option<&'a NamedFont>, Diagnostic> {
+    let Some(name) = extends else { return Ok(None) };
+    fonts.get(name).map(Some).ok_or_else(|| {
+        let mut known: Vec<&str> = fonts.keys().map(String::as_str).collect();
+        known.sort_unstable();
+        diag::err_font_unknown(format!("Unknown font '{name}' at {at}. Known fonts: {}.", known.join(", ")))
+    })
 }
 
 fn font_of(font: Option<&SingleLineFontStyleConditional>, fonts: &IndexMap<String, NamedFont>, column: &str, color: &mut Option<String>, weight: &mut Option<FontWeightValue>) -> Result<(), Diagnostic> {
     let Some(font) = font else { return Ok(()) };
-    let (set_color, set_weight) = rule_font(font.extends.as_ref(), font.color.as_ref(), font.weight.as_ref(), fonts, column)?;
+    let (set_color, set_weight) = rule_font(font.extends.as_ref(), font.color.as_ref(), font.weight.as_ref(), fonts, &format!("style.conditional.{column}"))?;
     if let Some(set) = set_color {
         *color = Some(rule_color(set.as_str())?);
     }
@@ -197,10 +411,10 @@ fn font_of(font: Option<&SingleLineFontStyleConditional>, fonts: &IndexMap<Strin
 fn check_fonts(rule: &KpiChartStyleConditional, fonts: &IndexMap<String, NamedFont>, column: &str) -> Result<(), Diagnostic> {
     let ruled = [rule.value.as_ref().and_then(|value| value.font.as_ref()), rule.label.as_ref().and_then(|label| label.font.as_ref())];
     for font in ruled.into_iter().flatten() {
-        rule_font(font.extends.as_ref(), None, None, fonts, column)?;
+        rule_font(font.extends.as_ref(), None, None, fonts, &format!("style.conditional.{column}"))?;
     }
     if let Some(font) = rule.support.as_ref().and_then(|support| support.font.as_ref()) {
-        rule_font(font.extends.as_ref(), None, None, fonts, column)?;
+        rule_font(font.extends.as_ref(), None, None, fonts, &format!("style.conditional.{column}"))?;
     }
     Ok(())
 }
@@ -217,7 +431,7 @@ fn apply(rule: &KpiChartStyleConditional, fonts: &IndexMap<String, NamedFont>, c
         return Ok(());
     };
     if let Some(font) = &support.font {
-        let (color, weight) = rule_font(font.extends.as_ref(), font.color.as_ref(), font.weight.as_ref(), fonts, column)?;
+        let (color, weight) = rule_font(font.extends.as_ref(), font.color.as_ref(), font.weight.as_ref(), fonts, &format!("style.conditional.{column}"))?;
         if let Some(color) = color {
             out.color = Some(rule_color(color.as_str())?);
         }
@@ -236,24 +450,13 @@ pub fn card_patch(conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>,
     let mut out = CardPatch::default();
     for (column, rules) in conditional {
         let Some(cell) = row.get(column) else {
-            return Err(Diagnostic::refused(refuse!("a KPI `style.conditional.{column}` on a column the query does not return is not supported")));
+            return Err(missing_column(column, row));
         };
         let cell = Some(cell).filter(|cell| !cell.is_null());
         for rule in rules {
             check_fonts(rule, fonts, column)?;
         }
-        let (mut matched_any, mut default_rule) = (false, None);
-        for rule in rules {
-            if rule.predicate.default.is_some() {
-                default_rule = Some(rule);
-                continue;
-            }
-            if matches(rule, column, cell)? {
-                matched_any = true;
-                apply(rule, fonts, column, &mut out)?;
-            }
-        }
-        if let (false, Some(rule)) = (matched_any, default_rule) {
+        for rule in matching(rules, |rule| &rule.predicate, column, cell, "kpi")? {
             apply(rule, fonts, column, &mut out)?;
         }
     }
@@ -263,14 +466,12 @@ pub fn card_patch(conditional: &IndexMap<String, Vec<KpiChartStyleConditional>>,
 /// `_good_rules`: the sign rules `good` stands for on `cell`, as the outputs they give it. A positive
 /// value takes the `up` glyph and a negative one the `down` glyph, each in the tone of its direction
 /// (`good: up` makes up positive), and zero the `neutral` glyph alone. A null cell matches none.
-/// Production refuses a cell that is no number, and a style that leaves `up` or `down` unset.
+/// `cell` is a number or none: a cell that reads as no number draws no sign, as chart-renderer's strict `as_f64`
+/// does, and production's resolve rejects the rest.
 pub fn good_overrides(good: Good, glyphs: &KpiGlyphSet, tones: &KpiTonesStyle, cell: Option<&Value>) -> Result<Signed, Diagnostic> {
     let mut out = Signed::default();
-    if cell.is_some_and(|cell| cell.as_f64().is_none_or(|v| !v.is_finite())) {
-        return Err(Diagnostic::refused(refuse!("a KPI `good` over a cell that is not a number is not supported")));
-    }
     let (Some(up), Some(down)) = (&glyphs.up, &glyphs.down) else {
-        return Err(Diagnostic::refused(refuse!("a KPI `good` over a style with no `up` or `down` glyph is not supported")));
+        return Err(diag::err_internal("a KPI `good` reaches bind with no `up` or `down` glyph, which resolve rejects"));
     };
     let (up_tone, down_tone) = match good {
         Good::Up => (Tone::Positive, Tone::Negative),
@@ -315,12 +516,12 @@ mod tests {
     #[test]
     fn a_date_rule_orders_date_cells_and_refuses_any_other_cell() {
         let gt = rule(Predicate { gt: Some(date(1)), ..unset() });
-        assert!(matches(&gt, "d", Some(&json!("2026-01-02"))).unwrap());
-        assert!(!matches(&gt, "d", Some(&json!("2025-12-31"))).unwrap());
-        assert!(!matches(&gt, "d", None).unwrap());
+        assert!(matches(&gt.predicate, "d", Some(&json!("2026-01-02")), "pie").unwrap());
+        assert!(!matches(&gt.predicate, "d", Some(&json!("2025-12-31")), "pie").unwrap());
+        assert!(!matches(&gt.predicate, "d", None, "pie").unwrap());
         let between = rule(Predicate { between: Some(Between([date(1), date(31)])), ..unset() });
-        assert!(matches(&between, "d", Some(&json!("2026-01-31"))).unwrap());
-        let err = matches(&between, "d", Some(&json!(42))).unwrap_err();
+        assert!(matches(&between.predicate, "d", Some(&json!("2026-01-31")), "pie").unwrap());
+        let err = matches(&between.predicate, "d", Some(&json!(42)), "pie").unwrap_err();
         assert!(err.starts_with("ERR-CONDITIONAL-NOT-A-DATE"), "{err}");
     }
 

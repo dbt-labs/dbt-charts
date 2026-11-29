@@ -59,7 +59,8 @@ def _chart_heights(tmp_path, orientation: str = "vertical") -> dict[str, float]:
     for chart_id in ("torn", "plain"):
         start = svg.index(f'data-authored-path="charts.{chart_id}"')
         found = re.search(
-            r'class="marks" width="[0-9.]+" height="([0-9.]+)"', svg[start:]
+            r'<svg(?=[^>]*\bclass="marks")(?=[^>]*(?<![-\w])height="([0-9.]+)")',
+            svg[start:],
         )
         assert found is not None, chart_id
         heights[chart_id] = float(found.group(1))

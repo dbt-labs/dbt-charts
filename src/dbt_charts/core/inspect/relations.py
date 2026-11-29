@@ -11,12 +11,14 @@ reads, which the board itself knows, and a manifest dependency would tie this to
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from dbt_charts.core.compile.host_facts import HostQuery
 from dbt_charts.core.compile.models.query.normalized import (
     AnyQuery,
     SchemaQuery,
@@ -81,9 +83,9 @@ def relations_read_by(queries: dict[str, AnyQuery]) -> BoardRelations:
 
     for query_name, query in queries.items():
         if isinstance(query, SchemaQuery):
-            found.update(_schema_query_relations(query))
+            found.update(schema_relations(query.schema_name, query.table))
         elif isinstance(query, SqlQuery):
-            parsed = _sql_query_relations(query)
+            parsed = _sql_query_relations(query.setup_sql, query.sql)
             if parsed is None:
                 undetermined.append(query_name)
             else:
@@ -96,19 +98,36 @@ def relations_read_by(queries: dict[str, AnyQuery]) -> BoardRelations:
     return BoardRelations(frozenset(found), tuple(sorted(undetermined)))
 
 
-def _schema_query_relations(query: SchemaQuery) -> set[Relation]:
+def relations_read_by_facts(queries: Mapping[str, HostQuery]) -> BoardRelations:
+    """`relations_read_by` over the engine's host facts, which carry the same authored fields.
+
+    *queries* is keyed as the caller wants undetermined queries named.
+    """
+    found: set[Relation] = set()
+    undetermined: list[str] = []
+    for name, query in queries.items():
+        if query["type"] == "schema":
+            found.update(schema_relations(query["schema"], query["table"]))
+        elif query["type"] == "sql":
+            parsed = _sql_query_relations(query["setup_sql"], query["sql"])
+            if parsed is None:
+                undetermined.append(name)
+            else:
+                found.update(parsed)
+    return BoardRelations(frozenset(found), tuple(sorted(undetermined)))
+
+
+def schema_relations(schema: str | None, table: str | None) -> set[Relation]:
     """A schema query names its target in literal fields — no parsing involved.
 
     Without a `table` it is an introspection listing (every table in a schema, or
     every schema), which lists the schema rather than reading a relation.
     """
-    if not query.table:
-        return set()
-    return {Relation(name=query.table, schema=query.schema_name)}
+    return {Relation(name=table, schema=schema)} if table else set()
 
 
-def _sql_query_relations(query: SqlQuery) -> set[Relation] | None:
-    """Relations *query* reads, or None when they cannot be determined.
+def _sql_query_relations(setup_sql: str | None, sql: str) -> set[Relation] | None:
+    """Relations the query reads, or None when they cannot be determined.
 
     `setup_sql` runs on the same connection immediately before `sql`, and may
     create temporary views over real relations (`validate_setup_sql` accepts
@@ -119,7 +138,7 @@ def _sql_query_relations(query: SqlQuery) -> set[Relation] | None:
     created: set[str] = set()
     relations: set[Relation] = set()
 
-    for statement_sql in (query.setup_sql, query.sql):
+    for statement_sql in (setup_sql, sql):
         if not statement_sql:
             continue
         parsed = _sql_relations(statement_sql, created)

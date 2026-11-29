@@ -4,17 +4,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ::bind::rows::decode_cells;
 use ::column_types::CellText;
 use column_types::{ColumnTypes, SharedRows};
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::families::table::width::MeasurePayload;
 use crate::payload_schema::PayloadSchema;
 use crate::Payload;
-
-type Row = Map<String, Value>;
 
 /// One result's rows, decoded from the wire's cell tags, with its declared types.
 #[derive(Debug)]
@@ -22,19 +18,17 @@ pub struct LoadedRows {
     pub rows: SharedRows,
     pub schema: ColumnTypes,
     pub cell_text: Arc<CellText>,
-}
-
-#[derive(Deserialize)]
-struct Wire {
-    rows: Vec<Row>,
-    schema: ColumnTypes,
+    /// By row, the columns whose nested non-finite float was read as `null` (`Dataset::lost`).
+    pub lost: Arc<Vec<std::collections::BTreeSet<String>>>,
+    /// The limit that cut the result short, when one did (`Dataset::truncation`).
+    pub truncation: Option<column_types::Truncation>,
 }
 
 impl LoadedRows {
+    /// The rows of the wire's text, decoded as every dataset the engine draws from is (`bind::run::dataset_of`).
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let Wire { mut rows, schema } = serde_json::from_str(text).map_err(|e| format!("parse rows: {e}"))?;
-        let cell_text = Arc::new(decode_cells(&mut rows)?);
-        Ok(Self { rows: rows.into(), schema, cell_text })
+        let dataset = ::bind::run::dataset_from_str(text).map_err(|e| format!("parse rows: {e}"))?;
+        Ok(Self { rows: dataset.rows, schema: dataset.schema, cell_text: Arc::new(dataset.cell_text), lost: Arc::new(dataset.lost), truncation: dataset.truncation })
     }
 }
 
@@ -121,5 +115,41 @@ mod tests {
         let layout = r#"{"resolved": {}, "rows": [], "width": 1.0, "height": 1.0}"#;
         let err = Payload::from_layout(layout, &rows, &HashMap::new()).err().expect("refused");
         assert!(err.contains("carries \"rows\""), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod nested_non_finite_tests {
+    use super::*;
+    use column_types::Dataset;
+    use indexmap::IndexMap;
+
+    /// The wire of one row with a non-finite float nested in a struct, a list and a JSON value.
+    const WIRE: &str = r#"{
+        "rows": [{"sfn": {"x": {"non_finite": "nan", "text": "nan"}, "y": 1.5}, "lfn": [1.0, {"non_finite": "inf", "text": "inf"}], "jn": {"a": {"non_finite": "nan", "text": "nan"}}, "lf": [1.0, null]}],
+        "schema": {
+            "sfn": {"kind": "struct", "fields": [["x", {"kind": "float"}], ["y", {"kind": "float"}]]},
+            "lfn": {"kind": "list", "element": {"kind": "float"}},
+            "jn": {"kind": "json"},
+            "lf": {"kind": "list", "element": {"kind": "float"}}
+        }
+    }"#;
+
+    /// What `PreparedBoard::new` hands the engine for a loaded result (`python/src/render.rs`).
+    fn prepared(loaded: &LoadedRows) -> Dataset {
+        Dataset { truncation: loaded.truncation, rows: loaded.rows.clone(), schema: loaded.schema.clone(), cell_text: loaded.cell_text.as_ref().clone(), lost: loaded.lost.as_ref().clone() }
+    }
+
+    #[test]
+    fn rows_loaded_for_a_kpi_or_callout_keep_where_a_nested_non_finite_float_was_read_as_null() {
+        let loaded = LoadedRows::from_json(WIRE).unwrap();
+        assert_eq!(loaded.lost[0].iter().map(String::as_str).collect::<Vec<_>>(), ["jn", "lfn", "sfn"], "a plain null in `lf` is data");
+        let queries = IndexMap::from([("m".to_string(), prepared(&loaded))]);
+        let render = |text: &str| ::bind::display_text::render_text(text, &IndexMap::new(), &queries, &IndexMap::new());
+        for refused in ["{{ queries.m.one.sfn.x }}", "{{ queries.m.one.lfn | length }}", "{{ queries.m.one.jn.a }}"] {
+            let why = render(refused).unwrap_err().to_string();
+            assert!(why.contains("a non-finite float nested in a"), "{refused}: {why}");
+        }
+        assert_eq!(render("{{ queries.m.one.lf }}").unwrap(), "[1.0, None]");
     }
 }

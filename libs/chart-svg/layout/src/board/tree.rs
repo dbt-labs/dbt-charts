@@ -160,9 +160,21 @@ pub struct Chart {
     pub intrinsic: IntrinsicWidth,
     pub without_data: IntrinsicWidth,
     pub content_sized: bool,
+    /// Whether it is a KPI, which a `cols` row of KPIs alone leaves at its own height (`_align_cols_heights`).
+    pub kpi: bool,
     pub table: bool,
+    /// Whether production draws the card its row's title shift taller: a table or a spark_bar.
+    pub grows: bool,
     pub spare: Spare,
     pub floor: Option<CategoryFloor>,
+    /// Whether the layout that holds it is `cols`, which aligns it to its row (`_align_cols_heights`). The board tree
+    /// sets it from the layout the placement sits in; facts state `false`.
+    pub in_cols: bool,
+    /// Whether a `grid` layout holds it, which sizes a KPI cell by the board's default KPI height alone. The board tree sets it; facts state `false`.
+    pub in_grid: bool,
+    /// Whether a tab pane holds it ([`board_model::board::layout::Placement::pane`]). The board tree sets it; facts
+    /// state `false`.
+    pub in_pane: bool,
 }
 
 /// Whether a chart can use more height than its natural height.
@@ -181,4 +193,6 @@ pub enum Spare {
 pub struct CategoryFloor {
     pub categories: usize,
     pub min_height: f64,
+    /// The cap the chart itself wrote, its root `height` else its own `style.max_height` (`WARN-CHART-HEIGHT-BELOW-CATEGORY-FLOOR`).
+    pub own_cap: Option<(&'static str, f64)>,
 }

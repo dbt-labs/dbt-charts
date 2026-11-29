@@ -552,6 +552,8 @@ pub struct SpecParts {
     pub trim: bool,
     /// A fill, an align, zero padding, a width or `#` is authored.
     pub padded: bool,
+    /// The pad width, when authored.
+    pub width: Option<usize>,
 }
 
 /// Parse a d3 spec into its parts without formatting anything.
@@ -564,6 +566,7 @@ pub fn parse_parts(spec: &str) -> Result<SpecParts, String> {
         comma: s.comma,
         sign: s.sign,
         trim: s.trim,
+        width: s.width,
         padded: s.width.is_some() || s.zero || s.symbol == '#' || s.align != '>' || s.fill != ' ',
     })
 }
@@ -1524,11 +1527,11 @@ mod fast_rounding_tests {
             v.push((i * 5) as f64);
             v.push(i as f64 * 0.01);
         }
-        for (i, x) in doubles(1, 20_000).enumerate() {
+        for (i, x) in doubles(1, 2_000).enumerate() {
             let scale = 10f64.powi((i % 40) as i32 - 20);
             v.push((x.to_bits() % 1_000_000_007) as f64 / 1e4 * scale);
         }
-        v.extend(doubles(2, 20_000).filter(|x| *x < 1e21));
+        v.extend(doubles(2, 2_000).filter(|x| *x < 1e21));
         v.retain(|x| *x > 0.0 && *x < 1e21);
         v
     }

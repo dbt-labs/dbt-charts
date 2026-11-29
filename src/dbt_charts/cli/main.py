@@ -11,6 +11,7 @@ import os
 import sys
 import webbrowser
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -2104,6 +2105,14 @@ def _track_invocation(ctx: typer.Context, no_send: bool) -> None:
         ctx.call_on_close(lambda: _never_fail(invocation.end, sys.exc_info()[1]))
 
 
+class _RenderEngine(StrEnum):
+    """`EngineMode`'s values, here so the CLI loads no render code to parse the flag."""
+
+    AUTO = "auto"
+    LEGACY = "legacy"
+    ENGINE = "engine"
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -2128,6 +2137,17 @@ def main(
             ),
         ),
     ] = False,
+    render_engine: Annotated[
+        _RenderEngine,
+        typer.Option(
+            "--render-engine",
+            envvar="DCT_RENDER_ENGINE",
+            help=(
+                "Which renderer draws boards: auto (the engine, falling back to "
+                "the current renderer on a refusal), legacy, or engine only."
+            ),
+        ),
+    ] = _RenderEngine.AUTO,
     no_send_anonymous_usage_stats: Annotated[
         bool,
         typer.Option(
@@ -2157,6 +2177,12 @@ def main(
     # Runs before any subcommand, so every warehouse query this process sends is
     # attributed to the CLI. `dct serve` narrows it to "serve" in its own command.
     set_surface("cli")
+    if (
+        render_engine is not _RenderEngine.AUTO
+    ):  # the process default; keeps the engine unloaded
+        from dbt_charts.agent_api import EngineMode, set_engine_mode
+
+        set_engine_mode(EngineMode(render_engine.value))
     if not no_workspace_guard and (mismatch := detect_workspace_mismatch(Path.cwd())):
         print_warning(mismatch)
 

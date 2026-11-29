@@ -2,21 +2,25 @@
 //! natural heights, then every drawn item's box top-down in the height its
 //! board is given (SL L7–L14, N2–N4, S4, S5). A chart's natural plan is fallible.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 
 use crate::board::band::{row_shifts, TitleShift};
+use crate::board::grid::grid_cells;
 use crate::board::tree::{Cell, Chart, Content, Details, Item, Kind, Node, Spare, Title};
 use crate::board::width::{item_widths, Placed};
 use crate::title::TitleMetrics;
 
-/// How much taller than its authored `height:` a lone table's slot may grow, to
-/// hold every row rather than paginate: one pagination control bar.
+/// One pagination control bar, which production's sizer owns and hands the renderer as
+/// `board_style.pagination_control_height` (`chart-renderer/src/families/table/bind.rs`), so both sides reserve the same
+/// band. It has two meanings there too: how much taller than its authored `height:` a lone table's slot may grow, to
+/// hold every row rather than paginate (here), and the band under a scrolling or paged table's rows that the pager
+/// takes (`layout/src/families/table.rs`'s `visible_rows` and canvas).
 pub const TABLE_PAGINATION_CONTROL_HEIGHT: f64 = 28.0;
 
-/// What a chart needs at a width: its natural height there, its floors and card
-/// padding included but not the shift its `cols` row gives it, and where its
+/// What a chart needs at a width: its natural height there, card padding
+/// included but not the shift its `cols` row gives it, and where its
 /// title sits from its top, `None` for a chart that takes no part in a row's
 /// title band (a kpi, a callout, an untitled chart).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +37,9 @@ pub type Natural<'a> = dyn FnMut(&Chart, f64) -> Result<NaturalPlan, Diagnostic>
 pub struct Measured {
     /// The board's height: its band, its layout and its vertical chrome.
     pub height: f64,
+    /// Its layout's height alone, which a board drawn at its own height gives its items, so the
+    /// band and chrome are never added and taken off again.
+    layout: f64,
     /// The width of the board's content, which its columns and tracks divide.
     width: f64,
     /// Per item, `None` when not drawn.
@@ -52,10 +59,6 @@ struct Slot {
     title: Option<TitleMetrics>,
     /// Where the item's title and body move in its `cols` row.
     shift: TitleShift,
-    /// A chart whose untitled wrapper passes its title into the row's band,
-    /// which moves it: production moves it after sizing, without reflowing
-    /// the row (quirk class Q2g's law), so the chart is refused by name.
-    deferred: bool,
     /// A nested board's measure; `None` for a chart, or while collapsed.
     board: Option<Measured>,
 }
@@ -72,12 +75,13 @@ pub struct Boxed {
     /// The shift its `cols` row gives the item. A board's band and layout area
     /// sit `body_dy` below where its chrome puts them.
     pub shift: TitleShift,
-    /// A chart whose wrapped title the row's band moves (`Slot::deferred`).
-    pub deferred: bool,
     /// How much taller its `cols` row makes the chart than its own natural height, the row's title
     /// shifts apart: production re-renders a chart this much taller at the row's height
     /// (`fix_slot_heights`). Zero outside a `cols` row.
     pub stretch: f64,
+    /// Whether an ancestor's row made the board this item sits in taller than the layout it measured: production sets the slot height
+    /// through the tree (`_fix_slot_heights_in_tree`), and a card it does not re-render, a KPI, keeps its own height inside it.
+    pub grown: bool,
     pub board: Option<Vec<Option<Boxed>>>,
 }
 
@@ -102,7 +106,7 @@ struct Drawn<'a> {
 /// title band is resolved before any height is, so each cell's height holds its
 /// own shift. A chart whose natural height cannot be found is that error.
 pub fn measure(board: &Node, available: f64, card_gap: f64, natural: &mut Natural) -> Result<Measured, Diagnostic> {
-    let placed = item_widths(board, available, card_gap);
+    let placed = item_widths(board, available, card_gap)?;
     let mut measured = plan(board, available, &placed, natural)?;
     shift_rows(board, &mut measured)?;
     finish(board, &mut measured, card_gap);
@@ -150,7 +154,6 @@ fn plan(
                 content,
                 title,
                 shift: TitleShift::default(),
-                deferred: false,
                 board: nested,
             }))
         })
@@ -161,6 +164,7 @@ fn plan(
     };
     Ok(Measured {
         height: 0.0,
+        layout: 0.0,
         width: available,
         items,
         cells,
@@ -173,9 +177,9 @@ fn plan(
 ///
 /// A title an untitled wrapper passes into the band that the band moves from
 /// where the wrapper's own row put it: production moves it onto the band after
-/// sizing, without reflowing the row (quirk class Q2g's law), which the engine
-/// does not port. A chart's is marked for its own refusal, so the rest of the
-/// board draws; a board's is refused here.
+/// sizing, without reflowing the row (quirk class Q2g's law). The engine grows
+/// the moved item's cell by the move instead, a chart's or a board's (D-30,
+/// Q2g's clean law).
 fn shift_rows(board: &Node, measured: &mut Measured) -> Result<(), Diagnostic> {
     for (item, slot) in board.items.iter().zip(measured.items.iter_mut()) {
         if let (Content::Board(inner), Some(slot)) = (&item.content, slot) {
@@ -195,25 +199,11 @@ fn shift_rows(board: &Node, measured: &mut Measured) -> Result<(), Diagnostic> {
     }
     let shifts = row_shifts(&targets.iter().map(|(_, m)| *m).collect::<Vec<_>>());
     for ((path, _), shift) in targets.iter().zip(shifts) {
-        // A heading-text card moves by `title_dy` alone (`boards.py`'s `text_shift`), and its
-        // row sizes it unshifted while drawing it grown, so its picture and its report disagree:
-        // only a card the row leaves in place is drawn, and its `body_dy` is not its own.
+        // A heading-text card moves by `title_dy` and is that much taller (`boards.py`'s `text_shift`): the row's
+        // `body_dy` below its heading is not its own, as it has no title block to move the body under.
         let text_card = matches!(item_at(board, path).content, Content::Board(Node { title: Title::OwnText(_), .. }));
-        if text_card && shift.title_dy != 0.0 {
-            return Err(Diagnostic::refused(refuse!(
-                "a heading that opens a nested board's text, shifted onto its row's title band, is not supported"
-            )));
-        }
-        let shift = if text_card { TitleShift::default() } else { shift };
+        let shift = if text_card { TitleShift { title_dy: shift.title_dy, body_dy: shift.title_dy } } else { shift };
         let slot = slot_at(measured, path);
-        if path.len() > 1 && shift != slot.shift {
-            if slot.board.is_some() {
-                return Err(Diagnostic::refused(refuse!(
-                    "a title its untitled wrapper board shifts onto its row's title band is not supported"
-                )));
-            }
-            slot.deferred = true;
-        }
         slot.shift = shift;
     }
     Ok(())
@@ -300,7 +290,8 @@ fn finish(board: &Node, measured: &mut Measured, card_gap: f64) {
         }
         slot.content += slot.shift.body_dy;
     }
-    measured.height = board.band + layout_height(board, measured, gap) + board.chrome_height;
+    measured.layout = layout_extent(board, measured, gap);
+    measured.height = board.band + measured.layout + board.chrome_height;
 }
 
 /// The summary bar a details section adds above its content, and the offset the content sits
@@ -330,24 +321,31 @@ fn drawn<'a>(board: &'a Node, measured: &'a Measured) -> Vec<Drawn<'a>> {
         .collect()
 }
 
-/// A layout's height: its drawn items folded per layout type, never under
-/// `min_height`; with nothing drawn, `min_height`.
-fn layout_height(board: &Node, measured: &Measured, gap: f64) -> f64 {
+/// A layout's height: its drawn items folded per layout type, never under `min_height`; with
+/// nothing drawn, `min_height`.
+fn layout_extent(board: &Node, measured: &Measured, gap: f64) -> f64 {
     let items = drawn(board, measured);
     if items.is_empty() {
         return board.min_height;
     }
+    let cost = |slot: &Slot| slot.content;
     let height = match board.kind {
-        Kind::Rows => rows_measure(&items, gap),
+        Kind::Rows => rows_measure(&items, gap, cost),
+        // `cols_boxes`: an authored height at least the content wins; otherwise the row is the content.
         Kind::Cols => {
-            let demand = cols_demand(&items, 0.0);
-            demand.specified.max(demand.auto)
+            let demand = cols_demand(&items, 0.0, |d| d.slot.content);
+            let row = if demand.specified > 0.0 && demand.specified >= demand.auto {
+                demand.specified
+            } else {
+                demand.auto
+            };
+            row.max(grown_row(&items, 0.0))
         }
         Kind::Grid { .. } => {
-            let (rows, _) = grid_rows(&items, 0.0);
+            let rows = grid_rows(&items, 0.0, cost).0;
             rows.values().sum::<f64>() + gap * (rows.len() - 1) as f64
         }
-        Kind::Tabs { pane_top, rail, .. } => (pane_top + rows_measure(&items[..1], 0.0)).max(rail),
+        Kind::Tabs { pane_top, rail, .. } => (pane_top + rows_measure(&items[..1], 0.0, cost)).max(rail),
     };
     height.max(board.min_height)
 }
@@ -361,35 +359,33 @@ fn authored(item: &Item, against: f64) -> Option<f64> {
         .filter(|&px| px > 0.0)
 }
 
-fn rows_measure(items: &[Drawn], gap: f64) -> f64 {
+fn rows_measure(items: &[Drawn], gap: f64, cost: impl Fn(&Slot) -> f64) -> f64 {
     let heights: f64 = items
         .iter()
         .zip(rows_specified(items, 0.0))
-        .map(|(d, specified)| specified.unwrap_or(d.slot.content))
+        .map(|(d, specified)| specified.unwrap_or_else(|| cost(d.slot)))
         .sum();
     heights + gap * (items.len() - 1) as f64
 }
 
-/// A rows item's authored height as a ceiling over its content, `None` when auto.
+/// A rows item's authored height as a ceiling over its content, `None` when auto
+/// (`_resolve_rows_height`): `min(authored, content)` when anything inside measures, so a card that
+/// draws to its content under a shorter authored height is clamped to it. A lone table whose rows
+/// overshoot the height by no more than one pagination bar takes its content instead.
 fn rows_specified(items: &[Drawn], against: f64) -> Vec<Option<f64>> {
     items
         .iter()
         .map(|d| {
             let authored = authored(d.item, against)?;
             let content = d.slot.content;
-            Some(
-                if is_single_table(d.item)
-                    && content > authored
-                    && content - authored <= TABLE_PAGINATION_CONTROL_HEIGHT
-                {
-                    content
-                } else if content > 0.0 {
-                    authored.min(content)
-                } else {
-                    // Nothing inside measures (a color swatch): the box is all there is.
-                    authored
-                },
-            )
+            Some(if is_single_table(d.item) && content > authored && content - authored <= TABLE_PAGINATION_CONTROL_HEIGHT {
+                content
+            } else if content > 0.0 {
+                authored.min(content)
+            } else {
+                // Nothing inside measures (a color swatch): the box is all there is.
+                authored
+            })
         })
         .collect()
 }
@@ -412,7 +408,7 @@ struct ColsDemand {
 /// A percentage height resolves against `available`. A content-sized cell
 /// (every chart in it draws to its content) with an authored height reserves
 /// the row at that height but draws only its content.
-fn cols_demand(items: &[Drawn], available: f64) -> ColsDemand {
+fn cols_demand(items: &[Drawn], available: f64, content: impl Fn(&Drawn) -> f64) -> ColsDemand {
     let mut demand = ColsDemand {
         specified: 0.0,
         auto: 0.0,
@@ -426,15 +422,65 @@ fn cols_demand(items: &[Drawn], available: f64) -> ColsDemand {
             }
             Some(px) => {
                 demand.specified = demand.specified.max(px);
-                demand.drawn = demand.drawn.max(d.slot.content.min(px));
+                demand.drawn = demand.drawn.max(content(d).min(px));
             }
             None => {
-                demand.auto = demand.auto.max(d.slot.content);
-                demand.drawn = demand.drawn.max(d.slot.content);
+                demand.auto = demand.auto.max(content(d));
+                demand.drawn = demand.drawn.max(content(d));
             }
         }
     }
     demand
+}
+
+/// How tall a cols row is once the cells production grows by their title shift are drawn: such a cell is
+/// the row as sized before any shift, then its own `body_dy` (`render_cols_layout` stacks by what each
+/// cell drew). A table and a spark_bar grow (a titled nested board holds its shift instead, `held_shift`); a plot absorbs its shift in production, and
+/// the engine grows it instead (D-30, Q2g), which the row's content already holds. A table draws at its own height
+/// plus its shift whatever sits beside it, up to the row's; a spark_bar and the other content-sized cards are the row's height plus their shift.
+fn grown_row(items: &[Drawn], available: f64) -> f64 {
+    let unshifted = cols_demand(items, available, unshifted_content);
+    let pinned = unshifted.specified > 0.0 && unshifted.specified >= unshifted.auto;
+    let row = if pinned { unshifted.specified } else { unshifted.auto };
+    let cell = if pinned { unshifted.drawn.min(row) } else { row };
+    items
+        .iter()
+        .map(|d| {
+            let own = unshifted_content(d);
+            growth(d.item, d.slot) + if holds_only_tables(d.item) { row.min(own) } else if holds_only_content_sized(d.item) { row } else { cell }
+        })
+        .fold(0.0, f64::max)
+}
+
+/// A cell's content before its title shift: a cell that grows by one (`growth`) holds it already, wherever it sits, on its own slot or its wrapped target's.
+fn unshifted_content(d: &Drawn) -> f64 {
+    d.slot.content - held_shift(d.item, d.slot).max(growth(d.item, d.slot))
+}
+
+/// The shift a cell's content holds that the row's height does not take in: a board's own shift is
+/// inside the board (its band is that much taller, its layout that much shorter in a given cell),
+/// so the cell asks for its whole content and the row is never grown for it.
+fn held_shift(item: &Item, slot: &Slot) -> f64 {
+    match (&item.content, &slot.board) {
+        (Content::Board(inner), _) if inner.title != Title::Wraps => 0.0,
+        _ => slot.shift.body_dy,
+    }
+}
+
+/// How much taller production draws a cell for its title shift: a table's or a spark_bar's own and,
+/// for an untitled wrapper, its target's. A nested board's own shift comes out of its own cell. Zero when nothing in it grows.
+fn growth(item: &Item, slot: &Slot) -> f64 {
+    match (&item.content, &slot.board) {
+        (Content::Chart(chart), _) if chart.grows => slot.shift.body_dy,
+        (Content::Chart(_), _) => 0.0,
+        (Content::Board(inner), Some(planned)) if inner.title == Title::Wraps => inner
+            .items
+            .iter()
+            .zip(&planned.items)
+            .filter_map(|(item, slot)| Some(growth(item, slot.as_ref()?)))
+            .fold(0.0, f64::max),
+        (Content::Board(_), _) => 0.0,
+    }
 }
 
 /// Whether every chart in the item, at any depth and drawn or not, draws to its
@@ -451,10 +497,37 @@ fn holds_only_content_sized(item: &Item) -> bool {
     !sized.is_empty() && sized.iter().all(|&s| s)
 }
 
+/// Whether every chart in the item, at any depth, is a table, and there is at least one: the one card production draws at its own
+/// height in a `cols` row, where a spark_bar and the other content-sized cards are sized to the row.
+fn holds_only_tables(item: &Item) -> bool {
+    fn collect(item: &Item, tables: &mut Vec<bool>) {
+        match &item.content {
+            Content::Chart(chart) => tables.push(chart.table),
+            Content::Board(inner) => inner.items.iter().for_each(|item| collect(item, tables)),
+        }
+    }
+    let mut tables = Vec::new();
+    collect(item, &mut tables);
+    !tables.is_empty() && tables.iter().all(|&t| t)
+}
+
+/// Whether every chart in the item, at any depth, is a KPI, and there is at least one.
+fn holds_only_kpis(item: &Item) -> bool {
+    fn collect(item: &Item, kpis: &mut Vec<bool>) {
+        match &item.content {
+            Content::Chart(chart) => kpis.push(chart.kpi),
+            Content::Board(inner) => inner.items.iter().for_each(|item| collect(item, kpis)),
+        }
+    }
+    let mut kpis = Vec::new();
+    collect(item, &mut kpis);
+    !kpis.is_empty() && kpis.iter().all(|&k| k)
+}
+
 /// Each occupied grid row's height, and the rows an authored height pins. An
 /// item costs each row it spans an equal share of its height; a row costs its
 /// costliest item.
-fn grid_rows(items: &[Drawn], available: f64) -> (BTreeMap<usize, f64>, BTreeSet<usize>) {
+fn grid_rows(items: &[Drawn], available: f64, cost: impl Fn(&Slot) -> f64) -> (BTreeMap<usize, f64>, BTreeSet<usize>) {
     let mut rows = BTreeMap::new();
     let mut pinned = BTreeSet::new();
     for d in items {
@@ -464,7 +537,7 @@ fn grid_rows(items: &[Drawn], available: f64) -> (BTreeMap<usize, f64>, BTreeSet
                 pinned.extend(cell.row..cell.row + cell.row_span);
                 px
             }
-            None => d.slot.content,
+            None => cost(d.slot),
         };
         for row in cell.row..cell.row + cell.row_span {
             let share = height / cell.row_span as f64;
@@ -475,55 +548,11 @@ fn grid_rows(items: &[Drawn], available: f64) -> (BTreeMap<usize, f64>, BTreeSet
     (rows, pinned)
 }
 
-/// Every drawn item's cell (`_calculate_grid_dimensions`): an item with both a row
-/// and a column sits there; every other item, in order, takes the first position
-/// from the cursor on where all its tracks are free, a row ending where its span
-/// would pass the last column, and the cursor moves past it.
+/// Every drawn item's cell, by the placement law widths share (`grid_cells`).
 fn place_grid(columns: usize, board: &Node, slots: &[Option<Slot>]) -> Vec<Option<Cell>> {
-    assert!(columns > 0, "a grid has at least one column");
-    let spans = |item: &Item| item.place.map_or((1, 1), |p| (p.row_span, p.col_span));
-    let mut taken = HashSet::new();
-    let mut cells: Vec<Option<Cell>> = board
-        .items
-        .iter()
-        .zip(slots)
-        .map(|(item, slot)| {
-            slot.as_ref()?;
-            let place = item.place?;
-            let (row_span, col_span) = spans(item);
-            Some(Cell { row: place.row?, col: place.col?, row_span, col_span })
-        })
-        .collect();
-    for cell in cells.iter().flatten() {
-        for row in cell.row..cell.row + cell.row_span {
-            taken.extend((cell.col..cell.col + cell.col_span).map(|col| (row, col)));
-        }
-    }
-    let (mut row, mut col) = (0, 0);
-    for ((cell, slot), item) in cells.iter_mut().zip(slots).zip(&board.items) {
-        if cell.is_some() || slot.is_none() {
-            continue;
-        }
-        let (row_span, col_span) = spans(item);
-        assert!(col_span <= columns, "a flowed item fits the grid's columns");
-        loop {
-            if col + col_span > columns {
-                (row, col) = (row + 1, 0);
-                continue;
-            }
-            let free = (row..row + row_span).all(|r| (col..col + col_span).all(|c| !taken.contains(&(r, c))));
-            if free {
-                break;
-            }
-            col += 1;
-        }
-        for r in row..row + row_span {
-            taken.extend((col..col + col_span).map(|c| (r, c)));
-        }
-        *cell = Some(Cell { row, col, row_span, col_span });
-        col += col_span;
-    }
-    cells
+    let drawn: Vec<&Item> = board.items.iter().zip(slots).filter(|(_, slot)| slot.is_some()).map(|(item, _)| item).collect();
+    let mut cells = grid_cells(columns, &drawn).into_iter();
+    slots.iter().map(|slot| slot.as_ref().and_then(|_| cells.next())).collect()
 }
 
 /// Whether an item can use more height than it needs: a nested board when
@@ -554,8 +583,8 @@ fn takes_spare(item: &Item, alone: bool) -> bool {
 /// The root lays its items out in its whole height, its title band included
 /// (`calculate_data_aware_layout` hands `calculate_layout_items` the container
 /// height): its rows never scale to the band's rounding, and a percentage
-/// height is of that whole height. A nested board's area is its
-/// cell less its band (`place`).
+/// height is of that whole height. A nested board's area is the layout height it
+/// measured, plus whatever its cell gives beyond the board's own height (`place`).
 pub fn boxes(board: &Node, measured: &Measured, height: f64, card_gap: f64) -> Boxes {
     let mut diagnostics = Vec::new();
     let items = place(
@@ -563,6 +592,7 @@ pub fn boxes(board: &Node, measured: &Measured, height: f64, card_gap: f64) -> B
         measured,
         (height - board.chrome_height).max(0.0),
         card_gap,
+        false,
         false,
         &mut diagnostics,
     );
@@ -576,6 +606,7 @@ fn place(
     room: f64,
     card_gap: f64,
     authored_above: bool,
+    grown_above: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Option<Boxed>> {
     let gap = board.gap + card_gap;
@@ -612,27 +643,29 @@ fn place(
     };
     // The title shifts the row's cells share: its cells' natural heights are what `fix_slot_heights` compares.
     let row_shift = items.iter().map(|d| d.slot.shift.body_dy).fold(0.0, f64::max);
+    let kpi_row = items.iter().all(|d| d.item.height.is_none() && holds_only_kpis(d.item));
     let mut boxed: Vec<Option<Boxed>> = vec![None; board.items.len()];
     for (d, rect) in items.iter().zip(rects) {
         let authored_here = authored_above || d.item.height.is_some();
         let nested = match (&d.item.content, &d.slot.board) {
             (Content::Board(inner), Some(inner_measured)) => {
-                let inner_room = (rect.height
-                    - details_chrome(inner)
-                    - inner.chrome_height
-                    - inner.band
-                    - d.slot.shift.body_dy)
-                    .max(0.0);
+                // The room its layout measured, grown or cut by what the parent gave beyond its own
+                // height: zero, and exact, for a board drawn at the height it measured.
+                let inner_room = (inner_measured.layout + (rect.height - d.slot.content)).max(0.0);
                 Some(place(
                     inner,
                     inner_measured,
                     inner_room,
                     card_gap,
                     authored_here,
+                    grown_above || rect.height - d.slot.content > 0.5,
                     diagnostics,
                 ))
             }
             (Content::Chart(chart), _) => {
+                if let Some((field, cap)) = chart.floor.and_then(|f| f.own_cap.filter(|&(_, cap)| f.categories > 0 && f.min_height > cap)) {
+                    diagnostics.push(diag::warn_chart_height_below_category_floor(chart.id.as_str(), chart.floor.map_or(0, |f| f.categories), chart.floor.map_or(0.0, |f| f.min_height), field, cap));
+                }
                 if let Some(floor) = chart.floor.filter(|floor| {
                     authored_here
                         && rect.height > 0.0
@@ -656,11 +689,14 @@ fn place(
             width: rect.width,
             height: rect.height,
             shift: d.slot.shift,
-            deferred: d.slot.deferred,
+            // A row of KPIs alone, none with an authored height, grows their containers and leaves each card at its own height;
+            // beside anything else the row aligns and a card fills the cell.
             stretch: match (&d.item.content, board.kind) {
+                (Content::Chart(chart), Kind::Cols) if chart.content_sized && !kpi_row => 0.0,
                 (Content::Chart(_), Kind::Cols) => (row_height - row_shift - (d.slot.content - d.slot.shift.body_dy)).max(0.0),
                 _ => 0.0,
             },
+            grown: grown_above,
             board: nested,
         });
     }
@@ -686,6 +722,26 @@ impl Rect {
     }
 }
 
+/// The title shift an item holds, which its content carries: its own, or for an untitled wrapper the largest of its
+/// items' (`growth` reads the same tree).
+fn shift_inside(item: &Item, slot: &Slot) -> f64 {
+    match (&item.content, &slot.board) {
+        (Content::Board(inner), Some(planned)) if inner.title == Title::Wraps => inner
+            .items
+            .iter()
+            .zip(&planned.items)
+            .filter_map(|(item, slot)| Some(shift_inside(item, slot.as_ref()?)))
+            .fold(0.0, f64::max),
+        _ => held_shift(item, slot),
+    }
+}
+
+/// What a stacked item takes of the stack's height: its content without the title shift its `cols` row gave it, plus what
+/// production draws it taller for that shift.
+fn drawn_cost(d: &Drawn) -> f64 {
+    d.slot.content - shift_inside(d.item, d.slot) + growth(d.item, d.slot)
+}
+
 /// Rows stack. A pinned item keeps its ceiling height; the auto items share
 /// what is left, scaling down in proportion when it is short, and, when the
 /// board fills its box, sharing what is spare among those that can use it in
@@ -702,27 +758,28 @@ fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> Vec<Rect> {
         .filter(|(_, s)| s.is_none())
         .map(|(d, _)| d.slot.content)
         .sum();
+    let autos: Vec<usize> = (0..n).filter(|&i| specified[i].is_none()).collect();
     let mut heights: Vec<f64> = items
         .iter()
         .zip(&specified)
-        .map(|(d, s)| match s {
-            Some(pinned) => *pinned,
-            None if auto_total > 0.0 && remaining < auto_total => {
-                d.slot.content * (remaining / auto_total)
-            }
-            None => d.slot.content,
-        })
+        .map(|(d, s)| s.unwrap_or(d.slot.content))
         .collect();
-    let spare = remaining - auto_total;
-    if board.fill_height && spare > 0.0 {
-        let growing: Vec<usize> = (0..n)
-            .filter(|&i| specified[i].is_none() && takes_spare(items[i].item, n == 1))
-            .collect();
-        let growing_total: f64 = growing.iter().map(|&i| items[i].slot.content).sum();
-        if growing_total > 0.0 {
-            for i in growing {
-                heights[i] += spare * items[i].slot.content / growing_total;
-            }
+    if auto_total > 0.0 && remaining < auto_total {
+        for &i in &autos {
+            heights[i] = items[i].slot.content * remaining / auto_total;
+        }
+    }
+    // A stack that fills its cell divides what is left among the items that take spare by what each takes without its row's
+    // title shift: a plot absorbs that shift, so identical charts beside a titled card share the cell evenly. The rest keep
+    // their content.
+    let takes: Vec<bool> = (0..n).map(|i| specified[i].is_none() && takes_spare(items[i].item, n == 1)).collect();
+    let cost: Vec<f64> = items.iter().map(drawn_cost).collect();
+    let growing_total: f64 = (0..n).filter(|&i| takes[i]).map(|i| cost[i]).sum();
+    let fixed: f64 = autos.iter().filter(|&&i| !takes[i]).map(|&i| items[i].slot.content).sum();
+    let spare = remaining - fixed - growing_total;
+    if board.fill_height && spare > 0.0 && growing_total > 0.0 {
+        for i in (0..n).filter(|&i| takes[i]) {
+            heights[i] = cost[i] + spare * cost[i] / growing_total;
         }
     }
     let mut y = 0.0;
@@ -741,16 +798,17 @@ fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> Vec<Rect> {
 /// the room; otherwise the tallest content, capped at the room, or all of it
 /// when the board fills.
 fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>, f64) {
-    let demand = cols_demand(items, room);
+    let demand = cols_demand(items, room, |d| d.slot.content);
+    let grown = grown_row(items, room);
     // Production's row law keeps a zero row when nothing asks for height (`sizing.py`), but a nested
     // board paints at least its slot (`render_nested_board`'s `available_height`), so cells that ask
     // for nothing (a board of blank text) are given the room a filling row has.
     let (row, cell) = if demand.specified > 0.0 && demand.specified >= demand.auto {
-        (demand.specified, demand.drawn.min(demand.specified))
+        (demand.specified.max(grown), demand.drawn.min(demand.specified))
     } else if board.fill_height {
         (room, room)
     } else {
-        let row = demand.auto.min(room);
+        let row = demand.auto.max(grown).min(room);
         (row, row)
     };
     let mut x = 0.0;
@@ -780,21 +838,18 @@ fn grid_boxes(
     room: f64,
     gap: f64,
 ) -> Vec<Rect> {
-    let (mut rows, pinned) = grid_rows(items, room);
+    let (mut rows, pinned) = grid_rows(items, room, |slot| slot.content);
     let gaps = gap * (rows.len() - 1) as f64;
     let total: f64 = rows.values().sum();
     if total + gaps > room {
         let pinned_total: f64 = pinned.iter().filter_map(|r| rows.get(r)).sum();
         let auto_total = total - pinned_total;
         let budget = (room - gaps - pinned_total).max(0.0);
-        let scale = if auto_total > 0.0 {
-            budget / auto_total
-        } else {
-            1.0
-        };
-        for (row, height) in rows.iter_mut() {
-            if !pinned.contains(row) {
-                *height *= scale;
+        if auto_total > 0.0 {
+            let autos: Vec<usize> = rows.keys().copied().filter(|r| !pinned.contains(r)).collect();
+            for row in autos {
+                let height = rows[&row];
+                rows.insert(row, height * budget / auto_total);
             }
         }
     }

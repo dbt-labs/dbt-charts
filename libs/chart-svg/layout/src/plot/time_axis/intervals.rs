@@ -68,7 +68,7 @@ impl TimeAxis<'_> {
                 period,
                 spans.is_empty(),
                 fiscal_start,
-                self.labels.quarters,
+                &self.labels.words(),
             )?;
             let clipped = slice_lo != from || slice_hi != to;
             let width = decided(&rows.0)?.max(if rows.1.is_empty() {

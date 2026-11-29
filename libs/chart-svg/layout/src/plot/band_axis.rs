@@ -7,9 +7,11 @@ use measure::shaped::{Font, FontBook};
 use scene::{Bounds, Transform};
 
 use crate::geom::{Insets, Size};
-use crate::plot::label::{tilted_anchor, vega_baseline, vega_line, vega_space, Align, Baseline};
+use crate::plot::tilt::{fits_flat, label_block_height, padded_widths, pick_tilt};
+use crate::plot::label::{parity_visible, tilted_anchor, vega_baseline, vega_line, vega_row, vega_space, Align, Baseline};
+use measure::LINE_SEP;
 use crate::plot::value_axis::{
-    place_across_title, place_rotated_title, side_box, side_title_band, AxisTitle, PlacedRung, Placement as ValuePlacement, Side,
+    place_across_title, place_rotated_title, side_box, side_title_band, AxisTitle, PlacedRung, Placement as ValuePlacement, Side, RIGHT_GUTTER_PAD,
 };
 
 /// How an axis's labels may resolve crowding, as the axis style sets it.
@@ -61,35 +63,10 @@ pub fn tilt(widths: &[f64], band: f64, overlap: &Overlap, font_size: f64) -> Til
         }
         Overlap::Tilt(ladder) => *ladder,
     };
-    let widest = widths.iter().copied().fold(0.0, f64::max);
-    let footprint = |angle: f64| {
-        let (sin, cos) = angle.abs().to_radians().sin_cos();
-        widest * cos + font_size * sin
-    };
-    match (
-        ladder.iter().find(|&&angle| footprint(angle) <= band),
-        ladder.last(),
-    ) {
-        (Some(&angle), _) => Tilt {
-            angle,
-            collides: false,
-        },
-        (None, Some(&last)) => Tilt {
-            angle: last,
-            collides: true,
-        },
-        (None, None) => flat,
-    }
-}
-
-/// Every neighboring pair's mean width fits a band; a lone label fits by its own width.
-fn fits_flat(widths: &[f64], band: f64) -> bool {
-    match widths {
-        [] => true,
-        [only] => *only <= band,
-        _ => widths
-            .windows(2)
-            .all(|pair| (pair[0] + pair[1]) / 2.0 <= band),
+    let pick = pick_tilt(widths, band, ladder, font_size);
+    Tilt {
+        angle: pick.angle,
+        collides: !pick.fits,
     }
 }
 
@@ -101,12 +78,22 @@ pub struct BandGeometry {
     pub padding_outer: f64,
     pub align: f64,
     pub round: bool,
+    /// A line's lone category: production's fit seats its label ink on the plot's left edge (`pos_at` reads the
+    /// fraction of one point as 0), though the label draws at the center, so the gutter counts it there.
+    pub lone_at_edge: bool,
+    /// Each band's label and tick stand on its start, not its center: the divide where the column begins (`label_divides`).
+    pub at_start: bool,
 }
 
 impl BandGeometry {
-    /// A point scale's: every inner gap and `padding` of a step outside the first and last band.
-    pub fn point(padding: f64) -> Self {
-        Self { padding_inner: 1.0, padding_outer: padding, align: 0.5, round: false }
+    /// A point scale's: every inner gap and `padding` of a step outside the first and last band. `as_band` lays it out
+    /// as the unpadded band scale production compiles a mirrored text x to: d3's point start term would land a center
+    /// an ulp under its pixel, and a tick snaps by `floor`.
+    pub fn point(padding: f64, as_band: bool) -> Self {
+        if as_band {
+            return Self { padding_inner: 0.0, padding_outer: 0.0, align: 0.5, round: false, lone_at_edge: false, at_start: false };
+        }
+        Self { padding_inner: 1.0, padding_outer: padding, align: 0.5, round: false, lone_at_edge: false, at_start: false }
     }
 
     /// The scale over `count` bands spread across `extent` px.
@@ -114,10 +101,13 @@ impl BandGeometry {
         Band::new(count, [0.0, extent], self.padding_inner, self.padding_outer, self.align, self.round)
     }
 
-    /// Where band `slot` of `count` stands on an axis `extent` px long: its center.
+    /// Where band `slot` of `count` stands on an axis `extent` px long: its center, or its start where labels stand on the divides.
     pub fn center(&self, count: usize, slot: usize, extent: f64) -> f64 {
-        let scale = self.scale(count, extent);
-        scale.position(slot) + scale.bandwidth / 2.0
+        self.stand(&self.scale(count, extent), slot)
+    }
+
+    fn stand(&self, scale: &Band, slot: usize) -> f64 {
+        scale.position(slot) + if self.at_start { 0.0 } else { scale.bandwidth / 2.0 }
     }
 }
 
@@ -133,6 +123,40 @@ pub struct BandLabels<'a> {
     pub limit: f64,
     pub tilt_width: f64,
     pub offset: f64,
+    /// What stands between a plain right axis's plot and its labels: a support block on the labels' side, whose footprint
+    /// the labels clear (`labelPadding` widened by it). Zero on every other side, which `offset` already counts it in.
+    pub beside: f64,
+    /// Labels named over a calendar period coarser than the bands: each label stands at the middle of its period.
+    pub periods: Option<Periods<'a>>,
+    /// Vega's `labelOverlap: parity` over the labels: the separation they keep, the odd survivors drawn hidden.
+    pub parity: Option<f64>,
+    /// An authored `labels.align`: it replaces the horizontal anchor the angle gives (`labelAlign`), not the baseline.
+    pub align: Option<Align>,
+}
+
+/// The periods a dated band axis's labels name, in bucket coordinates (bucket `i` spans `i..i + 1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Periods<'a> {
+    /// The coordinate each label (in `BandLabels::text` order) centers on.
+    pub centers: &'a [f64],
+    /// The bands the periods run over.
+    pub bands: usize,
+}
+
+/// The x on `scale` of bucket coordinate `at` over `count` bands: inside a bucket its own bar span, on a
+/// boundary the middle of the gap between the neighboring bars.
+pub fn bucket_x(scale: &Band, count: usize, at: f64) -> f64 {
+    let edges = |i: usize| (scale.position(i), scale.position(i) + scale.bandwidth);
+    let i = at.floor() as usize;
+    if at.fract() != 0.0 {
+        return edges(i).0 + at.fract() * scale.bandwidth;
+    }
+    match (i.checked_sub(1).map(edges), (i < count).then(|| edges(i))) {
+        (Some(prev), Some(next)) => (prev.1 + next.0) / 2.0,
+        (None, Some(next)) => next.0,
+        (Some(prev), None) => prev.1,
+        (None, None) => 0.0,
+    }
 }
 
 /// A drawn label: its text, its anchor in plot coordinates (the axis line at
@@ -148,6 +172,8 @@ pub struct PlacedLabel {
     pub baseline: Baseline,
     pub ink: Bounds,
     pub space: Bounds,
+    /// False where the parity rule hides the label: it is still painted, at no opacity.
+    pub visible: bool,
 }
 
 /// The labels placed for one plot width, and how far their ink reaches past the plot.
@@ -163,45 +189,112 @@ pub struct Placement {
 pub struct BandAxis {
     tilt: Tilt,
     offset: f64,
-    /// Each label's drawn text, its advance, and its full advance capped at the limit.
+    beside: f64,
+    /// Each label's drawn text (its rows joined by [`LINE_SEP`]), its widest row's advance, and its full advance
+    /// capped at the limit.
     drawn: Vec<(String, f64, f64)>,
+    /// The most rows any label paints on: a dated band's label names its year on a second row.
+    rows: usize,
     font_size: f64,
     ascent: f64,
     descent: f64,
+    /// The widest label's rotated box height at the picked angle (`AxisLabelLayout.label_block_height`).
+    block: f64,
+    /// The bucket coordinate each label centers on, and the bands they run over, when the labels name periods.
+    periods: Option<(Vec<f64>, usize)>,
+    parity: Option<f64>,
+    align: Option<Align>,
 }
+
+/// Production's crisp half pixel, on which an axis group sits.
+pub const CRISP: f64 = 0.5;
 
 impl BandAxis {
     pub fn new(labels: &BandLabels, book: &FontBook) -> Result<Self, String> {
-        let space = book.run(" ", &labels.font)?.advance;
-        let widths = labels
-            .text
-            .iter()
-            .map(|t| Ok(book.run(t, &labels.font)?.advance + space))
-            .collect::<Result<Vec<_>, String>>()?;
-        let band = labels.tilt_width / labels.text.len().max(1) as f64;
+        Self::new_over(labels, labels.text, book)
+    }
+
+    /// [`BandAxis::new`] with the tilt and the block measured over `measured` instead of the text it draws: a strip's
+    /// composed arm reads the raw categories a `labels.expr` rewrites.
+    pub fn new_over(labels: &BandLabels, measured: &[String], book: &FontBook) -> Result<Self, String> {
+        let widest = |text: &str| -> Result<f64, String> {
+            text.split(LINE_SEP).try_fold(0.0_f64, |widest, row| Ok(widest.max(book.run(row, &labels.font)?.advance)))
+        };
+        // The tilt is picked from each label and one word space in the stand-in face at the painted weight (`category_label_widths`),
+        // which a strip clears the labels' block by as well.
+        let stand_in = Font { family: measure::stand_in_family(labels.font.family), ..labels.font };
+        let space = book.weighted_advance(" ", &stand_in)?;
+        let widths = padded_widths(measured, space, |text| book.weighted_advance(text, &stand_in))?;
+        let band = labels.tilt_width / measured.len().max(1) as f64;
         let tilt = tilt(&widths, band, &labels.overlap, labels.font.size);
         let mut drawn = Vec::with_capacity(labels.text.len());
         let (mut ascent, mut descent) = (0.0_f64, 0.0_f64);
         for text in labels.text {
-            let cut = book.truncate(text, &labels.font, labels.limit)?;
-            let run = book.run(&cut, &labels.font)?;
-            ascent = ascent.max(run.ascent);
-            descent = descent.max(run.descent);
-            let full = book.run(text, &labels.font)?.advance.min(labels.limit);
-            drawn.push((cut, run.advance, full));
+            let mut cut = Vec::new();
+            for row in text.split(LINE_SEP) {
+                let shown = book.truncate(row, &labels.font, labels.limit)?;
+                let run = book.run(&shown, &labels.font)?;
+                ascent = ascent.max(run.ascent);
+                descent = descent.max(run.descent);
+                cut.push(shown);
+            }
+            let cut = cut.join(&LINE_SEP.to_string());
+            let full = widest(text)?.min(labels.limit);
+            drawn.push((cut.clone(), widest(&cut)?, full));
         }
+        let rows = labels.text.iter().map(|text| text.matches(LINE_SEP).count() + 1).max().unwrap_or(1);
+        // A strip clears the labels' block by the widest of those widths.
+        let widest = widths.into_iter().fold(0.0_f64, f64::max);
+        let block = label_block_height(widest, labels.font.size, tilt.angle);
         Ok(Self {
             tilt,
+            block,
             offset: labels.offset,
+            beside: labels.beside,
             drawn,
+            rows,
             font_size: labels.font.size,
             ascent,
             descent,
+            periods: labels.periods.map(|periods| (periods.centers.to_vec(), periods.bands)),
+            parity: labels.parity,
+            align: labels.align,
         })
+    }
+
+    /// Whether the parity rule runs over the labels.
+    pub fn parity(&self) -> bool {
+        self.parity.is_some()
+    }
+
+    /// The bands the axis stands over: a label each, or the bands its period labels run over.
+    fn bands(&self) -> usize {
+        self.periods.as_ref().map_or(self.drawn.len(), |(_, bands)| *bands)
+    }
+
+    /// The x of each bucket coordinate in `at` on a plot `plot_width` wide.
+    pub fn bucket_xs(&self, geometry: &BandGeometry, at: &[f64], plot_width: f64) -> Vec<f64> {
+        let scale = geometry.scale(self.bands(), plot_width);
+        at.iter().map(|&coord| bucket_x(&scale, self.bands(), coord)).collect()
+    }
+
+    /// The most rows any label paints on.
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     pub fn angle(&self) -> f64 {
         self.tilt.angle
+    }
+
+    /// The axis with its labels hung flat.
+    fn flat(&self) -> Self {
+        Self { tilt: Tilt { angle: 0.0, ..self.tilt }, ..self.clone() }
+    }
+
+    /// How tall the labels stand below the axis at their angle, which a strip under them clears.
+    pub fn block_height(&self) -> f64 {
+        self.block
     }
 
     /// `WARN-AXIS-LABEL-COLLISION` when the labels still collide at their angle.
@@ -218,9 +311,9 @@ impl BandAxis {
     /// reserves: the full advance capped at the limit by Vega's line, turned
     /// as production turns it.
     pub fn place(&self, geometry: &BandGeometry, plot_width: f64) -> Placement {
-        let scale = geometry.scale(self.drawn.len(), plot_width);
-        let (align, baseline) = tilted_anchor(self.tilt.angle);
-        let height = self.ascent + self.descent;
+        let scale = geometry.scale(self.bands(), plot_width);
+        let (angle_align, baseline) = tilted_anchor(self.tilt.angle.rem_euclid(360.0), true);
+        let align = self.align.unwrap_or(angle_align);
         let turn = Transform::Rotate {
             deg: self.tilt.angle,
             about: None,
@@ -231,7 +324,10 @@ impl BandAxis {
             .iter()
             .enumerate()
             .map(|(i, (text, width, full))| {
-                let x = scale.position(i) + scale.bandwidth / 2.0;
+                let x = match &self.periods {
+                    Some((centers, bands)) => bucket_x(&scale, *bands, centers[i]),
+                    None => geometry.stand(&scale, i),
+                };
                 let across = |width: f64| match align {
                     Align::Left => (0.0, width),
                     Align::Center => (-width / 2.0, width / 2.0),
@@ -239,6 +335,7 @@ impl BandAxis {
                 };
                 let (x1, x2) = across(*width);
                 let (s1, s2) = across(*full);
+                let height = self.ascent + self.descent + (text.matches(LINE_SEP).count()) as f64 * vega_row(self.font_size);
                 let (y1, y2) = match baseline {
                     Baseline::Top => (0.0, height),
                     Baseline::Middle => (-height / 2.0, height / 2.0),
@@ -264,17 +361,31 @@ impl BandAxis {
                         (x, self.offset),
                         baseline,
                         self.font_size,
-                        1,
+                        text.matches(LINE_SEP).count() + 1,
                         self.tilt.angle,
                     ),
+                    visible: true,
                 }
             })
             .collect();
+        let labels = match self.parity {
+            Some(separation) => {
+                let named: Vec<usize> = (0..labels.len()).filter(|&i| !labels[i].text.is_empty()).collect();
+                let shown = parity_visible(&named.iter().map(|&i| labels[i].ink).collect::<Vec<_>>(), separation);
+                let mut labels = labels;
+                for (&i, shown) in named.iter().zip(shown) {
+                    labels[i].visible = shown;
+                }
+                labels
+            }
+            None => labels,
+        };
+        let fitted_at = |l: &PlacedLabel| if geometry.lone_at_edge && labels.len() == 1 { -l.x } else { 0.0 };
         let gutter = labels.iter().fold(Insets::ZERO, |g, l| Insets {
             top: 0.0,
-            right: g.right.max(l.space.x2 - plot_width),
+            right: g.right.max(l.space.x2 + fitted_at(l) - plot_width),
             bottom: g.bottom.max(l.space.y2),
-            left: g.left.max(-l.space.x1),
+            left: g.left.max(-(l.space.x1 + fitted_at(l))),
         });
         Placement { labels, gutter }
     }
@@ -293,26 +404,88 @@ pub struct BandPlan<'a> {
     pub side: Side,
     /// How far from the axis line a label's anchor hangs: below it, or off the plot's edge.
     pub offset: f64,
+    /// A beside axis whose labels align on the plot's own side (`labels.align` the axis's side):
+    /// each starts at the anchor, `offset` off the plot, and the labels' room is the offset alone
+    /// (production bakes the measured gutter into it, `horizontal.rs::cat_gutters`).
+    pub flip: bool,
+    /// The bucket coordinate of each boundary tick between the periods the labels name, or under the labels that speak where
+    /// the ladder skips bands.
+    pub boundaries: Option<(Vec<f64>, bool)>,
+    /// The axis group's crisp half pixel reaches the labels' ink on both sides (a band scale; a point scale's group carries none).
+    pub crisp: bool,
+    /// Some band is left unlabeled: nothing is printed for it.
+    pub blanks: bool,
+    /// The buckets a support strip opens a column on once a dated axis' labels thin from the bucket grain; `None` keeps every column.
+    pub keep: Option<Vec<bool>>,
+    /// Under period labels, the bucket coordinate each bucket's strip column stands on: the center of its label's period.
+    pub column_centers: Option<Vec<Option<f64>>>,
+    /// The title arrives wrapped at the panel's width, its lines joined by `\n`; any other title is one line.
+    pub wraps_title: bool,
 }
 
 impl BandPlan<'_> {
+    /// The widest line of the axis title at Vega's shaped width, which takes no weight (`widest_title_line`): how far a turned title reaches along its axis.
+    pub fn title_reach(&self) -> Result<f64, Diagnostic> {
+        let Some(title) = self.title else { return Ok(0.0) };
+        let unweighted = Font { weight: None, ..title.font };
+        title.text.split('\n').try_fold(0.0_f64, |widest, line| self.book.run(line, &unweighted).map(|run| widest.max(run.advance))).map_err(diag::err_internal)
+    }
+
+    /// The x of each boundary tick on a plot `width` wide.
+    pub fn boundary_xs(&self, width: f64) -> Option<Vec<f64>> {
+        self.boundaries.as_ref().map(|(at, _)| self.axis.bucket_xs(&self.geometry, at, width))
+    }
+
+    /// Whether tick marks show at the boundaries (a bar's do; a line's or scatter's gridlines stand there bare).
+    pub fn marks_boundaries(&self) -> bool {
+        self.boundaries.as_ref().is_some_and(|(_, marks)| *marks)
+    }
+
+    /// `gutter` widened by the crisp half pixel where the axis group carries it, on a plot `width` wide.
+    pub fn with_crisp(&self, gutter: Insets, width: f64) -> Insets {
+        if !self.crisp {
+            return gutter;
+        }
+        let (left, right) = self.crisp_overhang(width);
+        Insets { left: gutter.left.max(left), right: gutter.right.max(right), ..gutter }
+    }
+
+    /// How far the labels' ink reaches past the left and right edges of a plot `width` wide as a padded plot counts it:
+    /// each label's ink spans the axis group's crisp half pixel on both sides (`vertical.rs`, `x1 - 0.5`, `x2 + 0.5`).
+    pub fn crisp_overhang(&self, width: f64) -> (f64, f64) {
+        let labels = self.axis.place(&self.geometry, width).labels;
+        let left = labels.iter().map(|label| CRISP - label.space.x1).fold(0.0, f64::max);
+        let right = labels.iter().map(|label| label.space.x2 + CRISP - width).fold(0.0, f64::max);
+        (left, right)
+    }
+
     /// The axis on a plot of `plot`: the labels as value-axis rungs (a band label is always kept:
     /// a crowded axis was refused when its tilt was decided) and the title beyond them, with the
     /// gutter the labels' room and the title's band make, as [`ValueAxis::place`] counts it.
     pub fn place(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
         match self.side {
-            Side::Bottom => self.place_below(plot),
-            Side::Left | Side::RightAway => self.place_beside(plot),
-            Side::Right | Side::Top => unreachable!("a band axis stands below the plot or beside it, its labels starting past a right axis' tick"),
+            Side::Bottom => self.place_below(plot, 0.0),
+            Side::Top => self.place_above(plot),
+            Side::Left | Side::Right | Side::RightAway => self.place_beside(plot, 0.0),
         }
     }
 
     /// A left or right axis: every label centered on its band's row and flat, the widest one (its full
     /// text capped at the limit) setting the gutter beside the plot, and the title turned past it. A band
     /// axis hides no label.
-    fn place_beside(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
+    fn place_beside(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
         let left = self.side == Side::Left;
-        let distance = if left { -self.offset } else { plot.width + self.offset };
+        // A plain right axis ends its labels at the gutter's far edge, past the widest label and the gutter pad
+        // (`horizontal.rs`: `Side::Right`); one moved to the right by a reversed axis starts them past the tick.
+        let widest = self.axis.drawn.iter().map(|(.., full)| *full).fold(0.0, f64::max);
+        let ends = self.side == Side::Right;
+        let distance = if left {
+            -(self.offset + clear)
+        } else if ends {
+            plot.width + clear + self.axis.beside + widest + RIGHT_GUTTER_PAD
+        } else {
+            plot.width + self.offset + clear
+        };
         let height = self.axis.ascent + self.axis.descent;
         let rungs: Vec<PlacedRung> = self
             .axis
@@ -321,21 +494,22 @@ impl BandPlan<'_> {
             .enumerate()
             .map(|(index, (text, advance, _))| {
                 let y = self.geometry.center(self.axis.drawn.len(), index, plot.height);
-                let ink = side_box(distance, left, y, *advance, height);
+                let ink = side_box(distance, ends || left != self.flip, y, *advance, height);
                 PlacedRung {
                     value: index as f64,
                     text: text.clone(),
                     x: distance,
                     y,
-                    align: if left { Align::Right } else { Align::Left },
+                    align: if ends || left != self.flip { Align::Right } else { Align::Left },
                     baseline: Baseline::Middle,
                     visible: true,
                     ink,
                     space: vega_space((ink.x1, ink.x2), (distance, y), Baseline::Middle, self.axis.font_size, 1, 0.0),
+                    width: ink.x2 - ink.x1,
                 }
             })
             .collect();
-        let reach = self.offset + self.axis.drawn.iter().map(|(.., full)| *full).fold(0.0, f64::max);
+        let reach = clear + if ends { self.axis.beside + widest + RIGHT_GUTTER_PAD } else if self.flip { self.offset } else { self.offset + widest };
         let (mut top, mut bottom) = (0.0_f64, 0.0_f64);
         for rung in &rungs {
             top = top.max(-rung.space.y1);
@@ -347,18 +521,74 @@ impl BandPlan<'_> {
             .title
             .map(|title| place_rotated_title(self.book, title, plot, if left { -reach } else { plot.width + reach }, left))
             .transpose()?;
-        Ok(ValuePlacement { rungs, gutter, title })
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
     }
 
-    fn place_below(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
+    /// The axis below a plot of `plot` with its labels moved `clear` further down, clear of the value labels hanging
+    /// past the plot's bottom (`bar_labels::category_clearance`).
+    pub fn place_cleared(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
+        match self.side {
+            Side::Bottom => self.place_below(plot, clear),
+            Side::Top => self.place_above(plot),
+            Side::Left => self.place_beside(plot, clear),
+            Side::Right | Side::RightAway => Err(diag::err_internal("only a band axis below or left of the plot clears value labels")),
+        }
+    }
+
+    /// The axis above a plot of `plot`: the one top-edge placement law of a band axis (`BandXAxis::nodes`, `XEdge::Top`).
+    /// Each flat label's box ends `offset` above the plot (its baseline `bottom`, a second row stacked above the first),
+    /// its ticks rise from the plot's top edge, and the title stands past the labels' rows. A top axis draws its labels flat
+    /// only: a turned column's reach above the plot is not ported.
+    pub fn place_above(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
+        if self.axis.angle() != 0.0 {
+            return Err(diag::err_internal("a band axis with turned labels reached the top edge: the plan refuses it"));
+        }
         let placed = self.axis.place(&self.geometry, plot.width);
-        let anchor = plot.height + self.offset;
+        let anchor = -self.offset;
         let rungs: Vec<PlacedRung> = placed
             .labels
             .iter()
             .enumerate()
             .map(|(index, label)| {
-                let shift = |b: Bounds| Bounds { x1: b.x1, y1: b.y1 + plot.height, x2: b.x2, y2: b.y2 + plot.height };
+                let rows = label.text.matches(LINE_SEP).count() + 1;
+                let height = label.ink.y2 - label.ink.y1;
+                let ink = Bounds { x1: label.ink.x1, y1: anchor - height, x2: label.ink.x2, y2: anchor };
+                let space = vega_space((label.space.x1, label.space.x2), (label.x, anchor), Baseline::Bottom, self.font.size, rows, 0.0);
+                PlacedRung { value: index as f64, text: label.text.clone(), x: label.x, y: anchor, align: label.align, baseline: Baseline::Bottom, visible: true, ink, space, width: label.ink.x2 - label.ink.x1 }
+            })
+            .collect();
+        // The title clears every row the labels paint, standing above the topmost.
+        let rows_above = (self.axis.rows() - 1) as f64 * vega_row(self.font.size);
+        let label_baseline = (!rungs.is_empty()).then_some((anchor - rows_above, self.font.size));
+        let title = self.title.map(|title| place_across_title(self.book, title, plot, label_baseline, (false, self.wraps_title))).transpose()?;
+        let band = self.title.map_or(0.0, |title| title.padding + vega_line(0.0, Baseline::Top, title.font.size).1);
+        let reach = rungs.iter().map(|r| -r.space.y1).fold(0.0_f64, f64::max);
+        let gutter = Insets { top: reach + band, bottom: 0.0, ..placed.gutter };
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
+    }
+
+    fn place_below(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
+        self.place_below_of(&self.axis, plot, clear)
+    }
+
+    /// How far below a plot the axis reaches with its labels hung flat: Vega's legend layout clears the axis at this
+    /// reach even where the labels turn (`xBounds`/`yBounds` take the unturned label row).
+    pub fn flat_gutter(&self, plot: Size, clear: f64) -> Result<Insets, Diagnostic> {
+        if self.side != Side::Bottom || self.axis.angle() == 0.0 {
+            return Ok(self.place_cleared(plot, clear)?.gutter);
+        }
+        Ok(self.place_below_of(&self.axis.flat(), plot, clear)?.gutter)
+    }
+
+    fn place_below_of(&self, axis: &BandAxis, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
+        let placed = axis.place(&self.geometry, plot.width);
+        let anchor = plot.height + self.offset + clear;
+        let rungs: Vec<PlacedRung> = placed
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let shift = |b: Bounds| Bounds { x1: b.x1, y1: b.y1 + plot.height + clear, x2: b.x2, y2: b.y2 + plot.height + clear };
                 PlacedRung {
                     value: index as f64,
                     text: label.text.clone(),
@@ -366,26 +596,34 @@ impl BandPlan<'_> {
                     y: anchor,
                     align: label.align,
                     baseline: label.baseline,
-                    visible: true,
+                    visible: label.visible,
                     ink: shift(label.ink),
                     space: shift(label.space),
+                    width: label.ink.x2 - label.ink.x1,
                 }
             })
             .collect();
         // Turned labels set the title by the reach of their ink below the anchor (`axisTitleLayout`),
         // flat ones by their row: the title's baseline sits `label size + padding` past `at`.
         let label_baseline = (!rungs.is_empty()).then(|| {
-            if self.axis.angle() == 0.0 {
-                return (vega_baseline(anchor, Baseline::Top, self.font.size), self.font.size);
+            if axis.angle() == 0.0 {
+                // The title clears every row the labels paint (`axis_title_flat`).
+                let rows_below = (axis.rows() - 1) as f64 * vega_row(self.font.size);
+                return (vega_baseline(anchor, Baseline::Top, self.font.size) + rows_below, self.font.size);
             }
             let reach = rungs.iter().map(|r| r.space.y2).fold(anchor, f64::max) - anchor;
             let title_rise = self.title.map_or(0.0, |title| vega_baseline(0.0, Baseline::Top, title.font.size));
             (anchor + reach + title_rise - self.font.size, self.font.size)
         });
-        let title = self.title.map(|title| place_across_title(self.book, title, plot, label_baseline, true)).transpose()?;
-        let band = self.title.map_or(0.0, |title| title.padding + vega_line(0.0, Baseline::Top, title.font.size).1);
+        // An axis over no value at all measures no label, and Vega stands its title one pixel further off the plot.
+        let bare = if rungs.is_empty() { 1.0 } else { 0.0 };
+        let mut title = self.title.map(|title| place_across_title(self.book, title, plot, label_baseline, (true, self.wraps_title))).transpose()?;
+        if let Some(title) = &mut title {
+            title.y += bare;
+        }
+        let band = self.title.map_or(0.0, |title| bare + title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size));
         let reach = rungs.iter().map(|r| r.space.y2).fold(plot.height, f64::max);
         let gutter = Insets { bottom: reach - plot.height + band, ..placed.gutter };
-        Ok(ValuePlacement { rungs, gutter, title })
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
     }
 }

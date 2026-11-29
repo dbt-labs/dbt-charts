@@ -711,46 +711,6 @@ rows:
         assert "Acct9" not in result
         assert "showing" in result.lower()
 
-    def test_paginated_table_past_the_static_cap_states_counts_without_warning(
-        self, make_chart
-    ):
-        """A table with more pages than a static export carries says so on its
-        own line, with the row, page-size and page counts; the author can do
-        nothing about the cap, so no warning is raised for it."""
-        data = [{"account": f"Acct{i}", "total": i} for i in range(1200)]
-        chart = make_chart(
-            "table",
-            style={"pagination": {"enabled": True, "mode": "pages", "page_rows": 5}},
-        )
-        board = _make_board([chart])
-        executor = _make_executor(data)
-
-        rendered = render_via(executor, board, format="text")
-
-        assert (
-            "- 1,200 rows, 5 a page, 240 pages; "
-            "the static file carries the first 20 pages"
-        ) in rendered.output
-        assert "STATIC-PAGINATION" not in rendered.output
-        assert [w.code for w in rendered.warnings] == []
-
-    def test_paginated_table_within_the_static_cap_states_it_carries_all(
-        self, make_chart
-    ):
-        data = [{"account": f"Acct{i}", "revenue": i} for i in range(60)]
-        chart = make_chart(
-            "table",
-            style={"pagination": {"enabled": True, "mode": "pages", "page_rows": 5}},
-        )
-        board = _make_board([chart])
-        executor = _make_executor(data)
-
-        result = render_via(executor, board, format="text").output
-
-        assert (
-            "- 60 rows, 5 a page, 12 pages; the static file carries all 12 pages"
-        ) in result
-
     def test_unpaginated_table_has_no_pagination_line(self, make_chart):
         data = [{"account": f"Acct{i}", "revenue": i} for i in range(4)]
         chart = make_chart("table")

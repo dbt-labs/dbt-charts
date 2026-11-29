@@ -8,18 +8,20 @@
 
 use bind::formats::locale::NumberLocale;
 use bind::formats::ResolvedFormat;
-use bind::bound::{Extent, Ladder, Rung, ValueDomain};
+use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, Pad, PinReason, Rung, ValueDomain};
 use d3rs::scale::Continuous;
 use d3rs::ticks::nice_tick_values;
 use diagnostic::{diag, refuse, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
 
+use crate::labels_expr::speak_tick;
+use crate::chrome::axis_title::extra_title_lines;
 use crate::text_ink;
 use crate::geom::{Insets, Size};
 use crate::plot::label::{
-    drawn_labels, flush_align, parity_advance, vega_baseline, vega_line, vega_space, Align,
-    Baseline,
+    drawn_labels, flush_align, parity_advance, tilted_y_anchor, vega_baseline, vega_line, vega_space,
+    vega_turn, Align, Baseline,
 };
 
 /// Which edge of the plot the axis labels hang from.
@@ -40,7 +42,7 @@ pub enum Side {
 
 /// The room a right-aligned right axis leaves past its widest label
 /// (`VALUE_AXIS_BREATHING_ROOM`).
-const RIGHT_GUTTER_PAD: f64 = 4.0;
+pub(crate) const RIGHT_GUTTER_PAD: f64 = 4.0;
 
 /// What an axis with no rung drawn reserves for its side gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,34 +131,46 @@ impl GutterRule {
 }
 
 /// The target tick counts the cover-ladder estimate tries (`_ESTIMATE_TARGET_COUNTS`).
+/// Production's `_log_tick_candidates`: `k * step^n` for `k` in `1..int(base)` (just `1` for a fractional base) over every exponent
+/// from `floor(log_step(lo))` to `ceil(log_step(hi))`, `step` being the base or, below 1, its reciprocal. The exponents use
+/// `ln(x) / ln(step)` as `math.log(x, step)` does, which differs from `log10` in the last ulp at exact powers.
+fn log_candidates(base: f64, lo: f64, hi: f64) -> Vec<f64> {
+    let step = if base < 1.0 { 1.0 / base } else { base };
+    let multipliers = if base % 1.0 == 0.0 { 1..base as i32 } else { 1..2 };
+    let exponent = |value: f64| value.ln() / step.ln();
+    (exponent(lo).floor() as i32..=exponent(hi).ceil() as i32)
+        .flat_map(|n| multipliers.clone().map(move |k| f64::from(k) * step.powf(f64::from(n))))
+        .collect()
+}
+
 const ESTIMATE_COUNTS: [usize; 7] = [3, 4, 5, 6, 8, 10, 12];
 
 /// The ghost axis `axis_y.mirror` draws on the plot's other edge, at the primary's rungs and
 /// under its parity mask.
 ///
 /// Pinned to production on a line chart and a vertical bar (`mirror: true` and a ghost `format`,
-/// both on a left and a right axis, `LINE_FIT` and `BAR_FIT`). The caller must not pass a mirror
+/// both on a left and a right axis, `LINE_FIT` and `BAR_FIT`), and on a histogram's count axis
+/// (`mirror: true` on the left; the right axis is refused). The caller must not pass a mirror
 /// for anything else, and must refuse, because layout cannot see it:
-/// - a chart that is not a line or a vertical bar (area, scatter, histogram, heatmap, a
+/// - a chart that is not a line, a vertical bar or a histogram (area, scatter, heatmap, a
 ///   horizontal bar's category axis), or a facet panel (the facet composer paints that ghost);
 /// - a mirror beside an endpoint-label rail or any `*_RAIL_CONCAT` rule;
 /// - a left axis authored `labels.align: right` (production re-measures its gutter and moves the
 ///   ghost);
 /// - an axis offset (`ax_off_y`), which production adds to both edges;
-/// - `labels.font.case`, which production applies to ghost labels, so a [`Mirror::Format`] ghost
+/// - `labels.font.case`, which production applies to ghost labels, so a [`Mirror::Relabel`] ghost
 ///   would measure uncased text;
-/// - a [`Mirror::Format`] ghost on a ruled axis (production rejects it);
+/// - a [`Mirror::Relabel`] ghost with a `format` on a ruled axis (production rejects it);
 /// - a dual-axis layer pinned to a side (production rejects it).
 #[derive(Debug, Clone, Copy)]
 pub enum Mirror<'a> {
     /// The primary's own labels.
     Repeat,
-    /// The ghost's own number format, painted as a plain tick.
-    Format(&'a ResolvedFormat),
-    /// A ghost labeled by an authored `mirror.expr`, `mirror.ruler` or `mirror.tick_label`.
-    /// [`ValueAxis::place`] refuses it whatever the plot, so a caller states it rather than
-    /// dropping the request.
-    Authored,
+    /// A ghost relabeled by its own `format` and the `expr` it speaks through (`mirror: { format, expr }`).
+    Relabel { format: Option<&'a ResolvedFormat>, expr: Option<&'a str> },
+    /// [`Self::Relabel`] for an axis that itself stands on the mirror's edge: it wears the relabeling and the ghost on the
+    /// other edge repeats the plain labels (a facet panel whose left axis is the primary: its in-cell axis is the mirror).
+    Swapped { format: Option<&'a ResolvedFormat>, expr: Option<&'a str> },
 }
 
 /// A value axis's labels as resolved: the face, the number format and locale
@@ -172,6 +186,8 @@ pub enum Mirror<'a> {
 pub struct ValueLabels<'a> {
     pub font: Font<'a>,
     pub format: &'a ResolvedFormat,
+    /// How the ladder drawn at render time is labeled, which bind decided with the axis's own tiers.
+    pub labeling: &'a AxisLabeling,
     pub locale: &'a NumberLocale,
     pub side: Side,
     pub min_gap: f64,
@@ -187,10 +203,26 @@ pub struct ValueLabels<'a> {
     /// (stack totals, annotations, layers). Its max also picks the end an anchored
     /// affix dresses on a house SI axis: the first tick when it is not above 0.
     pub estimate_extent: Extent,
+    /// A stacked area's own estimate, which replaces the domain's and the format's.
+    pub estimate: Option<&'a GutterEstimate>,
     /// The mirror axis on the other edge, if the chart asks for one; see [`Mirror`] for what
     /// the caller must refuse before stating one.
     pub mirror: Option<Mirror<'a>>,
+    pub expr: Option<LabelExpr<'a>>,
+    /// A left axis authored `labels.align: right` with a mirror: the ghost copies the align, and its labels end a gutter
+    /// measured over them past the plot (`mirror_axis.py`, chart-renderer's `ghost_aligned`).
+    pub ghost_aligned: bool,
     pub title: Option<AxisTitle<'a>>,
+}
+
+/// An authored `labels.expr` over a value axis's rungs.
+#[derive(Debug, Clone, Copy)]
+pub struct LabelExpr<'a> {
+    pub src: &'a str,
+    /// The scale the axis stands for in the expression's view: `"x"` along the bottom, `"y"` beside the plot.
+    pub scale: &'static str,
+    /// The authored format's d3 spec: `datum.label` is its digits alone, without the affix.
+    pub spec: Option<&'a str>,
 }
 
 /// An axis title as resolved: one line of text, its face and its padding from the labels.
@@ -199,6 +231,8 @@ pub struct AxisTitle<'a> {
     pub text: &'a str,
     pub font: Font<'a>,
     pub padding: f64,
+    /// The text was wrapped in the card's budget, so it may overhang a narrower plot and run to more than one line.
+    pub wraps: bool,
 }
 
 /// A rung's label as placed: its anchor in plot coordinates (the plot's top
@@ -217,6 +251,16 @@ pub struct PlacedRung {
     pub visible: bool,
     pub ink: Bounds,
     pub space: Bounds,
+    /// The label's measured width before `labels.max_width` clips its box.
+    pub width: f64,
+}
+
+impl PlacedRung {
+    /// The baseline the label is drawn on: a middle label on the plot's bottom edge rises onto it where the axis
+    /// rises its bottom label (`YEdges::baseline`).
+    pub fn drawn_baseline(&self, rises: bool, plot_height: f64) -> Baseline {
+        if rises && self.baseline == Baseline::Middle && (self.y - plot_height).abs() <= 0.5 { Baseline::Bottom } else { self.baseline }
+    }
 }
 
 /// An axis title as placed: centered on its anchor in plot coordinates, the
@@ -237,6 +281,32 @@ pub struct Placement {
     pub rungs: Vec<PlacedRung>,
     pub gutter: Insets,
     pub title: Option<PlacedTitle>,
+    /// The mirror axis's labels, when the chart asks for one and the primary shows any.
+    pub ghost: Option<Ghost>,
+}
+
+/// A mirror axis as placed: its labels stand `align`ed on `x` in plot coordinates, at the rungs'
+/// middle baseline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    pub x: f64,
+    pub align: Align,
+    pub labels: Vec<GhostLabel>,
+}
+
+/// The x a mirror ghost's labels anchor at, in plot coordinates, when the primary stands on the right
+/// (`val_on_right`) or the left: `offset` (tick plus label gap) off the plot's far edge. Labels above their
+/// gridlines (`above`) are anchored on the gutter's outer edge, `ghost_width` (the widest ghost label) beyond it.
+pub fn ghost_x(val_on_right: bool, above: bool, plot_width: f64, offset: f64, ghost_width: f64) -> f64 {
+    let reach = if above { offset + ghost_width } else { offset };
+    if val_on_right { -reach } else { plot_width + reach }
+}
+
+/// One ghost label: the text and the y of the primary rung it repeats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhostLabel {
+    pub y: f64,
+    pub text: String,
 }
 
 impl Placement {
@@ -263,6 +333,7 @@ impl Placement {
 
 /// A value axis over one domain: it holds the face's ascent and descent, and
 /// decides rungs and placement per plot size.
+#[derive(Clone)]
 pub struct ValueAxis<'a> {
     domain: &'a ValueDomain,
     labels: ValueLabels<'a>,
@@ -272,6 +343,28 @@ pub struct ValueAxis<'a> {
     /// Whether a label whose tick is on the plot's bottom edge stands on it (`YEdges::baseline`),
     /// which the overlap rule judges it by.
     rises_bottom_label: bool,
+    /// Whether every label stands on its gridline (`labels.position: above_gridline`: Vega's `bottom` baseline) rather than centered on it.
+    above: bool,
+    /// Whether a left axis's above-gridline labels start at the gutter's outer edge, authored `labels.align: left` (`AxisStyle::labels_start_outer`).
+    start_outer: bool,
+    /// Whether the overlap rule reads that risen label at its risen height. A plot with no endpoint rail (the line family's
+    /// `Shape::Fit`) judges every label as drawn; a rail's concat places every label on the one middle baseline, the bottom one
+    /// included (`line/layout.rs`: `y_mask_at`).
+    parity_reads_rise: bool,
+    /// Whether a bottom axis judges the parity rule by the labels' shaped advances, as a horizontal bar's does
+    /// (`horizontal.rs`: `measure_shaped`); every other axis judges by raw advances ([`parity_advance`]).
+    shaped_parity: bool,
+    /// The pixels a horizontal axis's range keeps off each plot edge: a line's continuous x seats its
+    /// ends there rather than padding its domain, as a scatter's does.
+    inset: f64,
+    /// The angle a left or right axis's labels turn to about their anchors, in degrees (0 draws them flat).
+    angle: f64,
+    /// A line chart's torn baseline, which pads the range on its torn side, or a ranged bar's, whose torn edge goes unlabeled.
+    tear: Option<crate::plot::tear::LineTear>,
+    /// The length a data-sized ladder's rungs are chosen at while the plot is still being fitted: production's fit measures a ladder
+    /// chosen once at the card's height and re-chooses it at the fitted plot's (`line/layout.rs`: `rungs_at`), where the drawn axis
+    /// chooses it at the plot it draws.
+    rung_length: Option<f64>,
 }
 
 /// Vega-Lite's default `tickCount` for a quantitative axis with no authored
@@ -293,8 +386,13 @@ pub(crate) fn direction(domain: &ValueDomain) -> (f64, f64) {
 /// domain's type (`scaleLinear`, `scaleLog`, `scalePow`, `scaleSqrt`, `scaleSymlog`): the one law every
 /// mark and rung of a value axis is positioned by. d3's scale puts a flat domain at the middle of the range.
 pub(crate) fn fraction(domain: &ValueDomain, value: f64) -> f64 {
+    unit_scale(domain).scale(value)
+}
+
+/// The domain's d3 scale onto `[0, 1]`, whose `transformed` is the space a pixel gap spans evenly.
+pub(crate) fn unit_scale(domain: &ValueDomain) -> Continuous {
     let (start, stop) = direction(domain);
-    Continuous::new(domain.scale.transform(), [start, stop], [0.0, 1.0]).scale(value)
+    Continuous::new(domain.scale.transform(), [start, stop], [0.0, 1.0])
 }
 
 impl<'a> ValueAxis<'a> {
@@ -311,58 +409,160 @@ impl<'a> ValueAxis<'a> {
             ascent: run.ascent,
             descent: run.descent,
             rises_bottom_label: false,
+            above: false,
+            start_outer: false,
+            parity_reads_rise: true,
+            shaped_parity: false,
+            inset: 0.0,
+            angle: 0.0,
+            tear: None,
+            rung_length: None,
         })
     }
 
+    /// The axis whose range gives way to a line chart's torn baseline.
+    pub fn torn(self, tear: Option<crate::plot::tear::LineTear>) -> Self {
+        Self { tear, ..self }
+    }
+
+    /// The axis whose range keeps `inset` px off each plot edge.
+    pub fn inset(self, inset: f64) -> Self {
+        Self { inset, ..self }
+    }
+
+    /// The axis whose left or right labels turn `angle` degrees about their anchors, as Vega-Lite anchors a
+    /// label of that angle (production's histogram count axis). The gutter reaches the widest turned ink.
+    pub fn tilted(self, angle: f64) -> Self {
+        Self { angle, ..self }
+    }
+
+    /// The axis whose labels stand on their gridlines, the baseline `bottom` lifts clear of the rule (`AxisStyle::value_label_baseline`).
+    pub fn labels_above(self, above: bool, start_outer: bool) -> Self {
+        Self { above, start_outer: above && start_outer, ..self }
+    }
+
     /// The axis whose bottom-edge label stands on the edge (`rises`) rather than centered on its tick.
-    pub fn rising_bottom_label(self, rises: bool) -> Self {
-        Self { rises_bottom_label: rises, ..self }
+    pub fn rising_bottom_label(self, rises: bool, parity_reads_rise: bool) -> Self {
+        Self { rises_bottom_label: rises, parity_reads_rise, ..self }
+    }
+
+    /// The axis whose bottom-edge parity rule reads each label's shaped advance (a horizontal bar's value axis).
+    pub fn shaped_parity(self, shaped: bool) -> Self {
+        Self { shaped_parity: shaped, ..self }
+    }
+
+    /// The texts of the fixed ladder's rungs inside the domain's `gutter` bounds, which size the gutter in place of
+    /// the drawn rungs; `None` where the domain states none.
+    fn gutter_rungs(&self) -> Result<Option<Vec<String>>, Diagnostic> {
+        let Some(gutter) = self.domain.gutter else { return Ok(None) };
+        let Ladder::Fixed(fixed) = &self.domain.ladder else {
+            return Err(diag::err_internal("a gutter's own bounds read a fixed ladder"));
+        };
+        let slack = (gutter.hi() - gutter.lo()) * 1e-9;
+        fixed.rungs().iter().filter(|r| gutter.lo() - slack <= r.value && r.value <= gutter.hi() + slack).map(|r| self.spelled(r)).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// A rung's text with its ruler padding composed: the invisible spaces that match the width of
+    /// the magnitude word an anchor rung wears, measured in the labels' face (`compose_suffix_reservation`).
+    fn spelled(&self, rung: &Rung) -> Result<String, Diagnostic> {
+        let Some(Pad { at, word }) = &rung.pad else { return Ok(rung.text.clone()) };
+        let family = self.labels.font.family;
+        let reservation = measure::reservation::compose_suffix_reservation(&self.book.production_measurer(family), word, family).map_err(diag::err_internal)?;
+        Ok(format!("{}{reservation}{}", &rung.text[..*at], &rung.text[*at..]))
+    }
+
+    /// The rungs of a stack's fixed ladder that lie past its flush-pinned top or its tallest total, which are not drawn. An authored
+    /// `labels.expr` speaks the whole ladder, as production measures it (`bar/axes.rs::format_tick_labels`).
+    fn rungs_beyond(&self) -> Result<Vec<(f64, String)>, Diagnostic> {
+        let bounds = self.domain.bounds.extent;
+        let (lo, hi) = (bounds.lo(), bounds.hi());
+        let slack = (hi - lo) * 1e-9;
+        let flush = self.domain.max.as_ref().is_some_and(|pin| pin.reason == PinReason::FlushTop);
+        // An area pile's domain stops at its tallest total, its baked ladder reaching a rung past it. A bar stack is gauged the same: its gutter is sized over the baked ladder before `stacked_domain_max` drops a rung (`bar/vertical.rs`, `drawn_gutter_labels`). An authored ladder is baked whole as the axis's `tick_values`, which the gutter measures, rungs outside the domain included, once one rung draws (`_authored_tick_ladder`); an axis with none reserves the empty axis's.
+        let ladder = match &self.domain.ladder {
+            Ladder::Fixed(fixed) if flush || self.domain.bounds.reason == BoundsReason::Stacked => fixed.rungs(),
+            Ladder::Authored(rungs) if rungs.iter().any(|r| lo - slack <= r.value && r.value <= hi + slack) => rungs.as_slice(),
+            _ => return Ok(Vec::new()),
+        };
+        let ladder: Vec<(f64, String)> = ladder.iter().map(|r| Ok((r.value, self.spelled(r)?))).collect::<Result<_, Diagnostic>>()?;
+        let spoken = self.speak(ladder)?;
+        Ok(spoken.into_iter().filter(|(value, _)| *value < lo - slack || *value > hi + slack).collect())
+    }
+
+    /// The texts of `rungs` under the authored `labels.expr`, each at its index among them
+    /// (`AxisLabels::apply_expr`); as they are with none.
+    fn speak(&self, rungs: Vec<(f64, String)>) -> Result<Vec<(f64, String)>, Diagnostic> {
+        let Some(LabelExpr { src, scale, spec }) = self.labels.expr else { return Ok(rungs) };
+        let count = rungs.len();
+        rungs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, label))| Ok((value, speak_tick(scale, src, spec, value, label, index, count).map_err(Diagnostic::refused)?)))
+            .collect()
+    }
+
+    /// The axis whose right-edge labels start past the padding as Vega's default places them (`away`)
+    /// rather than ending at the gutter's far edge.
+    pub fn right_labels_away(self, away: bool) -> Self {
+        match self.labels.side {
+            Side::Right if away => Self { labels: ValueLabels { side: Side::RightAway, ..self.labels }, ..self },
+            _ => self,
+        }
     }
 
     /// The rungs drawn on an axis `length` px long, in domain order, each with
     /// its text. Authored and fixed ladders carry theirs; a `BySize` ladder takes
     /// d3's ticks at Vega's count (`ceil(length / 40)`, capped by the ladder's
     /// `min_step`) over the domain's bounds, and prints each through the format.
-    /// Rungs outside the bounds are not drawn (Vega's `validTicks`).
+    /// Whether the ladder is chosen by the plot's size, so that fitting the plot can move it.
+    pub fn sized_by_plot(&self) -> bool {
+        matches!(self.domain.ladder, Ladder::BySize { .. })
+    }
+
+    /// This axis with its rungs chosen as for a plot of `length`, wherever it is placed.
+    pub fn pinned_at(&self, length: f64) -> Self {
+        Self { rung_length: Some(length), ..self.clone() }
+    }
+
+    /// Rungs outside the bounds are not drawn (Vega's `validTicks`). An authored `labels.expr` then
+    /// speaks each rung's text.
     pub fn rungs(&self, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
+        let length = self.rung_length.unwrap_or(length);
         let bounds = self.domain.bounds.extent;
         let (lo, hi) = (bounds.lo(), bounds.hi());
         let (start, stop) = direction(self.domain);
         let slack = (hi - lo) * 1e-9;
-        let inside = |rungs: &[Rung]| -> Vec<(f64, String)> {
-            rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| (r.value, r.text.clone())).collect()
+        let inside = |rungs: &[Rung]| -> Result<Vec<(f64, String)>, Diagnostic> {
+            rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| Ok((r.value, self.spelled(r)?))).collect()
         };
-        match &self.domain.ladder {
-            Ladder::Authored(rungs) => Ok(inside(rungs)),
-            Ladder::Fixed(fixed) => Ok(inside(fixed.rungs())),
-            Ladder::Log(rungs) => Ok(inside(rungs)),
-            Ladder::BySize { min_step } => {
-                let ValueLabels { format, locale, estimate_extent, .. } = self.labels;
-                format.unbaked_rungs(
-                    locale,
-                    (start, stop),
-                    default_tick_count(length),
-                    *min_step,
-                    estimate_extent.hi(),
-                    matches!(self.labels.side, Side::Left | Side::Right | Side::RightAway),
-                )
+        let unbaked = |count: usize, min_step: Option<f64>| {
+            let ValueLabels { format, locale, labeling, .. } = self.labels;
+            inside(&format.unbaked_rungs(locale, (start, stop), count, min_step, labeling, self.domain.max.is_some())?)
+        };
+        let rungs = match &self.domain.ladder {
+            Ladder::Authored(rungs) => inside(rungs),
+            Ladder::Fixed(fixed) => inside(fixed.rungs()),
+            Ladder::Log(rungs) => inside(rungs),
+            Ladder::BySize { min_step, count } => unbaked(count.unwrap_or_else(|| default_tick_count(length)), *min_step),
+            Ladder::Picked { min_step, count, over } => {
+                let ValueLabels { format, locale, labeling, .. } = self.labels;
+                inside(&format.unbaked_rungs(locale, (over.lo(), over.hi()), *count, *min_step, labeling, self.domain.max.is_some())?)
             }
-            Ladder::Counts => {
-                let ValueLabels { format, locale, estimate_extent, .. } = self.labels;
-                let count = default_tick_count(length).min(hi.floor() as usize).max(1);
-                format.unbaked_rungs(
-                    locale,
-                    (start, stop),
-                    count,
-                    None,
-                    estimate_extent.hi(),
-                    matches!(self.labels.side, Side::Left | Side::Right | Side::RightAway),
-                )
+            Ladder::Counts => unbaked(default_tick_count(length).min(hi.floor() as usize).max(1), None),
+            Ladder::Counted(target) => {
+                let ValueLabels { format, locale, labeling, .. } = self.labels;
+                inside(&format.counted_rungs(locale, (start, stop), *target, labeling)?)
             }
+            Ladder::Dates { count } => crate::time_ladder::zone_instants(lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
+                .map_err(diag::err_internal)?
+                .into_iter()
+                .map(|tick| Ok((tick, crate::time_labels::date_tick_label(tick.floor() as i64).map_err(diag::err_internal)?)))
+                .collect::<Result<Vec<_>, Diagnostic>>(),
             Ladder::None => Err(diag::err_internal(
                 "a value axis with no data-chosen ladder (log, independent panels) is not laid out here",
             )),
-        }
+        }?;
+        self.speak(rungs)
     }
 
     /// The widest label production could plausibly draw on an unbaked axis, plus the
@@ -370,83 +570,97 @@ impl<'a> ValueAxis<'a> {
     /// extent (the authored domain's when set), its ends and `nice_tick_values`
     /// at every estimate count, painted through the format and capped at `limit`.
     fn estimated_gutter(&self) -> Result<f64, Diagnostic> {
-        let (lo, hi) = match self.domain.authored {
-            Some(authored) => (authored.extent.lo(), authored.extent.hi()),
-            None => (
+        let (lo, hi) = match (self.labels.estimate, self.domain.authored) {
+            (Some(estimate), _) => (estimate.rows.lo(), estimate.rows.hi()),
+            (None, Some(authored)) => (authored.extent.lo(), authored.extent.hi()),
+            (None, None) => (
                 self.labels.estimate_extent.lo(),
                 self.labels.estimate_extent.hi(),
             ),
         };
-        let (lo, hi) = (lo.min(0.0), hi.max(0.0));
+        let log_base = self.labels.estimate.and_then(|estimate| estimate.log_base);
+        let (lo, hi) = if log_base.is_some() { (lo, hi) } else { (lo.min(0.0), hi.max(0.0)) };
         let mut candidates = vec![lo, hi];
         for count in ESTIMATE_COUNTS {
             candidates.extend(nice_tick_values(lo, hi, count, None));
         }
+        if let Some(base) = log_base {
+            candidates.retain(|value| *value > 0.0);
+            candidates.extend(log_candidates(base, lo, hi));
+        }
         let mut widest = 0.0_f64;
         for value in candidates {
-            let text = self.paint(value, None)?;
-            let run = self
-                .book
-                .run(&text, &self.labels.font)
-                .map_err(diag::err_internal)?;
-            widest = widest.max(run.advance);
+            let text = self.paint(value)?;
+            // Production measures its cover estimate in the stand-in face (`estimated_tick_label_gutter`).
+            let font = self.labels.font;
+            let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false };
+            let advance = self.book.raw_advance(&text, &stand_in).map_err(diag::err_internal)?;
+            widest = widest.max(advance);
         }
         Ok(widest.min(self.labels.limit) + RIGHT_GUTTER_PAD)
     }
 
-    /// A ladder-less axis's rung text (`rung` is the tick's index and the ladder's
-    /// length; the estimate has none), printed by the one unbaked-rung law.
-    fn paint(&self, value: f64, rung: Option<(usize, usize)>) -> Result<String, Diagnostic> {
-        let ValueLabels { format, locale, .. } = self.labels;
-        format.paint_unbaked_rung(locale, value, rung, self.labels.estimate_extent.hi())
+    /// A gutter estimate candidate's text, printed by the one unbaked-rung law.
+    fn paint(&self, value: f64) -> Result<String, Diagnostic> {
+        let ValueLabels { format, locale, estimate, .. } = self.labels;
+        let format = estimate.and_then(|estimate| estimate.format.as_ref()).unwrap_or(format);
+        format.paint_unbaked_rung(locale, value, None)
     }
 
-    /// The number format the ghost paints with, `None` when it repeats the primary's labels.
-    /// The refusals are decided on the request alone, never on what a plot happens to show.
-    fn ghost_format(&self, mirror: Mirror<'a>) -> Result<Option<&'a ResolvedFormat>, Diagnostic> {
-        if self.labels.side == Side::RightAway {
-            return Err(Diagnostic::refused(refuse!(
-                "a mirror axis beside a right axis whose labels start past the tick is not supported"
-            )));
-        }
-        match mirror {
-            Mirror::Repeat => Ok(None),
-            Mirror::Format(format) => Ok(Some(format)),
-            Mirror::Authored => Err(Diagnostic::refused(refuse!(
-                "a mirror axis labeled by an authored mirror.expr, mirror.ruler or mirror.tick_label is not supported"
-            ))),
+    /// A mirror's `format` over a baked ladder: one decision over every rung (a preset such as `number` writes `2,000`, not the
+    /// compact `2k` a rung painted alone gets); Vega's own ticks paint alone, so none there.
+    fn spell_relabel(&self, own: Option<&ResolvedFormat>, texts: &[(f64, String, f64, f64)]) -> Result<Option<Vec<bind::bound::Spelling>>, Diagnostic> {
+        let baked = matches!(self.domain.ladder, Ladder::Fixed(_) | Ladder::Authored(_));
+        let rungs: Vec<f64> = texts.iter().map(|(value, ..)| *value).collect();
+        // A mirror forms no column of its own (every nonzero rung wears an affix) and reads no `labels.expr` of the primary's: its own
+        // `mirror.expr` speaks it.
+        let ghost = bind::bound::AxisLabeling { column_forming: false, label_expr: false, ..self.labels.labeling.clone() };
+        match own.filter(|_| baked) {
+            Some(format) if !bind::families::cartesian::takes_ruler(format, &ghost, &rungs)? => {
+                Ok(Some(bind::families::cartesian::rung_text(format, &ghost, &rungs, &rungs, self.domain.max.is_some())?))
+            }
+            _ => Ok(None),
         }
     }
 
-    /// The widest shown ghost label, capped at the limit, `None` when none is shown: the ghost
-    /// reuses the primary's parity mask, so a label the primary hides reserves nothing.
-    fn ghost_width(
+    /// Rung `index`'s label under a mirror's relabeling: its own `format` (one decision over a baked ladder's rungs, `spelled`), then
+    /// the `expr` it speaks through, which reads the label at the tick's place among all the rungs.
+    fn relabeled(&self, index: usize, (own, expr, spelled): (Option<&ResolvedFormat>, Option<&str>, Option<&[bind::bound::Spelling]>), texts: &[(f64, String, f64, f64)]) -> Result<String, Diagnostic> {
+        let (value, text, ..) = &texts[index];
+        let base = match (spelled, own) {
+            (Some(spelled), _) => spelled[index].text.clone(),
+            (None, Some(format)) => format.paint_tick(self.labels.locale, *value)?,
+            (None, None) => text.clone(),
+        };
+        match expr {
+            None => Ok(base),
+            Some(src) => crate::labels_expr::speak_value("y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused),
+        }
+    }
+
+    /// The ghost's labels and the widest of them, capped at the limit, `None` when none is shown: the
+    /// ghost reuses the primary's parity mask, so a label the primary hides reserves nothing.
+    fn ghost_labels(
         &self,
-        own: Option<&ResolvedFormat>,
+        mirror: Mirror<'a>,
         texts: &[(f64, String, f64, f64)],
         shown: &[bool],
-    ) -> Result<Option<f64>, Diagnostic> {
-        let ValueLabels {
-            font,
-            locale,
-            limit,
-            ..
-        } = self.labels;
-        let mut widest: Option<f64> = None;
-        for ((value, _, advance, _), _) in texts.iter().zip(shown).filter(|(_, &shown)| shown) {
-            let width = match own {
-                None => *advance,
-                Some(format) => {
-                    let text = format.paint_tick(locale, *value)?;
-                    self.book
-                        .run(&text, &font)
-                        .map_err(diag::err_internal)?
-                        .advance
-                }
-            };
-            widest = Some(widest.unwrap_or(0.0).max(width.min(limit)));
+    ) -> Result<Option<(Vec<GhostLabel>, f64)>, Diagnostic> {
+        let ValueLabels { font, limit, .. } = self.labels;
+        let (own, expr) = match mirror {
+            Mirror::Repeat | Mirror::Swapped { .. } => (None, None),
+            Mirror::Relabel { format, expr } => (format, expr),
+        };
+        let spelled = self.spell_relabel(own, texts)?;
+        let mut labels = Vec::new();
+        let mut widest = 0.0_f64;
+        for (index, ((_, _, advance, y), _)) in texts.iter().zip(shown).enumerate().filter(|(_, (_, &shown))| shown) {
+            let text = self.relabeled(index, (own, expr, spelled.as_deref()), texts)?;
+            let width = if own.is_none() && expr.is_none() { *advance } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance };
+            widest = widest.max(width.min(limit));
+            labels.push(GhostLabel { y: *y, text });
         }
-        Ok(widest)
+        Ok((!labels.is_empty()).then_some((labels, widest)))
     }
 
     /// The labels on a plot of `plot` px, centered on their rung. A label's box
@@ -460,6 +674,16 @@ impl<'a> ValueAxis<'a> {
     /// not knowing the rungs Vega will draw: always for `Right`, and for
     /// `RightAway` when the rule says `Estimated`.
     pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
+        self.place_over(plot, true)
+    }
+
+    /// [`Self::place`] with the gutter measured over the drawn rungs alone, which is the ink Vega measures: a concat's pane takes
+    /// its axis's extent from what is drawn, where [`Self::place`] also reserves the rungs of a stack's baked ladder past its top.
+    pub fn place_drawn(&self, plot: Size) -> Result<Placement, Diagnostic> {
+        self.place_over(plot, false)
+    }
+
+    fn place_over(&self, plot: Size, baked: bool) -> Result<Placement, Diagnostic> {
         if matches!(self.labels.side, Side::Bottom | Side::Top) {
             return self.place_across(plot);
         }
@@ -472,11 +696,7 @@ impl<'a> ValueAxis<'a> {
             rule,
             ..
         } = self.labels;
-        let own_format = self
-            .labels
-            .mirror
-            .map(|mirror| self.ghost_format(mirror))
-            .transpose()?;
+        let mirror = self.labels.mirror;
         let mut texts = Vec::new();
         for (value, text) in self.rungs(plot.height)? {
             let advance = self
@@ -488,12 +708,71 @@ impl<'a> ValueAxis<'a> {
                 value,
                 text,
                 advance,
-                plot.height * (1.0 - fraction(self.domain, value)),
+                crate::plot::tear::down(self.tear.as_ref(), self.domain, value, plot.height),
             ));
         }
-        let clamped = texts.iter().map(|t| t.2.min(limit)).fold(0.0, f64::max);
-        let unclamped = texts.iter().map(|t| t.2).fold(0.0, f64::max);
-        let by_size = matches!(self.domain.ladder, Ladder::BySize { .. });
+        // An axis on the mirror's edge wears the relabeling itself; the ghost on the other edge repeats the plain labels.
+        let plain = match mirror {
+            Some(Mirror::Swapped { format: own, expr }) => {
+                let plain = texts.clone();
+                let spelled = self.spell_relabel(own, &texts)?;
+                for index in 0..texts.len() {
+                    let text = self.relabeled(index, (own, expr, spelled.as_deref()), &plain)?;
+                    texts[index].2 = self.book.run(&text, &font).map_err(diag::err_internal)?.advance;
+                    texts[index].1 = text;
+                }
+                Some(plain)
+            }
+            _ => None,
+        };
+        // Production sized a stack's gutter over its resolved ladder, before the flush-pinned top dropped the
+        // rungs past it (`vertical.rs`, `drawn_tick_values`), so those rungs still reserve their width.
+        let mut measured: Vec<f64> = texts.iter().map(|t| t.2).collect();
+        let beyond = if baked { self.rungs_beyond()? } else { Vec::new() };
+        for (_, text) in &beyond {
+            measured.push(self.book.run(text, &font).map_err(diag::err_internal)?.advance);
+        }
+        // A right axis's labels end at the gutter production bakes as their `labelPadding`: the drawn
+        // ladder's widest label in the raw advances of the Inter stand-in (`measured_off`,
+        // `scatter/layout.rs`; `gutter_of`, `bar/vertical.rs` and `line/layout.rs`).
+        let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false };
+        // A layer's re-nice comes after that measure: a domain that states its gutter bounds sizes it over those rungs.
+        let gutter_rungs = self.gutter_rungs()?;
+        let sized: Vec<&str> = match &gutter_rungs {
+            Some(rungs) => rungs.iter().map(String::as_str).collect(),
+            None => texts.iter().map(|t| t.1.as_str()).collect(),
+        };
+        let baked_gutter = sized
+            .into_iter()
+            .chain(beyond.iter().map(|(_, text)| text.as_str()))
+            .map(|text| self.book.raw_advance(text, &stand_in).map_err(diag::err_internal))
+            .try_fold(0.0_f64, |widest, width| Ok::<_, Diagnostic>(widest.max(width?)))?
+            .min(limit);
+        let by_size = matches!(self.domain.ladder, Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counted(_)) || self.labels.estimate.is_some_and(|estimate| estimate.unbaked || estimate.log_base.is_some());
+        // A turned label anchors where Vega-Lite's default puts a label of its angle, and the gutter reaches
+        // the widest turned ink (`histogram/layout.rs`, `y_ink_gutter`), which only the gutter laws that
+        // count the clamped widest label can take its place.
+        let tilt = (self.angle != 0.0).then(|| tilted_y_anchor(self.angle.rem_euclid(360.0), side == Side::Left));
+        if tilt.is_some() && (side == Side::Right || by_size || rule.left_width != LabelWidth::Clamped || rule.away_baked != BakedAway::Padded) {
+            return Err(diag::err_internal("the gutter law of a tilted value axis label counts its widest label clamped"));
+        }
+        let clamped = measured.iter().map(|width| width.min(limit)).fold(0.0, f64::max);
+        let unclamped = measured.iter().copied().fold(0.0, f64::max);
+        let spanning = |align: Align, anchor: f64, width: f64| match align {
+            Align::Left => (anchor, anchor + width),
+            Align::Right => (anchor - width, anchor),
+            Align::Center => (anchor - width / 2.0, anchor + width / 2.0),
+        };
+        let clamped = match tilt {
+            Some((align, baseline)) => measured
+                .iter()
+                .map(|width| {
+                    let turned = vega_space(spanning(align, 0.0, width.min(limit)), (0.0, 0.0), baseline, font.size, 1, self.angle);
+                    if side == Side::RightAway { turned.x2 } else { -turned.x1 }
+                })
+                .fold(0.0, f64::max),
+            None => clamped,
+        };
         let estimated = by_size
             && match side {
                 Side::Left | Side::Bottom | Side::Top => false,
@@ -505,20 +784,29 @@ impl<'a> ValueAxis<'a> {
         } else {
             0.0
         };
+        // An aligned ghost ends the gutter measured over its labels past its tick (`mirror_axis.py` re-measures its `labelPadding`).
+        let aligned_gutter = if self.labels.ghost_aligned && side == Side::Left && mirror.is_some() {
+            Some(if by_size { self.estimated_gutter()? } else { baked_gutter + RIGHT_GUTTER_PAD })
+        } else {
+            None
+        };
         let (distance, left_of_anchor, reach) = match side {
             Side::Left => {
                 let widest = match rule.left_width {
                     LabelWidth::Clamped => clamped,
                     LabelWidth::Unclamped => unclamped,
                 };
-                (-(tick + padding), true, tick + padding + widest)
+                match self.start_outer {
+                    true => (-(tick + padding + widest), false, tick + padding + widest),
+                    false => (-(tick + padding), true, tick + padding + widest),
+                }
             }
             Side::Right => {
                 let reach = tick
                     + if by_size {
                         estimate
                     } else {
-                        clamped + RIGHT_GUTTER_PAD
+                        baked_gutter + RIGHT_GUTTER_PAD
                     };
                 (plot.width + reach, true, reach)
             }
@@ -535,7 +823,11 @@ impl<'a> ValueAxis<'a> {
                         BakedAway::Plain => clamped + RIGHT_GUTTER_PAD,
                     }
                 };
-                (plot.width + tick + padding, false, tick + away)
+                // Labels above their gridlines end at the gutter's outer edge (`value_label_x`).
+                match self.above {
+                    true => (plot.width + tick + away, true, tick + away),
+                    false => (plot.width + tick + padding, false, tick + away),
+                }
             }
         };
         let reach = if texts.is_empty() && rule.empty_axis == EmptyAxis::Zero {
@@ -551,67 +843,90 @@ impl<'a> ValueAxis<'a> {
         let vega: Vec<Bounds> = texts
             .iter()
             .map(|&(_, _, w, y)| {
-                let risen = self.rises_bottom_label && (y - plot.height).abs() <= 0.5;
+                let risen = self.above || (self.rises_bottom_label && self.parity_reads_rise && (y - plot.height).abs() <= 0.5);
                 boxed(if risen { y + rise } else { y }, w.min(limit), font.size)
             })
             .collect();
-        let shown = drawn_labels(self.domain.scale, &texts.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), &vega, self.labels.min_gap);
-        let ghost = match own_format {
+        let mut shown = drawn_labels(self.domain.scale, &texts.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), &vega, self.labels.min_gap);
+        // A tear is no floor: under an authored domain its edge's value goes unlabeled.
+        if let Some(edge) = self.tear.and_then(|tear| tear.unlabeled()) {
+            for (shown, text) in shown.iter_mut().zip(&texts) {
+                *shown &= text.0 != edge;
+            }
+        }
+        let ghost = match mirror {
             None => None,
-            Some(own) => self.ghost_width(own, &texts, &shown)?,
+            Some(Mirror::Swapped { .. }) => self.ghost_labels(Mirror::Repeat, plain.as_deref().unwrap_or(&texts), &shown)?,
+            Some(mirror) => self.ghost_labels(mirror, &texts, &shown)?,
         };
+        let ghost_width = ghost.as_ref().map(|(_, width)| *width);
         let height = self.ascent + self.descent;
         let rungs: Vec<PlacedRung> = texts
             .into_iter()
             .zip(shown)
             .map(|((value, text, width, y), visible)| {
-                let ink = boxed(y, width.min(limit), height);
+                let (align, baseline) = tilt.unwrap_or((if left_of_anchor { Align::Right } else { Align::Left }, if self.above { Baseline::Bottom } else { Baseline::Middle }));
+                let ink = match tilt {
+                    None => boxed(if self.above { y + rise } else { y }, width.min(limit), height),
+                    Some(_) => {
+                        let (x1, x2) = spanning(align, distance, width.min(limit));
+                        vega_turn(Bounds { x1, y1: y - height / 2.0, x2, y2: y + height / 2.0 }, self.angle, (distance, y))
+                    }
+                };
+                let across = match tilt {
+                    None => (ink.x1, ink.x2),
+                    Some(_) => spanning(align, distance, width.min(limit)),
+                };
                 PlacedRung {
                     value,
                     text,
                     x: distance,
                     y,
-                    align: if left_of_anchor {
-                        Align::Right
-                    } else {
-                        Align::Left
-                    },
-                    baseline: Baseline::Middle,
+                    align,
+                    baseline,
                     visible,
                     ink,
-                    space: vega_space(
-                        (ink.x1, ink.x2),
-                        (distance, y),
-                        Baseline::Middle,
-                        font.size,
-                        1,
-                        0.0,
-                    ),
+                    space: vega_space(across, (distance, y), baseline, font.size, 1, self.angle),
+                    width,
                 }
             })
             .collect();
         let (mut top, mut bottom) = (0.0_f64, 0.0_f64);
         for rung in rungs.iter().filter(|r| r.visible) {
-            top = top.max(-rung.space.y1);
-            bottom = bottom.max(rung.space.y2 - plot.height);
+            // The fit unions the ink of the label as drawn: the bottom one stands on its tick where the axis rises it.
+            let space = match rung.drawn_baseline(self.rises_bottom_label, plot.height) {
+                baseline if baseline != rung.baseline => vega_space((rung.ink.x1, rung.ink.x2), (rung.x, rung.y), baseline, font.size, 1, self.angle),
+                _ => rung.space,
+            };
+            top = top.max(-space.y1);
+            bottom = bottom.max(space.y2 - plot.height);
         }
         // The ghost starts where the primary's labels do on its own edge, so a left axis's ghost
         // hangs from the right tick and a right axis's ends at the far edge of the primary's
         // gutter: the primary's reserve is inherited, and each ghost label's width extends the
         // margin a second time.
         let band = side_title_band(self.labels.title);
+        // An aligned ghost ends where a right axis's labels would: past the plot by the tick and the gutter measured over its
+        // labels, and the margin reaches no further (`ghost_aligned`).
+        let aligned_reach = aligned_gutter.filter(|_| ghost.is_some()).map(|gutter| tick + gutter);
         let gutter = match side {
             Side::Left => Insets {
                 top,
-                right: ghost.map_or(0.0, |width| tick + padding + width),
+                right: aligned_reach.unwrap_or_else(|| ghost_width.map_or(0.0, |width| tick + padding + width)),
                 bottom,
                 left: reach + band,
             },
-            Side::Right | Side::RightAway => Insets {
+            Side::Right => Insets {
                 top,
                 right: reach + band,
                 bottom,
-                left: ghost.map_or(0.0, |width| reach + width),
+                left: ghost_width.map_or(0.0, |width| reach + width),
+            },
+            Side::RightAway => Insets {
+                top,
+                right: reach + band,
+                bottom,
+                left: ghost_width.map_or(0.0, |width| tick + padding + width),
             },
             Side::Bottom | Side::Top => unreachable!("a horizontal axis is placed across"),
         };
@@ -622,11 +937,36 @@ impl<'a> ValueAxis<'a> {
             .title
             .map(|title| place_rotated_title(self.book, title, plot, if side == Side::Left { -reach } else { plot.width + reach }, side == Side::Left))
             .transpose()?;
+        // The ghost's labels stand where the primary's would on the far edge, read the other way.
+        // A right axis whose labels are not turned away ends its ghost at the primary's own gutter's far side
+        // (`ghost_pad = val_gutter`), one turned away at the label gap (`base_label_pad`).
+        let ghost = ghost.map(|(labels, width)| {
+            // Above their gridlines the ghost's labels end (a left primary's) or start (a right one's) on the gutter's outer edge, the
+            // widest ghost label past the label gap (`ghost_off`).
+            let widest = width;
+            match (side, self.above) {
+                (Side::Left, true) => Ghost { x: ghost_x(false, true, plot.width, tick + padding, widest), align: Align::Right, labels },
+                (Side::RightAway, true) => Ghost { x: ghost_x(true, true, plot.width, tick + padding, widest), align: Align::Left, labels },
+                (Side::Right, true) => Ghost { x: ghost_x(true, true, plot.width, reach, widest), align: Align::Left, labels },
+                (Side::Left, false) => match aligned_reach {
+                    Some(reach) => Ghost { x: ghost_x(false, false, plot.width, reach, 0.0), align: Align::Right, labels },
+                    None => Ghost { x: ghost_x(false, false, plot.width, tick + padding, 0.0), align: Align::Left, labels },
+                },
+                (Side::Right, false) => Ghost { x: ghost_x(true, false, plot.width, reach, 0.0), align: Align::Right, labels },
+                _ => Ghost { x: ghost_x(true, false, plot.width, tick + padding, 0.0), align: Align::Right, labels },
+            }
+        });
         Ok(Placement {
             rungs,
             gutter,
             title,
+            ghost,
         })
+    }
+
+    /// Whether the axis stands above the plot.
+    pub fn is_above(&self) -> bool {
+        self.labels.side == Side::Top
     }
 
     /// Whether the axis hangs on the plot's right edge.
@@ -690,21 +1030,28 @@ impl<'a> ValueAxis<'a> {
         let height = self.ascent + self.descent;
         let (mut vega, mut placed) = (Vec::new(), Vec::new());
         for (value, text) in self.rungs(plot.width)? {
-            let x = plot.width * fraction(self.domain, value);
-            let align = flush_align(x, plot.width, flush);
-            let decided = parity_advance(self.book, &text, &font)?;
+            let span = (plot.width - 2.0 * self.inset).max(0.0);
+            let along = span * fraction(self.domain, value);
+            let x = self.inset + along;
+            let align = flush_align(along, span, flush);
             let advance = self
                 .book
                 .run(&text, &font)
                 .map_err(diag::err_internal)?
                 .advance;
+            let decided = if self.shaped_parity {
+                let upright = Font { weight: Some(400.0), italic: false, ..font };
+                self.book.run(&text, &upright).map_err(diag::err_internal)?.advance
+            } else {
+                parity_advance(self.book, &text, &font)?
+            };
             vega.push(boxed(x, decided.min(limit), align, font.size));
             let ink = boxed(x, advance.min(limit), align, height);
             let space = vega_space((ink.x1, ink.x2), (x, anchor), baseline, font.size, 1, 0.0);
             placed.push((value, text, x, align, ink, space));
         }
         let shown = drawn_labels(self.domain.scale, &placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), &vega, min_gap);
-        let rungs: Vec<PlacedRung> = placed
+        let mut rungs: Vec<PlacedRung> = placed
             .into_iter()
             .zip(shown)
             .map(
@@ -718,9 +1065,14 @@ impl<'a> ValueAxis<'a> {
                     visible,
                     ink,
                     space,
+                    width: ink.x2 - ink.x1,
                 },
             )
             .collect();
+        let torn = self.tear.and_then(|tear| tear.unlabeled());
+        for rung in rungs.iter_mut().filter(|rung| Some(rung.value) == torn) {
+            rung.visible = false;
+        }
         let outer = |reach: f64, ink: Bounds| {
             if below {
                 reach.max(ink.y2)
@@ -740,12 +1092,12 @@ impl<'a> ValueAxis<'a> {
         let title = self
             .labels
             .title
-            .map(|title| place_across_title(self.book, title, plot, label_baseline, below))
+            .map(|title| place_across_title(self.book, title, plot, label_baseline, (below, title.wraps)))
             .transpose()?;
         // Production's title band (`x_title_extra`): the padding and the title's Vega line, below
         // its top anchor.
         let band = self.labels.title.map_or(0.0, |title| {
-            title.padding + vega_line(0.0, Baseline::Top, title.font.size).1
+            title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size)
         });
         if below {
             gutter.bottom = reach - edge + band;
@@ -756,6 +1108,7 @@ impl<'a> ValueAxis<'a> {
             rungs,
             gutter,
             title,
+            ghost: None,
         })
     }
 }
@@ -770,24 +1123,27 @@ pub(crate) fn side_box(distance: f64, left_of_anchor: bool, y: f64, width: f64, 
 /// The band a left or right axis's title takes in the gutter, past its labels: its padding less the rise
 /// of its turned text.
 pub(crate) fn side_title_band(title: Option<AxisTitle>) -> f64 {
-    title.map_or(0.0, |title| title.padding - text_ink::rise(title.font.size, "bottom"))
+    title.map_or(0.0, |title| title.padding - text_ink::rise(title.font.size, "bottom") + extra_title_lines(title.text, title.font.size))
 }
 
 /// A left or right axis title, turned a quarter and centered on the plot's height, `label_edge` the
 /// plot-local x of the labels' far edge. It sits `padding` plus the turn's nudge past it
-/// (`chart-renderer/src/common.rs::axis_title_rotated`, its band `y_title_extra`); a title longer than the plot is refused, as production wraps it.
+/// (`chart-renderer/src/common.rs::axis_title_rotated`, its band `y_title_extra`). A wrapped title's lines after
+/// the first step toward the plot, so the first stands as many `lineHeight`s further out; its plot never
+/// bounds it, as production lets a title longer than the plot overflow it.
 pub(crate) fn place_rotated_title(book: &FontBook, title: AxisTitle, plot: Size, label_edge: f64, left: bool) -> Result<PlacedTitle, Diagnostic> {
-    if title.text.contains('\n') || title.text.contains(measure::LINE_SEP) {
+    if title.text.contains(measure::LINE_SEP) {
         return Err(diag::err_internal(
             "an axis title reached layout on more than one line: production joins an authored break",
         ));
     }
-    let run = book.run(title.text, &title.font).map_err(diag::err_internal)?;
-    if run.advance > plot.height {
-        return Err(Diagnostic::refused(refuse!("a value axis title longer than its plot is not supported")));
-    }
+    let lines: Vec<&str> = title.text.split('\n').collect();
+    let advances = lines.iter().map(|line| book.run(line, &title.font).map(|run| run.advance)).collect::<Result<Vec<_>, _>>().map_err(diag::err_internal)?;
+    let run = book.run(lines[0], &title.font).map_err(diag::err_internal)?;
+    let width = advances.into_iter().fold(0.0, f64::max);
+    let extra = extra_title_lines(title.text, title.font.size);
     let sign = if left { -1.0 } else { 1.0 };
-    let x = label_edge + sign * (title.padding - measure::baseline_shift("bottom", title.font.size));
+    let x = label_edge + sign * (title.padding - measure::baseline_shift("bottom", title.font.size) + extra);
     let y = plot.height / 2.0;
     Ok(PlacedTitle {
         text: title.text.to_string(),
@@ -795,12 +1151,12 @@ pub(crate) fn place_rotated_title(book: &FontBook, title: AxisTitle, plot: Size,
         y,
         baseline: Baseline::Bottom,
         turn: Some(sign * 90.0),
-        // The turned text's up points away from the plot.
+        // The turned text's up points away from the plot, its later lines toward it.
         ink: Bounds {
-            x1: x - if left { run.ascent } else { run.descent },
-            y1: y - run.advance / 2.0,
-            x2: x + if left { run.descent } else { run.ascent },
-            y2: y + run.advance / 2.0,
+            x1: x - if left { run.ascent } else { run.descent + extra },
+            y1: y - width / 2.0,
+            x2: x + if left { run.descent + extra } else { run.ascent },
+            y2: y + width / 2.0,
         },
     })
 }
@@ -812,26 +1168,29 @@ pub(crate) fn place_rotated_title(book: &FontBook, title: AxisTitle, plot: Size,
 /// Vega's baseline offset puts that baseline; its ink is the face's own.
 /// A title wider than the plot is refused: production wraps it at the chart's
 /// width, which this axis does not see. A line break never reaches here, since
-/// production joins an authored one.
+/// production joins an authored one, except a band axis's below the plot, which a facet wraps (`wraps`) in its panel's budget.
 pub(crate) fn place_across_title(
     book: &FontBook,
     title: AxisTitle,
     plot: Size,
     label_baseline: Option<(f64, f64)>,
-    below: bool,
+    (below, wraps): (bool, bool),
 ) -> Result<PlacedTitle, Diagnostic> {
-    if title.text.contains('\n') || title.text.contains(measure::LINE_SEP) {
+    if title.text.contains(measure::LINE_SEP) || (!(below && wraps) && title.text.contains('\n')) {
         return Err(diag::err_internal(
             "an axis title reached layout on more than one line: production joins an authored break",
         ));
     }
-    let run = book
-        .run(title.text, &title.font)
-        .map_err(diag::err_internal)?;
-    if run.advance > plot.width {
+    // A wrapped title's lines past the first step `lineHeight` down the way a bottom axis grows.
+    let mut run = book.run(title.text.split('\n').next().unwrap_or_default(), &title.font).map_err(diag::err_internal)?;
+    for line in title.text.split('\n').skip(1) {
+        let next = book.run(line, &title.font).map_err(diag::err_internal)?;
+        run.advance = run.advance.max(next.advance);
+    }
+    if !wraps && run.advance > plot.width {
         return Err(Diagnostic::refused(refuse!("a value axis title wider than its plot is not supported")));
     }
-    let height = run.ascent + run.descent;
+    let height = run.ascent + run.descent + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size);
     let sign = if below { 1.0 } else { -1.0 };
     let baseline = if below {
         Baseline::Top

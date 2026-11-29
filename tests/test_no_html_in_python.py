@@ -76,6 +76,13 @@ _ALLOWLIST: dict[Path, str] = {
     (_RENDER / "boards.py").resolve(): (
         "SVG <style> element dedup (reads + re-wraps already-rendered CSS, not authored HTML)"
     ),
+    # WHY: engine_router takes the body out of the <style> element the current
+    # renderer's stylesheet template writes, to hand it to the engine as the body of
+    # the board's own <style>; the matcher reads that rendered template and emits no
+    # markup. Same category as font_selection.py above.
+    (_RENDER / "engine_router.py").resolve(): (
+        "reads a rendered <style> element's body (a matcher, not authored HTML)"
+    ),
 }
 
 # ── String-literal extractor ─────────────────────────────────────────────────

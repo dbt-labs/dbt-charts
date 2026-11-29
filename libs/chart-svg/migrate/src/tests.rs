@@ -320,3 +320,146 @@ mod write_leaf {
         );
     }
 }
+
+/// FNV-1a over the declarations of each source version, in registry order, so a change to what a
+/// module declares (or to the order its moves come out in) shows as that version's hash moving.
+fn declaration_hashes() -> std::collections::BTreeMap<&'static str, u64> {
+    use std::collections::BTreeMap;
+    let all = crate::registry::Registry::build().all;
+    let mut lines: BTreeMap<&'static str, String> = BTreeMap::new();
+    // A map prints in hash order, so each is sorted by its printed entries.
+    fn sorted<K: std::fmt::Debug, V: std::fmt::Debug>(map: &std::collections::HashMap<K, V>) -> Vec<String> {
+        let mut out: Vec<String> = map.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect();
+        out.sort();
+        out
+    }
+    for m in &all.moves {
+        let mut notes: Vec<_> = m.drop_notes.iter().collect();
+        notes.sort();
+        lines.entry(m.source).or_default().push_str(&format!(
+            "move {} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {:?} {:?}\n",
+            m.source,
+            m.target,
+            m.old_path,
+            m.new_path,
+            m.value_map.as_deref().map(sorted),
+            m.expansion.as_deref().map(sorted),
+            notes,
+            m.sub_board_prefixes,
+            m.rewrite_note,
+            m.chart_type,
+            m.rewrite.is_some(),
+            m.rewrite_in_document.is_some(),
+            m.merge,
+            m.conflicts_with,
+            m.drop_notes.len(),
+        ));
+    }
+    for d in &all.deletions {
+        lines.entry(d.source).or_default().push_str(&format!("deletion {d:?}\n"));
+    }
+    for c in &all.conditional_moves {
+        lines.entry(c.source).or_default().push_str(&format!("conditional {c:?}\n"));
+    }
+    for k in &all.map_key_deletions {
+        lines.entry(k.source).or_default().push_str(&format!("map_key {k:?}\n"));
+    }
+    lines
+        .into_iter()
+        .map(|(version, text)| {
+            let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            (version, hash)
+        })
+        .collect()
+}
+
+/// `data_domain_moves` walks the target schema's generated table where main walks the source schema:
+/// both give the same places a scale target holds `domain` across 0.12.0 to 0.13.0.
+#[test]
+fn the_domain_moves_agree_with_a_walk_of_the_source_schema() {
+    let g = grammars("0.12.0", "0.13.0");
+    let tail = path(&["domain"]);
+    let by_source: std::collections::BTreeSet<_> = crate::fields::Fields::new(g.source_schema)
+        .paths(&std::collections::BTreeSet::from([tail.clone()]))
+        .into_iter()
+        .filter(|p| p.ends_with(&tail) && g.target_schema.path_exists(p, false))
+        .filter(|p| {
+            let hinge = [&crate::v0_12_0::holder(p, 1)[..], &path(&["hinge"])[..]].concat();
+            g.source_schema.path_exists(&hinge, false)
+        })
+        .collect();
+    let by_target: std::collections::BTreeSet<_> = crate::v0_13_0::data_domain_moves(&g)
+        .into_iter()
+        .map(|m| m.old_path)
+        .collect();
+    assert!(!by_source.is_empty());
+    assert_eq!(by_target, by_source);
+}
+
+/// A hash of what each version module declares, in registry order. A version a module adds later
+/// needs no entry; a hash that moves here is a change to a migration.
+const PINNED_DECLARATIONS: &[(&str, u64)] = &[
+    ("0.10.0", 0xcb21420bd4e99073),
+    ("0.11.0", 0x2453c58ec17301cd),
+    ("0.12.0", 0x30292ffa42c30c8b),
+    ("0.13.0", 0x50bacf67a86e91e4),
+    ("0.3.1", 0xe3ae423a1a6ade86),
+    ("0.4.0", 0xb7bfd03800533be7),
+    ("0.5.0", 0xd6d11f5277d9b68d),
+    ("0.6.0", 0xe88b30d037d2e982),
+    ("0.7.0", 0xaa7b63a1eddab902),
+    ("0.9.0", 0x6c392c09fa403af9),
+];
+
+#[test]
+fn each_version_module_declares_its_pinned_moves() {
+    let built = declaration_hashes();
+    for (version, pinned) in PINNED_DECLARATIONS {
+        assert_eq!(built.get(version), Some(pinned), "declarations of {version}");
+    }
+}
+
+/// The field-tree answers compiled into `tables_generated.rs` are what the grammars give now.
+/// Regenerate with `UPDATE_GENERATED=1 cargo test -p migrate generated_tables`.
+#[test]
+fn generated_tables_match_the_grammars() {
+    let recorded = crate::tables::testing::record(|| {
+        crate::registry::Registry::build();
+    });
+    let rendered = crate::tables::testing::render(&recorded);
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tables_generated.rs");
+    if std::env::var("UPDATE_GENERATED").is_ok() {
+        std::fs::write(file, &rendered).expect("tables_generated.rs is writable");
+    }
+    let committed = std::fs::read_to_string(file).expect("tables_generated.rs reads");
+    assert!(
+        committed == rendered,
+        "tables_generated.rs is stale: UPDATE_GENERATED=1 cargo test -p migrate generated_tables"
+    );
+}
+
+/// A lookup the committed tables have no answer for fails as a release build does, naming the
+/// regeneration command; only the generator's own recording computes it.
+#[test]
+#[should_panic(expected = "tables_generated.rs has no answer for 0.4.0>0.5.0")]
+fn a_suffix_rename_with_no_generated_answer_fails_with_the_regeneration_hint() {
+    grammars("0.4.0", "0.5.0").suffix_rename_moves(&[(&["no_such_tail"], &["other_tail"])], None, None);
+}
+
+#[test]
+#[should_panic(expected = "tables_generated.rs has no answer for 0.4.0>0.5.0")]
+fn a_token_respell_with_no_generated_answer_fails_with_the_regeneration_hint() {
+    grammars("0.4.0", "0.5.0").token_respell_moves(&std::sync::Arc::new(crate::decl::ValueMap::new()), &["no_such_scalar"], &["no_such_list"], &[]);
+}
+
+#[test]
+#[should_panic(expected = "tables_generated.rs has no answer for 0.5.0 ")]
+fn a_paths_ending_with_no_generated_answer_fails_with_the_regeneration_hint() {
+    grammars("0.4.0", "0.5.0").paths_ending(&std::collections::BTreeSet::from([vec!["no_such_tail".to_string()]]));
+}
+
+#[test]
+#[should_panic(expected = "tables_generated.rs has no answer for 0.3.1")]
+fn nesting_prefixes_with_no_generated_answer_fails_with_the_regeneration_hint() {
+    let _ = grammars("0.4.0", "0.3.1").nesting_prefixes();
+}

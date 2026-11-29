@@ -404,6 +404,21 @@ pub fn fr_fr() -> NumberLocale {
         .expect("fixture locale parses")
 }
 
+/// What Vega paints for one category: a number-like text through the axis's number format (`category_label_text`), then
+/// `upper` or `lower` case.
+pub fn category_label_text(text: &str, spec: Option<&str>, case: board_model::style::font::LetterCase) -> Result<String, diagnostic::Diagnostic> {
+    let mut painted = text.to_string();
+    if let Some(spec) = spec.filter(|_| crate::x_errors::reads_as_number(&serde_json::Value::String(text.to_string()))) {
+        let trimmed = text.trim();
+        let number = if trimmed.is_empty() { 0.0 } else { trimmed.parse::<f64>().expect("`reads_as_number` parsed it") };
+        painted = d3_format(spec, number).map_err(diagnostic::diag::err_internal)?;
+    }
+    match case {
+        board_model::style::font::LetterCase::Upper | board_model::style::font::LetterCase::Lower => display_text::case::apply_case(&painted, case.as_str()).map_err(diagnostic::diag::err_internal),
+        _ => Ok(painted),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

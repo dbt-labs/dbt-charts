@@ -12,11 +12,13 @@
 //! when the face asks for them, else hhea), at the instance.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use crate::fonts::FontFile;
 
 use rustybuzz::Face;
+use sha2::{Digest, Sha256};
 
 /// (CSS family, italic, file). One served face per family and style.
 const PAINTED_FACES: &[(&str, bool, &str)] = &[
@@ -39,6 +41,20 @@ const PAINTED_FACES: &[(&str, bool, &str)] = &[
     ),
 ];
 
+/// The served file of a face named as [`crate::weighted::font_file`] names it: an italic's name is its
+/// family's and " Italic".
+pub fn painted_file(face: &str) -> Result<&'static str, String> {
+    let (family, italic) = match face.strip_suffix(" Italic") {
+        Some(family) => (family, true),
+        None => (face, false),
+    };
+    PAINTED_FACES
+        .iter()
+        .find(|(name, painted_italic, _)| *name == family && *painted_italic == italic)
+        .map(|(_, _, file)| *file)
+        .ok_or_else(|| format!("no served face is named {face:?}"))
+}
+
 /// What a stack naming no served face measures in.
 const DEFAULT_SANS: &str = "Inter Variable";
 
@@ -50,12 +66,13 @@ fn normalize(s: &str) -> String {
 }
 
 /// How a run paints: the CSS `font-family` stack, size in px, numeric
-/// `font-weight`, and whether `font-style` is italic.
+/// `font-weight` (`None`: each face's own default instance, how production measures a weight naming no
+/// axis value such as `semibold`), and whether `font-style` is italic.
 #[derive(Clone, Copy, Debug)]
 pub struct Font<'a> {
     pub family: &'a str,
     pub size: f64,
-    pub weight: f32,
+    pub weight: Option<f32>,
     pub italic: bool,
 }
 
@@ -75,6 +92,64 @@ pub struct FontBook {
     files: Vec<File>,
     /// Indexed like `PAINTED_FACES`: the index into `files` of each painted face.
     painted: Vec<usize>,
+    /// Painted faces parsed and instanced once per (face, authored weight): parsing builds the
+    /// GSUB lookup tables, which dominated a board's draw when every `run` redid it.
+    instances: Mutex<Instances>,
+    /// Production-measured faces by (file, authored weight bits), parsed once with their `HVAR`
+    /// deltas: [`Self::production_sum`] otherwise reparsed the face and rebuilt the deltas per label.
+    productions: Mutex<Productions>,
+    /// Shaped runs by a SHA-256 of their complete input (see [`run_key`]): a board sets the same axis
+    /// labels once per panel, and shaping dominated a faceted draw. The book is shared by every render
+    /// of the process, so the memo keeps no caller text, only a digest and a `Run`; at [`RUN_MEMO_CAP`]
+    /// entries of that fixed size it is cleared.
+    runs: Mutex<HashMap<RunKey, Run>>,
+}
+
+type RunKey = [u8; 32];
+
+const RUN_MEMO_CAP: usize = 4096;
+
+/// The digest a run is memoized under. `Font` is destructured whole, so a field it gains does not compile
+/// until the digest covers it; every input of `shape` is the text, the `Font` and the immutable book.
+fn run_key(text: &str, font: &Font) -> RunKey {
+    let Font { family, size, weight, italic } = *font;
+    let mut digest = Sha256::new();
+    for part in [text, family] {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part.as_bytes());
+    }
+    digest.update(size.to_bits().to_le_bytes());
+    match weight {
+        Some(w) => digest.update([&[1][..], &w.to_bits().to_le_bytes()].concat()),
+        None => digest.update([0]),
+    }
+    digest.update([italic as u8]);
+    digest.finalize().into()
+}
+
+type Productions = HashMap<(usize, Option<u32>), Arc<Production>>;
+
+/// A face at its default instance, the `HVAR` deltas of the glyphs measured so far at the weight
+/// its cache key names, and the file whose bytes the face reads.
+struct Production {
+    // Declared first so it drops before `_file`.
+    face: ttf_parser::Face<'static>,
+    _file: Arc<FontFile>,
+    deltas: Mutex<HashMap<u16, f64>>,
+}
+
+/// Instanced faces by (painted face, authored weight bits).
+type Instances = HashMap<(usize, Option<u32>), Arc<Instance>>;
+
+type Plans = HashMap<(rustybuzz::Direction, rustybuzz::Script), Arc<rustybuzz::ShapePlan>>;
+
+/// A parsed face and the font file whose bytes it reads.
+struct Instance {
+    // Declared first so it drops before `_file`.
+    face: Face<'static>,
+    _file: Arc<FontFile>,
+    /// Shape plans by (direction, script): rustybuzz compiles one per `shape` call otherwise.
+    plans: Mutex<Plans>,
 }
 
 /// A font file: its normalized stem and the file the host handed over.
@@ -105,7 +180,7 @@ impl FontBook {
                 Ok(at)
             })
             .collect::<Result<_, String>>()?;
-        Ok(FontBook { files, painted })
+        Ok(FontBook { files, painted, instances: Mutex::default(), productions: Mutex::default(), runs: Mutex::default() })
     }
 
     /// A book of every `.ttf` of `dir`, read now: a host convenience over [`Self::from_files`].
@@ -133,27 +208,45 @@ impl FontBook {
         self.files[self.painted[i]].file.bytes()
     }
 
-    /// The bytes of the face production's `FontBook::face_for` picks for a CSS family list: only
-    /// the first entry names the face, matched against the shipped stems (exact, then a prefix
-    /// with "regular" or "variable" after it, then any prefix, then containment, the first of
-    /// the sorted stems winning a tie), else the body face. Only [`Self::raw_advance`] and [`Self::weighted_advance`] read it.
-    fn production_face(&self, family_list: &str) -> &[u8] {
-        self.production_file(family_list).bytes()
+    /// The file of the face production's `FontBook::face_for` picks for a CSS family list: only the
+    /// first entry names the face, matched against the shipped stems (exact, then a prefix with
+    /// "regular" or "variable" after it, then any prefix, then containment, the first of the sorted
+    /// stems winning a tie), else the body face. A caller instances its measurers at its own weights.
+    pub fn production_file(&self, family_list: &str) -> &Arc<FontFile> {
+        &self.files[self.production_index(family_list)].file
     }
 
-    fn production_file(&self, family_list: &str) -> &Arc<FontFile> {
+    fn production_index(&self, family_list: &str) -> usize {
         let primary = family_list.split(',').next().unwrap_or_default();
-        let found = self
-            .match_shipped(primary)
+        self.match_shipped(primary)
             .or_else(|| self.match_shipped(DEFAULT_SANS))
-            .expect("the body face is a shipped file");
-        &self.files[found].file
+            .expect("the body face is a shipped file")
     }
 
-    /// The mdsvg measurer of the face [`Self::production_face`] picks for `family_list`: the one
+    fn production(&self, family: &str, axis: Option<f32>) -> Result<Arc<Production>, String> {
+        let index = self.production_index(family);
+        let key = (index, axis.map(f32::to_bits));
+        if let Some(hit) = self.productions.lock().unwrap().get(&key) {
+            return Ok(hit.clone());
+        }
+        let file = self.files[index].file.clone();
+        // SAFETY: as in `instance`: `face` reads `file`'s immutable heap buffer, which the
+        // `Production` keeps alive and outlives `face`.
+        let bytes: &'static [u8] = unsafe { std::mem::transmute(file.bytes()) };
+        let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| e.to_string())?;
+        let made = Arc::new(Production { face, _file: file, deltas: Mutex::default() });
+        Ok(self.productions.lock().unwrap().entry(key).or_insert(made).clone())
+    }
+
+    /// The mdsvg measurer of the face [`Self::production_file`] picks for `family_list`: the one
     /// `font_measure.py`'s reservation composition measures a glyph's advance through.
     pub fn production_measurer(&self, family_list: &str) -> Arc<crate::fonts::FontMeasurer> {
-        self.production_file(family_list).measurer(0, None)
+        self.production_measurer_at(family_list, None)
+    }
+
+    /// [`Self::production_measurer`] instanced at `weight` when given: `get_weighted_font_measurer`.
+    pub fn production_measurer_at(&self, family_list: &str, weight: Option<f32>) -> Arc<crate::fonts::FontMeasurer> {
+        self.production_file(family_list).measurer(0, weight)
     }
 
     fn match_shipped(&self, family: &str) -> Option<usize> {
@@ -187,7 +280,7 @@ impl FontBook {
     /// not serve (a system font, a generic keyword) is skipped, since its
     /// metrics are unreadable here. A stack naming no served face measures as
     /// Inter, as production does.
-    fn stack(&self, font: &Font) -> Result<Vec<Face<'_>>, String> {
+    fn stack(&self, font: &Font) -> Result<Vec<Arc<Instance>>, String> {
         let mut faces = Vec::new();
         let served = |name: &str| {
             let face = |italic: bool| {
@@ -211,27 +304,51 @@ impl FontBook {
 
     /// Face `i` instanced at `weight`, clamped to its `wght` axis; a face
     /// with no `wght` axis paints every weight with its one instance.
-    fn instance(&self, i: usize, weight: f32) -> Result<Face<'_>, String> {
-        let mut face = Face::from_slice(self.painted_bytes(i), 0).ok_or("rustybuzz refused a face")?;
+    fn instance(&self, i: usize, weight: Option<f32>) -> Result<Arc<Instance>, String> {
+        let key = (i, weight.map(f32::to_bits));
+        if let Some(hit) = self.instances.lock().unwrap().get(&key) {
+            return Ok(hit.clone());
+        }
+        let file = self.files[self.painted[i]].file.clone();
+        // SAFETY: `face` reads `file`'s bytes, an immutable `Arc<[u8]>` heap buffer that does not
+        // move, and the `Instance` keeps `file` alive and drops `face` first.
+        let bytes: &'static [u8] = unsafe { std::mem::transmute(file.bytes()) };
+        let mut face = Face::from_slice(bytes, 0).ok_or("rustybuzz refused a face")?;
         let wght = ttf_parser::Tag::from_bytes(b"wght");
         let axis = face
             .variation_axes()
             .into_iter()
             .find(|axis| axis.tag == wght);
-        if let Some(axis) = axis {
+        if let (Some(axis), Some(weight)) = (axis, weight) {
             let value = weight.clamp(axis.min_value, axis.max_value);
             face.set_variations(&[rustybuzz::Variation { tag: wght, value }]);
         }
-        Ok(face)
+        let made = Arc::new(Instance { face, _file: file, plans: Mutex::default() });
+        Ok(self.instances.lock().unwrap().entry(key).or_insert(made).clone())
     }
 
     /// The advance, ascent and descent of `text` set on one line in `font`.
     pub fn run(&self, text: &str, font: &Font) -> Result<Run, String> {
-        let faces = self.stack(font)?;
-        let mut run = vertical(&faces[0], font.size, None);
+        let key = run_key(text, font);
+        if let Some(hit) = self.runs.lock().unwrap().get(&key) {
+            return Ok(*hit);
+        }
+        let run = self.shape(text, font)?;
+        let mut memo = self.runs.lock().unwrap();
+        if memo.len() >= RUN_MEMO_CAP {
+            memo.clear();
+        }
+        memo.insert(key, run);
+        Ok(run)
+    }
+
+    fn shape(&self, text: &str, font: &Font) -> Result<Run, String> {
+        let held = self.stack(font)?;
+        let faces: Vec<&Face> = held.iter().map(|i| &i.face).collect();
+        let mut run = vertical(faces[0], font.size, None);
         for (face, segment) in segments(&faces, text) {
             let f = &faces[face];
-            run.advance += shaped_units(f, segment) / f.units_per_em() as f64 * font.size;
+            run.advance += shaped_units(&held[face], segment) / f.units_per_em() as f64 * font.size;
             run = vertical(f, font.size, Some(run));
         }
         Ok(run)
@@ -241,12 +358,12 @@ impl FontBook {
     /// (`FontBook::measure_at_weight` in this crate): each cluster's `hmtx` advance at the
     /// face's default instance plus its `HVAR` delta at `font.weight`, no kerning, no
     /// shaping. A face with no `wght` axis books no delta. The face is the one production's
-    /// `face_for` resolves ([`Self::production_face`]: the stack's first entry only, matched
+    /// `face_for` resolves ([`Self::production_file`]: the stack's first entry only, matched
     /// fuzzily, else Inter); production first maps the family to its stand-in
     /// ([`crate::stand_in_family`]), which the caller applies. Only a verdict that production
     /// takes on these sums may read it.
     pub fn raw_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.production_sum(text, font, false)
+        self.production_sum(text, font.family, font.size, false, font.weight)
     }
 
     /// [`Self::raw_advance`] for a verdict production takes at the painted weight
@@ -254,7 +371,15 @@ impl FontBook {
     /// regular one included, and production fails there rather than measure the default instance.
     /// `font.family` names the stack as production's measurer receives it, quotes and all.
     pub fn weighted_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.production_sum(text, font, true)
+        self.production_sum(text, font.family, font.size, true, font.weight)
+    }
+
+    /// [`Self::weighted_advance`] for an authored CSS weight resolved by `css_weight_axis`: `None` is a
+    /// weight that names no axis value (`"semibold"`), which production measures at the face's default
+    /// instance (`get_weighted_font_measurer`'s unweighted fallback, `font_measure.py`), as the browser
+    /// paints it at its default weight.
+    pub fn painted_advance(&self, text: &str, family: &str, size: f64, axis: Option<f32>) -> Result<f64, String> {
+        self.production_sum(text, family, size, axis.is_some(), axis)
     }
 
     /// `text` whole when it fits `width`; otherwise its longest prefix, trailing spaces dropped,
@@ -276,42 +401,50 @@ impl FontBook {
         Ok(crate::centered_baseline(f64::from(hhea.ascender) / upem, f64::from(hhea.descender).abs() / upem, size))
     }
 
-    fn production_sum(&self, text: &str, font: &Font, instanced: bool) -> Result<f64, String> {
-        let bytes = self.production_face(font.family);
-        let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| e.to_string())?;
+    /// The cap height, in ems, of the face `centered_baseline_offset` picks (OS/2 `sCapHeight`).
+    pub fn cap_height_em(&self, family: &str) -> Result<f64, String> {
+        let painted = if crate::weighted::registry_family(family) == "Source Serif 4" { "Source Serif 4" } else { DEFAULT_SANS };
+        let face = PAINTED_FACES.iter().position(|(name, italic, _)| *name == painted && !italic).expect("a served face");
+        let face = ttf_parser::Face::parse(self.painted_bytes(face), 0).map_err(|e| e.to_string())?;
+        let cap = face.capital_height().expect("a served face declares its cap height");
+        Ok(f64::from(cap) / f64::from(face.units_per_em()))
+    }
+
+    fn production_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>) -> Result<f64, String> {
+        let production = self.production(family, axis)?;
+        let face = &production.face;
         let wght = ttf_parser::Tag::from_bytes(b"wght");
         let has_axis = face.variation_axes().into_iter().any(|a| a.tag == wght);
-        if instanced && !has_axis {
+        if let (true, Some(axis), false) = (instanced, axis, has_axis) {
             return Err(format!(
                 "text: {:?} has no wght axis to instance at {}",
-                font.family, font.weight
+                family, axis
             ));
         }
-        let deltas = if has_axis {
-            let glyphs = text
-                .chars()
-                .filter_map(|c| face.glyph_index(c))
-                .map(|g| g.0);
-            Some(crate::fonts::weighted_advance_deltas(
-                &face,
-                font.weight,
-                glyphs,
-            )?)
-        } else {
-            None
+        let glyphs: Vec<u16> = match axis {
+            Some(_) if has_axis => text.chars().filter_map(|c| face.glyph_index(c)).map(|g| g.0).collect(),
+            _ => Vec::new(),
         };
+        let mut held = production.deltas.lock().unwrap();
+        if let (Some(axis), true) = (axis, has_axis) {
+            let missing: Vec<u16> = glyphs.iter().copied().filter(|g| !held.contains_key(g)).collect();
+            // Also run for no missing glyphs: a face without `HVAR` must refuse every text.
+            if !missing.is_empty() || held.is_empty() {
+                held.extend(crate::fonts::weighted_advance_deltas(face, axis, missing)?);
+            }
+        }
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
         let (mut units, mut at) = (0.0_f64, 0);
         while at < codepoints.len() {
-            let (advance, glyph, len) = crate::cluster_advance(&face, &codepoints, at);
+            let (advance, glyph, len) = crate::cluster_advance(face, &codepoints, at);
             // Two adds, not one: production sums them as two statements.
             units += advance;
-            if let (Some(deltas), Some(g)) = (&deltas, glyph) {
-                units += deltas.get(&g).copied().unwrap_or(0.0);
+            if let Some(g) = glyph.filter(|g| glyphs.contains(g)) {
+                units += held.get(&g).copied().unwrap_or(0.0);
             }
             at += len;
         }
-        Ok(units / face.units_per_em() as f64 * font.size)
+        Ok(units / face.units_per_em() as f64 * size)
     }
 }
 
@@ -320,7 +453,7 @@ impl FontBook {
 /// character before it when that face maps it, so an emoji sequence is set in
 /// one face; a character no face maps stays in the current face (it paints as
 /// that face's missing glyph).
-fn segments<'t>(faces: &[Face], text: &'t str) -> Vec<(usize, &'t str)> {
+fn segments<'t>(faces: &[&Face], text: &'t str) -> Vec<(usize, &'t str)> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut current: Option<usize> = None;
@@ -347,11 +480,23 @@ fn segments<'t>(faces: &[Face], text: &'t str) -> Vec<(usize, &'t str)> {
 }
 
 /// The shaped advance of `text` in `face`, in font units.
-fn shaped_units(face: &Face, text: &str) -> f64 {
+fn shaped_units(face: &Instance, text: &str) -> f64 {
     let mut buf = rustybuzz::UnicodeBuffer::new();
     buf.push_str(text);
     buf.guess_segment_properties();
-    let glyphs = rustybuzz::shape(face, &[], buf);
+    let key = (buf.direction(), buf.script());
+    let plan = face
+        .plans
+        .lock()
+        .unwrap()
+        .entry(key)
+        .or_insert_with(|| {
+            // `script()` reads an unguessed script as UNKNOWN; `rustybuzz::shape` takes it as `None`.
+            let script = Some(key.1).filter(|s| *s != rustybuzz::script::UNKNOWN);
+            Arc::new(rustybuzz::ShapePlan::new(&face.face, key.0, script, None, &[]))
+        })
+        .clone();
+    let glyphs = rustybuzz::shape_with_plan(&face.face, &plan, buf);
     glyphs
         .glyph_positions()
         .iter()

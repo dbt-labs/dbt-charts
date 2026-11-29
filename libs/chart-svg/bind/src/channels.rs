@@ -1,52 +1,15 @@
-//! A chart's data-bound style channels: `color:` on the families that take one and
-//! a KPI's `background:`. `channel.py::normalize_chart_channels`, `_channels.py::
-//! _flag_quantitative_color` / `flag_categorical_color` and `_wide_fields.py::
-//! resolve_wide_measure_channels`, over the seam's typed charts.
-//!
-//! Every channel the seam can carry is a bare column name. It is a series channel, or,
-//! when the chart's own `style.color.gradient` is set, a gradient channel carrying that
-//! scale (the gradient's stops are baked downstream, where the palette is known). What
-//! authors a literal or conditional channel never reaches here as a string and is
-//! refused by name; conditional formatting belongs to the table and KPI family binds.
+//! A chart's `color:` gradient and magnitude-color verdicts (`_channels.py::_flag_quantitative_color`,
+//! `_is_magnitude_colored`).
 
-use std::collections::HashSet;
-
-use board_model::chart::{CartesianChartFields, Chart, ColorColumn, Columns};
-use board_model::facet::Channel as ColumnName;
+use board_model::chart::{Chart, ColorColumn, Columns};
 use board_model::primitives::ScaleTargetConfig;
 use board_model::style::style::Style;
 use model_core::Patch;
 use column_types::Dataset;
-use diagnostic::Diagnostic;
+use diagnostic::{diag, Diagnostic};
 use crate::temporal::{infer_vega_type, VegaType};
 
 use crate::style::set;
-use crate::wide::{WIDE_LABEL_FIELD, WIDE_SERIES_SEPARATOR};
-
-/// How a channel paints from its field.
-#[derive(Debug, Clone)]
-pub enum Mode {
-    Series,
-    /// A continuous scale the chart's `style.color.gradient` authors.
-    Gradient(ScaleTargetConfig),
-}
-
-/// A channel bound to one data field.
-#[derive(Debug, Clone)]
-pub struct Channel {
-    pub data_field: String,
-    pub mode: Mode,
-    /// A series channel's sampled values are all numbers: a continuous ramp, not
-    /// categories. Only the `color` channel carries it.
-    pub quantitative_data: bool,
-    /// A board-wide category scale binds this series channel's field.
-    pub categorical: bool,
-}
-
-#[derive(Debug, Default)]
-pub struct Channels {
-    pub color: Option<Channel>,
-}
 
 /// The gradient a chart's own `style.color` authors (`None`: it authors none). `own` is the
 /// chart's `style:` alone as a board-style layer; the scale is the chart's total one, which
@@ -68,131 +31,31 @@ pub fn style_gradient<'a>(chart: &'a Chart, own: &Patch<Style>) -> Option<&'a Sc
     set(authored).and(total.as_ref())
 }
 
-/// What a chart authors of its channels.
-struct Authored<'a> {
-    color: Option<&'a str>,
-    /// A wide `y: [...]` on a family that folds it.
-    wide_measures: Option<Vec<&'a str>>,
-}
-
-fn authored(chart: &Chart) -> Authored<'_> {
-    fn cartesian(fields: &CartesianChartFields, folds: bool) -> Authored<'_> {
-        Authored {
-            color: fields.color.as_ref().map(ColorColumn::as_str),
-            wide_measures: match &fields.y {
-                Some(Columns::Many(measures)) if folds => {
-                    Some(measures.iter().map(ColumnName::as_str).collect())
-                }
-                _ => None,
-            },
-        }
-    }
-    fn colored(color: &Option<ColorColumn>) -> Authored<'_> {
-        Authored {
-            color: color.as_ref().map(ColorColumn::as_str),
-            wide_measures: None,
-        }
-    }
-    match chart {
-        Chart::Bar(c) | Chart::Funnel(c) => cartesian(&c.cartesian, true),
-        Chart::Histogram(c) => cartesian(&c.cartesian, false),
-        Chart::Line(c) => cartesian(&c.cartesian, true),
-        Chart::Area(c) => cartesian(&c.cartesian, true),
-        Chart::Scatter(c) => cartesian(&c.cartesian, true),
-        Chart::Heatmap(c) => colored(&c.cartesian.color),
-        Chart::Pie(c) | Chart::Donut(c) => colored(&c.radial.color),
-        Chart::Geoshape(c) | Chart::Map(c) => colored(&c.geo.color),
-        Chart::PointMap(c) | Chart::BubbleMap(c) => colored(&c.geo.color),
-        Chart::Kpi(_) | Chart::SparkBar(_) | Chart::Table(_) | Chart::Callout(_) | Chart::Custom(_) => Authored {
-            color: None,
-            wide_measures: None,
-        },
-    }
-}
-
 /// `_flag_quantitative_color`'s test (`core/utils.py::vega_infers_quantitative`): the verdict
 /// `infer_vega_type_from_data` returns first, over the first rows' cells.
-fn infers_quantitative(dataset: &Dataset, field: &str) -> Result<bool, Diagnostic> {
+pub(crate) fn infers_quantitative(dataset: &Dataset, field: &str) -> Result<bool, Diagnostic> {
     let kind = infer_vega_type(&dataset.schema, &dataset.rows, field).map_err(Diagnostic::refused)?;
     Ok(kind == VegaType::Quantitative)
 }
 
-/// `channel.py::_validate_channel_field` against the declared columns: a name the
-/// schema lacks is an error, and a `#`-prefixed one reads as a literal color typo.
-fn validate_field(channel: &str, field: &str, dataset: &Dataset) -> Result<(), Diagnostic> {
-    if dataset.schema.0.contains_key(field) {
-        return Ok(());
-    }
-    if field.starts_with('#') {
-        return Err(Diagnostic::refused(format!(
-            "Channel '{channel}': '{field}' looks like a literal color, but a channel binds a data column. Set a literal color on the chart's mark, e.g. for a bar chart:\n  style:\n    marks:\n      bar:\n        color: \"{field}\""
-        )));
-    }
-    let mut available: Vec<&str> = dataset.schema.0.keys().map(String::as_str).collect();
-    available.sort_unstable();
-    Err(Diagnostic::refused(format!(
-        "Channel '{channel}' column '{field}' not found. Available: {available:?}"
-    )))
+/// A heatmap whose error production raises while it renders is still painted by a number or not: `ChartIdentity.from_resolved`
+/// reads the resolved chart, which exists by then. A failure while production resolves the chart carries the normalized
+/// identity, never marked, so the caller gates on [`crate::checks::raised_at_render`]. Only a heatmap is read here: a bar or
+/// line card raised at render differs from production in the same way. A dataset the render-time error left unread is a bug.
+pub fn failed_magnitude_colored(chart: &Chart, own: &Patch<Style>, run: &crate::run::RunResult) -> Result<bool, Diagnostic> {
+    let Chart::Heatmap(heat) = chart else { return Ok(false) };
+    let Some(query) = crate::query_id(chart)? else { return Ok(false) };
+    let dataset = run.datasets.get(query).ok_or_else(|| diag::err_internal("a heatmap raised at render has its query's result"))?;
+    let wide = matches!(&heat.cartesian.y, Some(Columns::Many(_)));
+    magnitude_colored(chart, own, dataset, heat.cartesian.color.as_ref().map(ColorColumn::as_str).filter(|_| !wide))
 }
 
-/// The channels `chart` binds over its `dataset`. `categorical_fields` are the
-/// fields the board's category scales bind; `gradient` is the chart's own
-/// `style.color.gradient`, which turns its `color:` field into a gradient channel
-/// .
-pub fn bind_channels(
-    chart: &Chart,
-    dataset: &Dataset,
-    categorical_fields: &HashSet<&str>,
-    gradient: Option<&ScaleTargetConfig>,
-) -> Result<Channels, Diagnostic> {
-    let authored = authored(chart);
-    let mut channels = Channels::default();
-    let color = authored.color;
-    if color.is_none() && gradient.is_some() {
-        return Err(Diagnostic::refused(
-            "style.color: {gradient: ...} requires chart.color to name a data field",
-        ));
+
+/// `_is_magnitude_colored`: the `color:` channel paints a quantitative value, by an authored gradient (`style_gradient`) or by
+/// the first ten cells of the column (`infers_quantitative`). A chart with no `color:` paints none.
+pub(crate) fn magnitude_colored(chart: &Chart, own: &Patch<Style>, dataset: &Dataset, color: Option<&str>) -> Result<bool, Diagnostic> {
+    match color {
+        Some(field) => Ok(style_gradient(chart, own).is_some() || (!field.is_empty() && infers_quantitative(dataset, field)?)),
+        None => Ok(false),
     }
-    if let Some(field) = color {
-        // An empty field names no column: Python skips validation and sampling for it.
-        if !field.is_empty() {
-            validate_field("color", field, dataset)?;
-        }
-        channels.color = Some(match gradient {
-            Some(scale) => Channel {
-                data_field: field.to_string(),
-                mode: Mode::Gradient(scale.clone()),
-                quantitative_data: false,
-                categorical: false,
-            },
-            None => Channel {
-                data_field: field.to_string(),
-                mode: Mode::Series,
-                quantitative_data: !field.is_empty() && infers_quantitative(dataset, field)?,
-                categorical: categorical_fields.contains(field),
-            },
-        });
-    }
-    if let Some(measures) = authored.wide_measures {
-        if gradient.is_some() {
-            return Err(Diagnostic::refused(
-                "wide y: [...] combined with a gradient color is not bound (ERR_MULTI_Y_COLOR_CONFLICT)",
-            ));
-        }
-        if authored.color.is_some() {
-            if let Some(measure) = measures.iter().find(|m| m.contains(WIDE_SERIES_SEPARATOR)) {
-                return Err(Diagnostic::refused(format!(
-                    "measure {measure:?} contains the wide-series separator {WIDE_SERIES_SEPARATOR:?} \
-                     (ERR_WIDE_MEASURE_NAME_CONTAINS_SEPARATOR)"
-                )));
-            }
-        }
-        channels.color = Some(Channel {
-            data_field: WIDE_LABEL_FIELD.to_string(),
-            mode: Mode::Series,
-            quantitative_data: false,
-            categorical: false,
-        });
-    }
-    Ok(channels)
 }

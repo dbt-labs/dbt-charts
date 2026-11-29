@@ -16,6 +16,8 @@
 //! `step` with `loopbacks`, and a label that would overlap another label or
 //! a node.
 
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use ::layout::scene_path::scene_path;
 use display_text::language::tr;
 use std::collections::HashMap;
@@ -26,10 +28,11 @@ use serde_json::Value;
 use d3rs::sankey::{ribbon_area, Align, Sankey};
 use d3rs::sankey_circular::SankeyCircular;
 
-use crate::common::{plain_title_height, plain_title_node, Font, TitleStyle};
+use crate::common::{plain_title_height, plain_title_node};
 use crate::contract::{MUTED, ROLE_HEADER};
 use ::layout::contract::{aria_attrs, mark_group, ItemRole};
-use crate::frame::ChartFrame;
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::ChartFrameExt;
 use measure::FontBook;
 use scene::{Attrs, Bounds, Chars, Escape, Node, PathData, Role, Run, Shape};
 use crate::Payload;

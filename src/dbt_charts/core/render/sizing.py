@@ -134,6 +134,7 @@ from dbt_charts.core.compile.resolve.style.markdown_style import (
 from dbt_charts.core.compile.sizing import (
     DEFAULT_GRID_COLUMNS,
     cols_item_widths,
+    grid_cells,
     grid_span_width,
     item_grid_span,
     nested_content_geometry,
@@ -1238,9 +1239,8 @@ def _measure_grid_layout_height(
     Budget and demand must be the same number for a grid whose items state
     their own ``row`` (what compile authors), so this measures the grid the way
     ``_calculate_grid_dimensions`` lays it out: each row costs its tallest
-    item, and only rows that hold something cost anything. An auto-flow grid
-    assembled in-process is the one exception — assignment's placement pass
-    mutates ``item.row`` after this has already read it. A mean over items
+    item, and only rows that hold something cost anything. Both read the
+    cells from ``grid_cells``. A mean over items
     instead of a per-row max under-asks for every grid whose items-per-row
     varies — which, for a grid authored tile-by-tile, is the normal case.
     """
@@ -1250,8 +1250,7 @@ def _measure_grid_layout_height(
     col_width = (available_width - total_gap_x) / columns
 
     row_heights: dict[int, float] = {}
-    for item in items:
-        item_row = item.row or 0  # type-state: silent_fallback — unset row is row 0
+    for item, (item_row, _) in zip(items, grid_cells(items, columns), strict=True):
         item_col_span, item_row_span = item_grid_span(item)
         resolved = _resolve_layout_height(item, 0.0)
         if resolved is None:
@@ -2276,60 +2275,7 @@ def _calculate_grid_dimensions(
     total_gap_x = effective_gap * (columns - 1)
     col_width = (available_width - total_gap_x) / columns
 
-    # Auto-flow items without explicit positions
-    # Track occupied cells as a set of (col, row) tuples
-    occupied: set[tuple[int, int]] = set()
-
-    # First pass: mark cells occupied by items with explicit positions
-    for item in items:
-        if item.col is not None and item.row is not None:
-            item_col_span, item_row_span = item_grid_span(item)
-            for c in range(item.col, item.col + item_col_span):
-                for r in range(item.row, item.row + item_row_span):
-                    occupied.add((c, r))
-
-    # Second pass: auto-place items without explicit positions
-    current_col = 0
-    current_row = 0
-
-    for item in items:
-        if item.col is None or item.row is None:
-            item_col_span, item_row_span = item_grid_span(item)
-
-            # Find next available position that fits the item
-            placed = False
-            while not placed:
-                # Check if item fits at current position
-                fits = True
-                if current_col + item_col_span > columns:
-                    # Doesn't fit, move to next row
-                    current_col = 0
-                    current_row += 1
-                    continue
-
-                # Check if all cells are available
-                for c in range(current_col, current_col + item_col_span):
-                    for r in range(current_row, current_row + item_row_span):
-                        if (c, r) in occupied:
-                            fits = False
-                            break
-                    if not fits:
-                        break
-
-                if fits:
-                    # Place the item
-                    item.col = current_col
-                    item.row = current_row
-                    # Mark cells as occupied
-                    for c in range(current_col, current_col + item_col_span):
-                        for r in range(current_row, current_row + item_row_span):
-                            occupied.add((c, r))
-                    placed = True
-                    # Move to next column for next item
-                    current_col += item_col_span
-                else:
-                    # Try next column
-                    current_col += 1
+    cells = grid_cells(items, columns)
 
     # Calculate content-aware row height
     # Find max content height per row, then average
@@ -2342,8 +2288,7 @@ def _calculate_grid_dimensions(
     # resulting row height rather than squashing it.
     specified_rows: set[int] = set()
 
-    for item in items:
-        item_row = item.row or 0
+    for item, (item_row, _) in zip(items, cells, strict=True):
         item_col_span, item_row_span = item_grid_span(item)
 
         # User-specified height takes precedence
@@ -2395,9 +2340,8 @@ def _calculate_grid_dimensions(
     spare = available_height - total_gap_y - sum(row_heights.values())
     if fill_height and spare > 0:
         growing_rows: set[int] = set()
-        for item in items:
+        for item, (first_row, _) in zip(items, cells, strict=True):
             if _takes_spare_height(item, len(items) == 1, variable_values):
-                first_row = item.row or 0  # type-state: silent_fallback — unset: row 0
                 growing_rows.update(
                     range(first_row, first_row + item_grid_span(item)[1])
                 )
@@ -2417,9 +2361,7 @@ def _calculate_grid_dimensions(
         current_y += row_heights[r] + effective_gap
 
     # Position each item
-    for item in items:
-        item_col = item.col or 0
-        item_row = item.row or 0
+    for item, (item_row, item_col) in zip(items, cells, strict=True):
         item_col_span, item_row_span = item_grid_span(item)
 
         # Calculate pixel position

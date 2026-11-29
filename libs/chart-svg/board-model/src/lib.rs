@@ -120,8 +120,10 @@ pub mod ids;
 pub mod names;
 pub mod nested;
 pub mod palette;
+pub mod preset;
 pub mod primitives;
 pub mod query;
+pub mod rust_only_links;
 pub mod regional;
 pub mod rule;
 pub mod sql_analysis;
@@ -220,6 +222,7 @@ macro_rules! string_enum {
                             links_at: &[],
                             fills_at: &[],
                             local: false,
+                            cascade: false,
                             nested_drop: false,
                             nullable: false,
                             fill: None,
@@ -231,6 +234,8 @@ macro_rules! string_enum {
                             role: None,
                             arm_pattern: false,
                             min_items: None,
+                            color_keywords: None,
+                            color_keywords_at: &[],
                         },
                     }),+],
                     constraints: &[],

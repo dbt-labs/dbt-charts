@@ -12,7 +12,7 @@ use scene::{Attrs, Node, Role};
 use super::bind::{Bound, Coloring};
 use super::{
     cell_nodes, category_legend_entries, date_gradient_def, date_legend_values, date_scale, dated_bands, flat_label,
-    legend_date_label, rotated_label, svg_text_anchor, tick_line, y_labels_own_side, GradientColors, LabelFace,
+    rotated_label, svg_text_anchor, tick_line, y_labels_own_side, GradientColors, LabelFace,
     AXIS_TRANSLATE, BREATHING_ROOM_PX,
 };
 use diagnostic::Diagnostic;
@@ -25,9 +25,13 @@ use crate::families::legend::{
     slide_block, drawn_symbol_legend, vega_legend, LegendEntry, LegendSymbol, VEGA_GRADIENT_LENGTH_MAX,
     VEGA_GRADIENT_LENGTH_MIN,
 };
-use crate::families::temporal::{axis_time_format, fold_steep, resolve_vertical_temporal_labels, rewrite_with_expr, AuthoredTimeFormat, ExprBands, TemporalLabel};
+use ::bind::time_format::AuthoredTimeFormat;
+use ::layout::time_labels::{fold_steep, rewrite_with_expr, ExprBands, TemporalLabel};
+use crate::families::temporal::axis_time_format;
+use ::layout::time_labels::resolve_vertical_temporal_labels;
 use ::bind::temporal::{TimeUnit};
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::layout::{IntrinsicWidth, Layout, Rect};
 use crate::vega_fit::{self, Bounds};
 use crate::common::AxisStyle;
@@ -63,6 +67,7 @@ struct YEdge<'a> {
 #[allow(clippy::too_many_arguments)]
 fn y_date_labels(
     domain: &[String],
+    bands: &[String],
     grain: Option<TimeUnit>,
     ax_y: &AxisStyle,
     chart_h: f64,
@@ -74,8 +79,8 @@ fn y_date_labels(
     let Some(data_tu) = grain else {
         return Ok((None, None));
     };
-    let bands = dated_bands(domain);
-    let dated: Vec<String> = bands.iter().map(|&i| domain[i].clone()).collect();
+    let dated_at = dated_bands(domain);
+    let dated: Vec<String> = dated_at.iter().map(|&i| domain[i].clone()).collect();
     let labels_cfg = &ax_y.labels;
     let authored = AuthoredTimeFormat::parse(
         "heatmap",
@@ -95,18 +100,22 @@ fn y_date_labels(
         authored,
     )?;
     let greedy_gap = (!ladder.fits && overlap.skip).then_some(min_gap);
-    let labels = ladder.labels.into_iter().map(|l| TemporalLabel { domain_idx: bands[l.domain_idx], ..l }).collect::<Vec<_>>();
+    let labels = ladder.labels.into_iter().map(|l| TemporalLabel { domain_idx: dated_at[l.domain_idx], ..l }).collect::<Vec<_>>();
     let labels = match labels_cfg.expr.as_deref() {
         Some(expr) => {
-            let expr = ::layout::labels_expr::Expr::parse(expr).map(|e| e.on("y")).map_err(|e| format!("heatmap: {e:?}"))?;
-            rewrite_with_expr(labels, domain, &expr, ExprBands::KeptByLadder).map_err(|e| format!("heatmap: {e}"))?
+            let expr = ::layout::labels_expr::parse_on(expr, "y").map_err(|e| format!("heatmap: {e}"))?;
+            rewrite_with_expr(labels, domain, &expr, ExprBands::KeptByLadder, &crate::labels_expr::env()).map_err(|e| format!("heatmap: {e}"))?
         }
         None => fold_steep(labels, labels_cfg.angle, data_tu),
     };
     let labels = labels_cfg.cased_labels(labels)?;
     let labels = labels
         .into_iter()
-        .map(|l| AxisLabel::measured(l.domain_idx, l.row1, l.row2, &|t| fonts.measure(t, family, font_size)))
+        .map(|l| {
+            let date = &domain[l.domain_idx];
+            let band = bands.iter().position(|band| band == date).expect("a ladder date is a band of its own axis");
+            AxisLabel::measured(band, l.row1, l.row2, &|t| fonts.measure(t, family, font_size))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((Some(labels), greedy_gap))
 }
@@ -144,7 +153,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             .style
             .label_usable_ratio
             .ok_or("heatmap: label_usable_ratio absent (theme required for the x axis ladder)")?;
-        Some(HeatmapXAxis::dates(&bound.x.first_seen, data_tu, ax_x, w, usable_ratio, fonts)?)
+        Some(HeatmapXAxis::dates(&bound.x.first_seen, &bound.x.domain, data_tu, ax_x, w, usable_ratio, fonts)?)
     } else {
         None
     };
@@ -195,6 +204,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let y_label_limit = ax_y.labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
     let (y_dates, y_greedy_gap) = y_date_labels(
         &bound.y.first_seen,
+        y_domain,
         bound.y.grain,
         ax_y,
         h,
@@ -278,8 +288,8 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     diagnostics.extend(x_cut);
     diagnostics.extend(y_cut);
     let x_dates = x_dates.map(|axis| axis.with_caption_title(&x_title_text));
-    let x_title_w = crate::common::widest_title_line(&ax_x.title, &x_title_text, fonts)?;
-    let y_title_w = crate::common::widest_title_line(&ax_y.title, &y_title_text, fonts)?;
+    let x_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_x.title, &x_title_text, fonts)?;
+    let y_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_y.title, &y_title_text, fonts)?;
     let x_title_extra = crate::common::x_title_extra(&ax_x.title, &x_title_text);
     let y_title_extra = crate::common::y_title_extra(&ax_y.title, &y_title_text);
     // Where the rotated title starts from: the row labels' outer edge, which
@@ -314,7 +324,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let has_legend = r.legend.visible && !strip_on;
     let strip = if strip_on { Some(strip_key(bound, fonts)?.fits(frame.avail_w())?) } else { None };
     let strip_h = strip.as_ref().map_or(0.0, |s| s.height);
-    let legend_edge = r.legend.position.edge.as_str();
+    let legend_edge = r.legend.position.edge;
     let legend_floats = r.legend.position.overlay;
     let grad_id = bound.gradient_id.as_str();
     let leg_label_font = &r.legend.label.font;
@@ -336,7 +346,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
             let widest = |length: f64| -> Result<Option<f64>, String> {
                 let labels = date_legend_values(*min, *max, length, r.legend.values.as_deref(), *aware)?
                     .into_iter()
-                    .map(|day| legend_date_label(day, *aware))
+                    .map(|day| ::bind::temporal::date_label(day, *aware, true))
                     .collect::<Result<Vec<_>, _>>()?;
                 measure.widest_shaped(&labels, leg_label_family, leg_label_size)
             };
@@ -354,7 +364,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     // mirror's ghost rule layer strokes the same color, which turns a
     // numeric gradient into a symbol legend too: a stroked circle per rung.
     // A pattern ramp has no gradient to draw: it reads as stepped swatches.
-    let ramp_legend = r.patterns.spec().is_some_and(|spec| spec.scale != crate::pattern::Scale::Category);
+    let ramp_legend = r.patterns.spec().is_some_and(|spec| spec.scale != board_model::palette::PatternKind::Categorical);
     let ladder_symbols = (mirror_active || ramp_legend) && !matches!(bound.coloring, Coloring::Categories(_));
     let symbol_entries: Vec<LegendEntry> = match &bound.coloring {
         Coloring::Categories(scale) => category_legend_entries(scale, r.legend.values.as_deref()),
@@ -675,7 +685,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
                 continue;
             }
             let row1_y = plot_top + center + measure::baseline_shift("middle", y_label_fs);
-            for (text, y) in [(row1, row1_y), (row2, row1_y + vega_fit::label_row_advance(y_label_fs))] {
+            for (text, y) in [(row1, row1_y), (row2, row1_y + crate::text::line_height(y_label_fs))] {
                 if !text.is_empty() {
                     items.push(flat_label(Role::Axis, (y_label_x, y), &face, hidden, text));
                 }
@@ -735,7 +745,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
         }
         (None, Coloring::DateGradient { min, max, aware }) if vertical_gradient => {
             let ticks = date_legend_values(*min, *max, plot_h, r.legend.values.as_deref(), *aware)?;
-            let labels = ticks.iter().map(|d| legend_date_label(*d, *aware)).collect::<Result<Vec<_>, _>>()?;
+            let labels = ticks.iter().map(|d| ::bind::temporal::date_label(*d, *aware, true)).collect::<Result<Vec<_>, _>>()?;
             let bar = VerticalGradient {
                 gradient_id: grad_id,
                 title: leg_title_text,
@@ -769,15 +779,15 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
 
 /// The stepped strip key of a ramp-patterned numeric color: each step's paint, and the scale's
 /// two ends in the value-label format.
-fn strip_key(bound: &Bound, fonts: &FontBook) -> Result<crate::families::strip_key::StripKey, String> {
+fn strip_key(bound: &Bound, fonts: &FontBook) -> Result<::layout::plot::strip_key::StripKey, String> {
     let r = &bound.r;
     let Coloring::Gradient { min, max, .. } = &bound.coloring else {
         return Err(diagnostic::refuse!("heatmap: a `strip_key` on a non-numeric color is not supported"));
     };
-    let spec = r.patterns.spec().filter(|spec| spec.scale == crate::pattern::Scale::Sequential).ok_or_else(|| diagnostic::refuse!("heatmap: a `strip_key` without a sequential pattern ramp (`tints`) is not supported"))?;
+    let spec = r.patterns.spec().filter(|spec| spec.scale == board_model::palette::PatternKind::Sequential).ok_or_else(|| diagnostic::refuse!("heatmap: a `strip_key` without a sequential pattern ramp (`tints`) is not supported"))?;
     let (steps, ink) = (spec.steps.ok_or("heatmap: a ramp carries its step count (resolver required)")?, spec.color.clone().ok_or("heatmap: a strip key's ramp carries its ink (resolver required)")?);
     let fills = (0..steps).map(|i| r.patterns.step(i, &ink).map(|p| p.color().to_string())).collect::<Result<Vec<_>, _>>()?;
     let format = r.style.strip_key_format.as_ref().ok_or("heatmap: a strip key labels values in `strip_key_format` (resolver required)")?;
     let end = |v: f64| crate::common::format_mark_label(Some(format), v, r.style.strip_key_is_house);
-    crate::families::strip_key::StripKey::new(&fills, [end(*min)?, end(*max)?], &bound.legend_title, &r.legend.label.font, fonts)
+    ::layout::plot::strip_key::StripKey::in_font(&fills, [end(*min)?, end(*max)?], &bound.legend_title, &r.legend.label.font, fonts)
 }

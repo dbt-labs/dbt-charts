@@ -3,7 +3,7 @@
 //! never renders it; rendering stays where the values are.
 
 mod deps;
-pub use deps::OrderingSite;
+pub use deps::OperatorSite;
 pub mod environment;
 pub mod mask;
 
@@ -62,12 +62,20 @@ pub struct TemplateInfo {
     pub format: bool,
     /// Some expression does arithmetic (`+ - * / // % **`).
     pub arithmetic: bool,
-    /// Some expression joins values into text with `~`.
-    pub concat: bool,
-    /// Each single-operator ordering comparison, with its operands' byte ranges.
-    pub orderings: Vec<OrderingSite>,
-    /// An ordering comparison chained with another operator (`a < b < c`).
-    pub ordering_chained: bool,
+    /// Each `~` join (a run of `~` is one), with its operands' byte ranges.
+    pub concats: Vec<OperatorSite>,
+    /// Each comparison with an ordering operator (a chain is one), with its operands' byte ranges.
+    pub orderings: Vec<OperatorSite>,
+    /// Each `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one).
+    pub equalities: Vec<OperatorSite>,
+    /// The name of every test (`is <name>`) applied.
+    pub tests: BTreeSet<String>,
+    /// The name of every filter (`| <name>`) applied.
+    pub filters: BTreeSet<String>,
+    /// How many `{{ }}` expressions the template prints.
+    pub emitted: usize,
+    /// Each constant spec a `format` filter is given, in source order.
+    pub format_specs: Vec<String>,
 }
 
 fn diagnostic(e: &minijinja::Error, offset: usize, source: &str) -> Diagnostic {
@@ -136,10 +144,29 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
         unanalyzed: d.unanalyzed,
         format: d.format,
         arithmetic: d.arithmetic,
-        concat: d.concat,
+        concats: d.concats,
         orderings: d.orderings,
-        ordering_chained: d.ordering_chained,
+        equalities: d.equalities,
+        tests: d.tests,
+        filters: d.filters,
+        emitted: d.emitted,
+        format_specs: d.format_specs,
     })
+}
+
+/// The first `format` spec using the `(` sign flag in a label template that prints more than one value, or `None`
+/// (`labels_env.py::accounting_spec_beside_secondary`): a secondary value is written in parens, so an accounting value beside
+/// it would read `((8,774))`.
+pub fn accounting_spec_beside_secondary(source: &str) -> Result<Option<String>, Vec<Diagnostic>> {
+    let info = parse(source, Kind::Label)?;
+    // `(?:.?[<>=^])?\(` matched at the start: an optional fill and align, then the sign flag.
+    let accounting = |spec: &str| {
+        let mut chars = spec.chars();
+        let (a, b, c) = (chars.next(), chars.next(), chars.next());
+        let align = |ch: Option<char>| ch.is_some_and(|ch| "<>=^".contains(ch));
+        a == Some('(') || (align(a) && b == Some('(')) || (a.is_some_and(|ch| ch != '\n') && align(b) && c == Some('('))
+    };
+    Ok(info.format_specs.into_iter().find(|spec| info.emitted >= 2 && accounting(spec)))
 }
 
 /// Whether display text reads query results, lists boards, or uses the render-only `format`
@@ -208,9 +235,9 @@ fn header(source: &str) -> Result<Option<String>, Vec<Diagnostic>> {
     }
 }
 
-/// A `where:` clause is `x` or `{{ x }}`; mixed forms are refused. Returns the
-/// bare expression and its byte offset in the source.
-fn where_clause(source: &str) -> Result<(&str, usize), Vec<Diagnostic>> {
+/// A `where:` source's bare expression and its byte offset in `source`: one outer `{{ }}`
+/// pair is dropped (`labels_env.py::strip_jinja_braces`), a nested pair refused.
+pub fn where_clause(source: &str) -> Result<(&str, usize), Vec<Diagnostic>> {
     let lead = source.len() - source.trim_start().len();
     let s = source.trim();
     let Some(inner) = s.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")) else {

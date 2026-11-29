@@ -24,13 +24,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use diagnostic::Diagnostic;
-use crate::common::{FormatSlot, MarkLabels};
+use crate::common::{ResolvedFormat, MarkLabels};
 use ::bind::layers::{layer_color_of, layer_color_promoted, layer_color_values, layer_rows_scope, layer_series_order, LayerRows, UNSCALED_COLOR};
 use ::bind::rows::{row_num, row_str};
 use crate::families::axis_caption::{slot_format, AxisCaption, CaptionScale, NumericScale};
 use crate::families::color_scale::ContinuousColor;
 use crate::families::legend::{LegendConfig, LegendEntry, LegendSymbol};
-use scene::{Attrs, Node, Role, Shape};
+use scene::{Attrs, Node, Role};
 use measure::FontBook;
 use crate::Payload;
 
@@ -127,7 +127,7 @@ pub(crate) struct OverlayAxisY {
     /// The layer's authored tooltip format, ahead of its label format and the
     /// base's own (`_overlay.py`'s `layer_tooltip_format`).
     #[serde(default)]
-    pub tooltip_format: Option<FormatSlot>,
+    pub tooltip_format: Option<ResolvedFormat>,
     /// `ticks.count` the layer's own axis asks for, else the base's.
     #[serde(default)]
     pub ticks: Option<OverlayAxisTicks>,
@@ -192,7 +192,7 @@ impl OverlayAxisY {
     /// The format a layer's datum is described in: its own tooltip format,
     /// else its label format, else the base's (`_overlay.py`'s
     /// `layer_tooltip_format`).
-    pub(crate) fn tooltip_format_or<'a>(&'a self, base: &'a FormatSlot) -> &'a FormatSlot {
+    pub(crate) fn tooltip_format_or<'a>(&'a self, base: &'a ResolvedFormat) -> &'a ResolvedFormat {
         self.tooltip_format
             .as_ref()
             .or_else(|| self.labels.as_ref().and_then(|labels| labels.format.as_ref()))
@@ -235,7 +235,7 @@ pub(crate) fn layer_series_swatches<'a>(
 #[derive(Deserialize)]
 pub(crate) struct OverlayAxisLabels {
     #[serde(default)]
-    pub format: Option<FormatSlot>,
+    pub format: Option<ResolvedFormat>,
     /// The ink resolve bakes for this axis's tick labels.
     #[serde(default)]
     pub font_color: Option<String>,
@@ -414,30 +414,14 @@ pub(crate) fn shared_color_fields<'a>(
         .collect()
 }
 
-/// The title of a layered chart's one merged color legend. Vega-Lite joins the
-/// titles of the encodings the legend merges, an explicit one (the base's own
-/// color field) outranking the implicit field names of the layers': a base with
-/// no color field of its own takes its layers' fields as authored, once each, in
-/// layer order, `legend.title.visible: false` dropping it as ever.
+/// [`::bind::layers::merged_legend_title`] over a payload's legend config.
 pub(crate) fn merged_legend_title<'a>(
     base_title: String,
     base_has_color: bool,
     layer_color_fields: impl IntoIterator<Item = &'a str>,
     cfg: &LegendConfig,
 ) -> String {
-    if base_has_color || cfg.title.visible == Some(false) {
-        return base_title;
-    }
-    let mut fields: Vec<&str> = Vec::new();
-    for field in layer_color_fields {
-        if !fields.contains(&field) {
-            fields.push(field);
-        }
-    }
-    if fields.is_empty() {
-        return base_title;
-    }
-    fields.join(", ")
+    ::bind::layers::merged_legend_title(base_title, base_has_color, layer_color_fields, cfg.title.visible == Some(false))
 }
 
 /// `resolve_layer_rows` for one panel of a facet, by `layer_rows_scope`;
@@ -638,33 +622,21 @@ pub(crate) fn layer_stroked(l: &OverlayLineLayer, row: &serde_json::Map<String, 
     l.line_mark.stroke.color.is_some() || layer_color_of(row, color_field).is_some()
 }
 
-/// A layered chart's one shared `color:{datum}` scale (`_overlay.py`'s
-/// `scale_domain`/`scale_range`): the base's entries, then each layer's claims
-/// in authored order, each painted with the ink resolve baked on the layer. A
-/// claimed label already on the scale paints with its first occurrence, as
-/// Vega's ordinal domain dedupes.
+/// The chart's shared color scale (`bind::layers::LayerScale`, the one copy of the law) with the glyph each
+/// legend entry draws, keyed by label.
 pub(crate) struct LayerScale {
-    color_split_base: bool,
-    /// The layered endpoint-label rail keys its anchors by label, so a repeat
-    /// would collapse two of them.
-    rail_may_fire: bool,
-    base_len: usize,
-    domain: Vec<String>,
-    range: Vec<String>,
+    core: ::bind::layers::LayerScale,
     glyphs: HashMap<String, LegendSymbol<'static>>,
     /// The `stroke-dasharray` a line layer's entry draws, keyed by label: the swatch repeats
     /// the plotted line's pattern, so it is borrowed from here rather than held by a glyph.
     dashes: HashMap<String, String>,
     /// The labels a bar layer drew (`square_datums`): a square stroked in its own fill.
     squares: HashSet<String>,
-    /// Indices into `domain` of the claims whose layer declined its legend entry:
-    /// they keep their place on the scale, so their marks paint, and draw no entry.
-    declined: HashSet<usize>,
 }
 
 impl LayerScale {
     pub(crate) fn with_rail(mut self, rail_may_fire: bool) -> Self {
-        self.rail_may_fire = rail_may_fire;
+        self.core = self.core.with_rail(rail_may_fire);
         self
     }
 
@@ -672,70 +644,41 @@ impl LayerScale {
     /// series, or its one labeled fill.
     pub(crate) fn new(base: &[(String, String)], color_split_base: bool) -> Self {
         LayerScale {
-            color_split_base,
-            rail_may_fire: false,
-            base_len: base.len(),
-            domain: base.iter().map(|(label, _)| label.clone()).collect(),
-            range: base.iter().map(|(_, fill)| fill.clone()).collect(),
+            core: ::bind::layers::LayerScale::new(base, color_split_base),
             glyphs: HashMap::new(),
             dashes: HashMap::new(),
             squares: HashSet::new(),
-            declined: HashSet::new(),
         }
     }
 
-    /// The number of claims on the scale: a mark for `decline_since`.
     pub(crate) fn claimed(&self) -> usize {
-        self.domain.len()
+        self.core.claimed()
     }
 
-    /// A layer that keeps its entries restores any of `values` an earlier declining
-    /// layer introduced: the entry belongs to whoever keeps it.
     pub(crate) fn keep_entries(&mut self, values: &[String]) {
-        for value in values {
-            if let Some(index) = self.domain.iter().position(|d| d == value) {
-                self.declined.remove(&index);
-            }
-        }
+        self.core.keep_entries(values);
     }
 
-    /// Drops the legend entries of every claim made since `mark`.
     pub(crate) fn decline_since(&mut self, mark: usize) {
-        self.declined.extend(mark..self.domain.len());
+        self.core.decline_since(mark);
     }
 
     /// A layer claims `label` with its baked `ink` and returns that color: bar
     /// and line marks paint it as a literal (the emitter's single-series
     /// color), where `color_of` is what an encoded mark or the legend reads back.
     pub(crate) fn claim(&mut self, label: &str, ink: &str) -> String {
-        self.domain.push(label.to_string());
-        self.range.push(ink.to_string());
+        self.core.claim(label, ink);
         ink.to_string()
     }
 
-    /// Raises `ERR_LAYER_LABEL_COLLISION` for a label the scale already holds.
-    /// Production raises it only where a repeated domain entry would merge two
-    /// legend rows of a color-split base or collapse two rail anchors; elsewhere a repeat is legal (the
-    /// ordinal scale dedupes it).
     pub(crate) fn refuse_repeat(&self, label: &str) -> Result<(), Diagnostic> {
-        if (self.color_split_base || self.rail_may_fire) && self.domain.iter().any(|d| d == label) {
-            return Err(Diagnostic::new(&diagnostic::codes::ERR_LAYER_LABEL_COLLISION, [("label", Value::from(label))]));
-        }
-        Ok(())
+        self.core.refuse_repeat(label)
     }
 
-    /// A color-grouped layer claims each of its values the scale lacks, with the
-    /// ink resolve baked for it.
     pub(crate) fn claim_values(&mut self, values: &[String], inks: &HashMap<String, String>) -> Result<(), Diagnostic> {
-        for value in values {
-            if !self.domain.contains(value) {
-                let ink = inks
-                    .get(value)
-                    .ok_or_else(|| Diagnostic::refused(format!("a layer's color value {value:?} has no baked ink")))?;
-                self.claim(value, ink);
-            }
-        }
-        Ok(())
+        self.core
+            .claim_values(values, |value| inks.get(value).cloned())
+            .map_err(|value| Diagnostic::refused(format!("a layer's color value {value:?} has no baked ink")))
     }
 
     /// The glyph a layer's entry draws, keyed by label as production's
@@ -763,7 +706,7 @@ impl LayerScale {
 
     /// The color a series paints with: its claimed one, none where the rows have no value.
     pub(crate) fn color_of_value(&self, value: Option<&str>) -> &str {
-        value.map_or(UNSCALED_COLOR, |value| self.color_of(value))
+        self.core.color_of_value(value).expect("the layer claimed its value")
     }
 
     /// The color `row`'s own value of `field` paints with.
@@ -771,33 +714,13 @@ impl LayerScale {
         self.color_of_value(layer_color_of(row, field).as_deref())
     }
 
-    /// The fill `label` paints with. Vega's ordinal scale dedupes the domain
-    /// and indexes the range by the deduped position, so a repeated label's
-    /// own claim shifts nothing but its (wasted) range entry.
     pub(crate) fn color_of(&self, label: &str) -> &str {
-        let mut distinct: Vec<&str> = Vec::new();
-        for entry in &self.domain {
-            if !distinct.contains(&entry.as_str()) {
-                distinct.push(entry);
-            }
-            if entry == label {
-                return &self.range[distinct.len() - 1];
-            }
-        }
-        panic!("the layer claimed its label");
+        self.core.color_of(label).expect("the layer claimed its label")
     }
 
     /// The layers' own entries: each distinct label past the base, once.
     pub(crate) fn layer_entries(&self) -> Vec<(&str, &str)> {
-        let mut seen: Vec<&str> = self.domain[..self.base_len].iter().map(String::as_str).collect();
-        let mut out = Vec::new();
-        for (index, label) in self.domain.iter().enumerate().skip(self.base_len) {
-            if !self.declined.contains(&index) && !seen.contains(&label.as_str()) {
-                seen.push(label);
-                out.push((label.as_str(), self.color_of(label)));
-            }
-        }
-        out
+        self.core.layer_entries().expect("every claimed label is on the scale")
     }
 
     /// The mixed-mark legend (`_mixed_mark_legend_symbols`, `_overlay.py`):
@@ -877,17 +800,7 @@ impl LayerClaim {
 /// the field quantitative (`infer_vega_type_from_data`): its first 10 rows hold only
 /// numbers and nulls. The domain is the field's extent over every row.
 pub(crate) fn numeric_layer_color(rows: &[serde_json::Map<String, Value>], field: &str) -> Option<ContinuousColor> {
-    let first = rows.first()?;
-    if !first.contains_key(field) {
-        return None;
-    }
-    let sample = || rows.iter().take(10).filter_map(|row| row.get(field)).filter(|v| !v.is_null());
-    if sample().next().is_none() || !sample().all(|v| v.is_number()) {
-        return None;
-    }
-    let values = rows.iter().filter_map(|row| row_num(row, field));
-    let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    Some(ContinuousColor::blues(lo, hi))
+    ::bind::layers::numeric_color_extent(rows, field).map(|(lo, hi)| ContinuousColor::blues(lo, hi))
 }
 
 /// Every layer's claim on the shared scale, in authored order (`_overlay.py`):
@@ -1007,9 +920,9 @@ pub(crate) fn line_layer_marks(
     step_band: Option<StepBand>,
     link: Option<&crate::href::DatumLink>,
     crowd: LabelCrowd,
-    under: &[crate::annotation::DataMark],
+    under: &[::layout::plot::annotation::DataMark],
     // The line-palette style this layer's line draws in, when the theme binds one.
-    palette: Option<&crate::families::line::styles::PaletteLineStyle>,
+    palette: Option<&::layout::plot::line_styles::PaletteLineStyle>,
 ) -> Result<Vec<Node>, String> {
     // A band step's marks are drawn from data Vega-Lite rewrites, so they carry no link; its labels still do.
     let mark_link = link.filter(|_| !(l.curve_name() == Some("step") && step_band.is_some()));
@@ -1033,6 +946,9 @@ pub(crate) fn line_layer_marks(
     let mut label_points: Vec<(f64, f64)> = Vec::new();
     let mut caption_hrefs: Vec<Option<String>> = Vec::new();
     let mut undefined: Vec<bool> = Vec::with_capacity(rows.len());
+    let cut_pair = frame.domain.filter(|_| frame.clip).map(|(lo, hi)| (lo.min(hi), lo.max(hi)));
+    let mut outside: Vec<bool> = Vec::with_capacity(rows.len());
+    let mut valued: Vec<f64> = Vec::with_capacity(rows.len());
     // Where a row with no value sits: the number of drawn points before it
     // and its position along the dimension channel. It draws nothing but ends
     // the path, as Vega's `defined` predicate does.
@@ -1043,13 +959,16 @@ pub(crate) fn line_layer_marks(
             gaps.push((points.len(), x));
             continue;
         };
+        valued.push(val);
+        let is_outside = cut_pair.is_some_and(|(lo, hi)| !(lo..=hi).contains(&val));
+        outside.push(is_outside);
         undefined.push(x.is_nan());
         let x = if x.is_nan() { 0.0 } else { x };
         points.push(if horizontal { (y_of(val), x) } else { (x, y_of(val)) });
         hrefs.push(link.map(|link| link.href(row)).transpose()?);
         spans.push(((frame.free_y)(val), (frame.free_y)(0.0)));
         labels.push(describe(row, val)?);
-        if let Some(style) = label_style.as_ref().filter(|_| printed[points.len() - 1]) {
+        if let Some(style) = label_style.as_ref().filter(|_| printed[points.len() - 1] && !is_outside) {
             // A band-width plateau's `left`/`right` caption anchors at its band's edge.
             let band = step_band
                 .filter(|_| l.curve_name() == Some("step"))
@@ -1061,6 +980,10 @@ pub(crate) fn line_layer_marks(
                 caption_hrefs.push(hrefs[hrefs.len() - 1].clone());
             }
         }
+    }
+    if let Some((lo, hi)) = cut_pair.filter(|_| outside.contains(&true)) {
+        let (data_min, data_max) = valued.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        diagnostic::warn(diagnostic::diag::warn_layer_data_outside_domain(crowd.chart_id, l.y.as_str(), data_min, data_max, lo, hi));
     }
     let line_color = l.line_mark.stroke.color.as_deref().unwrap_or(series_color);
     let join = l.line_mark.stroke.join.as_deref().unwrap_or("miter");
@@ -1094,11 +1017,11 @@ pub(crate) fn line_layer_marks(
     let (curve, runs, area_runs, mark_points, mark_labels, mark_hrefs, run_hrefs, plateau_labels): (_, Vec<Vec<(f64, f64)>>, Vec<Vec<(f64, f64, f64)>>, Vec<(f64, f64)>, Vec<Option<String>>, Vec<Option<String>>, Vec<Option<String>>, Vec<Option<String>>) =
         match band_step {
             Some(bw) => {
-                let (lo, hi) = crate::step_band::band_step_edges(plateau);
                 let pairs: Vec<[(f64, f64); 2]> = points
                     .iter()
                     .map(|&(cx, y)| {
-                        [(cx - bw / 2.0 + bw * lo, y), (cx - bw / 2.0 + bw * hi, y)]
+                        let [at_lo, at_hi] = crate::step_band::band_step_pair(cx, bw, plateau);
+                        [(at_lo, y), (at_hi, y)]
                     })
                     .collect();
                 let flat: Vec<(f64, f64)> = pairs.iter().flatten().copied().collect();
@@ -1130,7 +1053,8 @@ pub(crate) fn line_layer_marks(
                 let run_hrefs = if disconnected {
                     bands.iter().map(|(_, at)| hrefs[at[0]].clone()).collect()
                 } else {
-                    vec![hrefs[0].clone()]
+                    // A connected path's link is its first row's; a layer with no value has none.
+                    vec![hrefs.first().cloned().flatten()]
                 };
                 // A disconnected plateau names its row's hover point, so hover recedes it with
                 // the bars at its band (`data-dbt-plateau`).
@@ -1206,7 +1130,7 @@ pub(crate) fn line_layer_marks(
         if leaves_plot {
             let (clip_id, defines) = frame.clips.id_for((plot_w, plot_h));
             if defines {
-                marks.push(plot_clip(&clip_id, (plot_w, plot_h)));
+                marks.push(::layout::knockout::plot_clip(&clip_id, (plot_w, plot_h)));
             }
             fill = fill.set("clip-path", format!("url(#{clip_id})"));
         }
@@ -1217,6 +1141,7 @@ pub(crate) fn line_layer_marks(
             vec![crate::href::linked(crate::href::anchor_for(mark_link, &first), Node::path(series_mark(), d, fill))],
         ));
     }
+    let area_ink_end = marks.len();
     // A disconnected plateau is its own path, never joined to its neighbors.
     for ((run, run_href), plateau_label) in runs.iter().zip(&run_hrefs).zip(&plateau_labels) {
         let d = scene_path(&d3rs::shape::line_path(std::slice::from_ref(run), curve));
@@ -1257,14 +1182,15 @@ pub(crate) fn line_layer_marks(
     // color as its stroke. The invisible hover target sits over every datum
     // (`_hover_target_point`); it announces the datum only when no drawn
     // point does.
-    let announced = mark_labels.iter().any(Option::is_some);
+    let hidden: Vec<bool> = if band_step.is_some() { outside.iter().flat_map(|&o| [o, o]).collect() } else { outside };
+    let announced = mark_labels.iter().zip(&hidden).any(|(label, &hidden)| label.is_some() && !hidden);
     let drawn = l.point_mark.size.filter(|s| *s > 0.0);
     if let Some(size) = drawn {
         let r_pt = crate::common::symbol_radius(size);
         let mut points = Vec::new();
-        for ((&(px, py), label), href) in mark_points.iter().zip(&mark_labels).zip(&mark_hrefs) {
+        for (((&(px, py), label), href), _) in mark_points.iter().zip(&mark_labels).zip(&mark_hrefs).zip(&hidden).filter(|(_, hidden)| !**hidden) {
             let point_color = l.point_mark.color.as_deref().unwrap_or(series_color);
-            let point = overlay_point(layer, &l.point_mark, px, py, r_pt, point_color, canvas, label.as_deref())?;
+            let point = ::layout::contract::layer_point(layer, l.point_mark.ring(canvas), (px, py), r_pt, point_color, label.as_deref())?;
             points.push(crate::href::linked(crate::href::anchor_for(mark_link, href), point));
         }
         if announced {
@@ -1276,7 +1202,7 @@ pub(crate) fn line_layer_marks(
     if announced {
         let hover_r = crate::common::symbol_radius(crate::common::HOVER_TARGET_SIZE);
         let mut targets = Vec::new();
-        for ((&(px, py), label), href) in mark_points.iter().zip(&mark_labels).zip(&mark_hrefs) {
+        for (((&(px, py), label), href), _) in mark_points.iter().zip(&mark_labels).zip(&mark_hrefs).zip(&hidden).filter(|(_, hidden)| !**hidden) {
             let aria = if drawn.is_some() { None } else { label.as_deref() };
             let target = Node::circle(
                 Role::Chrome,
@@ -1296,8 +1222,20 @@ pub(crate) fn line_layer_marks(
             ::layout::contract::mark_group("symbol", "layer_3_marks", targets)?
         });
     }
-    // An area clips itself; a line's own marks clip as a group, its value labels do not.
-    let mut out = if frame.clip && l.area_mark.is_none() { frame.clips.wrap(frame.plot, marks) } else { marks };
+    // An area clips its fill itself; its outline and points clip only once a vertex leaves the plot.
+    let (plot_w, plot_h) = frame.plot;
+    let outline_leaves = runs.iter().flatten().any(|&(x, y)| if horizontal { x < 0.0 || x > plot_w } else { y < 0.0 || y > plot_h });
+    let mut out = if !frame.clip {
+        marks
+    } else if l.area_mark.is_none() {
+        frame.clips.wrap(frame.plot, marks)
+    } else if outline_leaves {
+        let ink = marks.split_off(area_ink_end);
+        marks.extend(frame.clips.wrap(frame.plot, ink));
+        marks
+    } else {
+        marks
+    };
     if let Some(style) = &label_style {
         let marks = layer_label_marks(label_points.iter().zip(captions).zip(caption_hrefs), step_band, horizontal);
         style.warn_if_crowded(&crowd, &marks)?;
@@ -1334,6 +1272,8 @@ pub(crate) struct AreaFrame<'a> {
     pub free_y: &'a dyn Fn(f64) -> f64,
     pub plot: (f64, f64),
     pub clip: bool,
+    /// The shared scale's authored pair: under a clip, a value outside it is cut, warned and never drawn as a mark.
+    pub domain: Option<(f64, f64)>,
     pub clips: &'a PlotClips<'a>,
 }
 
@@ -1398,7 +1338,7 @@ pub(crate) struct LabelCrowd<'a> {
 /// One caption fixed ahead of layout: its text and where it sits.
 pub(crate) struct LayerCaption {
     pub text: String,
-    pub spot: crate::common::CaptionSpot,
+    pub spot: ::layout::plot::placement::CaptionSpot,
     pub color: String,
 }
 
@@ -1466,7 +1406,7 @@ impl<'a> LayerLabelStyle<'a> {
                 (series, xs.binary_search_by(|probe| probe.total_cmp(&x)).expect("x is in xs"), value)
             })
             .collect();
-        let picked = crate::common::anchored_points(&self.ml.anchors, &keyed);
+        let picked = ::bind::value_labels::anchored_points(&self.ml.anchors, &keyed);
         keyed.into_iter().map(|(series, rank, _)| picked.contains(&(series, rank))).collect()
     }
 
@@ -1479,7 +1419,7 @@ impl<'a> LayerLabelStyle<'a> {
         band: Option<(bool, bool)>,
     ) -> Result<LayerCaption, String> {
         let (text, _) = self.ml.field_text(self.is_house, self.field_is_text, Some(row), val)?;
-        Ok(LayerCaption { text, spot: crate::common::CaptionSpot::of(self.ml, band)?, color: self.color_of(row).to_string() })
+        Ok(LayerCaption { text, spot: ::layout::plot::placement::CaptionSpot::of(self.ml.position.as_deref().unwrap_or("top"), (self.ml.dx, self.ml.dy), band)?, color: self.color_of(row).to_string() })
     }
 
     /// The shaped width of one label's text.
@@ -1499,7 +1439,7 @@ impl<'a> LayerLabelStyle<'a> {
     /// The ink of a caption placed at `(x, y)` (the datum, or its band edge
     /// when the spot has one), offset by the spot's `dx`/`dy`. The one law
     /// every family's fit shares.
-    pub(crate) fn ink(&self, x: f64, y: f64, width: f64, spot: &crate::common::CaptionSpot) -> crate::vega_fit::Bounds {
+    pub(crate) fn ink(&self, x: f64, y: f64, width: f64, spot: &::layout::plot::placement::CaptionSpot) -> crate::vega_fit::Bounds {
         crate::vega_fit::text_ink(x + spot.dx, y + spot.dy, width, self.font.size, spot.align, spot.baseline)
     }
 }
@@ -1515,14 +1455,11 @@ pub(crate) struct LayerLabelMark {
     pub href: Option<String>,
 }
 
-/// The contrast a `series` value label keeps against what is behind it, the pattern ink's floor.
-const SERIES_LABEL_CONTRAST: f64 = 3.0;
-
 /// The layer's value-label text mark set, drawn after the layer's marks the
 /// way production layers it, each at its caption's spot.
 /// An unauthored label takes the canvas color over a mark dark enough to swallow its ink
 /// (`knockout_ink` over `under`, the plot's marks in the labels' frame). A `series` label keeps
-/// its mark's hue at the nearest lightness that clears [`SERIES_LABEL_CONTRAST`] against what
+/// its mark's hue at the nearest lightness that clears [`::layout::plot::layer_labels::series_ink`] against what
 /// is painted behind it, a bar or the canvas; an authored literal holds as written.
 pub(crate) fn layer_value_labels(
     style: &LayerLabelStyle,
@@ -1530,7 +1467,7 @@ pub(crate) fn layer_value_labels(
     link_open: crate::href::LinkOpen,
     fonts: &FontBook,
     canvas: &str,
-    under: &[crate::annotation::DataMark],
+    under: &[::layout::plot::annotation::DataMark],
 ) -> Result<Vec<Node>, String> {
     let stamped = marks.iter().any(|m| m.aria.is_some());
     let mut labels = Vec::new();
@@ -1542,12 +1479,11 @@ pub(crate) fn layer_value_labels(
             Ok(((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0))
         };
         let color = if style.series_of.is_some() {
-            let ground = crate::families::bar::labels::ground_at(canvas, under, center()?)?;
-            dbt_charts_color::ensure_readable_ink(&m.caption.color, &ground, SERIES_LABEL_CONTRAST, style.font.board_ink.as_deref())?
+            ::layout::plot::layer_labels::series_ink(&m.caption.color, canvas, under, center()?, style.font.board_ink.as_deref()).map_err(|e| e.to_string())?
         } else if style.authored {
             m.caption.color.clone()
         } else {
-            crate::families::bar::labels::knockout_ink(canvas, &m.caption.color, under, center()?)?
+            ::layout::plot::bar_labels::knockout_ink(canvas, &m.caption.color, under, center()?).map_err(|e| e.to_string())?
         };
         let label = crate::common::value_label(
             m.x + spot.dx,
@@ -1569,39 +1505,12 @@ pub(crate) fn layer_value_labels(
     Ok(labels)
 }
 
-/// One point marker (filled/hollow, per `OverlayPointMark`'s law) at
-/// `(px, py)` -- shared by a line layer's own point overlay and a scatter
-/// layer's own points, the SAME `_emit_point_mark`/`filled` formula either
-/// draws (`vl_field_maps.py::_emit_point_mark`). `aria` carries the
-/// datum's structured-tooltip label when the caller wires one (scatter
-/// only today); `None` paints the pre-existing unlabeled status quo.
-///
-/// The circle is centered on its own origin and placed by a translation, the way
-/// Vega places a symbol: `chart_interactivity.js` reads a datum's position off
-/// the element's screen CTM, so `cx`/`cy` would put every marker at the group
-/// origin.
-fn overlay_point(
-    layer: usize,
-    pm: &OverlayPointMark,
-    px: f64,
-    py: f64,
-    r_pt: f64,
-    point_color: &str,
-    canvas: &str,
-    aria: Option<&str>,
-) -> Result<Node, String> {
-    let attrs = if pm.filled.unwrap_or(true) {
-        Attrs::new().set("fill", point_color)
-    } else {
-        Attrs::new()
-            .set("fill", pm.fill.as_deref().unwrap_or(canvas))
-            .set("stroke", point_color)
-            .num("stroke-width", pm.stroke_width)
-    };
-    let attrs = attrs
-        .set_if(aria.is_some(), "opacity", "1")
-        .extend(::layout::contract::aria_attrs(aria, ::layout::contract::ItemRole::Point)?);
-    Ok(Node::circle(Role::Mark { layer, series: None, datum: None }, (0.0, 0.0), r_pt, attrs).translate(px, py))
+impl OverlayPointMark {
+    /// The ring a hollow point (`filled: false`) draws: its own `fill`, else the chart canvas (an engine default:
+    /// `_emit_point_mark` leaves it unset), at its stroke width.
+    pub(crate) fn ring<'a>(&'a self, canvas: &'a str) -> Option<(&'a str, f64)> {
+        (!self.filled.unwrap_or(true)).then(|| (self.fill.as_deref().unwrap_or(canvas), self.stroke_width))
+    }
 }
 
 /// How a scatter layer's points take their color.
@@ -1705,7 +1614,7 @@ pub(crate) fn scatter_layer_marks(
     link: Option<&crate::href::DatumLink>,
     clip: Option<((f64, f64), &PlotClips)>,
     crowd: LabelCrowd,
-    under: &[crate::annotation::DataMark],
+    under: &[::layout::plot::annotation::DataMark],
 ) -> Result<Vec<Node>, String> {
     let r_pt = crate::common::symbol_radius(size);
     let mut points = Vec::new();
@@ -1735,7 +1644,7 @@ pub(crate) fn scatter_layer_marks(
             PointColor::Claimed(claimed) => l.point_mark.color.as_deref().unwrap_or(claimed).to_string(),
             PointColor::Encoded(of_row) => of_row(row),
         };
-        let point = overlay_point(layer_index, &l.point_mark, x, y, r_pt, &point_color, canvas, aria.as_deref())?;
+        let point = ::layout::contract::layer_point(layer_index, l.point_mark.ring(canvas), (x, y), r_pt, &point_color, aria.as_deref())?;
         points.push(crate::href::linked(anchor, point));
         drawn += 1;
         if let Some(style) = label_style.as_ref().filter(|_| printed[drawn - 1]) {
@@ -2023,12 +1932,12 @@ pub(crate) struct LayerGrid {
 }
 
 impl LayerGrid {
-    fn of(own: Option<&OverlayAxisGrid>, base: &crate::common::AxisGrid) -> Self {
+    fn of(own: Option<&OverlayAxisGrid>, base: &::layout::chrome::axis_style::AxisGrid) -> Self {
         let dash = own.and_then(|g| g.dash.as_deref()).or(base.dash.as_deref());
         LayerGrid {
             color: own.and_then(|g| g.color.clone()),
             width: own.and_then(|g| g.width),
-            dash: crate::common::dash_array(dash),
+            dash: ::layout::chrome::axis_style::dash_array(dash),
             opacity: own.and_then(|g| g.opacity).or(base.opacity),
         }
     }
@@ -2119,15 +2028,15 @@ impl LayerAxis {
 
 /// The `labelPadding` Vega falls back to once a re-pin pops the base axis's own
 /// padding (`_overlay.py`).
-pub(crate) const MOVED_BASE_LABEL_PAD: f64 = 2.0;
+pub(crate) use ::bind::layers::MOVED_BASE_LABEL_PAD;
 
 /// The y-axis title styles of a chart whose layers own their axes. A dual axis needs
 /// both sides labeled to tell the scales apart: production restores the base
 /// title when the theme hid it (`_overlay.py`), unless an authored `y_label`
 /// with a hidden title suppressed it, and titles the layer axis
-/// unconditionally. A restored title carries no theme styling.
+/// unconditionally. A restored title wears the theme's own title style, the one an authored `y_label` draws in.
 pub(crate) struct DualAxisTitles {
-    restored: Option<crate::common::AxisTitle>,
+    restored: Option<::layout::chrome::axis_style::AxisTitleStyle>,
     base_suppressed: bool,
 }
 
@@ -2135,17 +2044,16 @@ impl DualAxisTitles {
     pub(crate) fn new(dual: bool, ax_y: &crate::common::AxisStyle, y_label: Option<&str>) -> Self {
         let hidden = ax_y.title.visible == Some(false);
         DualAxisTitles {
-            restored: (dual && hidden)
-                .then(|| crate::common::vega_default_axis_title(ax_y.title.font.family.clone())),
+            restored: (dual && hidden).then(|| ::layout::chrome::axis_style::AxisTitleStyle { visible: Some(true), ..ax_y.title.clone() }),
             base_suppressed: y_label.is_some_and(|l| !l.is_empty()) && hidden,
         }
     }
 
-    pub(crate) fn layer<'a>(&'a self, ax_y: &'a crate::common::AxisStyle) -> &'a crate::common::AxisTitle {
+    pub(crate) fn layer<'a>(&'a self, ax_y: &'a crate::common::AxisStyle) -> &'a ::layout::chrome::axis_style::AxisTitleStyle {
         self.restored.as_ref().unwrap_or(&ax_y.title)
     }
 
-    pub(crate) fn base<'a>(&'a self, ax_y: &'a crate::common::AxisStyle) -> &'a crate::common::AxisTitle {
+    pub(crate) fn base<'a>(&'a self, ax_y: &'a crate::common::AxisStyle) -> &'a ::layout::chrome::axis_style::AxisTitleStyle {
         if self.base_suppressed { &ax_y.title } else { self.layer(ax_y) }
     }
 }
@@ -2210,6 +2118,15 @@ pub(crate) fn layer_clip(
         }
     }
     matches!(kind, LayerType::Area | LayerType::Bar) && baseline_outside_shared_domain(ax_y)
+        || matches!(kind, LayerType::Line | LayerType::Area) && leaves_authored_domain(rows, y_field, ax_y)
+}
+
+/// Whether a value of `y_field` lies outside the shared scale's authored pair. A line or area
+/// layer holding one is cut at the plot edge rather than flattened onto it.
+pub(crate) fn leaves_authored_domain(rows: &[serde_json::Map<String, Value>], y_field: &str, ax_y: &crate::common::AxisStyle) -> bool {
+    ax_y.authored_continuous_domain().is_some_and(|(lo, hi)| {
+        rows.iter().filter_map(|row| row_num(row, y_field)).any(|v| !(lo.min(hi)..=lo.max(hi)).contains(&v))
+    })
 }
 
 /// A value's position, left unclamped when the layer paints under the plot clip.
@@ -2236,7 +2153,7 @@ impl<'a> PlotClips<'a> {
     pub(crate) fn wrap(&self, plot: (f64, f64), children: Vec<Node>) -> Vec<Node> {
         let (id, defines) = self.id_for(plot);
         let clipped = crate::knockout::clip(children, &format!("url(#{id})"));
-        if defines { std::iter::once(plot_clip(&id, plot)).chain(clipped).collect() } else { clipped }
+        if defines { std::iter::once(::layout::knockout::plot_clip(&id, plot)).chain(clipped).collect() } else { clipped }
     }
 
     /// The id of the clip for `plot` and whether this call defines it.
@@ -2247,16 +2164,8 @@ impl<'a> PlotClips<'a> {
         if known.is_none() {
             defined.push(plot);
         }
-        (format!("dbt-layer-clip-{}-{ordinal}", crate::contract::scoped_id(self.chart_id)), known.is_none())
+        (::layout::knockout::plot_clip_id(&crate::contract::scoped_id(self.chart_id), ordinal), known.is_none())
     }
-}
-
-fn plot_clip(id: &str, (plot_w, plot_h): (f64, f64)) -> Node {
-    Node::new(
-        Role::Chrome,
-        Attrs::new().set("id", id),
-        Shape::ClipPath(vec![Node::rect(Role::Chrome, (0.0, 0.0, plot_w, plot_h), Attrs::new())]),
-    )
 }
 
 /// One rect of a bar layer: spanning `from..to` on the value scale at its row's x.
@@ -2315,12 +2224,12 @@ pub(crate) fn bar_layer_marks<'a>(
 
 /// The annotation y map of each `layers:` entry: its own scale once any layer
 /// pins a side (`own` then holds one axis per layer), else the base's.
-pub(crate) fn layer_y_maps(base: &crate::annotation::AxisMap, own: &[LayerAxis], layers: usize, plot_h: f64) -> Vec<crate::annotation::AxisMap> {
+pub(crate) fn layer_y_maps(base: &::layout::plot::annotation::AxisMap, own: &[LayerAxis], layers: usize, plot_h: f64) -> Vec<::layout::plot::annotation::AxisMap> {
     (0..layers)
         .map(|i| {
             own.get(i).map_or_else(
                 || base.clone(),
-                |la| crate::annotation::AxisMap::Linear { domain: (la.domain_min, la.domain_max), range: (plot_h, 0.0) },
+                |la| ::layout::plot::annotation::AxisMap::Linear { domain: (la.domain_min, la.domain_max), range: (plot_h, 0.0) },
             )
         })
         .collect()
@@ -2426,7 +2335,7 @@ pub(crate) struct LayerAxisFrame<'a> {
     pub font_size: f64,
     pub label_limit: f64,
     pub tick_size: f64,
-    pub title_style: &'a crate::common::AxisTitle,
+    pub title_style: &'a ::layout::chrome::axis_style::AxisTitleStyle,
     pub field_labels: &'a crate::common::FieldLabels,
 }
 
@@ -2616,7 +2525,7 @@ pub(crate) struct LayerAxisInk<'a> {
     /// The base axis' gridline width, which the layer's own grid inherits where it sets none.
     pub grid_width: f64,
     pub ticks: &'a crate::common::AxisTicks,
-    pub title_style: &'a crate::common::AxisTitle,
+    pub title_style: &'a ::layout::chrome::axis_style::AxisTitleStyle,
     /// The stroke and width of this layer's own painted zero rule, which its tick at 0 continues.
     pub zero_rule: Option<(&'a str, f64)>,
 }
@@ -2688,110 +2597,7 @@ pub(crate) fn layer_axis(
     crate::contract::axis_group(crate::contract::AxisChannel::Y, &la.caption, (edge_x, top), items)
 }
 
-/// A categorical x domain widened by bar-type layers, as Vega-Lite renders it
-/// (`x_domain.py::rendered_x_domain`).
-pub(crate) struct XUnion {
-    pub domain: Vec<String>,
-    /// The layer-contributed values painted after a base that states no order
-    /// to place them into, when two or more datasets contributed.
-    pub paint_order: Option<Vec<Value>>,
-}
-
-static LEX_SORTABLE_DATE_LIKE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"^\d{4}-Q[1-4]$",
-        r"^\d{4}Q[1-4]$",
-        r"^\d{4}-\d{2}$",
-        r"^FY\d{4}$",
-        r"^\d{4}-H[12]$",
-        r"^\d{4}-W\d{2}$",
-        r"^\d{4}-\d{2}-\d{2}$",
-        r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$",
-    ]
-    .iter()
-    .map(|p| Regex::new(&format!("(?i){p}")).expect("a literal pattern compiles"))
-    .collect()
-});
-
-/// `defined_domain_order`: `values` in their one defined ascending order, or
-/// `None` when they have none. Two rules count — every value is a date-like
-/// bucket whose string order is chronological, or every value is a number —
-/// and anything else (month names, `low/medium/high`) states an order the data
-/// does not.
-fn defined_domain_order(values: &[String]) -> Option<Vec<String>> {
-    if values.is_empty() {
-        return None;
-    }
-    if values.iter().all(|v| LEX_SORTABLE_DATE_LIKE.iter().any(|re| re.is_match(v))) {
-        let mut sorted = values.to_vec();
-        sorted.sort();
-        return Some(sorted);
-    }
-    let mut numeric: Vec<(f64, &String)> = Vec::with_capacity(values.len());
-    for v in values {
-        numeric.push((v.trim().parse::<f64>().ok().filter(|n| n.is_finite())?, v));
-    }
-    numeric.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite numbers compare"));
-    Some(numeric.into_iter().map(|(_, v)| v.clone()).collect())
-}
-
-/// `extend_domain_in_base_order`: `base + extra` in the order `base` itself
-/// states, ascending or descending, or `None` when it states none.
-pub(crate) fn extend_domain_in_base_order(base: &[String], extra: &[String]) -> Option<Vec<String>> {
-    let ordered = defined_domain_order(base)?;
-    let ascending = if base == ordered.as_slice() {
-        true
-    } else if base.iter().eq(ordered.iter().rev()) {
-        false
-    } else {
-        return None;
-    };
-    let all: Vec<String> = base.iter().chain(extra).cloned().collect();
-    let mut merged = defined_domain_order(&all)?;
-    if !ascending {
-        merged.reverse();
-    }
-    Some(merged)
-}
-
-/// The x domain after each layer's own x values join `base_domain`:
-/// `base_domain` unchanged when no layer adds a category, the layer-only values
-/// placed into the order the base states when it states one, else the union in
-/// paint order across the independently-ordered result sets.
-pub(crate) fn union_x_domain(
-    base_domain: &[String],
-    layers: &[(&[serde_json::Map<String, Value>], &str)],
-    sorted: bool,
-) -> XUnion {
-    let mut union: Vec<String> = base_domain.to_vec();
-    let mut seen: HashSet<String> = union.iter().cloned().collect();
-    let mut layer_only: Vec<Value> = Vec::new();
-    let mut layer_only_keys: Vec<String> = Vec::new();
-    let mut contributors = usize::from(!base_domain.is_empty());
-    for (rows, x_field) in layers {
-        let mut added = false;
-        for row in *rows {
-            let Some(value) = row.get(*x_field).filter(|v| !v.is_null()) else { continue };
-            let key = row_str(row, x_field);
-            if seen.insert(key.clone()) {
-                union.push(key.clone());
-                layer_only_keys.push(key);
-                layer_only.push(value.clone());
-                added = true;
-            }
-        }
-        contributors += usize::from(added);
-    }
-    // An authored field sort tails the layer-only values after the sorted base
-    // and never earns the warning.
-    if layer_only.is_empty() || sorted {
-        return XUnion { domain: union, paint_order: None };
-    }
-    if let Some(domain) = extend_domain_in_base_order(base_domain, &layer_only_keys) {
-        return XUnion { domain, paint_order: None };
-    }
-    XUnion { domain: union, paint_order: (contributors > 1).then_some(layer_only) }
-}
+pub(crate) use ::bind::layer_x::{extend_domain_in_base_order, union_x_domain};
 
 #[cfg(test)]
 mod tests {
@@ -2948,25 +2754,6 @@ mod tests {
         assert_eq!(pinned(LayerType::Line).value_extent(rows.iter()), (0.0, 90.0));
     }
 
-    /// Layers widen a domain with their own x columns: a value no earlier column
-    /// holds joins at the end of an unordered base, and in order into an ordered one.
-    #[test]
-    fn a_layers_own_x_column_widens_the_domain_in_the_order_the_base_states() {
-        let rows = |field: &str, values: &[&str]| -> Vec<serde_json::Map<String, Value>> {
-            values.iter().map(|v| serde_json::json!({ field: v }).as_object().unwrap().clone()).collect()
-        };
-        let own = rows("other", &["2024-02", "2024-04"]);
-        let base: Vec<String> = ["2024-01", "2024-03"].iter().map(ToString::to_string).collect();
-        let union = union_x_domain(&base, &[(own.as_slice(), "other")], false);
-        assert_eq!(union.domain, ["2024-01", "2024-02", "2024-03", "2024-04"]);
-        assert!(union.paint_order.is_none());
-        let names = rows("n", &["Central"]);
-        let base: Vec<String> = ["North", "South"].iter().map(ToString::to_string).collect();
-        let union = union_x_domain(&base, &[(names.as_slice(), "n")], false);
-        assert_eq!(union.domain, ["North", "South", "Central"]);
-        assert_eq!(union.paint_order.map(|order| order.len()), Some(1));
-    }
-
     /// A layer's value label names the category and series its description names, so hover
     /// lights it with its mark.
     #[test]
@@ -2980,7 +2767,7 @@ mod tests {
         .unwrap();
         let board = crate::test_board_style(serde_json::json!({}));
         let style = LayerLabelStyle::new(&ml, false, &[], board.as_ref()).unwrap();
-        let caption = LayerCaption { text: "9".into(), spot: crate::common::CaptionSpot::top(), color: "#313233".into() };
+        let caption = LayerCaption { text: "9".into(), spot: ::layout::plot::placement::CaptionSpot::top(), color: "#313233".into() };
         let mark = LayerLabelMark { x: 10.0, y: 20.0, caption, aria: Some("\u{2061}Jan; \u{2062}Sales; Total: 9".into()), href: None };
         let nodes = layer_value_labels(&style, &[mark], Default::default(), &fonts, "#ffffff", &[]).unwrap();
         let svg = print::print(&nodes);
@@ -3005,7 +2792,7 @@ mod tests {
                 format!("<circle transform=\"translate(10,20)\" cx=\"0\" cy=\"0\" r=\"4\" fill=\"#fff\" stroke=\"#111\" stroke-width=\"2\" opacity=\"1\"{described}/>"),
             ),
         ] {
-            let point = overlay_point(1, &point_mark(filled), 10.0, 20.0, 4.0, "#111", "#fff", Some("a: 1")).unwrap();
+            let point = ::layout::contract::layer_point(1, point_mark(filled).ring("#fff"), (10.0, 20.0), 4.0, "#111", Some("a: 1")).unwrap();
             assert_eq!(print::print(&[point]), want);
         }
     }

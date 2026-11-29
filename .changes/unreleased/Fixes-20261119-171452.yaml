@@ -1,0 +1,3 @@
+kind: Fixes
+body: A board that styles a chart family's subtitle (`style.charts.<family>.title.subtitle`) without its font no longer fails with an unknown `emoji` field.
+time: 2026-11-19T17:14:52.520732402Z

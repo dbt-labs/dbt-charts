@@ -102,6 +102,7 @@ _BOARD_BACKGROUND_SLOT: dict[str, str] = {
     "bubble_map": "point_map",
 }
 
+
 # Fields that cascade global -> theme family (picked by chart.type) -> chart-local.
 # Inherit can't express this: its source path is fixed, the family is runtime data.
 _FAMILY_THEN_LOCAL_FIELDS: tuple[Literal["key", "title"], ...] = ("key", "title")

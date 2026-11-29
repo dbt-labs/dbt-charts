@@ -8,7 +8,7 @@
 use serde_json::{Map, Value};
 
 use crate::common::is_text_format;
-use d3rs::py_str::is_py_space;
+use ::bind::table_text_format::is_blank;
 
 type Row = Map<String, Value>;
 
@@ -46,13 +46,12 @@ pub(super) fn lower(
             .expect("a column carrying a format is an object")
             .remove("format");
     }
-    let blank = |value: &Value| value.as_str().is_some_and(|s| s.chars().all(is_py_space));
     let rows = rows
         .iter()
         .map(|row| {
             let mut row = row.clone();
             for (name, _) in &text_columns {
-                if row.get(*name).is_some_and(blank) {
+                if row.get(*name).is_some_and(is_blank) {
                     row.insert((*name).to_string(), Value::Null);
                 }
             }

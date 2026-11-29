@@ -110,6 +110,7 @@ impl Fields {
         out
     }
 
+    #[cfg(test)]
     fn closure(&mut self, model: usize) -> BTreeSet<usize> {
         let mut seen = BTreeSet::from([model]);
         let mut stack = vec![model];
@@ -128,6 +129,7 @@ impl Fields {
     /// Field paths below the root that end in one of `tails`, as
     /// `relative_field_paths` keeps them: a path is kept when it ends in a tail
     /// or is shorter than the widest tail.
+    #[cfg(test)]
     pub fn paths(&mut self, tails: &BTreeSet<Path>) -> Vec<Path> {
         let width = tails.iter().map(Vec::len).max().unwrap_or(0);
         let mut memo = HashMap::new();
@@ -140,6 +142,7 @@ impl Fields {
             .collect()
     }
 
+    #[cfg(test)]
     #[allow(clippy::type_complexity)]
     fn walk(
         &mut self,
@@ -286,6 +289,7 @@ impl Fields {
     }
 
     /// Every key path at which the root holds the root (`*` for a map or list level).
+    #[cfg(test)]
     pub fn board_nesting_prefixes(&mut self) -> Vec<Path> {
         let mut found = Vec::new();
         let mut closures = HashMap::new();
@@ -295,6 +299,7 @@ impl Fields {
         found
     }
 
+    #[cfg(test)]
     fn nest(
         &mut self,
         model: usize,
@@ -324,6 +329,7 @@ impl Fields {
     }
 }
 
+#[cfg(test)]
 fn ends_with_any(path: &[String], tails: &BTreeSet<Path>) -> bool {
     tails.iter().any(|t| path.ends_with(t))
 }

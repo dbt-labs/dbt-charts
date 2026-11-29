@@ -2,12 +2,13 @@
 //! numeric, date or authored-gradient column (Vega's `linear` and `time`
 //! scales with a color range), shared by every family that paints one.
 
+use ::bind::formats::locale::active_number_locale;
 use d3rs::color::{byte, format_rgb, interpolate_hcl_color, interpolate_rgb, piecewise, rgb_text, Color, Rgb};
 use d3rs::scale::linear_range;
 use d3rs::sequential::{Diverging, Sequential};
 use d3rs::vega_schemes::BLUES;
 
-use crate::common::{FormatSlot, ScaleTarget};
+use crate::common::{ResolvedFormat, ScaleTarget};
 use crate::families::heatmap_facet::{GradientLegend, GradientPaint};
 use crate::families::table::bind::{arm_denominators, resolve_hinge};
 use crate::families::legend::{
@@ -77,6 +78,11 @@ pub(crate) struct ContinuousColor {
 }
 
 impl ContinuousColor {
+    /// A pivoted scale's `(pivot, lo, hi)`, which labels the pivot on the legend.
+    pub(crate) fn pivot_span(&self) -> Option<(f64, f64, f64)> {
+        self.pivot.map(|pivot| (pivot, self.lo, self.hi))
+    }
+
     pub(crate) fn blues(lo: f64, hi: f64) -> Self {
         Self { ramp: Ramp::Rgb(&BLUES), lo, hi, dates: false, aware: false, pivot: None }
     }
@@ -212,13 +218,13 @@ impl ContinuousColor {
     pub(crate) fn legend_ladder(
         &self,
         length: f64,
-        format: Option<&FormatSlot>,
+        format: Option<&ResolvedFormat>,
         authored: Option<&[String]>,
     ) -> Result<(Vec<f64>, Vec<String>), String> {
         let count = gradient_tick_count(length);
         if self.dates {
             let values = crate::families::heatmap::date_legend_ticks(self.lo, self.hi, count, authored, self.aware)?;
-            let labels = values.iter().map(|&d| crate::families::heatmap::legend_date_label(d, self.aware)).collect::<Result<_, _>>()?;
+            let labels = values.iter().map(|&d| ::bind::temporal::date_label(d, self.aware, true)).collect::<Result<_, _>>()?;
             return Ok((values, labels));
         }
         let values = match authored {
@@ -242,7 +248,7 @@ impl ContinuousColor {
             .iter()
             .map(|&v| match format {
                 _ if v.is_nan() => Ok("NaN".to_string()),
-                Some(format) => format.paint_tick(v),
+                Some(format) => format.paint_tick(&active_number_locale(), v).map_err(|e| e.to_string()),
                 None => ::bind::formats::locale::d3_format(&spec, v),
             })
             .collect::<Result<_, _>>()?;
@@ -265,7 +271,7 @@ impl ContinuousColor {
 /// none of the two Vega arms (`bytes`, `duration`), which it paints through
 /// `labelExpr` instead. The mark's tooltip reads it too: a color whose legend
 /// carries no `format` prints as the bare number.
-pub(crate) fn legend_format_spec(format: &FormatSlot) -> Option<&str> {
+pub(crate) fn legend_format_spec(format: &ResolvedFormat) -> Option<&str> {
     let notated_si = format.notation.is_some() && d3rs::format::parse_parts(&format.spec).is_ok_and(|p| p.type_ == 's');
     let painted_by_expr = !format.prefix.is_empty() || !format.suffix.is_empty() || notated_si;
     (!painted_by_expr && !matches!(format.spec.as_str(), "bytes" | "duration")).then_some(format.spec.as_str())
@@ -482,7 +488,7 @@ pub(crate) struct GradientAt {
 impl GradientAt {
     pub(crate) fn new(
         legend: &LegendConfig,
-        color_format: Option<&FormatSlot>,
+        color_format: Option<&ResolvedFormat>,
         color: &ContinuousColor,
         unit: (f64, f64),
     ) -> Result<Self, String> {
@@ -493,7 +499,7 @@ impl GradientAt {
     /// none (a choropleth labels its scale's ends).
     pub(crate) fn with_ends(
         legend: &LegendConfig,
-        color_format: Option<&FormatSlot>,
+        color_format: Option<&ResolvedFormat>,
         color: &ContinuousColor,
         (pw, ph): (f64, f64),
         ends: Option<&[String]>,
@@ -502,7 +508,7 @@ impl GradientAt {
         let length = if legend.direction == "vertical" {
             crate::families::legend::gradient_length(ph)
         } else {
-            crate::families::legend::horizontal_gradient_length(&position.edge, position.overlay, pw)
+            crate::families::legend::horizontal_gradient_length(position.edge, position.overlay, pw)
         };
         let (values, labels) = color.legend_ladder(length, color_format, legend.values.as_deref().or(ends))?;
         Ok(Self { length, values, labels, ticks: color.stop_ticks()? })
@@ -511,7 +517,7 @@ impl GradientAt {
     /// The legend's box `(width, height)` beside a unit `(pw, ph)`.
     pub(crate) fn measure(
         legend: &LegendConfig,
-        color_format: Option<&FormatSlot>,
+        color_format: Option<&ResolvedFormat>,
         color: &ContinuousColor,
         (id, title): (&str, &str),
         fonts: &FontBook,
@@ -526,7 +532,7 @@ impl GradientAt {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn nodes(
         legend: &LegendConfig,
-        color_format: Option<&FormatSlot>,
+        color_format: Option<&ResolvedFormat>,
         color: &ContinuousColor,
         (id, title): (&str, &str),
         fonts: &FontBook,
@@ -552,18 +558,15 @@ impl GradientAt {
     }
 }
 
-/// How many ticks a symbol legend over a continuous scale draws (`legend.tickCount`'s default).
-const SYMBOL_LEGEND_TICKS: usize = 5;
-
 impl ContinuousColor {
     /// A symbol legend's entries over this scale: each tick's text and color.
-    pub(crate) fn symbol_ladder(&self, format: Option<&FormatSlot>) -> Result<Vec<(String, String)>, String> {
-        let spec = ::bind::formats::locale::vega_tick_spec(d3rs::ticks::d3_tick_step(self.lo, self.hi, SYMBOL_LEGEND_TICKS));
-        d3rs::ticks::d3_ticks(self.lo, self.hi, SYMBOL_LEGEND_TICKS)
+    pub(crate) fn symbol_ladder(&self, format: Option<&ResolvedFormat>) -> Result<Vec<(String, String)>, String> {
+        let (ticks, spec) = ::bind::color_scale::symbol_ticks(self.lo, self.hi);
+        ticks
             .into_iter()
             .map(|v| {
                 let label = match format {
-                    Some(slot) => slot.paint(v)?,
+                    Some(slot) => slot.paint(&active_number_locale(), v).map_err(|e| e.to_string())?,
                     None => ::bind::formats::locale::d3_format(&spec, v)?,
                 };
                 Ok((label, self.fill(v)))
@@ -587,7 +590,7 @@ struct NumericPart<'a> {
     color: &'a ContinuousColor,
     gradient: bool,
     /// How the query prints the color column.
-    format: Option<&'a FormatSlot>,
+    format: Option<&'a ResolvedFormat>,
     title: String,
     id: String,
 }
@@ -604,7 +607,7 @@ pub(crate) struct LegendStack {
 impl<'a> NumericLegends<'a> {
     /// `layers` yields each numeric color's scale, whether it draws a gradient, and its legend title.
     pub(crate) fn new(
-        layers: impl IntoIterator<Item = (&'a ContinuousColor, bool, String, Option<&'a FormatSlot>)>,
+        layers: impl IntoIterator<Item = (&'a ContinuousColor, bool, String, Option<&'a ResolvedFormat>)>,
         cfg: &LegendConfig,
         id_stem: &str,
     ) -> Result<Self, String> {
@@ -815,16 +818,7 @@ pub(crate) fn continuous_gradient_def(id: &str, color: &ContinuousColor, ticks: 
 
 /// The gradient of resolved `stops`, evenly spaced along the bar.
 pub(crate) fn stops_gradient_def(id: &str, stops: &[String], vertical: bool) -> Node {
-    let n = stops.len();
-    let stops = stops
-        .iter()
-        .enumerate()
-        .map(|(i, stop)| {
-            let offset = if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
-            (offset, stop.clone())
-        })
-        .collect();
-    gradient_def(id, vertical, stops)
+    gradient_def(id, vertical, ::layout::plot::gradient_legend::even_stops(stops))
 }
 
 /// A vertical gradient legend: title, color bar (min at the bottom), and the

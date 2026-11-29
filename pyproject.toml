@@ -80,6 +80,8 @@ dependencies = [
     "pyyaml>=6.0.3",
     "pydantic>=2.0.0",
     "annotated-types>=0.4.0",
+    # pydantic on 3.11 only accepts typing_extensions.TypedDict (core/compile/document.py).
+    "typing-extensions>=4.12",
     # Backport of stdlib importlib.resources — as_file() gains directory support
     # only in 3.12+. Used by
     # core/fonts.py:get_fonts_dir() to materialize a persistent real directory
@@ -286,6 +288,7 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "postgres: needs a host `pg_ctl` for `pg_cluster`; applied by tests/conftest.py",
     "windows: opt-in — test asserted Windows-safe; the release-gating Windows subset is exactly `-m windows`",
+    "legacy_render(reason): the test observes what only the current renderer produces, so it runs it alone even when `DCT_RENDER_ENGINE` names a mode for the whole run",
     "docs_derived: computed from apps/docs/** content (e.g. DOCS_DIR); selected by docs.yml's docs lane, whose path filter — unlike the main test matrix — includes apps/docs/**",
 ]
 
@@ -324,7 +327,7 @@ cache-keys = [
     { file = "libs/chart-svg/display-text/locale/*.json" },
     { file = "libs/chart-svg/display-text/locale/*/*.json" },
     { file = "libs/chart-svg/*/build.rs" },
-    { file = "libs/chart-svg/chart-renderer/data/*.json" },
+    { file = "libs/chart-svg/layout/assets/*.json" },
     { file = "libs/chart-svg/bind/data/*.json" },
     { file = "libs/chart-svg/diagnostic/codes/*.yaml" },
     { file = "src/dbt_charts/core/defaults/palettes/*/*.yml" },

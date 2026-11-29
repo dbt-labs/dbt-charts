@@ -30,8 +30,8 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style_and_context,
 )
 from dbt_charts.core.compile.resolve.style.inherit_graph import (
-    _unwrap_model,
     get_inherit_graph,
+    unwrap_model,
 )
 from dbt_charts.core.compile.resolve.style.typography import concrete_title_style
 
@@ -66,7 +66,7 @@ def _empty_complete_slots(
             continue
         if value is not None:
             continue
-        slot_type = _unwrap_model(field.annotation)
+        slot_type = unwrap_model(field.annotation)
         if slot_type is not None:
             yield path, slot_type
 

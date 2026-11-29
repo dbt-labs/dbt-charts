@@ -109,7 +109,7 @@ rows:
         # Render with custom variables
         svg_output_custom = render(
             result.board,
-            executor.ctx,
+            executor.under({"year": 2024}),
             executor.ledger,
             format="svg",
             variables={"year": 2024},

@@ -31,7 +31,8 @@ pub fn renamed(reference: &str, columns: &[&str], at: &str) -> Result<String, Di
 
 /// The channels a chart naming none of them binds from `columns`: the shape among `shapes` (a column
 /// count and the channels it binds, in order) whose count the result has. `None` when the result has
-/// no columns to bind; a count no shape takes is `ERR-CHART-CHANNELS-UNBOUND`.
+/// no columns to bind (a family that draws an empty state, as a KPI does); a count no shape takes is
+/// `ERR-CHART-CHANNELS-UNBOUND`.
 pub fn by_position<'a>(chart: &str, family: &str, shapes: &[(usize, &[&'static str])], columns: &[&'a str]) -> Result<Option<Vec<(&'static str, &'a str)>>, Diagnostic> {
     if columns.is_empty() {
         return Ok(None);
@@ -39,6 +40,11 @@ pub fn by_position<'a>(chart: &str, family: &str, shapes: &[(usize, &[&'static s
     if let Some((_, order)) = shapes.iter().find(|(count, _)| *count == columns.len()) {
         return Ok(Some(order.iter().copied().zip(columns.iter().copied()).collect()));
     }
+    Err(unbound(chart, family, shapes, columns))
+}
+
+/// `unbound_error`: a chart naming no channel that `columns` (none, for a zero-row result) cannot bind.
+pub fn unbound(chart: &str, family: &str, shapes: &[(usize, &[&'static str])], columns: &[&str]) -> Diagnostic {
     let mut channels: Vec<&str> = Vec::new();
     for channel in shapes.iter().flat_map(|(_, order)| order.iter().copied()) {
         if !channels.contains(&channel) {
@@ -51,16 +57,6 @@ pub fn by_position<'a>(chart: &str, family: &str, shapes: &[(usize, &[&'static s
         .collect::<Vec<_>>()
         .join("; ");
     let plural = if columns.len() == 1 { "" } else { "s" };
-    let outcome = format!("Query returned {} column{plural}: {}.", columns.len(), columns.join(", "));
-    Err(diag::err_chart_channels_unbound(chart, family, names(&channels, "or"), shapes, outcome))
-}
-
-/// `_names`: each channel in backticks, the last joined by `joiner`.
-fn names(channels: &[&str], joiner: &str) -> String {
-    let quoted: Vec<String> = channels.iter().map(|channel| format!("`{channel}`")).collect();
-    match quoted.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [init @ .., last] => format!("{} {joiner} {last}", init.join(", ")),
-    }
+    let outcome = if columns.is_empty() { "Query returned no rows, so there are no columns to bind.".to_string() } else { format!("Query returned {} column{plural}: {}.", columns.len(), columns.join(", ")) };
+    diag::err_chart_channels_unbound(chart, family, diagnostic::channels::names(&channels, "or"), shapes, outcome)
 }

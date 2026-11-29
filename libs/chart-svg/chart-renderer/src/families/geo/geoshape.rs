@@ -8,7 +8,7 @@
 //!   features whose row has a number, a nominal one every feature, the
 //!   unmatched stroked with no fill;
 //! - the projection fitted to the view the way Vega-Lite assembles it
-//!   ([`super::projection`]);
+//!   ([`::layout::families::geo::projection`]);
 //! - a gradient legend for a quantitative value, a symbol legend for a nominal one.
 //!
 //! A choropleth's lookup layers carry no link, so neither layer is wrapped; rows that match no
@@ -17,6 +17,9 @@
 //! `bind` holds what the data decides; `layout` fits it to the cell and returns
 //! nodes, which `render` prints between the frame and the title.
 
+use ::bind::formats::locale::active_number_locale;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use ::layout::scene_path::scene_path;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,14 +29,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::js_cell;
-use super::projection;
+use ::layout::families::geo::projection;
 use ::bind::geo_source::{decode, Decoded, GeoSource};
 use diagnostic::codes;
 use crate::conditional::{MarkKind, MarkPatch};
-use crate::common::{
-    category_scale_for, series_color, CategoryColorScale, FieldLabels, FormatSlot, Font, ScaleTarget,
-    Stroke, TitleStyle,
-};
+use crate::common::{category_scale_for, series_color, CategoryColorScale, FieldLabels, ResolvedFormat, ScaleTarget, Stroke};
 use crate::contract;
 use diagnostic::Diagnostic;
 use crate::families::color_scale::ContinuousColor;
@@ -41,8 +41,9 @@ use d3rs::js_math::js_number_string;
 use crate::families::heatmap::{category_legend_entries, CategoryScale};
 use crate::families::color_scale::GradientAt;
 use crate::families::legend::{color_channel_title, legend_fit_bounds, legend_origin, legend_slide, legend_title_text, slide_block, symbol_legend, vega_legend, LegendConfig, LegendSymbol, VEGA_LEGEND_SYMBOL_LIMIT};
-use ::bind::legend::{fold_limit};
-use crate::frame::{ChartFrame, FrameTitle};
+use ::bind::legend::{fold_symbol_limit};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::href::LinkOpen;
 use crate::layout::{Layout, Rect};
 use scene::{Attrs, Node, PathCommand, PathData, Role, Shape};
@@ -97,10 +98,10 @@ struct Resolved {
 #[derive(Deserialize)]
 struct Style {
     geoshape: FamilyStyle,
-    tooltip_format: FormatSlot,
+    tooltip_format: ResolvedFormat,
     /// The strip key's two values print in the value-label format, not the tooltip's.
     #[serde(default)]
-    strip_key_format: Option<FormatSlot>,
+    strip_key_format: Option<ResolvedFormat>,
     #[serde(default)]
     strip_key_is_house: bool,
     title_font: Option<Font>,
@@ -164,7 +165,7 @@ struct Choropleth {
 }
 
 /// The ramp step of `n` over the values `(lo, hi)`; a range of no width takes the ramp's middle step.
-fn tint_step(plan: &crate::pattern::PatternPlan, n: f64, (lo, hi): (f64, f64)) -> Result<usize, String> {
+fn tint_step(plan: &::layout::pattern::PatternPlan, n: f64, (lo, hi): (f64, f64)) -> Result<usize, String> {
     if lo == hi {
         return plan.spec().and_then(|spec| spec.steps).map(|steps| steps / 2).ok_or_else(|| "geoshape: tints resolve a ramp's step count (resolver required)".to_string());
     }
@@ -222,7 +223,7 @@ pub struct Bound {
     decoded: Arc<Decoded>,
     choropleth: Option<Choropleth>,
     /// The tints' plan and ink, under `style.tints`.
-    tints: Option<(crate::pattern::PatternPlan, String)>,
+    tints: Option<(::layout::pattern::PatternPlan, String)>,
     /// The base map's link; a choropleth's overlay carries none.
     href: Option<String>,
 }
@@ -266,7 +267,7 @@ fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 fn join_keys(source: &GeoSource, decoded: &Decoded, path: &str) -> Result<Vec<String>, String> {
     let walk = |root: Option<&Value>| -> Result<String, String> {
         let value = path.split('.').try_fold(root, |value, key| Some(member(value?, key)));
-        crate::href::js_string(value.flatten())
+        bind::links::js_string(value.flatten()).map_err(String::from)
     };
     let first = path.split('.').next();
     if matches!(first, Some("id" | "properties")) {
@@ -277,7 +278,7 @@ fn join_keys(source: &GeoSource, decoded: &Decoded, path: &str) -> Result<Vec<St
             .map(|feature| {
                 let root = if first == Some("id") { feature.id.as_ref() } else { Some(&feature.properties) };
                 let value = rest.map_or(Ok(root), |rest| rest.split('.').try_fold(root, |value, key| Ok::<_, String>(value.and_then(|v| member(v, key)))))?;
-                crate::href::js_string(value)
+                bind::links::js_string(value).map_err(String::from)
             })
             .collect();
     }
@@ -375,7 +376,7 @@ fn affixed_label(value: Option<(&str, String)>, lookup: Option<(&str, String)>) 
 fn bind_choropleth(
     types: &column_types::ColumnTypes,
     r: &Resolved,
-    tints: Option<&(crate::pattern::PatternPlan, String)>,
+    tints: Option<&(::layout::pattern::PatternPlan, String)>,
     features: &[Feature],
     keys: &[String],
     rows: &[Map<String, Value>],
@@ -386,7 +387,7 @@ fn bind_choropleth(
     // so a null row joins a feature whose key is null) and the last row of a key wins.
     let mut index: HashMap<String, &Map<String, Value>> = HashMap::new();
     for row in rows {
-        index.insert(crate::href::js_string(row.get(lookup))?, row);
+        index.insert(bind::links::js_string(row.get(lookup))?, row);
     }
     let row_of = |i: usize| index.get(&keys[i]).copied();
     let title = color_channel_title(value_field, &r.legend, &r.field_labels)?;
@@ -397,7 +398,7 @@ fn bind_choropleth(
         if !in_data || value_field == lookup {
             return Ok(None);
         }
-        let text = row.map_or(Ok("null".to_string()), |row| crate::href::js_string(row.get(lookup)))?;
+        let text = row.map_or(Ok("null".to_string()), |row| bind::links::js_string(row.get(lookup)))?;
         Ok(Some((lookup_title.as_str(), text)))
     };
     // The tooltip list drops the value row when the value is the lookup column itself.
@@ -445,7 +446,7 @@ fn bind_choropleth(
         let scale = ContinuousColor::gradient(gradient, extent, (lo, hi), r.legend.visible)?;
         for (feature, n, row) in drawn {
             let label = if affixed {
-                let value = value_title.as_deref().map(|t| r.style.tooltip_format.paint(n).map(|text| (t, text))).transpose()?;
+                let value = value_title.as_deref().map(|t| r.style.tooltip_format.paint(&active_number_locale(), n).map(|text| (t, text))).transpose()?;
                 affixed_label(value, lookup_row(Some(row))?)
             } else {
                 native_label((&title, ::bind::formats::locale::d3_format("", n)?), lookup_row(Some(row))?)
@@ -465,14 +466,14 @@ fn bind_choropleth(
             // One value is one step, the ramp's middle, and the key names the value once.
             if lo == hi {
                 let fill = plan.step(tint_step(plan, lo, (lo, hi))?, ink)?.color().to_string();
-                let label = r.style.tooltip_format.paint(lo)?;
+                let label = r.style.tooltip_format.paint(&active_number_locale(), lo)?;
                 let coloring = Coloring::Categories(CategoryScale::plain(vec![label], vec![fill.clone()]));
                 return Ok(Choropleth { coloring, steps: Some((vec![fill], vec![lo, hi])), overlay, title });
             }
             let steps = plan.spec().and_then(|spec| spec.steps).ok_or("geoshape: tints resolve a ramp's step count (resolver required)")?;
             let bounds: Vec<f64> = (0..=steps).map(|i| lo + (hi - lo) * i as f64 / steps as f64).collect();
             let fills = (0..steps).map(|i| plan.step(i, ink).map(|paint| paint.color().to_string())).collect::<Result<Vec<_>, _>>()?;
-            let labels = bounds[..steps].iter().map(|&from| r.style.tooltip_format.paint(from)).collect::<Result<Vec<_>, _>>()?;
+            let labels = bounds[..steps].iter().map(|&from| r.style.tooltip_format.paint(&active_number_locale(), from)).collect::<Result<Vec<_>, _>>()?;
             let coloring = Coloring::Categories(CategoryScale::plain(labels, fills.clone()));
             return Ok(Choropleth { coloring, steps: Some((fills, bounds)), overlay, title });
         }
@@ -493,7 +494,7 @@ fn bind_choropleth(
             }
         }
         let scale = category_scale_for(&r.category_colors, value_field);
-        let fills = domain.iter().map(|v| series_color(v, &domain, &r.palette, scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color)).collect::<Result<Vec<_>, _>>()?;
+        let fills = domain.iter().map(|v| series_color(v, &domain, &r.palette, scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color)).collect::<Result<Vec<_>, _>>()?;
         for i in 0..features.len() {
             let (fill, value, row) = match row_of(i) {
                 Some(row) => match row.get(value_field) {
@@ -550,7 +551,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
         (None, None) => None,
         (None, Some(_)) => return Err("geoshape: `no_data_dash` draws in the `tints` ink, and `tints` is unset".into()),
         (Some(_), _) => {
-            let plan = crate::pattern::PatternPlan::from_resolved(&payload.resolved)?.tinted();
+            let plan = crate::pattern::plan(&payload.resolved)?.tinted();
             plan.refuse_unsequential_tints()?;
             let ink = plan.spec().and_then(|spec| spec.color.clone()).ok_or("geoshape: `tints` resolve a pattern ink (resolver required)")?;
             Some((plan, ink))
@@ -574,18 +575,18 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     let href = match &resolved.link {
         Some(template) => {
             crate::href::refuse_row_columns(template, "a geoshape's link")?;
-            let href = crate::href::resolve_channel_href(template, |channel| match (channel, color_field) {
+            let href = bind::links::expand_channels(template, |channel| match (channel, color_field) {
                 ("color", Some(_)) if choropleth.is_some() => Ok(String::new()),
-                _ => Err(format!("link template references channel '{{{{ {channel} }}}}' but a geoshape has no '{channel}' encoding")),
+                _ => Err(Diagnostic::refused(format!("link template references channel '{{{{ {channel} }}}}' but a geoshape has no '{channel}' encoding"))),
             })?;
             if choropleth.is_some() {
                 None
             } else {
                 let href = match &payload.link_context {
-                    Some(ctx) => crate::href::resolve_href(&href, ctx),
+                    Some(ctx) => ctx.resolve(&href),
                     None => href,
                 };
-                crate::href::checked_href(&href)?;
+                bind::links::checked_href(&href).map_err(|refusal| refusal.to_string())?;
                 Some(href)
             }
         }
@@ -626,7 +627,7 @@ pub fn layout(bound: &Bound, frame: &ChartFrame, title: &FrameTitle, fonts: &Fon
         let end = |v: f64| crate::common::format_mark_label(Some(format), v, r.style.strip_key_is_house);
         let title = bound.choropleth.as_ref().map_or("", |c| c.title.as_str());
         match (bounds.first(), bounds.last()) {
-            (Some(lo), Some(hi)) => Some(crate::families::strip_key::StripKey::new(fills, [end(*lo)?, end(*hi)?], title, &r.legend.label.font, fonts)?.fits(frame.avail_w())?),
+            (Some(lo), Some(hi)) => Some(::layout::plot::strip_key::StripKey::in_font(fills, [end(*lo)?, end(*hi)?], title, &r.legend.label.font, fonts)?.fits(frame.avail_w())?),
             _ => None,
         }
     } else {
@@ -640,7 +641,7 @@ pub fn layout(bound: &Bound, frame: &ChartFrame, title: &FrameTitle, fonts: &Fon
         (Some(_), None) => LegendSymbol::FilledShape,
     };
     let symbol_entries;
-    let folded_label;
+    let (folded_label, folded_entries);
     let plan = match bound.choropleth.as_ref().filter(|_| legend_visible) {
         Some(Choropleth { coloring: Coloring::Categories(scale), title, .. }) => {
             symbol_entries = category_legend_entries(scale, r.legend.values.as_deref());
@@ -649,12 +650,11 @@ pub fn layout(bound: &Bound, frame: &ChartFrame, title: &FrameTitle, fonts: &Fon
                 .map(|e| crate::families::legend::LegendEntry { symbol: Some(default_symbol), ..*e })
                 .collect();
             if let Some((kept, label)) =
-                fold_limit(entries.len(), r.legend.limit.unwrap_or(VEGA_LEGEND_SYMBOL_LIMIT) as usize)
+                fold_symbol_limit(entries.len(), r.legend.limit.unwrap_or(VEGA_LEGEND_SYMBOL_LIMIT) as usize)
             {
                 folded_label = label;
-                let folded = crate::families::legend::LegendEntry { label: &folded_label, symbol: Some(LegendSymbol::Overflow), ..entries[kept] };
-                entries.truncate(kept);
-                entries.push(folded);
+                folded_entries = entries.split_off(kept);
+                entries.push(crate::families::legend::LegendEntry { label: &folded_label, symbol: Some(LegendSymbol::Overflow(&folded_entries)), ..folded_entries[0] });
             }
             let legend = vega_legend(&entries, false, title, &r.legend, fonts)?;
             Some(LegendPlan::Symbols { entries, legend })
@@ -866,7 +866,7 @@ pub fn render(payload: &Payload, fonts: &FontBook) -> Result<String, Diagnostic>
     }
     let mut svg = String::new();
     frame.open(&mut svg);
-    title.paint(&mut svg, laid.title_pos, (laid.data_box.x, laid.data_box.y));
+    svg.push_str(&print(&title.nodes(laid.title_pos, (laid.data_box.x, laid.data_box.y))));
     svg.push_str(&print(&laid.nodes));
     svg.push_str("</svg>");
     Ok(svg)
@@ -888,7 +888,7 @@ mod tests {
 
     #[test]
     fn a_join_key_is_the_text_javascript_indexes_by() {
-        let key = |v: Option<Value>| crate::href::js_string(v.as_ref());
+        let key = |v: Option<Value>| bind::links::js_string(v.as_ref());
         assert_eq!(key(Some(json!(9))).unwrap(), "9");
         assert_eq!(key(Some(json!(9.0))).unwrap(), "9");
         assert_eq!(key(Some(json!("09"))).unwrap(), "09");

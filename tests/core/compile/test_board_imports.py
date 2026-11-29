@@ -178,12 +178,13 @@ rows:
         assert "Processing sales" in svg
 
         # And with a different value
+        variables = {"model": "orders", "column": "revenue"}
         svg_custom = render(
             compiled,
-            executor.ctx,
+            executor.under(variables),
             executor.ledger,
             format="svg",
-            variables={"model": "orders", "column": "revenue"},
+            variables=variables,
         ).output
         assert "Child for orders" in svg_custom
         assert "Processing revenue" in svg_custom

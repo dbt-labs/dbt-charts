@@ -65,7 +65,7 @@ def test_tab_link_drops_injected_context_and_keeps_declared_variables() -> None:
         },
     )
 
-    hrefs = re.findall(r'<a href="([^"]*)"[^>]*role="tab"', rendered.output)
+    hrefs = re.findall(r'<a [^>]*?href="([^"]*)"[^>]*role="tab"', rendered.output)
     assert len(hrefs) == 1
     params = parse_qs(unescape(hrefs[0]).removeprefix("?"))
     # `siblings` is injected context here but the board declares its own.

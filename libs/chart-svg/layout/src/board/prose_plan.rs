@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use bind::bound::DrawnSet;
 use board_model::board::layout::{Layout, LayoutItem, Placement};
 use board_model::board::{items, BoardBody};
-use board_model::ids::ItemId;
+use board_model::ids::{BoardId, ItemId};
 use diagnostic::{diag, Diagnostic};
 use mdsvg::types::{AnyBlock, ListItem, Paragraph};
 
@@ -40,7 +40,17 @@ impl ProsePlans {
 #[derive(Clone)]
 struct Member<'a> {
     at: ItemId,
+    text: &'a str,
+}
+
+/// What a tabs layout reads its panes from.
+struct Owner<'a> {
     body: &'a BoardBody,
+    at: ItemId,
+    id: BoardId,
+    path: Vec<usize>,
+    /// Where the layout itself sits: the body's place, or its pane's.
+    layout_at: ItemId,
 }
 
 /// One layout being walked: the board's own text, its layout and the items of it, and the gap its
@@ -50,8 +60,9 @@ struct Level<'a> {
     layout: &'a Layout,
     placements: Vec<Placement<'a>>,
     gap: f64,
-    /// A board's own body and place, which a tabs layout reads its panes from; a pane has none.
-    owner: Option<(&'a BoardBody, ItemId)>,
+    /// The body a tabs layout reads its panes' items from, where it sits, the id its open tab is keyed by (the body's, or a
+    /// pane's when the layout is written in a pane) and the tabs down to it from the body's own layout.
+    owner: Option<Owner<'a>>,
 }
 
 /// `_Runs`: the runs of stacked prose found so far, each with the card gap it sits on.
@@ -93,23 +104,23 @@ impl<'a, F: Facts> Runs<'a, F> {
         Ok(own + self.card_gap)
     }
 
-    fn pane_gap(&self, body: &BoardBody, tab: usize) -> Result<f64, Diagnostic> {
-        Ok(board_geometry(self.facts.pane_style(body, tab)?)?.gap.unwrap_or(0.0) + self.card_gap)
+    fn pane_gap(&self, pane: &BoardId) -> Result<f64, Diagnostic> {
+        Ok(board_geometry(self.facts.pane_style(pane)?)?.gap.unwrap_or(0.0) + self.card_gap)
     }
 
     /// `_placing_gap`: the card gap of the layout `body` holds its items in. Tab panels are full width and
     /// pitch no cards themselves; prose above the tabs takes the active panel's.
     fn placing_gap(&self, body: &BoardBody, is_root: bool) -> Result<f64, Diagnostic> {
         match (&body.layout, self.drawn.active_tab(&body.id)) {
-            (Layout::Tabs(_), Some(open)) => self.pane_gap(body, open),
+            (Layout::Tabs(_), Some(open)) => self.pane_gap(&body.id.pane(open)),
             (Layout::Tabs(_), None) => self.row_gap(body, false),
             _ => self.row_gap(body, is_root),
         }
     }
 
     fn level(&self, body: &'a BoardBody, at: &ItemId, is_root: bool) -> Result<Level<'a>, Diagnostic> {
-        let text = super::prose::board_text(body).is_some().then(|| Member { at: at.clone(), body });
-        Ok(Level { text, layout: &body.layout, placements: items(body, at).collect(), gap: self.placing_gap(body, is_root)?, owner: Some((body, at.clone())) })
+        let text = super::prose::board_text(body).map(|text| Member { at: at.clone(), text });
+        Ok(Level { text, layout: &body.layout, placements: items(body, at).collect(), gap: self.placing_gap(body, is_root)?, owner: Some(Owner { body, at: at.clone(), id: body.id.clone(), path: Vec::new(), layout_at: at.clone() }) })
     }
 
     /// `_gather_runs`: collects a board's prose into runs of stacked blocks and returns the open run. A
@@ -132,17 +143,25 @@ impl<'a, F: Facts> Runs<'a, F> {
         }
         self.close(run, level.gap);
         if let Layout::Tabs(tabs) = level.layout {
-            let (body, at) = level.owner.ok_or_else(|| diag::err_internal("a tabs layout inside a tab is refused before it is planned"))?;
+            let owner = level.owner.ok_or_else(|| diag::err_internal("a tabs layout is walked with its owner"))?;
             for (index, tab) in tabs.values().enumerate() {
                 // Each pane starts from the row holding it, not from a card beside it.
-                let gap = self.pane_gap(body, index)?;
+                let pane_id = owner.id.pane(index);
+                let gap = self.pane_gap(&pane_id)?;
                 self.last_gap = Some(gap);
+                let path = [owner.path.as_slice(), &[index]].concat();
+                let pane_at = owner.layout_at.key("tabs").index(index);
+                // A tabs layout in the pane holds its items at the open inner pane's gap (`_placing_gap`).
+                let level_gap = match (&tab.body.layout, self.drawn.active_tab(&pane_id)) {
+                    (Layout::Tabs(_), Some(open)) => self.pane_gap(&pane_id.pane(open))?,
+                    _ => gap,
+                };
                 let pane = Level {
-                    text: None,
+                    text: super::prose::board_text(&tab.body).map(|text| Member { at: pane_at.clone(), text }),
                     layout: &tab.body.layout,
-                    placements: items(body, &at).filter(|placement| placement.pane.first() == Some(&index)).collect(),
-                    gap,
-                    owner: None,
+                    placements: items(owner.body, &owner.at).filter(|placement| placement.pane == path).collect(),
+                    gap: level_gap,
+                    owner: Some(Owner { body: owner.body, at: owner.at.clone(), id: pane_id, path, layout_at: pane_at }),
                 };
                 let inner = self.gather(pane, Vec::new())?;
                 self.close(inner, gap);
@@ -179,8 +198,8 @@ fn item_lines(text: &Text, item: &ListItem, width: f64) -> Result<usize, Diagnos
 
 /// The text a member draws, set up the way sizing and drawing set it up.
 fn setup<F: Facts>(facts: &F, member: &Member) -> Result<Text, Diagnostic> {
-    let Source { style, text, book } = facts.prose(member.body)?.ok_or_else(|| diag::err_internal("a planned board has text"))?;
-    text_setup(style, text, book)
+    let Source { style, text, book, pictures, trusted_raw } = facts.prose(&member.at, member.text)?;
+    text_setup(style, text, book, pictures, trusted_raw)
 }
 
 /// `_run_grid`: the grid for a run, the narrowest any block needs, and halves if it is list-heavy. List

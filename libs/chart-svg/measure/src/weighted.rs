@@ -19,6 +19,31 @@ pub fn registry_family(family: &str) -> &str {
     }
 }
 
+/// `FONT_REGISTRY`'s families (`fonts.py`), pinned by `tests/fixtures/registry_families.json`.
+pub const REGISTRY_FAMILIES: &[&str] = &[
+    "Inter Variable",
+    "Inter Variable Bold",
+    "Inter Variable Medium",
+    "Inter Variable SemiBold",
+    "Noto Emoji",
+    "Source Code Pro",
+    "Source Serif 4",
+    "dbt Sans Tabular",
+    "dbt Sans Tabular Bold",
+    "dbt Sans Tabular Medium",
+    "dbt Sans Tabular SemiBold",
+    "dbt Serif Medium",
+    "dbt Serif Oldstyle Proportional",
+    "dbt Serif Oldstyle Tabular",
+    "dbt Serif SemiBold",
+];
+
+/// Whether production vendors the stack's primary family (`_face_for` finds a registry row). A family
+/// it does not vendor has no bold or italic face: mdsvg estimates those runs from the regular face.
+pub fn is_registry_family(family: &str) -> bool {
+    REGISTRY_FAMILIES.contains(&registry_family(family))
+}
+
 /// The vendored font `get_weighted_font_measurer` measures with: the family's
 /// italic when one is registered (Inter Variable, Source Serif 4), else
 /// `get_font_path` (fonts.py:406-420) — Source Serif keeps its own file, a

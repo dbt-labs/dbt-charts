@@ -19,7 +19,6 @@
 //!   the left of every grid row.
 
 use diagnostic::Diagnostic;
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
@@ -30,13 +29,16 @@ use crate::families::axis_caption::category_axis_caption;
 use crate::families::bar::CHROME_PX;
 use crate::families::cartesian::BandScale;
 use crate::families::facet_compose::{
-    self, FacetChrome, FacetSpec, GhostStyle, LegendChrome, PanelGeometry, PanelXAxis, RowAxisSpec, TitleChrome,
+    self, FacetChrome, FacetSpec, FacetXAxis, LegendChrome, PanelGeometry, PanelXAxis, RowAxisSpec, TitleChrome,
 };
+use ::layout::facet::compose::GhostCaption;
+use ::layout::families::heatmap_facet::{CellX, PanelPlan, RightAxis, RowBand, RowStyle};
+use ::layout::geom::Size;
 use crate::families::facet_title::{layout_title, TitleLayout, TitleSource};
 use crate::families::heatmap::bind::{fold_wide_y, Prelude};
 use crate::families::heatmap::{
     dated_bands,
-    category_legend_entries, color_categories, date_color, date_color_extent, date_legend_ticks, legend_date_label, ColorKind, drop_invalid_color_rows, GradientColors, SYMBOL_LEGEND_TICK_COUNT, CategoryScale, flat_label, rotated_label, LabelFace, legend_labels, svg_text_anchor, bind_cells, cell_nodes, CellLabeling, tooltip_value_title, CellFill, CellMarks, CellPaint, HeaderFmt,
+    category_legend_entries, color_categories, date_color, date_color_extent, date_legend_ticks, ColorKind, drop_invalid_color_rows, GradientColors, SYMBOL_LEGEND_TICK_COUNT, CategoryScale, flat_label, rotated_label, LabelFace, legend_labels, svg_text_anchor, bind_cells, cell_nodes, CellLabeling, tooltip_value_title, CellFill, CellMarks, CellPaint, HeaderFmt,
     HeatmapResolved, AXIS_TRANSLATE, BREATHING_ROOM_PX,
 };
 use crate::families::color_scale::{
@@ -47,15 +49,15 @@ use measure::baseline_shift;
 use print::print;
 use scene::{Attrs, Node, Role};
 use crate::families::legend::{
-    drawn_symbol_legend, horizontal_gradient_length, unit_position, vega_legend, LegendConfig, LegendEntry, LegendSymbol,
+    drawn_symbol_legend, vega_legend, LegendConfig, LegendEntry, LegendSymbol,
     VEGA_GRADIENT_THICKNESS,
 };
 use ::bind::multiples::Panel;
-use crate::families::multiples;
-use crate::families::temporal::{axis_time_format, ordinal_date_labels, AuthoredTimeFormat, ExprBands, LabelUnit, TemporalLabel};
-use ::bind::temporal::{infer_vega_type, normalize_labeled_temporal, VegaType};
+use ::layout::facet::budget;
+use ::bind::time_format::AuthoredTimeFormat;
+use ::layout::time_labels::{ordinal_date_labels, ExprBands, LabelUnit, TemporalLabel};
+use crate::families::temporal::{axis_time_format};
 use ::bind::temporal::{TimeUnit};
-use ::bind::x_type::{parse_date, resolve_cartesian_x_type, Grain};
 use measure::FontBook;
 use crate::vega_fit;
 use crate::Payload;
@@ -128,7 +130,7 @@ impl HeatmapXAxis {
         fonts: &FontBook,
     ) -> Result<Self, String> {
         if let Some(data_tu) = grain {
-            return Self::dates(domain, data_tu, ax_x, naive_panel_w, usable_ratio, fonts);
+            return Self::dates(domain, domain, data_tu, ax_x, naive_panel_w, usable_ratio, fonts);
         }
         // `resolve_axis_x_overlap`'s ordinal branch: a category axis whose
         // labels do not fit flat tilts, which production measures on the raw
@@ -163,7 +165,10 @@ impl HeatmapXAxis {
     /// (`resolve_temporal_labels`); an authored `labels.angle` returns before
     /// it, so every bucket speaks at the label grain. `crowd_w` is the chart's
     /// box width (`RenderBox.width`), the same input the ordinal ladder reads.
+    /// `dates` is the domain in query (first-seen) order, which the ladder reads; `domain` the bands in drawn order, which an
+    /// authored `sort:` permutes: a label stands over the band of its own date.
     pub(crate) fn dates(
+        dates: &[String],
         domain: &[String],
         data_tu: TimeUnit,
         ax_x: &AxisStyle,
@@ -171,8 +176,8 @@ impl HeatmapXAxis {
         usable_ratio: f64,
         fonts: &FontBook,
     ) -> Result<Self, String> {
-        let bands = dated_bands(domain);
-        let dated: Vec<String> = bands.iter().map(|&i| domain[i].clone()).collect();
+        let bands = dated_bands(dates);
+        let dated: Vec<String> = bands.iter().map(|&i| dates[i].clone()).collect();
         let labels_cfg = &ax_x.labels;
         let unit = LabelUnit::resolve(data_tu, labels_cfg.time_unit.as_deref()).map_err(|e| format!("heatmap: {e}"))?;
         let authored = AuthoredTimeFormat::parse(
@@ -184,14 +189,18 @@ impl HeatmapXAxis {
         let expr = labels_cfg
             .expr
             .as_deref()
-            .map(|expr| ::layout::labels_expr::Expr::parse(expr).map(|e| e.on("x")).map_err(|e| format!("heatmap: {e:?}")))
+            .map(|expr| ::layout::labels_expr::parse_on(expr, "x").map_err(|e| format!("heatmap: {e}")))
             .transpose()?;
         // A heatmap collapses `values` to the ticks the ladder keeps.
         let resolved = ordinal_date_labels(
             &::bind::time_axis::Dates::read(&dated),
             data_tu,
             unit,
-            labels_cfg,
+            labels_cfg.angle,
+            labels_cfg.overlap.as_ref(),
+            labels_cfg.tilt_increments.as_deref(),
+            labels_cfg.time_unit.as_deref(),
+            labels_cfg.values.as_deref(),
             ax_x.fiscal_year_start_month,
             authored,
             crowd_w * usable_ratio,
@@ -199,6 +208,7 @@ impl HeatmapXAxis {
             Some(usable_ratio),
             expr.as_ref(),
             ExprBands::KeptByLadder,
+            &crate::labels_expr::env(),
             &mut measure,
             font_size,
         )
@@ -207,9 +217,13 @@ impl HeatmapXAxis {
         let parity = resolved.parity;
         let temporal = labels_cfg.cased_labels(resolved.labels)?;
         let measure = Self::measurer(ax_x, fonts);
-        let labels = temporal
+        let labels: Vec<AxisLabel> = temporal
             .into_iter()
-            .map(|TemporalLabel { domain_idx, row1, row2 }| AxisLabel::measured(bands[domain_idx], row1, row2, &measure))
+            .map(|TemporalLabel { domain_idx, row1, row2 }| {
+                let date = &dates[bands[domain_idx]];
+                let band = domain.iter().position(|band| band == date).expect("a ladder date is a band of its own axis");
+                AxisLabel::measured(band, row1, row2, &measure)
+            })
             .collect::<Result<_, _>>()?;
         let mut axis = Self::new(domain, ax_x, labels)?;
         // Hidden labels paint ticks only, whatever angle is authored.
@@ -247,7 +261,7 @@ impl HeatmapXAxis {
         })
     }
 
-    pub(crate) fn with_title(mut self, title: String, style: &crate::common::AxisTitle) -> Self {
+    pub(crate) fn with_title(mut self, title: String, style: &::layout::chrome::axis_style::AxisTitleStyle) -> Self {
         self.title_extra = crate::common::x_title_extra(style, &title);
         self.caption_title = title.clone();
         self.title = title;
@@ -357,7 +371,7 @@ impl HeatmapXAxis {
             });
         }
         if self.labels.iter().any(|l| !l.row2.is_empty()) {
-            self.font_size + vega_fit::label_row_advance(self.font_size)
+            self.font_size + crate::text::line_height(self.font_size)
         } else {
             self.font_size
         }
@@ -417,7 +431,7 @@ impl HeatmapXAxis {
         let sign = self.edge.sign();
         let axis_top = plot_edge + sign * self.offset + AXIS_TRANSLATE;
         let label_y = axis_top + sign * self.label_pad + measure::baseline_shift(self.edge.baseline(), self.font_size);
-        let row_advance = vega_fit::label_row_advance(self.font_size);
+        let row_advance = crate::text::line_height(self.font_size);
         let label_color = ax_x.labels.font.color.as_deref().unwrap_or("#626366");
         let label_weight = ax_x.labels.font.weight_str();
         let caption = category_axis_caption(&self.caption_title, ax_x, &self.domain)?;
@@ -477,7 +491,7 @@ impl HeatmapXAxis {
             items.extend(crate::common::axis_title_at(&self.title, &ax_x.title, plot_left + plot_w / 2.0, title_y, None));
         } else if crate::common::axis_title_band(&ax_x.title, &self.title) > 0.0 {
             let rows_offset = if self.labels.iter().any(|l| !l.row2.is_empty()) {
-                vega_fit::label_row_advance(self.font_size)
+                crate::text::line_height(self.font_size)
             } else {
                 0.0
             };
@@ -525,21 +539,11 @@ fn panel_values(panel: &Panel, axes: &[::bind::multiples::PartitionAxis], field:
     }
 }
 
-/// `_panel_domain_is_proper_subset`: some panel holds fewer of the field's
-/// values than the whole chart does (a field with one value overall has no
-/// narrower state).
 pub(crate) fn panel_domain_is_proper_subset(panels: &[Panel], axes: &[::bind::multiples::PartitionAxis], field: &str) -> bool {
-    let per_panel: Vec<HashSet<String>> = panels.iter().map(|p| panel_values(p, axes, field)).collect();
-    let whole: HashSet<&String> = per_panel.iter().flatten().collect();
-    whole.len() > 1 && per_panel.iter().any(|values| values.len() < whole.len())
+    ::bind::multiples::some_panel_narrower(panels.iter().map(|p| panel_values(p, axes, field)))
 }
 
-/// Distinct values of `field` in first-appearance order — Vega-Lite's domain
-/// for a nominal scale pinned `sort: null`.
-pub(crate) fn first_appearance(rows: &[Map<String, Value>], field: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    rows.iter().map(|row| row_str(row, field)).filter(|v| seen.insert(v.clone())).collect()
-}
+pub(crate) use ::bind::rows::first_appearance;
 
 /// The sort an axis's bands take: none on a date axis, which keeps its calendar order so the
 /// ladder's labels stay under the cells they name; a category axis takes the authored sort.
@@ -547,62 +551,11 @@ pub(crate) fn axis_sort(sort: Option<&ChartSort>, grain: Option<TimeUnit>) -> Op
     if grain.is_some() { None } else { sort }
 }
 
-/// A narrowed panel's domain for `field`: the bands its own rows hold, in
-/// first-appearance order, or ranked by the authored sort over those rows
-/// (Vega sorts each panel's scale natively; only a shared domain is pinned).
-fn narrowed_domain(rows: &[Map<String, Value>], field: &str, sort: Option<&ChartSort>) -> Result<Vec<String>, String> {
-    let domain = first_appearance(rows, field);
-    match sort {
-        Some(sort) => {
-            let refs: Vec<&Map<String, Value>> = rows.iter().collect();
-            ::bind::rows::min_ranked_domain(domain, &refs, |row| row_str(row, field), sort).map_err(|e| format!("heatmap: {e}"))
-        }
-        None => Ok(domain),
-    }
-}
+pub(crate) use ::bind::rows::narrowed_domain;
 
-/// A heatmap dimension's rows as production's emitter hands them to the band
-/// scale (`canonicalize_cartesian_x_data`), and the calendar grain
-/// `resolve_cartesian_x_type` gives it. A labeled bucket ("2024-Q1") becomes
-/// its ISO date. Under a calendar grain a date-time collapses to its date and
-/// an x sorts ascending whatever the query order (`sort=True` for x only; a
-/// y keeps the query's order). A y without a calendar grain keeps its rows
-/// untouched, as the emitter only canonicalizes a dated y; an authored grain
-/// over a column no date reads gives no ladder either.
-pub(crate) fn date_dimension(
-    types: &column_types::ColumnTypes,
-    rows: &[Map<String, Value>],
-    field: &str,
-    axis: &AxisStyle,
-    is_x: bool,
-) -> Result<(Vec<Map<String, Value>>, Option<TimeUnit>), String> {
-    let law_axis = axis.x_axis();
-    let law = |rows: &[Map<String, Value>]| resolve_cartesian_x_type(types, rows, field, &law_axis, "heatmap", false, &[]);
-    let normalized = if is_x { normalize_labeled_temporal(types, rows, field)? } else { Cow::Borrowed(rows) };
-    let resolution = law(&normalized)?;
-    let Grain::Calendar(tu) = resolution.grain else { return Ok((normalized.into_owned(), None)) };
-    if !matches!(resolution.from_data, VegaType::Temporal | VegaType::Ordinal) {
-        return Ok((normalized.into_owned(), None));
-    }
-    let mut rows = if is_x { normalized.into_owned() } else { normalize_labeled_temporal(types, &normalized, field)?.into_owned() };
-    if infer_vega_type(types, &rows, field)? == VegaType::Temporal {
-        for row in &mut rows {
-            if let Some(((y, m, d), _)) = row.get(field).and_then(Value::as_str).and_then(parse_date) {
-                row.insert(field.to_string(), Value::String(format!("{y:04}-{m:02}-{d:02}")));
-            }
-        }
-        if is_x {
-            // `canonicalize_and_sort_ordinal_x` sorts on `str(value)`, so a null sorts as "None", after every date.
-            rows.sort_by_key(|row| match row.get(field) {
-                None | Some(Value::Null) => "None".to_string(),
-                Some(_) => row_str(row, field),
-            });
-        }
-    }
-    Ok((rows, Some(tu)))
-}
+pub(crate) use ::bind::families::heatmap::date_dimension;
 
-/// Everything a panel paint reads that is common to the whole composite.
+/// Everything a panel's plan reads from the payload besides the cells' rows.
 struct PanelStyle<'a> {
     ax_x: &'a AxisStyle,
     ax_y: &'a AxisStyle,
@@ -610,103 +563,12 @@ struct PanelStyle<'a> {
     cell_x_axis: bool,
     cells: CellPaint<'a>,
     marks: CellMarks,
-    y_font_size: f64,
-    y_family: &'a str,
-    y_color: &'a str,
-    y_weight: String,
-    y_style: Option<String>,
+    /// The shared y axis, as the engine's panels read it too.
+    row: RowStyle,
     y_label_ws: &'a [(String, f64)],
-    /// `labelPadding`: where a left-anchored label starts, left of the plot.
-    y_label_pad: f64,
-    /// How far left of the plot the row labels reach: their anchor, plus their own width when
-    /// they hang away from the axis (`text-anchor: end`).
-    y_label_reach: f64,
-    /// The left axis's labels end at their anchor (Vega-Lite's away-side default) rather than start there.
-    y_labels_end: bool,
-    y_tick_len: f64,
-    /// A narrowed y draws its axis inside every cell; a shared one is the
-    /// composer's row-header axis.
-    own_axis: bool,
-    /// `axis_y.position: right`: the shared axis is a `row_footer` at the last
-    /// column of each row rather than the composer's left `row_header`.
-    y_right: bool,
-    /// The labels sit on their own side of the axis (`heatmap::y_labels_own_side`).
-    y_own_side: bool,
-    y_ticks: &'a crate::common::AxisTicks,
     y_title: &'a str,
-    y_title_style: &'a crate::common::AxisTitle,
-    /// What a visible y title adds left of the label band (`y_title_extra`).
-    y_title_extra: f64,
-    /// `axis_y.mirror`: the shared axis stays on the left and its labels repeat
-    /// on the right edge (a `row_footer` without the title), starting at the
-    /// primary's own `labelPadding` (`y_label_pad`).
-    mirror: bool,
     /// The ghost's own text for each band when its format relabels them.
     ghost_texts: Option<&'a std::collections::HashMap<String, String>>,
-}
-
-impl PanelStyle<'_> {
-    /// How far past the plot the right-hand axis's labels reach: a right axis's own, or the mirror
-    /// ghost's, which starts at the primary's `labelPadding`.
-    fn right_reach(&self) -> f64 {
-        if self.y_right { self.y_label_reach } else { self.y_label_pad }
-    }
-
-    fn row_face(&self) -> RowFace<'_> {
-        RowFace {
-            family: self.y_family,
-            size: self.y_font_size,
-            weight: &self.y_weight,
-            style: self.y_style.as_deref(),
-            color: self.y_color,
-            ticks: self.y_ticks,
-            tick_len: self.y_tick_len,
-            shift: measure::baseline_shift("middle", self.y_font_size),
-        }
-    }
-}
-
-/// Where a panel sits in a facet row, for the right-side shared axis.
-struct RightAxis {
-    /// Only the last column of a row paints the axis.
-    paint: bool,
-    /// A rows-only facet folds the gutter into the cell's ink.
-    fold: bool,
-    /// `ceil(cell x2) - plot_w`: where `row_footer` anchors past the plot.
-    overhang: f64,
-}
-
-/// How a row axis's ticks and labels are drawn.
-struct RowFace<'a> {
-    family: &'a str,
-    size: f64,
-    weight: &'a str,
-    style: Option<&'a str>,
-    color: &'a str,
-    ticks: &'a crate::common::AxisTicks,
-    tick_len: f64,
-    /// Where a label's baseline sits below its row's center.
-    shift: f64,
-}
-
-/// A y axis group: ticks out from `tick_edge` (`outward` is `-1.0` leftward, `1.0` rightward), one
-/// label per `(center, text)` row anchored at `label_x`, and the rotated title
-/// `(text, style, label edge, center, sign)` when it is drawn.
-fn row_axis(
-    face: &RowFace,
-    caption: &crate::families::axis_caption::AxisCaption,
-    origin: (f64, f64),
-    (tick_edge, outward): (f64, f64),
-    (label_x, anchor, labels): (f64, &str, &[(f64, String)]),
-    title: Option<(&str, &crate::common::AxisTitle, f64, f64, f64)>,
-) -> Result<Vec<Node>, String> {
-    let mut ink = crate::common::value_ticks(face.ticks, labels.iter().map(|&(cy, _)| cy), tick_edge, outward, face.tick_len, &[])?;
-    let label_face = LabelFace { anchor, family: face.family, size: face.size, weight: face.weight, style: face.style, fill: face.color };
-    ink.extend(labels.iter().map(|(cy, text)| flat_label(Role::Axis, (label_x, cy + face.shift), &label_face, false, text)));
-    if let Some((text, style, edge, center, sign)) = title {
-        ink.extend(crate::common::axis_title_rotated(text, style, edge, center, sign, None));
-    }
-    crate::contract::axis_group(crate::contract::AxisChannel::Y, caption, origin, ink)
 }
 
 fn render_panel(
@@ -714,151 +576,38 @@ fn render_panel(
     rows: &[Map<String, Value>],
     (x_domain, x_axis): (&[String], &HeatmapXAxis),
     y_domain: &[String],
-    plot_w: f64,
-    plot_h: f64,
-    right: &RightAxis,
+    (plot_w, plot_h): (f64, f64),
+    right: RightAxis,
     fonts: &FontBook,
 ) -> Result<PanelGeometry, Diagnostic> {
     let x_scale = BandScale::new(x_domain.to_vec(), 0.0, plot_w, 0.0, 0.0);
     let y_scale = BandScale::new(y_domain.to_vec(), 0.0, plot_h, 0.0, 0.0);
-    let shown = |band: &String| style.ax_y.labels.cased(band);
-    let ghost_text = |band: &String| style.ax_y.labels.cased(style.ghost_texts.and_then(|texts| texts.get(band)).unwrap_or(band));
-    let label_w = |band: &str| {
-        style.y_label_ws.iter().find(|(label, _)| label == band).map(|(_, w)| *w).expect("label measured")
-    };
-    // A cell's own axis sits on the left of its plot, or on the right when
-    // `axis_y.position` says so, where the labels start past the tick.
-    let own_right = style.own_axis && style.y_right;
-    let label_x = if own_right {
-        plot_w + AXIS_TRANSLATE + style.y_label_pad
-    } else {
-        AXIS_TRANSLATE - style.y_label_pad
-    };
-    let y_align = if (own_right && style.y_own_side) || (!own_right && style.y_labels_end) { "right" } else { "left" };
-    let centers: Vec<(&String, f64)> = y_domain
-        .iter()
-        .map(|band| (band, y_scale.position(band).expect("band in its own domain") + y_scale.bandwidth() / 2.0))
-        .collect();
-    // Hanging away from the axis, a label bounds at its own geometry, without the axis group's crisp translate.
-    let label_ink = |cy: f64, w: f64| vega_fit::text_ink(label_x - if style.y_labels_end { AXIS_TRANSLATE } else { 0.0 }, cy, w, style.y_font_size, y_align, "middle");
-    let own_title_ink = |plot_h: f64| {
-        if own_right {
-            let edge = plot_w + AXIS_TRANSLATE + style.y_label_reach;
-            vega_fit::Bounds::new(edge, 0.0, edge + style.y_title_extra, plot_h)
-        } else {
-            let outer = AXIS_TRANSLATE - style.y_label_reach;
-            vega_fit::Bounds::new(outer - style.y_title_extra, 0.0, outer, plot_h)
-        }
-    };
-    let margins = vega_fit::pad_plot(plot_w, plot_h, |_, _, b| {
-        b.union(&vega_fit::Bounds::new(0.0, 0.0, plot_w, plot_h).expand(style.marks.reach));
-        if style.own_axis {
-            for &(band, cy) in &centers {
-                b.union(&label_ink(cy, label_w(band)));
-            }
-            if style.y_title_extra > 0.0 {
-                b.union(&own_title_ink(plot_h));
-            }
-        }
-        if style.cell_x_axis {
-            x_axis.union_ink(b, plot_w, plot_h);
-        }
-    }, None);
-    let left = margins.left;
-
     let cells = bind_cells(rows, x_scale.domain(), y_scale.domain(), &style.cells)?;
-    let mut head = vec![Node::group(Role::Chrome, Attrs::new(), cell_nodes(&cells, &x_scale, &y_scale, &style.marks, fonts)?).translate(left, 0.0)];
-    let y_caption = category_axis_caption(style.y_title, style.ax_y, y_domain)?;
-    let face = style.row_face();
-    let label_shift = face.shift;
-    if style.own_axis && !own_right {
-        let labels = centers.iter().map(|&(band, cy)| Ok((cy, shown(band)?))).collect::<Result<Vec<_>, String>>()?;
-        head.extend(row_axis(
-            &face,
-            &y_caption,
-            (left + label_x, 0.0),
-            (left + AXIS_TRANSLATE, -1.0),
-            (left + label_x, if style.y_labels_end { "end" } else { "start" }, &labels),
-            Some((style.y_title, style.y_title_style, left + AXIS_TRANSLATE - style.y_label_reach, plot_h / 2.0, -1.0)),
-        )?);
-    }
-    if style.cell_x_axis {
-        head.extend(x_axis.nodes(style.ax_x, left, plot_w, (plot_h, plot_h))?);
-    }
-    let right_axis = (style.y_right || style.mirror) && !style.own_axis;
-    let right_title_extra = if style.y_right { style.y_title_extra } else { 0.0 };
-    let mut value_axis_nodes = Vec::new();
-    if own_right || (right_axis && right.paint) {
-        let edge_x = left + plot_w + if own_right { 0.0 } else { right.overhang } + AXIS_TRANSLATE;
-        let labels = centers
-            .iter()
-            .map(|&(band, cy)| Ok((cy, if style.y_right { shown(band)? } else { ghost_text(band)? })))
-            .collect::<Result<Vec<_>, String>>()?;
-        value_axis_nodes = row_axis(
-            &face,
-            &if style.y_right { y_caption.clone() } else { y_caption.untitled() },
-            (edge_x, 0.0),
-            (edge_x, 1.0),
-            (edge_x + style.y_label_pad, if style.y_right && style.y_own_side { "end" } else { "start" }, &labels),
-            style.y_right.then_some((style.y_title, style.y_title_style, edge_x + style.y_label_reach, plot_h / 2.0, 1.0)),
-        )?;
-    }
-    let ink_nodes = crate::families::facet_compose::PanelInk::flat(head, value_axis_nodes);
-    let content = ink_nodes.content.clone();
-    let value_axis = (right_axis && right.paint).then(|| ink_nodes.value_axis((0.0, 0.0)));
-
-    let mut ink = vega_fit::Bounds::new(left, 0.0, left + plot_w, plot_h).expand(style.marks.reach);
-    if right_axis && right.fold {
-        ink.union(&vega_fit::Bounds::new(left, 0.0, left + plot_w + right.overhang + style.right_reach() + right_title_extra, plot_h));
-    }
-    if style.cell_x_axis {
-        let mut axis_ink = vega_fit::Bounds::empty_new();
-        x_axis.union_ink(&mut axis_ink, plot_w, plot_h);
-        ink.union(&vega_fit::Bounds::new(left + axis_ink.x1, axis_ink.y1, left + axis_ink.x2, axis_ink.y2));
-    }
-    if style.own_axis {
-        for &(band, cy) in &centers {
-            let b = label_ink(cy, label_w(band));
-            ink.union(&vega_fit::Bounds::new(left + b.x1, b.y1, left + b.x2, b.y2));
-        }
-        if style.y_title_extra > 0.0 {
-            let b = own_title_ink(plot_h);
-            ink.union(&vega_fit::Bounds::new(left + b.x1, b.y1, left + b.x2, b.y2));
-        }
-    }
-    let geometry = PanelGeometry {
-        content,
-        top_axis_overhang: (-ink.y1).max(0.0),
-        value_title_w: 0.0,
-        legend: None,
-        ink,
-        axis_w_overhang: if right_axis { left + style.right_reach() + right_title_extra } else { left },
-        left_mark_overhang: left,
-        plot_top: 0.0,
-        raw_right_reach: 0.0,
-        widest_val_tick_label_width: 0.0,
-        val_gutter: 0.0,
-        val_tick_size: style.y_tick_len,
-        val_tick_marks: if style.own_axis || style.y_tick_len == 0.0 { Vec::new() } else { centers.iter().map(|&(_, cy)| cy).collect() },
-        ghost_labels: Vec::new(),
-        val_label_ys: if style.own_axis { Vec::new() } else { centers.iter().map(|&(_, cy)| cy + label_shift).collect() },
-        val_ticks: if style.own_axis {
-            Vec::new()
-        } else {
-            centers.iter().map(|&(band, cy)| Ok((cy + label_shift, if style.y_right { ghost_text(band)? } else { shown(band)? }))).collect::<Result<Vec<_>, String>>()?
-        },
-        mirror_style: (!style.own_axis).then(|| GhostStyle {
-            caption: y_caption.clone(),
-            val_font_size: style.y_font_size,
-            val_weight: style.y_weight.clone(),
-            val_style: style.ax_y.labels.font.style.clone(),
-            val_color: style.y_color.to_string(),
-            val_family: style.y_family.to_string(),
-        }),
+    let bands = y_domain
+        .iter()
+        .map(|band| {
+            let ghost = style.ghost_texts.and_then(|texts| texts.get(band)).unwrap_or(band);
+            let width = style.y_label_ws.iter().find(|(label, _)| label == band).map(|(_, w)| *w).expect("label measured");
+            Ok(RowBand { shown: style.ax_y.labels.cased(band)?, ghost: style.ax_y.labels.cased(ghost)?, width })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let caption = GhostCaption::of(&category_axis_caption(style.y_title, style.ax_y, y_domain)?)?;
+    let mut axis_ink = vega_fit::Bounds::empty_new();
+    x_axis.union_ink(&mut axis_ink, plot_w, plot_h);
+    let drawn = |axis: &PanelXAxis, left: f64| axis.nodes(style.ax_x, left, plot_w, (plot_h, plot_h), fonts).map_err(Diagnostic::from);
+    let cell_x = style.cell_x_axis.then_some(CellX { ink: axis_ink, nodes: &drawn });
+    let plan = PanelPlan {
+        size: Size { width: plot_w, height: plot_h },
+        cells: cell_nodes(&cells, &x_scale, &y_scale, &style.marks, fonts)?,
+        bands,
+        caption,
         axis: PanelXAxis::Heat(x_axis.clone()),
-        value_axis,
+        cell_x,
+        right,
     };
-    Ok(geometry)
+    // The panel's own fit was `pad_plot`, which records the plot rectangle a view-reading `labels.expr` renders against.
+    crate::labels_expr::pad_done((plot_w, plot_h));
+    ::layout::families::heatmap_facet::panel(&style.row, plan)
 }
 
 /// A gradient legend: a horizontal `length x 16` bar with its ladder labels a
@@ -933,7 +682,7 @@ impl<'a> GradientLegend<'a> {
         if self.vertical {
             crate::families::legend::gradient_length(unit_h)
         } else {
-            horizontal_gradient_length(&self.legend.position.edge, self.legend.position.overlay, unit_w)
+            ::layout::plot::gradient_legend::horizontal_gradient_length(self.legend.position.edge, self.legend.position.overlay, unit_w)
         }
     }
 
@@ -947,16 +696,7 @@ impl<'a> GradientLegend<'a> {
         if self.vertical {
             return self.vertical_box(bar_len).0;
         }
-        // A label centered on a tick near the bar's far end reaches past it.
-        let reach = self
-            .values
-            .iter()
-            .zip(&self.label_widths)
-            .map(|(&v, &w)| {
-                let frac = unit_position(v, self.color_min, self.color_max);
-                if frac >= 1.0 { bar_len } else if frac <= 0.0 { w } else { bar_len * frac + w / 2.0 }
-            })
-            .fold(bar_len, f64::max);
+        let reach = ::layout::plot::gradient_legend::horizontal_reach(self.values, &self.label_widths, (self.color_min, self.color_max), bar_len);
         let width = self.title.as_ref().map_or(reach, |t| t.width.max(reach));
         if self.title.is_some() || reach > bar_len { width.ceil() } else { width }
     }
@@ -1093,39 +833,12 @@ impl<'a> GradientLegend<'a> {
             Attrs::new().set("fill", format!("url(#{})", self.grad_id)),
         ));
         let label_y = y + VEGA_GRADIENT_THICKNESS + self.label_offset + baseline_shift("top", self.font_size);
-        let placed: Vec<(&str, f64)> = self
-            .values
-            .iter()
-            .map(|v| {
-                let frac = unit_position(*v, self.color_min, self.color_max);
-                let anchor = match frac {
-                    f if f <= 0.0 => "start",
-                    f if f >= 1.0 => "end",
-                    _ => "middle",
-                };
-                (anchor, x + length * frac)
-            })
-            .collect();
-        // Every label shares one row, so only the horizontal gaps decide an overlap.
-        let ink: Vec<vega_fit::Bounds> = placed
-            .iter()
-            .zip(&self.label_widths)
-            .map(|(&(anchor, px), &w)| {
-                let left = match anchor {
-                    "start" => px,
-                    "end" => px - w,
-                    _ => px - w / 2.0,
-                };
-                vega_fit::Bounds::new(left, label_y, left + w, label_y + self.font_size)
-            })
-            .collect();
-        let visible = vega_fit::parity_visible(&ink, 0.0);
+        let placed = ::layout::plot::gradient_legend::horizontal_labels(self.values, &self.label_widths, (self.color_min, self.color_max), (x, label_y), length, self.font_size);
         let labels = self
             .labels
             .iter()
-            .zip(&placed)
-            .zip(visible)
-            .flat_map(|((text, &(anchor, px)), shown)| {
+            .zip(placed)
+            .flat_map(|(text, (anchor, px, shown))| {
                 let face = Attrs::new()
                     .set("text-anchor", anchor)
                     .vega("font-family", self.family)
@@ -1167,9 +880,6 @@ fn render_facet(
     types: &column_types::ColumnTypes,
 ) -> Result<String, Diagnostic> {
     let mc = r.multiples.as_ref().expect("render dispatched on multiples");
-    if r.patterns.is_active() {
-        return Err(diagnostic::refuse!("heatmap: pattern fills on small multiples are not supported").into());
-    }
     if r.style.strip_key {
         return Err(diagnostic::refuse!("heatmap: `strip_key` on small multiples is not supported").into());
     }
@@ -1184,7 +894,7 @@ fn render_facet(
         return Err("heatmap: multiples with no baked panel_axes — resolve() should always supply at least one".into());
     }
     let axes = &r.panel_axes;
-    let (rows, x_grain) = date_dimension(&payload.schema.rows, &payload.rows, &r.x, &r.style.axis_x, true)?;
+    let (rows, x_grain, _) = date_dimension(&payload.schema.rows, &payload.rows, &r.x, &r.style.axis_x.x_axis(), true)?;
     let rows = if r.is_flat() { super::heatmap::with_flat_column(rows) } else { rows };
     // Vega-Lite decides which scales a panel narrows from the data as authored;
     // only the domains it then draws follow the rows with a valid color.
@@ -1208,7 +918,7 @@ fn render_facet(
     // `_domain_subset_narrowing_candidates`: a columns-only facet narrows x
     // per panel, and Vega then draws the x axis in every cell.
     let x_narrowed = mc.rows.is_none() && panel_domain_is_proper_subset(&authored_panels, axes, &r.x);
-    let naive_panel_w = multiples::facet_panel_width(payload.width, panel_cols_n, false, 0.0);
+    let naive_panel_w = budget::facet_panel_width(payload.width, panel_cols_n, false, 0.0);
     let y_label_family = ax_y.labels.font.family_or("sans-serif");
     let y_label_fs = ax_y.labels.font.size_or(11.0);
     let y_label_limit = ax_y.labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
@@ -1232,7 +942,7 @@ fn render_facet(
     // layer would be instantiated once per panel.
     let y_subset_narrowed = !mirror
         && panel_domain_is_proper_subset(&authored_panels, axes, &r.y)
-        && multiples::extra_axis_is_affordable(naive_panel_w, y_axis_px);
+        && budget::extra_axis_is_affordable(naive_panel_w, y_axis_px);
     // An independent scale gives every cell its own y axis, whatever its domain.
     let y_narrowed = independent || y_subset_narrowed;
     let cell_x_axis = x_narrowed;
@@ -1243,9 +953,9 @@ fn render_facet(
         .style
         .label_usable_ratio
         .ok_or("heatmap: label_usable_ratio absent (theme required for the x axis ladder)")?;
-    let crowd_w = multiples::facet_panel_width(payload.width, panel_cols_n, false, extra_axis_px);
+    let crowd_w = budget::facet_panel_width(payload.width, panel_cols_n, false, extra_axis_px);
     let x_title = crate::common::axis_title_text(&r.x, r.x_label.as_deref(), &r.field_labels)?;
-    let (x_box, y_box) = multiples::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), mirror, extra_axis_px);
+    let (x_box, y_box) = budget::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), mirror, extra_axis_px);
     let x_title_paint = crate::common::wrapped_axis_title(&r.id, "x_label", &x_title, &ax_x.title.font, x_box.0, x_box.1, fonts)?;
     let x_axis = HeatmapXAxis::resolve(&x_domain, x_grain, ax_x, crowd_w, usable_ratio, fonts)?.with_title(x_title_paint, &ax_x.title);
     let y_tick_len = ax_y.tick_len();
@@ -1300,30 +1010,34 @@ fn render_facet(
         conditional: r.style.conditional.as_ref(),
         labels: CellLabeling::of(r, &rows),
     };
+    let marks = CellMarks::of(&r.style.rect_mark, payload.board_style.as_ref())?;
     let style = PanelStyle {
         ax_x,
         ax_y,
         cell_x_axis,
         cells,
-        marks: CellMarks::of(&r.style.rect_mark, payload.board_style.as_ref())?,
-        y_font_size: y_label_fs,
-        y_family: y_label_family,
-        y_color: ax_y.labels.font.color.as_deref().unwrap_or("#626366"),
-        y_weight: ax_y.labels.font.weight_str(),
-        y_style: ax_y.labels.font.style.clone(),
+        row: RowStyle {
+            size: y_label_fs,
+            weight: ax_y.labels.font.weight_str(),
+            style: ax_y.labels.font.style.clone(),
+            color: ax_y.labels.font.color.as_deref().unwrap_or("#626366").to_string(),
+            family: y_label_family.to_string(),
+            tick_len: y_tick_len,
+            ticks: ax_y.ticks.clone(),
+            pad: y_label_pad,
+            reach: y_label_reach,
+            primary: ax_y.position.as_deref() == Some("right"),
+            mirror,
+            own_side: y_own_side,
+            title: y_title_paint.clone(),
+            title_style: ax_y.title.clone(),
+            title_extra: y_title_extra,
+            own: y_narrowed,
+            mark_reach: marks.reach,
+        },
+        marks,
         y_label_ws: &y_label_ws,
-        y_label_pad,
-        y_label_reach,
-        y_labels_end,
-        y_tick_len,
-        own_axis: y_narrowed,
-        y_right: ax_y.position.as_deref() == Some("right"),
-        y_own_side,
-        y_ticks: &ax_y.ticks,
         y_title: &y_title_paint,
-        y_title_style: &ax_y.title,
-        y_title_extra,
-        mirror,
         ghost_texts: ghost_texts.as_ref(),
     };
 
@@ -1388,13 +1102,13 @@ fn render_facet(
     let legend_title = crate::families::legend::legend_title_text(&r.color, &r.legend, &r.field_labels)?;
     let leg_labels: Vec<String> = match &color {
         FacetColor::Gradient { ticks, scale, .. } => {
-            legend_labels(ticks, r.style.tooltip_format.as_ref().map(|f| f.spec.as_str()), scale.as_ref())?
+            legend_labels(ticks, r.style.tooltip_format.as_ref().map(|f| f.spec.as_str()), scale.as_ref().and_then(ContinuousColor::pivot_span))?
         }
         FacetColor::Categories(_) | FacetColor::Dates { .. } => Vec::new(),
     };
     // The mirror's ghost rule layer strokes the same color, which turns the
     // gradient into a symbol legend: a circle per ladder rung.
-    let ladder_symbols = style.mirror && kind != ColorKind::Categories;
+    let ladder_symbols = mirror && kind != ColorKind::Categories;
     let legend = match &color {
         FacetColor::Gradient { min, max, ticks, scale } if !ladder_symbols => r
             .legend
@@ -1416,7 +1130,7 @@ fn render_facet(
         FacetColor::Dates { min, max, aware } if ladder_symbols => {
             date_legend_ticks(*min, *max, SYMBOL_LEGEND_TICK_COUNT, r.legend.values.as_deref(), *aware)?
                 .into_iter()
-                .map(|day| Ok((legend_date_label(day, *aware)?, date_color(*min, *max, day))))
+                .map(|day| Ok((::bind::temporal::date_label(day, *aware, true)?, date_color(*min, *max, day))))
                 .collect::<Result<_, String>>()?
         }
         _ => Vec::new(),
@@ -1455,7 +1169,7 @@ fn render_facet(
                     fold: panel_cols_n == 1,
                     overhang: value_axis_right_overhang,
                 };
-                render_panel(&style, rows, (x_domain, x_axis), y_domain, plot_w, plot_h, &right, fonts)
+                render_panel(&style, rows, (x_domain, x_axis), y_domain, (plot_w, plot_h), right, fonts)
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?)
     };
@@ -1508,7 +1222,7 @@ fn render_facet(
         panel_cols_n,
         row_axis_idx: index_of(&mc.rows),
         col_axis_idx: index_of(&mc.columns),
-        has_mirror: style.mirror,
+        has_mirror: mirror,
         left_axis_only: false,
         left_title: None,
         mirror_in_panel: true,
@@ -1516,11 +1230,11 @@ fn render_facet(
         y_axes_in_cells: independent || y_narrowed,
         extra_axis_px,
         cell_x_axis,
-        axis_x: ax_x,
-        axis_y: &r.style.axis_y,
+        x_style: ax_x,
+        axis_facts: facet_compose::FacetAxes::of(ax_x, &r.style.axis_y),
         header_font_family: &header_font_family,
         background: r.background.as_str(),
-        x_scale: crate::ViewScale::Discrete,
+        panel_w_guess: crate::families::multiples::panel_width(payload, panel_cols_n, mirror, extra_axis_px, crate::ViewScale::Discrete)?,
     };
     let row_axis = (!y_narrowed && ax_y.position.as_deref() != Some("right")).then_some(RowAxisSpec {
         reserve: y_label_reach + y_title_extra,
@@ -1536,7 +1250,8 @@ fn render_facet(
 
 #[cfg(test)]
 mod tests {
-    use super::{facet_extra_axis_px, narrowed_domain, AxisLabels, ChartSort, CHROME_PX};
+    use super::{facet_extra_axis_px, narrowed_domain, AxisLabels, CHROME_PX};
+    use ::bind::rows::ChartSort;
     use measure::FontBook;
     use serde_json::{Map, Value};
 
@@ -1651,22 +1366,5 @@ mod composite {
             let svg = crate::in_payload_scope(&payload, || render(&payload, &fonts())).expect("renders");
             assert!(svg == golden.trim_end_matches('\n'), "{name}: printed bytes differ from heatmap_facet_golden/{name}.svg");
         }
-    }
-
-    /// A row axis is a node group whose ticks, labels and rotated title print as the string helpers wrote them.
-    #[test]
-    fn a_row_axis_prints_its_ticks_labels_and_title() {
-        let fixture = fixture("rows");
-        let axis_y: AxisStyle = serde_json::from_value(fixture.resolved["style"]["axis_y"].clone()).unwrap();
-        let mut title_style = axis_y.title.clone();
-        title_style.visible = Some(true);
-        let ticks: crate::common::AxisTicks =
-            serde_json::from_value(json!({"visible": true, "color": "#D0D3D9", "width": 1.5, "length": 6.0})).unwrap();
-        let face = RowFace { family: "'Inter Variable', Inter", size: 11.0, weight: "400", style: None, color: "#626366", ticks: &ticks, tick_len: 6.0, shift: 3.0 };
-        let caption = category_axis_caption("Series", &axis_y, &["A<b".to_string(), "B".to_string()]).unwrap();
-        let labels = [(10.0, "A<b".to_string()), (30.0, "B".to_string())];
-        let nodes: Vec<Node> = row_axis(&face, &caption, (20.5, 0.0), (25.0, -1.0), (14.0, "end", &labels), Some(("Series", &title_style, 2.0, 20.0, -1.0)))
-            .expect("draws");
-        assert_eq!(print(&nodes), include_str!("heatmap_facet_golden/row_axis.svg").trim_end_matches('\n'));
     }
 }

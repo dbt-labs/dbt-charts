@@ -126,7 +126,8 @@ def test_non_utf8_board_is_indeterminate_not_a_traceback(tmp_path: Path) -> None
     (tmp_path / "charts" / "latin.yaml").write_bytes("title: Café\n".encode("latin-1"))
     result = column_impact(project, column="customer_id")
     assert {h.board for h in result.hits} == {"charts/ok.yaml"}
-    assert "charts/latin.yaml" in {i.board for i in result.indeterminate}
+    (latin,) = [i for i in result.indeterminate if i.board == "charts/latin.yaml"]
+    assert latin.reason.startswith("the board could not be read or compiled: ")
 
 
 def test_select_star_board_is_reported_indeterminate_never_omitted(
@@ -183,3 +184,14 @@ def test_a_board_with_an_unquoted_colon_is_indeterminate_not_analyzed(
     (skipped,) = result.indeterminate
     assert skipped.board == "charts/typo.yaml"
     assert "does not compile" in skipped.reason
+
+
+def test_hoisted_queries_keep_their_stored_names(tmp_path: Path) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(_SOURCES)
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts" / "inline.yaml").write_text(
+        "title: B\nsource: db\ncharts:\n  c:\n    type: table\n"
+        "    query: SELECT customer_id FROM orders\nrows:\n  - c\n"
+    )
+    result = column_impact(FilesystemProject(tmp_path), column="customer_id")
+    assert {h.query for h in result.hits} == {"_inline_query_c"}

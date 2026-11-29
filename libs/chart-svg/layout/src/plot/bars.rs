@@ -1,123 +1,1180 @@
-//! A bar layer's marks in plot-local coordinates, as production paints a vertical single-series
-//! bar (`bar/vertical.rs`, `bar/marks.rs::bar_passes`): one filled path per datum in its own
-//! `rect` mark group, rounded at the end away from zero, outlined in the canvas color that
-//! [`crate::knockout`] cuts into the grid beneath. Bind draws bars only on a band x and a linear y
-//! from the zero baseline, one series, an opaque fill and no value label, so anything else
-//! reaching the painter is an engine bug.
+//! A bar layer's marks in plot-local coordinates, as production paints a bar
+//! (`bar/vertical.rs`, `bar/horizontal.rs`, `bar/marks.rs::bar_passes`): one filled path per datum in
+//! its own `rect` mark group, rounded at the end away from zero, outlined in the canvas color that
+//! [`crate::knockout`] cuts into the grid beneath. A band bind splits into columns holds one column
+//! per series, a step apart (`Columns`); any other band holds its one bar. A horizontal plot lays the
+//! bands down the plot's height and the measure along its width; its canvas grows to the height its
+//! categories need ([`horizontal_floor`]). Bind draws bars only on a band and a linear measure from
+//! the zero baseline and an opaque fill per series, and a horizontal bar is one series, so anything
+//! else reaching the painter is an engine bug. Bind binds the text layers over the bars (value labels, genuine-zero
+//! labels, stack totals); [`crate::plot::bar_labels`] places and paints each, after the rules. A bar plot's line layers are
+//! [`crate::plot::lines::layer_lines`]'s, centered on the bands this module lays; its bar layers are [`layer_bars`]'s.
 
-use bind::bound::{BarStyle, Datum, Mark, MarkLayer, Paint, Plane, Pos, Series};
+use bind::mark_conditional::MarkPatch;
+use bind::bound::{ValueDomain, BarLabels, BarLayerMark, BarStyle, Datum, Href, LabelAria, LabelKind, LabelSite, Mark, MarkLayer, Orient, Panels, Plane, Pos, ScaleKind, SeriesKey, TimeSizing, HOVER_BAND_TRIGGER_FRACTION};
+use crate::plot::annotation::DataMark;
+use crate::plot::bins::{bucket_reference, offset_columns};
+use crate::plot::continuous_bars;
+use crate::plot::tear;
+use crate::plot::time_axis::{day_extent, x_on_range};
+use bind::plot::bar_width::bar_px;
 use d3rs::scale::Band;
-use diagnostic::{diag, Diagnostic};
-use scene::{Attrs, Node, PathData, Role};
+use measure::shaped::FontBook;
+use diagnostic::{diag, refuse, Diagnostic};
+use scene::{Attrs, Bounds as SceneBounds, Node, PathData, Role};
+use crate::vega_bounds::Bounds;
 
-use crate::contract::{aria_attrs, mark_group, ItemRole};
-use crate::geom::{bar_corner_radius, Size};
-use crate::knockout::knock_out;
-use crate::plot::points::linear;
-use crate::plot::value_axis::fraction;
+use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, mark_group, GhostRule, GhostRun, ItemRole};
+use crate::geom::{bar_corner_radius, Insets, Size};
+use crate::chrome::font::weight_css;
+use crate::plot::bar_labels::{band_thickness, weight_value, grouped_column, label_center, place, sub_band_start, value_labels, zero_layer_drawn, Site};
+use std::collections::HashMap;
+use crate::plot::cartesian::Painted;
+use crate::plot::rules::{layer_rule, Rules};
+use crate::plot::layer_labels::LayerCaptions;
+use crate::plot::lines::layer_lines;
+use crate::plot::points::layer_dots;
+use crate::knockout::plot_clipped;
+use crate::knockout::{knock_out, Knocked};
+use crate::pattern::{LabelOn, Paint as PatternPaint, STACK_EDGE_W};
+use crate::plot::points::{linear, x_at};
+use crate::plot::ribbons::{label_node, LabelFace, RibbonDraft};
+use crate::plot::torn_outlier::{CapLabels, Caps, Seg, Torn};
+use crate::plot::value_axis::{direction, fraction};
+use d3rs::scale::Continuous;
+
+/// `bar.rs::CHROME_PX`: the chrome a horizontal bar's height floor reserves beside its bands, and the chrome an axis title's
+/// wrap budget leaves beside its panel (`chrome::wrap::wrap_axis_title`).
+pub(crate) const CHROME_PX: f64 = 72.0;
+/// `bar.rs::BAND_LABEL_LEADING`: the air above and below a category label in its band.
+const BAND_LABEL_LEADING: f64 = 6.0;
+/// `constants/bar.rs::CONTINUOUS_BAR_MAX_SIZE`: the bar thickness the floor assumes when none is set.
+const MAX_SIZE: f64 = 20.0;
+
+/// A horizontal bar's category labels hidden: production still sizes its bands by their face,
+/// which the bound axis no longer carries.
+pub(crate) fn hidden_category_labels() -> Diagnostic {
+    Diagnostic::refused(refuse!("a horizontal bar with hidden category labels is not supported"))
+}
+
+/// `all_marks_degenerate` (`mark_extents.py`) over a bar chart's rects, and the `ERR-CHART-PAINTED-NO-MARKS` production raises when some
+/// measure should have painted (`rendering.py`; an all-zero chart is a faithful blank render). A vertical bar is never thinner than a
+/// quarter pixel (Vega-Lite's `max(0.25, bandwidth)`), so only a plot with no height flattens them; a horizontal bar's length is its
+/// width, so only a plot with no width does. Stroked layer marks keep a collapsed plot from reading as blank. `holds_value` is whether
+/// any row's value is nonzero.
+pub fn collapsed_bars(horizontal: bool, (plot_w, plot_h): (f64, f64), stroked_layer_marks: bool, (chart_id, card_width): (&str, f64), row_count: usize, holds_value: bool) -> Result<(), Diagnostic> {
+    let flat = if horizontal { plot_w <= 0.0 } else { plot_h <= 0.0 };
+    if flat && !stroked_layer_marks && holds_value {
+        return Err(crate::labels_expr::painted_no_marks(card_width, chart_id.into(), row_count));
+    }
+    Ok(())
+}
+
+/// The height a horizontal bar's categories need to stay readable (`domain.rs::horizontal_min_height`):
+/// one step per category, each the thicker of its bar and its label's line, plus the labels' gap.
+/// `None` for a plot that is not a horizontal bar.
+pub fn horizontal_floor(plot: &Plane) -> Result<Option<f64>, Diagnostic> {
+    Ok(horizontal_categories(plot)?.map(|(_, floor)| floor))
+}
+
+/// [`horizontal_floor`] with the number of categories it counts, which `WARN-LAYOUT-MIN-EXCEEDS-HEIGHT` names.
+pub fn horizontal_categories(plot: &Plane) -> Result<Option<(usize, f64)>, Diagnostic> {
+    if plot.orient() != Orient::Horizontal {
+        return Ok(None);
+    }
+    let (Some(style), ScaleKind::Band(domain)) = (&plot.mark_style().bars, &plot.x().kind) else {
+        return Err(diag::err_internal("a horizontal plot is a bar on a band"));
+    };
+    let Some(labels) = &plot.axis_styles().x.labels else {
+        return Err(hidden_category_labels());
+    };
+    let mark = style.size.unwrap_or_else(|| style.max_size.unwrap_or(MAX_SIZE));
+    let step = mark.max(labels.face.size + 2.0 * BAND_LABEL_LEADING) + labels.min_gap;
+    // A faceted card holds a row of panels per grid row, each as tall as the categories need (`bar/facet.rs`).
+    let rows = match plot.panels() {
+        Panels::Grid(grid) => grid.rows().map_or(1, <[bind::bound::Key]>::len),
+        Panels::Single => 1,
+    };
+    // Narrowed panels each need their own categories alone, and the card grows to the fullest of them.
+    let panels = match plot.panels() {
+        Panels::Grid(grid) if plot.panels_narrow_x() => grid.panel_count(),
+        _ => 0,
+    };
+    let fullest = (0..panels).filter_map(|panel| match &plot.x_scale(panel).kind {
+        ScaleKind::Band(own) => Some(own.keys().len()),
+        _ => None,
+    });
+    let categories = fullest.max().unwrap_or(domain.keys().len());
+    Ok(Some((categories, (CHROME_PX + categories as f64 * step) * rows as f64)))
+}
 
 /// `FUNCTION APPLICATION`, which opens a tooltip's category header (`contract::ROLE_HEADER`).
 const ROLE_HEADER: char = '\u{2061}';
 
-/// The path of a bar whose end away from zero is rounded by `r`: the top corners of a rise, the
-/// bottom corners of a fall (the arcs' sweep flips with the mirror).
-fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64, rises: bool) -> PathData {
+/// Production's `HOVER_BAND_EXTEND_FRACTION` (`constants/bar.py`), and Vega-Lite's default mark color, which
+/// the hover layer authors no color over.
+const HOVER_BAND_EXTEND_FRACTION: f64 = 0.05;
+const HOVER_FILL: &str = "#4c78a8";
+
+/// The end of a bar that rounds: the one away from zero along its measure.
+#[derive(Clone, Copy, PartialEq)]
+enum Far {
+    Top,
+    Bottom,
+    Right,
+    Left,
+    /// A ranged bar that rises rounds both ends, as one plain stroked shape.
+    Both { horizontal: bool },
+}
+
+impl Far {
+    fn horizontal(self) -> bool {
+        matches!(self, Far::Right | Far::Left | Far::Both { horizontal: true })
+    }
+}
+
+/// A rectangle with all four corners rounded: a rising ranged bar's outline, for either orientation.
+pub fn all_corners_path(x: f64, y: f64, w: f64, h: f64, r: f64) -> PathData {
     let (x2, y2) = (x + w, y + h);
-    if rises {
-        PathData::new().move_to(x, y2).line_to(x, y + r).arc_to(r, true, x + r, y).line_to(x2 - r, y).arc_to(r, true, x2, y + r).line_to(x2, y2).close()
-    } else {
-        PathData::new().move_to(x, y).line_to(x, y2 - r).arc_to(r, false, x + r, y2).line_to(x2 - r, y2).arc_to(r, false, x2, y2 - r).line_to(x2, y).close()
+    PathData::new()
+        .move_to(x + r, y)
+        .line_to(x2 - r, y)
+        .arc_to(r, true, x2, y + r)
+        .line_to(x2, y2 - r)
+        .arc_to(r, true, x2 - r, y2)
+        .line_to(x + r, y2)
+        .arc_to(r, true, x, y2 - r)
+        .line_to(x, y + r)
+        .arc_to(r, true, x + r, y)
+        .close()
+}
+
+/// A stack's whole-pile outline on a continuous time axis, from its baseline `bottom` up to its `top`: one clipped
+/// group whose top corners round by `radius` (`vertical.rs`, the stacked arm), stroked once over the segments.
+pub fn pile_outline(x: f64, width: f64, top: f64, bottom: f64, radius: f64) -> PathData {
+    rounded(x, top, width, bottom - top, bar_corner_radius(radius, width, bottom - top), Far::Top)
+}
+
+/// The path of a bar whose `far` end is rounded by `r`, its corners traced clockwise from the
+/// zero end, as production's `rounded_bar_path` draws them (the arcs' sweep flips with the mirror).
+fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
+    let (x2, y2) = (x + w, y + h);
+    match far {
+        Far::Top => PathData::new().move_to(x, y2).line_to(x, y + r).arc_to(r, true, x + r, y).line_to(x2 - r, y).arc_to(r, true, x2, y + r).line_to(x2, y2).close(),
+        Far::Bottom => PathData::new().move_to(x, y).line_to(x, y2 - r).arc_to(r, false, x + r, y2).line_to(x2 - r, y2).arc_to(r, false, x2, y2 - r).line_to(x2, y).close(),
+        Far::Right => PathData::new().move_to(x, y).line_to(x2 - r, y).arc_to(r, true, x2, y + r).line_to(x2, y2 - r).arc_to(r, true, x2 - r, y2).line_to(x, y2).close(),
+        Far::Left => PathData::new().move_to(x, y + r).arc_to(r, true, x + r, y).line_to(x2, y).line_to(x2, y2).line_to(x + r, y2).arc_to(r, true, x, y2 - r).close(),
+        Far::Both { .. } => all_corners_path(x, y, w, h, r),
     }
 }
 
 /// One bar: its filled shape and, where it is outlined, the stroke-only pass drawn over it
-/// (`bar_passes`).
+/// (`bar_passes`). A stack's inner segments stay square (`round_end` false): only its outermost is rounded (`round_end`).
+/// `halo` is whether an outline that would leave a column under half a pixel of fill draws none (`halo_w`, a base bar's
+/// law, which a horizontal bar and a bar layer's segment do not follow). A patterned bar fills with its tile and strokes
+/// once, in the line it shares with its neighbors ([`MarkPaint::seam`]), ringed by its ink in `data-dbt-ink`.
+#[allow(clippy::too_many_arguments)]
 fn bar(
     style: &BarStyle,
     (x, y, w, h): (f64, f64, f64, f64),
-    rises: bool,
-    fill: &str,
+    (far, round_end): (Far, bool),
+    paint: &PatternPaint,
     label: &str,
     role: Role,
+    href: Option<&Href>,
+    (halo, shared, patch): (bool, bool, &MarkPatch),
+    zero: f64,
 ) -> Result<Vec<Node>, Diagnostic> {
-    let r = bar_corner_radius(style.radius, w, h);
-    // An outline that would leave the bar under half a pixel of fill draws none (`halo_w`).
-    let outline = style.outline.as_ref().filter(|(_, width)| w - width >= 0.5);
+    let (thickness, length) = if far.horizontal() { (h, w) } else { (w, h) };
+    let r = if round_end { bar_corner_radius(style.radius, thickness, length) } else { 0.0 };
+    let outline = style.outline.as_ref().filter(|(_, width)| !halo || far.horizontal() || thickness - width >= 0.5);
+    let mark = paint.for_mark(thickness.min(length), outline.map_or("none", |(color, _)| color.as_str()), outline.map_or(0.0, |(_, width)| *width));
+    // A single series' tile strokes as any bar does: it has no neighbor to share an edge with.
+    let (stroke, stroke_w) = if shared { mark.seam(STACK_EDGE_W) } else { (mark.stroke.as_str(), mark.stroke_w) };
+    // A matched rule's color replaces the fill, and the tile's ink with it, but not the tile's stroke.
+    let fill = patch.color.as_deref().unwrap_or(&mark.fill);
+    let ink = mark.ink.as_deref().filter(|_| patch.color.is_none());
+    // A rule's border color or width replaces its half of the bar's outline; either one makes the outline the rule's.
+    let (stroke, stroke_w) = (patch.stroke.as_deref().unwrap_or(stroke), patch.stroke_width.unwrap_or(stroke_w));
+    let outlined_by_rule = patch.stroke.is_some() || patch.stroke_width.is_some() || (patch.color.is_some() && mark.ink.is_some());
+    let stroked = if outlined_by_rule { stroke_w > 0.0 && stroke != "none" && !stroke.is_empty() } else { ink.is_some() || outline.is_some() };
+    // A ladder tile is cut from the bar's own center line and base, so the bar is drawn at that origin and shifted back.
+    let (ax, ay) = if far.horizontal() { mark.anchor(zero, y + h / 2.0) } else { mark.anchor(x + w / 2.0, zero) };
+    let (x, y) = (x - ax, y - ay);
     let shape = |role: Role, attrs: Attrs| {
         if r > 0.0 {
-            Node::path(role, rounded(x, y, w, h, r, rises), attrs)
+            Node::path(role, rounded(x, y, w, h, r, far), attrs)
         } else {
             Node::rect(role, (x, y, w, h), attrs)
         }
     };
-    let mut filled = Attrs::new().set("fill", fill);
-    if let Some(opacity) = style.opacity {
+    let mut filled = Attrs::new().set("fill", fill).quick_some("data-dbt-ink", ink);
+    if let Some(opacity) = patch.opacity.or(style.opacity) {
         filled = filled.num("fill-opacity", opacity);
     }
-    if let Some((color, width)) = outline {
-        filled = filled.set("stroke", color.as_str()).num("stroke-width", *width);
+    if stroked {
+        filled = filled.set("stroke", stroke).num("stroke-width", stroke_w);
     }
     let filled = filled.extend(aria_attrs(Some(label), ItemRole::Bar).map_err(diag::err_internal)?);
-    let mut nodes = vec![shape(role, filled)];
-    if let Some((color, width)) = outline {
-        nodes.push(shape(Role::Chrome, Attrs::new().set("fill", "none").set("stroke", color.as_str()).num("stroke-width", *width)));
+    // A linked bar's `<a>` holds its fill; the second stroke pass sits outside it (`bar_passes`).
+    let mut nodes = vec![linked(href, style.link_open, shape(role, filled))];
+    // A stack's segments, a ranged bar and a grainless time bar stroke once (`bar_passes` with `double_stroke` false), and so does a patterned bar.
+    if stroked && style.double_stroke && ink.is_none() {
+        nodes.push(shape(Role::Chrome, Attrs::new().set("fill", "none").set("stroke", stroke).num("stroke-width", stroke_w)));
     }
-    mark_group("rect", "layer_0_marks", nodes).map(|group| vec![group]).map_err(diag::err_internal)
+    let group = mark_group("rect", "layer_0_marks", nodes).map_err(diag::err_internal)?;
+    Ok(vec![if (ax, ay) == (0.0, 0.0) { group } else { Node::group(Role::Chrome, Attrs::new(), vec![group]).translate(ax, ay) }])
+}
+
+/// Where a band's bars stand and how wide they are (`BandColumns::new`): the column of series `slot`
+/// starts `slot` steps into its band, a step being the band split among the series. A column of
+/// `column_steps` steps is centered on its sub-band by the band's own width, unless the bars are
+/// capped, which centers it on the sub-band itself.
+struct Columns {
+    step: f64,
+    width: f64,
+    pad: f64,
+    /// The sub-bands ahead of the series' own: a support strip's rows carry no series, and that missing value joins the offset
+    /// scale ahead of them (`ColumnSplit::lead`).
+    lead: usize,
+    /// Where a value label centers, in from its sub-band's start.
+    anchor: f64,
+    /// The series, by index, that take the columns once a legend view hides some: a series' column is its place among them.
+    among: Option<Vec<usize>>,
+}
+
+impl Columns {
+    fn of(style: &BarStyle, bandwidth: f64, plot: &Plane, marks: &MarkLayer, lead: usize) -> Self {
+        let Some(steps) = style.column_steps else {
+            let width = band_thickness((bandwidth * style.band_width).min(bandwidth), style.size, style.max_size);
+            return Self { step: bandwidth, width, pad: (bandwidth - width) / 2.0, anchor: bandwidth / 2.0, lead: 0, among: None };
+        };
+        // The band splits among the bars' own series, which lead the plot's: a layer's take no column. An unlayered plot's
+        // series are all its bars', among which a list `y:`'s measure that holds no value still owns a column.
+        let drawn = marks.panels.iter().flatten().map(|datum| datum.series + 1).max().unwrap_or(1);
+        let owned = if plot.layers().len() == 1 { plot.series().len() } else { 0 };
+        let series = style.columns_among.as_ref().map_or(drawn.max(owned), Vec::len) + lead;
+        let step = bandwidth / series as f64;
+        // A layered spec rewrites the column's width shorthand onto the offset scale (`_fix_bar_band_width`), so
+        // it centers by the step rather than the band.
+        let pad_band = if plot.layers().len() > 1 { step } else { bandwidth };
+        let (width, pad) = grouped_column(step, pad_band, steps, (style.size, style.max_size), plot.orient() == Orient::Horizontal);
+        let columns = Self { step, width, pad, anchor: step / 2.0, lead, among: style.columns_among.clone() };
+        if plot.pattern().is_some() { columns.touched(series) } else { columns }
+    }
+
+    /// These columns closed up to touch (`BandColumns::touched`): patterned columns on the chart's own ground share one ink edge, each
+    /// as wide as the spacing, the group keeping its footprint and its first column's edge. A split with overlap or no gap to close is left as it is.
+    fn touched(self, series: usize) -> Self {
+        if self.width >= self.step {
+            return self;
+        }
+        let width = ((series as f64 - 1.0) * self.step + self.width) / series as f64;
+        Self { step: width, width, anchor: self.pad + width / 2.0, ..self }
+    }
+
+    /// The column of `series`: its index, or its place among the series a legend view leaves.
+    fn slot(&self, series: usize) -> usize {
+        match &self.among {
+            Some(among) => among.iter().position(|shown| *shown == series).expect("a drawn bar's series takes a column"),
+            None => series,
+        }
+    }
+
+    /// The left edge of `series`' column in the band starting at `band_x`.
+    fn left(&self, band_x: f64, series: usize, split: bool) -> f64 {
+        sub_band_start(band_x, self.step, self.slot(series) + self.lead, split) + self.pad
+    }
+}
+
+/// Where each bar of a plot stands along its category axis: on a band's columns, or on a time scale at its
+/// instant or across its bucket.
+enum Spots<'a> {
+    Band { band: Band, columns: Columns, split: bool },
+    /// `columns`: the grouped series' columns of a bucket, from its start (a bucket bar of a `color:` that is not stacked).
+    Time { extent: (f64, f64), pad: f64, width: f64, sizing: &'a TimeSizing, style: &'a BarStyle, columns: Option<Columns> },
+    /// On a numeric x whose domain `along` px settle: every bar the one width the law gives there, centered on its number.
+    Numeric { domain: (f64, f64), along: f64, width: f64, law: &'a bind::plot::bar_width::ContinuousWidth },
+}
+
+impl<'a> Spots<'a> {
+    /// The spots of `marks` on a plot whose category axis is `along` px long. `line_inset` is the pixels a line base's
+    /// time scale keeps off each edge, where `marks` is a bar layer over one: that scale already runs on to the end of the
+    /// layer's last bucket, so the bars do not widen it again.
+    fn of(plot: &'a Plane, panel: usize, marks: &'a MarkLayer, along: f64, lead: usize, line_inset: Option<f64>) -> Result<Self, Diagnostic> {
+        if let ScaleKind::Time(domain) = &plot.x().kind {
+            // A bar layer is sized by its own mark (`TimeX::layer_columns`).
+            let style = match &marks.mark {
+                Mark::BarLayer(layer) => Some(&layer.bars),
+                _ => plot.mark_style().bars.as_ref(),
+            };
+            let Some(style) = style else {
+                return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
+            };
+            let Some(time) = &style.time else {
+                return Err(diag::err_internal("bars on a time scale carry their sizing"));
+            };
+            let extent = day_extent(domain, time.sizing == TimeSizing::Bucket && line_inset.is_none());
+            let columns = match (&time.sizing, style.column_steps, domain.unit) {
+                (TimeSizing::Bucket, Some(steps), Some(unit)) => {
+                    // Vega-Lite sizes the offset scale against a canonical bucket of the grain, scaled by the pixels the
+                    // first bucket spans over its days (`time_x.rs`: `columns_sized`).
+                    let first = domain.buckets.iter().min_by(|a, b| a.pos.total_cmp(&b.pos)).ok_or_else(|| diag::err_internal("a time scale of bars has a bucket"))?;
+                    let end = first.end.ok_or_else(|| diag::err_internal("a bucketed bar's instant has its bucket's end"))?;
+                    let span = (x_on_range(extent, time.pad, end, along) - x_on_range(extent, time.pad, first.pos, along)).abs();
+                    let reference = bucket_reference(unit, span, first.pos, end);
+                    let series = marks.panels.iter().flatten().map(|datum| datum.series + 1).max().unwrap_or(1);
+                    let (step, width, pad) = offset_columns(reference, series, steps);
+                    Some(Columns { step, width, pad, anchor: step / 2.0, lead: 0, among: None })
+                }
+                _ => None,
+            };
+            return Ok(Spots::Time { extent, pad: line_inset.unwrap_or(time.pad), width: along, sizing: &time.sizing, style, columns });
+        }
+        if let ScaleKind::Padded(padded) = &plot.x_scale(panel).kind {
+            let Some(numeric) = plot.mark_style().bars.as_ref().and_then(|style| style.numeric.as_ref()) else {
+                return Err(diag::err_internal("bars on a numeric x carry their sizing"));
+            };
+            let bounds = padded.at(along)?.domain.bounds.extent;
+            let domain = (bounds.lo(), bounds.hi());
+            return Ok(Spots::Numeric { domain, along, width: bar_px(&numeric.width, numeric.min_step, along, domain), law: &numeric.width });
+        }
+        let (band, style) = band_of(plot, panel, along)?;
+        let columns = Columns::of(style, band.bandwidth, plot, marks, lead);
+        Ok(Spots::Band { band, columns, split: style.column_steps.is_some() })
+    }
+
+    /// `(left, width)` of band `slot`'s bar of a stack, which every series of a pile shares.
+    fn band_extent(&self, slot: usize) -> Result<(f64, f64), Diagnostic> {
+        match self {
+            Spots::Band { band, columns, .. } => Ok((columns.left(band.position(slot), 0, false), columns.width)),
+            _ => Err(diag::err_internal("an imputed stack cell on a scale that is not a band")),
+        }
+    }
+
+    /// `(left, width)` of `datum`'s bar along the category axis (`time_x.rs`: `extents_sized`).
+    fn extent(&self, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
+        match (self, &datum.x) {
+            (Spots::Band { band, columns, split }, Pos::Band(slot)) => Ok((columns.left(band.position(*slot), datum.series, *split), columns.width)),
+            (Spots::Time { extent, pad, width, sizing, style, columns }, Pos::Time(instant)) => {
+                let at = |day: f64| x_on_range(*extent, *pad, day, *width);
+                match sizing {
+                    TimeSizing::Bucket => {
+                        let end = instant.end.ok_or_else(|| diag::err_internal("a bucketed bar's instant has its bucket's end"))?;
+                        let start = at(instant.pos);
+                        let span = (at(end) - start).abs();
+                        if let Some(columns) = columns {
+                            return Ok((columns.left(start, datum.series, true), columns.width));
+                        }
+                        match style.size {
+                            Some(size) => Ok((start + (span - size) / 2.0, size)),
+                            None => {
+                                let (left, width) = crate::plot::bins::bucket_bar_extent(0.0, span, style.band_width);
+                                Ok((start + left, width))
+                            }
+                        }
+                    }
+                    TimeSizing::Instant { width: law, closest } => {
+                        let width = closest.map_or_else(|| law.lone(), |(from, to)| law.at((at(to) - at(from)).abs()));
+                        Ok((at(instant.pos) - width / 2.0, width))
+                    }
+                }
+            }
+            (Spots::Numeric { domain: (lo, hi), along, width, .. }, Pos::Num(x)) => Ok((continuous_bars::place_bars([*x], (*lo, *hi), *width, *along)[0].left, *width)),
+            (_, x) => Err(diag::err_internal(format!("a bar at x {x:?} on a scale that does not place it"))),
+        }
+    }
+
+    /// Where a label over `datum`'s bar centers, and the width of its bar.
+    fn center(&self, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
+        match (self, &datum.x) {
+            (Spots::Band { band, columns, split }, Pos::Band(slot)) => Ok((label_center(band.position(*slot), columns.step, columns.slot(datum.series), *split, columns.anchor), columns.width)),
+            _ => {
+                let (left, width) = self.extent(datum)?;
+                Ok((left + width / 2.0, width))
+            }
+        }
+    }
+}
+
+/// The pile a datum belongs to: its band, or its instant on a time scale.
+fn pile_of(datum: &Datum) -> u64 {
+    match &datum.x {
+        Pos::Band(slot) => *slot as u64,
+        Pos::Time(instant) => instant.pos.to_bits(),
+        Pos::Num(x) => x.to_bits(),
+        other => unreachable!("a bar stands on a band, a time scale or a number: {other:?}"),
+    }
 }
 
 /// The datums of `marks`, the plot's layer `layer`, on a plot of `size`, with the knockout of their
-/// canvas-colored outlines: the undercoat the grid is cut by, then the masked marks. `canvas` is
-/// the chart's background and `scope` its id as an SVG id stem.
-pub fn bars(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, canvas: &str, scope: &str) -> Result<Vec<Node>, Diagnostic> {
+/// canvas-colored outlines: the undercoat the grid is cut by, then the masked marks; and the value labels,
+/// which production paints after the rules. `canvas` is
+/// the chart's background and `scope` its id as an SVG id stem; `panel` is the facet panel the datums
+/// are of (0 for a plot of one), which keeps the knockout ids of two panels apart.
+///
+/// A panel of a mirrored facet passes the value labels' ink as `ghost` and carries the mirror's rule layer in
+/// `foreground`: an invisible rule from the top of each bar to the plot's floor, in the series color of a
+/// `color:` bar and that ink otherwise (`vertical.rs`: `ghost_points`).
+///
+/// `over` paints the layers over the bars into the painting it is given; the labels are placed against what it paints, and the
+/// returned [`LayerCaptions`] holds the layer labels they moved, which `over_bars` applies once the layers are painted for real.
+#[allow(clippy::too_many_arguments)]
+pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums: &[Datum], (size, cell): (Size, Size), (canvas, scope, ghost): (&str, &str, Option<&str>), book: &FontBook, chart_id: &str, strip_hidden: bool, over: &dyn Fn(&mut Painted) -> Result<(), Diagnostic>) -> Result<(Painted, LayerCaptions), Diagnostic> {
     if marks.mark != Mark::Bars {
         return Err(diag::err_internal(format!("bars painting a {:?} layer", marks.mark)));
     }
+    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, usize::from(plot.support().is_some() && !strip_hidden && !horizontal), None)?;
     let Some(style) = &plot.mark_style().bars else {
         return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
     };
-    let [drawn] = plot.series() else {
-        return Err(diag::err_internal("bars painting more than one series"));
+    // Production judges a vertical bar's bands only when no endpoint rail names its series (`show_rail_v`); a horizontal bar's
+    // always.
+    let railed = !horizontal && plot.naming().rail.is_some();
+    let band_warning = if plot.panels() == &Panels::Single && !railed {
+        match (&spots, &plot.x_scale(panel).kind) {
+            (Spots::Band { .. }, ScaleKind::Band(domain)) => {
+                let series = match (&style.columns_among, style.column_steps.is_some() && plot.layers().len() == 1) {
+                    (Some(among), true) => among.len(),
+                    (None, true) => plot.series().len(),
+                    (_, false) => 1,
+                };
+                continuous_bars::band_too_narrow(chart_id, if horizontal { cell.height } else { cell.width }, domain.keys().len(), series)
+            }
+            (Spots::Numeric { law, .. }, _) => {
+                let xs = marks.panels.iter().flatten().filter_map(|datum| if let Pos::Num(x) = datum.x { Some(x) } else { None }).collect();
+                continuous_bars::continuous_overlap(chart_id, law, xs, cell.width)
+            }
+            _ => None,
+        }
+    } else {
+        None
     };
-    let y = &linear(&plot.y()[marks.y_scale], "y")?.domain;
-    let count = match &plot.x().kind {
-        bind::bound::ScaleKind::Band(domain) => domain.keys().len(),
-        _ => return Err(diag::err_internal("bars on a scale that is not a band")),
+    let at = |value: f64| if horizontal { fraction(y, value) * size.width } else { (1.0 - fraction(y, value)) * size.height };
+    // A vertical bar on a numeric x stands on zero clamped into the domain, not on a zero below the plot (`continuous.rs`, `zero_ref`).
+    let numeric = !horizontal && matches!(spots, Spots::Numeric { .. });
+    let mut torn = torn_of(plot, y, size, cell);
+    let mut caps = Caps::on(match (&torn, &spots) {
+        (Some((law, linear)), Spots::Band { band, .. }) => law.tear(linear, if horizontal { size.height } else { size.width }, if horizontal { size.width } else { size.height }, band.bandwidth),
+        (Some(_), Spots::Time { .. } | Spots::Numeric { .. }) => return Err(diag::err_internal("bind refuses a bar on a time scale or a number torn at an outlier")),
+        (None, _) => Vec::new(),
+    });
+    // A stack declares its hover band only over a near-zero pile, a plain bar over a near-zero value, a list `y:`'s bars never.
+    // A time scale with a genuine-zero label layer declares none: that layer's text takes the hover's place (`vertical.rs`: `time.is_some() && zero_text.is_some()`).
+    let zero_text = matches!(spots, Spots::Time { .. }) && style.labels.iter().any(|layer| {
+        let full = if horizontal { cell.width } else { cell.height };
+        let px = |value: f64| at(value) * full / if horizontal { size.width } else { size.height };
+        let range = if horizontal { (0.0, full) } else { (full, 0.0) };
+        layer.kind == LabelKind::Zero && zero_layer_drawn(layer.sites.iter().map(|site| site.value), &px, range)
+    });
+    let hover_declared = match &style.stack {
+        Some(stack) => !stack.carriers.is_empty(),
+        None => !style.folded && hover_fires(datums) && !zero_text,
     };
-    let band = Band::new(count, [0.0, size.width], style.padding_inner, style.padding_outer, 0.5, false);
-    let width = {
-        let thickness = (band.bandwidth * style.band_width).min(band.bandwidth);
-        style.max_size.map_or(thickness, |max| thickness.min(max))
-    };
-    let at = |value: f64| (1.0 - fraction(y, value)) * size.height;
+    // The plot's pixel size along the measure axis, which a hover band's trigger and reach are shares of.
+    let extent = if horizontal { size.width } else { size.height };
+    let negative = |datum: &Datum| style.stack.as_ref().map_or(datum.y1 < 0.0, |stack| stack.negative.contains(&datum.row));
+    // The outermost segment of each pile's sign layer is the last one drawn in it (the non-negative layer first).
+    let mut outer = HashMap::new();
+    let mut last = HashMap::new();
+    for (index, datum) in datums.iter().enumerate().filter(|(_, datum)| datum.defined) {
+        outer.insert((pile_of(datum), negative(datum)), index);
+        last.insert(pile_of(datum), index);
+    }
+    // A stack on a continuous time axis outlines each pile once its segments are drawn.
+    let pile_stroke = style.outline.as_ref().filter(|_| style.stack.is_some() && style.time.is_some());
+    let mut pile_ends: HashMap<u64, (f64, f64)> = HashMap::new();
     let mut painted = Vec::new();
+    let mut hovers = Vec::new();
+    let mut hover_places = Vec::new();
+    let mut ghosts = Vec::new();
+    let in_facet = plot.panels() != &Panels::Single;
+    let patterns = crate::plot::patterns::plan(plot, chart_id)?;
+    let mut thickness = f64::INFINITY;
+    for datum in datums.iter().filter(|datum| datum.defined) {
+        thickness = thickness.min(spots.extent(datum)?.1);
+    }
+    patterns.fit_tiles(thickness);
+    let paints = crate::plot::patterns::series_paints(&patterns, plot)?;
+    let none = MarkPatch::default();
+    let mut decors: HashMap<usize, (LabelOn, SceneBounds)> = HashMap::new();
+    let mut ribbons = style.ribbons.as_ref().map(|ribbons| RibbonDraft::new(ribbons.by_category[panel]));
     for (index, datum) in datums.iter().enumerate() {
         if !datum.defined {
             continue;
         }
-        let Pos::Band(slot) = datum.x else {
-            return Err(diag::err_internal(format!("a bar at x {:?}", datum.x)));
-        };
-        let Series { paint: Paint::Solid(fill), .. } = drawn;
+        let fill = plot.series()[datum.series].paint.rgba();
         if fill.3 != 1.0 {
             return Err(diag::err_internal(format!("a translucent bar fill {fill:?}")));
         }
-        let category = plot_text(plot, slot)?;
-        let label = format!("{ROLE_HEADER}{category}; {}", datum.tooltip.text());
-        let (end, from) = (at(datum.y1), at(datum.y0));
-        let left = band.position(slot) + (band.bandwidth - width) / 2.0;
+        let label = base_hover_label(plot, panel, datum)?;
+        let (end, from) = (at(datum.y1), at(if numeric { floor_anchor(y, datum.y0) } else { datum.y0 }));
+        let (left, bar_width) = spots.extent(datum)?;
         let fill = dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2);
-        let role = Role::Mark { layer, series: None, datum: Some(index) };
-        painted.extend(bar(style, (left, end.min(from), width, (end - from).abs()), datum.y1 >= 0.0, &fill, &label, role)?);
+        let series = (plot.series().len() > 1).then(|| plot.series()[datum.series].display.clone());
+        let role = Role::Mark { layer, series: series.clone(), datum: Some(index) };
+        let short = match &style.stack {
+            Some(stack) => stack.carriers.contains(&datum.row),
+            None => (end - at(0.0)).abs() < extent * HOVER_BAND_TRIGGER_FRACTION,
+        };
+        hovers.push(Hover { left, width: bar_width, negative: negative(datum), short, label: label.clone(), href: datum.href.clone() });
+        if let (Some(stack), Pos::Band(band)) = (&style.stack, &datum.x) {
+            hover_places.push((*band, negative(datum), stack.slots[&datum.row]));
+        }
+        if let Some(ink) = ghost {
+            let stroke = match plot.series()[datum.series].key {
+                SeriesKey::Value(_) => fill.as_str(),
+                _ => ink,
+            };
+            let rule = GhostRule { aria: Some(&label), x: left + bar_width / 2.0, y: end.min(from), stroke };
+            ghosts.push(ghost_rule(&rule, GhostRun::Down(size.height)).map_err(diag::err_internal)?);
+        }
+        // A bar under a row strip keeps square corners (`corner_r` of the composed arm); a column block's bars round as any horizontal bar.
+        let round_end = (style.stack.is_none() || outer.get(&(pile_of(datum), negative(datum))) == Some(&index)) && (plot.support().is_none() || strip_hidden || plot.orient() == Orient::Horizontal);
+        // A ranged bar rounds both ends when it rises and the far pair (bottom or left) when it falls
+        // (`marks.rs::ranged_extent`); any other bar rounds its end away from zero.
+        let rises = if style.ranged { datum.y1 >= datum.y0 } else { !negative(datum) };
+        let (rect, far) = if horizontal {
+            ((end.min(from), left, (end - from).abs(), bar_width), if style.ranged && rises { Far::Both { horizontal: true } } else if rises { Far::Right } else { Far::Left })
+        } else {
+            ((left, end.min(from), bar_width, (end - from).abs()), if style.ranged && rises { Far::Both { horizontal: false } } else if rises { Far::Top } else { Far::Bottom })
+        };
+        if let Some(ribbons) = &mut ribbons {
+            let multi = plot.series().len() > 1;
+            let series = if multi { plot.series()[datum.series].display.trim() } else { "" };
+            ribbons.record(&(plot_text(plot, panel, pile_of(datum) as usize)?.to_string(), series.to_string()), rect, Some(&label), multi.then(|| series.to_string()), fill.clone(), Some(datum.row.0));
+        }
+        let single = match (plot.pattern(), &datum.x) {
+            (Some(pattern), Pos::Band(band)) if !pattern.bands.is_empty() => {
+                let at = pattern.bands[*band].expect("bind paints every band a bar stands on");
+                Some(patterns.single_series(at, &plot.series()[0].paint.css())?)
+            }
+            _ => None,
+        };
+        let paint = single.as_ref().unwrap_or(&paints[datum.series]);
+        // A rule that replaces the fill takes the plain-color label rule.
+        let patch = style.patches.get(&datum.row.0).unwrap_or(&none);
+        let on = if patch.color.is_some() { LabelOn::Color } else { paint.for_mark(rect.2.min(rect.3), "none", 0.0).label_on };
+        decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }));
+        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0))?;
+        painted.extend(match &torn {
+            Some((law, linear)) => {
+                let (stroke, stroke_w) = style.outline.as_ref().map_or(("none", 0.0), |(color, width)| (color.as_str(), *width));
+                let seg = Seg { span: (datum.y0, datum.y1), along: (left, left + bar_width), paint: (&fill, stroke, stroke_w, style.opacity), role, aria: Some(&label) };
+                law.segment(&mut caps, seg, linear, segment)
+            }
+            None => segment,
+        });
+        if let Some((color, width)) = pile_stroke.filter(|(_, width)| bar_width - width >= 0.5) {
+            let ends = pile_ends.entry(pile_of(datum)).or_insert((f64::INFINITY, f64::NEG_INFINITY));
+            *ends = (ends.0.min(rect.1), ends.1.max(rect.1 + rect.3));
+            if last.get(&pile_of(datum)) == Some(&index) {
+                let outline = pile_outline(left, bar_width, ends.0, ends.1, style.radius);
+                painted.push(Node::path(Role::Chrome, outline, Attrs::new().set("fill", "none").set("stroke", color.as_str()).num("stroke-width", *width)));
+            }
+        }
     }
-    let knocked = knock_out(painted, canvas, "ko0", scope, (0.0, 0.0, size.width, size.height));
+    // Ribbons paint under the bars, inside the knockout; their labels follow the bars.
+    let mut ribbon_labels = None;
+    if let (Some(ribbons), Some(texts)) = (ribbons, &style.ribbons) {
+        let cats = (0..band_of(plot, panel, size.width)?.0.n).map(|slot| plot_text(plot, panel, slot).map(str::to_string)).collect::<Result<Vec<_>, _>>()?;
+        let mut labels = Vec::new();
+        ribbons
+            .paint(&mut painted, 0, horizontal, &cats, canvas, |(_, from, to), flow, fill| {
+                let Some(face) = &texts.face else { return Ok(()) };
+                let (Some(from_row), Some(to_row)) = (from.row, to.row) else { return Err("a ribbon joins bars with no row".to_string()) };
+                let text = texts.text(from_row, to_row).ok_or_else(|| format!("no label text for the ribbon from row {from_row} to row {to_row}"))?;
+                let width = book.raw_advance(text, &measure::shaped::Font { family: &face.family, size: face.size, weight: None, italic: false }).map_err(|error| format!("{error:?}"))?;
+                let weight = weight_css(face.weight.as_ref().map(weight_value).transpose()?.as_ref());
+                let face = LabelFace { family: &face.family, size: face.size, weight: &weight, color: face.color.as_deref(), neutral: &face.neutral, board_ink: face.board_ink.as_deref() };
+                labels.push(label_node(&face, text, width, (from, to), flow, fill, canvas)?);
+                Ok(())
+            })
+            .map_err(diag::err_internal)?;
+        let group = Attrs::new().set("class", "role-ribbon-label").set("data-dct-role", "ribbon-label");
+        ribbon_labels = (!labels.is_empty()).then(|| Node::group(Role::Chrome, group, labels));
+    }
+    let knocked = knock_out(painted, canvas, &format!("ko{panel}"), scope, (0.0, 0.0, size.width, size.height));
     let mut nodes = knocked.undercoat;
     nodes.extend(knocked.marks);
-    Ok(nodes)
+    nodes.extend(ribbon_labels);
+    // The labels are placed against what the layers over the bars paint, so the layers are painted once ahead (their warnings are
+    // the real painting's, which `over` repeats after the bars): a label on a layer's line, or meeting a layer's label, moves.
+    let (under, mut captions) = if plot.layers().len() > 1 {
+        let mut ahead = Painted { marks: nodes.clone(), y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
+        diagnostic::collect(|| over(&mut ahead)).0?;
+        let end = ahead.marks.len();
+        let captions = if horizontal { LayerCaptions::default() } else { LayerCaptions::read(&mut ahead.marks, &[0..end], size.height, book).map_err(diag::err_internal)? };
+        (DataMark::plot_marks(&ahead.marks), captions)
+    } else {
+        (DataMark::plot_marks(&nodes), LayerCaptions::default())
+    };
+    let strikes = crate::plot::placement::strikes(&nodes, canvas)?;
+    let mut layer_at = Rules::of(plot, size)?.past_rules();
+    let mut labels = Vec::new();
+    let mut diagnostics = Vec::new();
+    diagnostics.extend(band_warning);
+    let mut labeled = false;
+    for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors)? {
+        let (group, crowded, printed) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut captions, book, (chart_id, style.link_open))?;
+        labeled |= printed;
+        labels.extend(group);
+        diagnostics.extend(crowded);
+        // A stack total's group takes the next layer's name without claiming it (`vertical.rs`, `painted_layers`).
+        if layer.kind != LabelKind::Total {
+            layer_at += 1;
+        }
+    }
+    if let (Some((law, linear)), Some(torn_style)) = (&mut torn, style.torn.as_ref()) {
+        law.set_labeled(labeled);
+        let text = |value: f64| torn_text(torn_style, value);
+        let weight = weight_css(torn_style.weight.as_ref().map(weight_value).transpose()?.as_ref());
+        let width = |text: &str| book.raw_advance(text, &torn_font(torn_style)).map_err(|error| format!("{error:?}"));
+        let cap_labels = CapLabels { family: &torn_style.family, size: torn_style.size, weight: &weight, color: torn_style.color.as_deref(), ink: &torn_style.ink, canvas, text: &text, width: &width };
+        // The caps' own refusal (`torn_outlier::caps`) is the named refusal chart-renderer's same caps raise; any other error is internal.
+        nodes.extend(law.caps(caps, linear, &cap_labels).map_err(|message| if message.starts_with("bar: torn_outlier") { Diagnostic::refused(message) } else { diag::err_internal(message) })?);
+    }
+    // A bar under layers or in a facet panel draws no hover layer (`hover_band_for`).
+    if hover_declared && plot.layers().len() == 1 && !in_facet {
+        // A dated stack's pair with no row lists in its pile's place, ahead of the negative layer.
+        if let Some(stack) = style.stack.as_ref().filter(|stack| !stack.imputed.is_empty()) {
+            let mut listed: Vec<((usize, bool, usize), Hover)> = hover_places.into_iter().zip(hovers).collect();
+            for cell in &stack.imputed {
+                let (left, width) = spots.band_extent(cell.band)?;
+                listed.push(((cell.band, false, cell.slot), Hover { left, width, negative: false, short: false, label: cell.label.clone(), href: None }));
+            }
+            listed.sort_by_key(|(place, _)| *place);
+            hovers = listed.into_iter().map(|(_, hover)| hover).collect();
+        }
+        nodes.push(hover_band(&hovers, extent, at(0.0), !horizontal, style.link_open)?);
+    }
+    let foreground = if ghost.is_some() { vec![ghost_layer(ghosts).map_err(diag::err_internal)?] } else { Vec::new() };
+    Ok((Painted { marks: nodes, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels, late: None, names: None, diagnostics, foreground, defs: patterns.finish(!in_facet)?, line_slots: Vec::new() }, captions))
 }
 
-fn plot_text(plot: &Plane, slot: usize) -> Result<&str, Diagnostic> {
-    match &plot.x().kind {
+/// The share a vertical torn bar chart's content height grows by (`layout_sizing._torn_band`): its cap band sits on top of
+/// the plot a chart of its width would have, unless the author set the height. A horizontal chart's band sits in its width.
+pub fn torn_growth(plot: &Plane, authored_height: Option<f64>) -> f64 {
+    match (&plot.mark_style().bars, authored_height) {
+        (Some(BarStyle { torn: Some(torn), .. }), None) if plot.orient() == Orient::Vertical => torn.band,
+        _ => 0.0,
+    }
+}
+
+/// How far a torn bar's cap band, with the bars' outline, reaches past the plot's top edge on a vertical chart in a cell of
+/// `cell`; a horizontal chart's band is laid out by its width.
+pub fn torn_top(plot: &Plane, cell: Size) -> f64 {
+    let Some(style) = &plot.mark_style().bars else { return 0.0 };
+    match torn_law(style, plot.orient() == Orient::Horizontal, cell) {
+        Some(law) if plot.orient() == Orient::Vertical => law.band_len() + style.outline.as_ref().map_or(0.0, |(_, width)| *width),
+        _ => 0.0,
+    }
+}
+
+/// How far a horizontal torn bar's cap band, its caps' labels and the bars' outline reach past the plot's right edge in a cell
+/// of `cell`; a vertical chart's band is laid out by its height.
+pub fn torn_right(plot: &Plane, cell: Size, book: &FontBook) -> Result<f64, Diagnostic> {
+    let (Some(style), [marks, ..]) = (&plot.mark_style().bars, plot.layers()) else { return Ok(0.0) };
+    let (Some(torn), Some(law)) = (&style.torn, torn_law(style, true, cell)) else { return Ok(0.0) };
+    if plot.orient() != Orient::Horizontal {
+        return Ok(0.0);
+    }
+    let datums = marks.panels.first().map_or(&[][..], Vec::as_slice);
+    let text = |value: f64| torn_text(torn, value);
+    let width = |text: &str| book.raw_advance(text, &torn_font(torn)).map_err(|error| format!("{error:?}"));
+    let room = law.label_room(datums.iter().filter(|datum| datum.defined).map(|datum| datum.y1), &text, &width).map_err(diag::err_internal)?;
+    Ok(law.band_len() + room + style.outline.as_ref().map_or(0.0, |(_, width)| *width))
+}
+
+/// What the cap of a segment ending at `value` prints.
+fn torn_text(torn: &bind::bound::TornOutlier, value: f64) -> Result<String, String> {
+    torn.texts.iter().find(|(end, _)| *end == value).map(|(_, text)| text.clone()).ok_or_else(|| format!("a torn cap at {value}, which no bar ends at"))
+}
+
+fn torn_font(torn: &bind::bound::TornOutlier) -> measure::shaped::Font<'_> {
+    measure::shaped::Font { family: &torn.family, size: torn.size, weight: None, italic: false }
+}
+
+/// The tear law of bars torn at an outlier, its cap band sized by the `cell`'s length along the measure.
+fn torn_law(style: &BarStyle, horizontal: bool, cell: Size) -> Option<Torn> {
+    let torn = style.torn.as_ref()?;
+    let mut law = Torn::new(torn.break_value, horizontal, torn.band, torn.cap);
+    law.size_band(if horizontal { cell.width } else { cell.height });
+    Some(law)
+}
+
+/// The tear of a plot of `size` in a cell of `cell`, `None` for bars drawn whole, and the scale it breaks the value axis by.
+fn torn_of(plot: &Plane, y: &ValueDomain, size: Size, cell: Size) -> Option<(Torn, Continuous)> {
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let law = torn_law(plot.mark_style().bars.as_ref()?, horizontal, cell)?;
+    Some((law, Continuous::linear([y.bounds.extent.lo(), y.bounds.extent.hi()], if horizontal { [0.0, size.width] } else { [size.height, 0.0] })))
+}
+
+/// The ink of one panel's outlined bars on a plot of `size`, in plot coordinates: their rects span the outer
+/// columns' edges across and the value extent's ends down (from zero to the tallest pile, whatever the panel
+/// holds), grown by the outline's full width (`boundStroke`; `vertical.rs`, the panel's `bar_ink`). `None` for
+/// bars with no outline, or none drawn.
+pub fn ink(plot: &Plane, marks: &MarkLayer, panel: usize, datums: &[Datum], size: Size) -> Result<Option<Bounds>, Diagnostic> {
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let Some(style) = &plot.mark_style().bars else {
+        return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
+    };
+    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    // Bars past an authored domain reach beyond the plot, outlined or not (`bar_ink`).
+    let stroke = match (&style.outline, y.authored) {
+        (Some((_, stroke)), _) => stroke,
+        (None, Some(_)) => &0.0,
+        (None, None) => return Ok(None),
+    };
+    let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, 0, None)?;
+    let mut drawn = datums.iter().filter(|datum| datum.defined).peekable();
+    if drawn.peek().is_none() {
+        return Ok(None);
+    }
+    // A ranged bar spans its two ends with no zero to seed from (`bar_value_extent`).
+    let seed = if style.ranged { (f64::INFINITY, f64::NEG_INFINITY) } else { (0.0, 0.0) };
+    let (mut across, mut value) = ((f64::INFINITY, f64::NEG_INFINITY), seed);
+    for datum in drawn {
+        let (left, width) = spots.extent(datum)?;
+        across = (across.0.min(left), across.1.max(left + width));
+        value = (value.0.min(datum.y0).min(datum.y1), value.1.max(datum.y0).max(datum.y1));
+    }
+    // A torn bar ends at its break.
+    if let Some(torn) = &style.torn {
+        value.1 = value.1.min(torn.break_value);
+    }
+    // A horizontal bar's rects reach along its measure alone: each stays inside its band across (`horizontal.rs`, `bar_ink`).
+    if horizontal {
+        let at = |value: f64| fraction(y, value) * size.width;
+        return Ok(Some(Bounds::spanning(at(value.0), size.height / 2.0, at(value.1), size.height / 2.0).expand(*stroke)));
+    }
+    let at = |value: f64| (1.0 - fraction(y, value)) * size.height;
+    Ok(Some(Bounds::spanning(across.0, at(value.1), across.1, at(value.0)).expand(*stroke)))
+}
+
+/// A bar's `type: bar` layer `layer` of `plot` in facet panel `panel` on a plot of `size`, `marks` under `mark`: each segment centered on its
+/// band at the band share the layer's own bar mark gives it (uncapped), spanning its pile from `y0` to `y1` with both
+/// ends kept on the plot (a ranged layer's span, from its start to its end, on the scale), rounded at the end away from zero and outlined in its own mark, knocked out as the `kind`th bar
+/// layer (`paint_bar_layer`). Production draws no hover band for a layer.
+fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, canvas: &str, scope: &str, line_inset: Option<f64>) -> Result<Knocked, Diagnostic> {
+    let BarLayerMark { bars: style, split, clip } = mark;
+    let datums = marks.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel} of bar layer {layer}")))?;
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    // On a time scale a segment spans its instant or bucket by the layer's own mark (`TimeX::layer_columns`); on a numeric x it stands
+    // centered on its number at the base bars' width.
+    let spots = matches!(plot.x().kind, ScaleKind::Time(_) | ScaleKind::Padded(_)).then(|| Spots::of(plot, panel, marks, size.width, 0, line_inset)).transpose()?;
+    // Over a line's text x the segments stand on the unpadded band its points are placed at.
+    let point_step = match &plot.x().kind {
+        ScaleKind::Point { domain, as_band: true, .. } => Some(size.width / domain.keys().len() as f64),
+        _ => None,
+    };
+    // Over a line's number x the segments stand centered on their numbers (`bar_slot`'s continuous arm).
+    let linear_x = matches!(plot.x().kind, ScaleKind::Linear(_));
+    let band = if spots.is_none() && point_step.is_none() && !linear_x { Some(band_of(plot, panel, if horizontal { size.height } else { size.width })?.0) } else { None };
+    // A ranged layer's rects keep their ends where the scale puts them (`ranged_extent`); a pile's stay on the plot, which a
+    // horizontal layer's do not clamp at all.
+    let at = |value: f64| {
+        if horizontal {
+            return fraction(y, value) * size.width;
+        }
+        // Over a line a torn range stands the segments on the line's padded scale (`tear::down`), as its marks are.
+        let top = tear::down(tear::LineTear::on(plot, plot.y_scale(marks, panel)).as_ref(), y, value, size.height);
+        // Over a line a clipped segment keeps its end past the plot (`ceiling` is infinite when clipped); over bars it stops at the plot.
+        if style.ranged || (line_inset.is_some() && *clip) { top } else { top.min(size.height) }
+    };
+    let mut painted = Vec::new();
+    for datum in datums {
+        let drawn = &plot.series()[datum.series];
+        let (from, to) = (at(datum.y0), at(datum.y1));
+        let (left, width) = match (&spots, &band, point_step, &datum.x) {
+            (Some(spots), ..) => spots.extent(datum)?,
+            (None, Some(band), _, Pos::Band(slot)) => {
+                let width = (band.bandwidth * style.band_width).min(band.bandwidth);
+                (band.position(*slot) + (band.bandwidth - width) / 2.0, width)
+            }
+            (None, None, Some(step), Pos::Band(_)) => {
+                let width = (step * style.band_width).min(step);
+                (x_at(plot.x(), &datum.x, 0.0, 0.0, size.width)? - width / 2.0, width)
+            }
+            (None, None, None, Pos::Num(_)) => {
+                let (ScaleKind::Linear(axis), Some(numeric), Some(inset)) = (&plot.x().kind, &style.numeric, line_inset) else {
+                    return Err(diag::err_internal("a bar layer on a number x carries its sizing over a line's scale"));
+                };
+                // The law reads the pixels the closest pair stands apart on the range the line's inset leaves, over the data's own extent.
+                let width = bar_px(&numeric.width, numeric.min_step, size.width - 2.0 * inset, (axis.domain.extent.lo(), axis.domain.extent.hi()));
+                (x_at(plot.x(), &datum.x, inset, inset, size.width)? - width / 2.0, width)
+            }
+            (None, _, _, other) => return Err(diag::err_internal(format!("a bar layer's segment at x {:?}", other))),
+        };
+        // A ranged segment rounds both ends when it rises and only its lower end when it falls (`Rounded`).
+        let (far, rect) = match (horizontal, style.ranged, datum.y1 >= datum.y0, datum.y1 >= 0.0) {
+            (false, true, true, _) => (Far::Both { horizontal: false }, (left, from.min(to), width, (to - from).abs())),
+            (false, true, false, _) | (false, false, _, false) => (Far::Bottom, (left, from.min(to), width, (to - from).abs())),
+            (false, false, _, true) => (Far::Top, (left, from.min(to), width, (to - from).abs())),
+            (true, true, true, _) => (Far::Both { horizontal: true }, (from.min(to), left, (to - from).abs(), width)),
+            (true, true, false, _) | (true, false, _, false) => (Far::Left, (from.min(to), left, (to - from).abs(), width)),
+            (true, false, _, true) => (Far::Right, (from.min(to), left, (to - from).abs(), width)),
+        };
+        let role = Role::Mark { layer, series: split.then(|| drawn.display.clone()), datum: Some(datum.row.0) };
+        painted.extend(bar(style, rect, (far, true), &PatternPaint::Color(drawn.paint.css()), &hover_label(plot, panel, datum)?, role, datum.href.as_ref(), (false, true, &MarkPatch::default()), at(0.0))?);
+    }
+    Ok(knock_out(painted, canvas, &format!("ko0-layer{kind}"), scope, (0.0, 0.0, size.width, size.height)))
+}
+
+/// What a label stands on: where it centers, the width of its bar, the label, its bar's description and, for a
+/// `color:` bar's own labels, the series color an outside label takes.
+type SiteParts<'a> = (f64, f64, &'a LabelSite, Option<String>, Option<String>, Option<&'a Href>, Option<&'a MarkPatch>, (LabelOn, Option<SceneBounds>));
+
+/// The text layers a bar plot paints on a plot of `size` in a cell of `cell`, each with its labels' sites. A
+/// genuine-zero layer draws only where some bar is too short to see on a plot of `MIN_PLOT_SHARE` of the cell
+/// ([`zero_layer_drawn`]).
+#[allow(clippy::too_many_arguments)]
+fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &Spots, style: &'a BarStyle, size: Size, cell: Size, at: &dyn Fn(f64) -> f64, paints: &[PatternPaint], decors: &HashMap<usize, (LabelOn, SceneBounds)>) -> Result<Vec<(&'a BarLabels, Vec<SiteParts<'a>>)>, Diagnostic> {
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let by_row: HashMap<usize, &Datum> = datums.iter().map(|datum| (datum.row.0, datum)).collect();
+    let mut layers = Vec::new();
+    for layer in &style.labels {
+        // A facet panel labels its own bars: a layer is decided over the sites of the panel's rows.
+        let own: Vec<&LabelSite> = layer.sites.iter().filter(|site| by_row.contains_key(&site.row.0)).collect();
+        if layer.kind == LabelKind::Zero {
+            let full = if horizontal { cell.width } else { cell.height };
+            let px = |value: f64| at(value) * full / if horizontal { size.width } else { size.height };
+            let range = if horizontal { (0.0, full) } else { (full, 0.0) };
+            if !zero_layer_drawn(own.iter().map(|site| site.value), &px, range) {
+                continue;
+            }
+        }
+        let mut sites = Vec::with_capacity(own.len());
+        for label in own {
+            let datum = by_row.get(&label.row.0).ok_or_else(|| diag::err_internal("a value label's row has no bar"))?;
+            let series = &plot.series()[datum.series];
+            // A stack's segment labels read the neutral ink: only a grouped or colored bar's text mark inherits its series.
+            let own_series = layer.kind != LabelKind::Total && !layer.stacked && matches!(series.key, SeriesKey::Value(_));
+            // A total's label takes the matched rules of the bar it is keyed on (the pile's last segment), as any other does.
+            let patch = style.patches.get(&label.row.0);
+            // The text mark inherits the patched fill where it inherits the series color.
+            let series_fill = own_series.then(|| patch.and_then(|patch| patch.color.clone()).unwrap_or_else(|| paints[datum.series].color().to_string()));
+            let (center, bar_width) = spots.center(datum)?;
+            let aria = match &label.aria {
+                LabelAria::Bar => Some(base_hover_label(plot, panel, datum)?),
+                LabelAria::Own(aria) => Some(aria.clone()),
+                LabelAria::Bare => None,
+            };
+            sites.push((center, bar_width, label, aria, series_fill, datum.href.as_ref(), patch, decors.get(&label.row.0).map_or((LabelOn::Color, None), |(on, rect)| (on.clone(), Some(*rect)))));
+        }
+        layers.push((layer, sites));
+    }
+    Ok(layers)
+}
+
+fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
+    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect))| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, patch: *patch, on, rect: *rect }).collect()
+}
+
+/// The labels of a bar plot placed on a plot of `size` in a cell of `cell`, each as its category's band and its ink,
+/// which the plan's fit grows the plot's margins by ([`label_reach`]) and the category labels clear; none on a plot with
+/// no labels.
+pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book: &FontBook) -> Result<Vec<(Option<usize>, SceneBounds)>, Diagnostic> {
+    let (Some(style), [marks, ..]) = (&plot.mark_style().bars, plot.layers()) else { return Ok(Vec::new()) };
+    let (Mark::Bars, Some(datums)) = (&marks.mark, marks.panels.get(panel)) else { return Ok(Vec::new()) };
+    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, 0, None)?;
+    let at = |value: f64| if horizontal { fraction(y, value) * size.width } else { (1.0 - fraction(y, value)) * size.height };
+    let torn = torn_of(plot, y, size, cell);
+    let by_row: HashMap<usize, &Datum> = datums.iter().map(|datum| (datum.row.0, datum)).collect();
+    let mut inks = Vec::new();
+    // A label's ink never reads its bar's paint, so the bars' plain hues stand in for their tiles.
+    let plain = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
+    for (layer, parts) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &plain, &HashMap::new())? {
+        let sites = sites_of(&parts);
+        for label in place(layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), book)? {
+            let Some(ink) = label.ink else { continue };
+            // Only a horizontal bar's category clearance reads the band; a bar standing at its number has none.
+            inks.push((match by_row[&label.site.label.row.0].x { Pos::Band(slot) => Some(slot), _ => None }, ink));
+        }
+    }
+    Ok(inks)
+}
+
+/// A drawn bar's hover target: its column's left edge and width, which way its value points, whether its band
+/// extends, and the hover text.
+struct Hover {
+    left: f64,
+    width: f64,
+    negative: bool,
+    short: bool,
+    label: String,
+    href: Option<Href>,
+}
+
+/// Whether some drawn value is under `HOVER_BAND_TRIGGER_FRACTION` of the largest magnitude, which
+/// is when production declares its hover band layer.
+fn hover_fires(datums: &[Datum]) -> bool {
+    let magnitudes = || datums.iter().filter(|datum| datum.defined).map(|datum| datum.y1.abs());
+    let largest = magnitudes().fold(0.0_f64, f64::max);
+    largest > 0.0 && magnitudes().any(|value| value < largest * HOVER_BAND_TRIGGER_FRACTION)
+}
+
+/// The invisible hit-target layer of production's `BarHoverBandFeature`: one `opacity: 0` rectangle
+/// per drawn bar, anchored on the zero baseline, which reaches `HOVER_BAND_EXTEND_FRACTION` of the
+/// plot's `extent` along the measure axis toward the value's sign (up, or right) where the bar is `short`: a plain bar under `HOVER_BAND_TRIGGER_FRACTION`
+/// of the plot, a stack's carrier row of a near-zero pile. The caller declares the layer only where production
+/// does; it is drawn after the bars, outside their knockout. A linked bar's target sits in the bar's own `<a>`.
+fn hover_band(hovers: &[Hover], extent: f64, baseline: f64, vertical: bool, link_open: board_model::primitives::LinkOpen) -> Result<Node, Diagnostic> {
+    let paths = hovers
+        .iter()
+        .map(|hover| {
+            let sign = if hover.negative { -1.0 } else { 1.0 };
+            let reach = match (hover.short, vertical) {
+                (false, _) => 0.0,
+                (true, true) => -sign * extent * HOVER_BAND_EXTEND_FRACTION,
+                (true, false) => sign * extent * HOVER_BAND_EXTEND_FRACTION,
+            };
+            let (from, len) = (baseline.min(baseline + reach), reach.abs());
+            let (x, y, w, h) = if vertical { (hover.left, from, hover.width, len) } else { (from, hover.left, len, hover.width) };
+            let d = PathData::new().move_to(x, y).line_to(x + w, y).line_to(x + w, y + h).line_to(x, y + h).close();
+            let label = aria_attrs(Some(&hover.label), ItemRole::Bar).map_err(diag::err_internal)?;
+            Ok(linked(hover.href.as_ref(), link_open, Node::path(Role::Chrome, d, Attrs::new().set("fill", HOVER_FILL).num("opacity", 0.0).extend(label))))
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    mark_group("rect", "hover_band_marks", paths).map_err(diag::err_internal)
+}
+
+/// The band `panel`'s bars and the line layers over them stand on, in a plot `width` wide, and the bar mark.
+pub fn band_of(plot: &Plane, panel: usize, width: f64) -> Result<(Band, &BarStyle), Diagnostic> {
+    let Some(style) = &plot.mark_style().bars else {
+        return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
+    };
+    let count = match &plot.x_scale(panel).kind {
+        bind::bound::ScaleKind::Band(domain) => domain.keys().len(),
+        _ => return Err(diag::err_internal("bars on a scale that is not a band")),
+    };
+    Ok((Band::new(count, [0.0, width], style.padding_inner, style.padding_outer, 0.5, false), style))
+}
+
+/// How far the base bars' rects reach past a plot of `size` whose value domain is authored or whose bars are outlined: production's fit
+/// unions the bars' value extent, from zero to the tallest pile and grown by the outline's full width, in either case
+/// (`vertical.rs`, `drawn_ends`), so a floor above zero leaves the columns hanging past the plot's bottom edge.
+pub fn authored_reach(plot: &Plane, size: Size) -> Result<Insets, Diagnostic> {
+    let (Some(style), Some(base)) = (&plot.mark_style().bars, plot.layers().first().filter(|layer| layer.mark == Mark::Bars)) else { return Ok(Insets::ZERO) };
+    let [datums] = base.panels.as_slice() else { return Ok(Insets::ZERO) };
+    let domain = &linear(&plot.y()[base.y_scale], "y")?.domain;
+    let stroke = style.outline.as_ref().map_or(0.0, |(_, width)| *width);
+    // A torn bar's cap band stands past the plot's top, which `torn_top` clears.
+    if plot.orient() == Orient::Horizontal || style.ranged || style.torn.is_some() || (domain.authored.is_none() && stroke <= 0.0) {
+        return Ok(Insets::ZERO);
+    }
+    // A numeric x's columns (`continuous.rs`) stand from the zero clamped into the domain.
+    let numeric = matches!(plot.x().kind, ScaleKind::Linear(_) | ScaleKind::Padded(_));
+    if numeric && datums.iter().filter(|datum| datum.defined).any(|datum| fraction(domain, datum.y1) < 0.0 || fraction(domain, datum.y1) > 1.0) {
+        return Err(Diagnostic::refused(refuse!("a bar on a numeric x with a value outside an authored domain is not supported")));
+    }
+    let base = |value: f64| if numeric { floor_anchor(domain, value) } else { value };
+    let (low, high) = datums.iter().filter(|datum| datum.defined).fold((base(0.0), base(0.0)), |(low, high), datum| (low.min(base(datum.y0)).min(datum.y1), high.max(base(datum.y0)).max(datum.y1)));
+    let at = |value: f64| (1.0 - fraction(domain, value)) * size.height;
+    Ok(Insets { top: (stroke - at(high)).max(0.0), bottom: (at(low) + stroke - size.height).max(0.0), ..Insets::ZERO })
+}
+
+/// How far the bars' outline reaches above a plot of `size`: a bar standing on the domain's top has its
+/// outline's full width past it (`boundStroke`), which a top legend clears (`base_bars_top`) only for rounded bars; a torn
+/// chart's cap band stands there too.
+pub fn top_reach(plot: &Plane, size: Size, cell: Size) -> Result<f64, Diagnostic> {
+    // Each bar mark that is rounded and outlined: the bars', and each bar layer's own (`layer_bars_top`).
+    let marks = plot.layers().iter().filter_map(|layer| match (&layer.mark, &plot.mark_style().bars) {
+        (Mark::Bars, Some(style)) => Some((layer, style)),
+        (Mark::BarLayer(BarLayerMark { bars, .. }), _) => Some((layer, bars)),
+        _ => None,
+    });
+    let mut reach = 0.0_f64;
+    for (layer, style) in marks {
+        let Some((_, stroke)) = style.outline.as_ref().filter(|_| style.radius > 0.0) else { continue };
+        for (panel, datums) in layer.panels.iter().enumerate() {
+            let y = &linear(&plot.y()[plot.y_scale(layer, panel)], "y")?.domain;
+            // A torn bar ends at its break.
+            let end = |datum: &Datum| style.torn.as_ref().map_or(datum.y1.max(datum.y0), |torn| datum.y1.max(datum.y0).min(torn.break_value));
+            let top = datums.iter().filter(|datum| datum.defined).map(|datum| (1.0 - fraction(y, end(datum))) * size.height).fold(f64::INFINITY, f64::min);
+            reach = reach.max(stroke - top);
+        }
+    }
+    Ok(reach.max(torn_top(plot, cell)))
+}
+
+/// Where a numeric x's columns stand for a base at zero: Vega-Lite anchors them at the zero rule only when the domain, as
+/// authored, holds zero; an authored pair without it, and any domain whose zero is off the plot, hang them from the
+/// plot's near edge (`continuous.rs`: `zero_ref`, `rule_at`).
+fn floor_anchor(y: &ValueDomain, value: f64) -> f64 {
+    if value != 0.0 {
+        return value;
+    }
+    let (start, stop) = direction(y);
+    // The authored pair is read in the author's order, so a descending one never holds zero and takes the scale's start.
+    match y.authored {
+        Some(authored) if authored.reversed || !(start.min(stop) <= 0.0 && 0.0 <= start.max(stop)) => start,
+        _ => 0.0_f64.clamp(start.min(stop), start.max(stop)),
+    }
+}
+
+/// Whether the base bars hang past the plot, which production's fit measures with its three bounded passes, not at a fixed
+/// point: a vertical bar's columns stand on a zero the value scale leaves below the plot, a horizontal bar's reach beyond an
+/// authored domain's end.
+pub fn hangs_past(plot: &Plane) -> Result<bool, Diagnostic> {
+    let Some(style) = &plot.mark_style().bars else { return Ok(false) };
+    for layer in plot.layers().iter().filter(|layer| layer.mark == Mark::Bars && !style.ranged) {
+        let y = &linear(&plot.y()[plot.y_scale(layer, 0)], "y")?.domain;
+        let drawn = layer.panels[0].iter().filter(|datum| datum.defined);
+        let past = match plot.orient() {
+            // Only a band or time x's columns hang (`vertical.rs`); a numeric x is a continuous panel whose columns stand on the plot.
+            Orient::Vertical => fraction(y, 0.0) < 0.0 && !matches!(plot.x().kind, ScaleKind::Linear(_) | ScaleKind::Padded(_)),
+            Orient::Horizontal => y.authored.is_some() && style.torn.is_none() && drawn.clone().any(|datum| fraction(y, datum.y1.max(datum.y0)) > 1.0),
+        };
+        if past && layer.panels[0].iter().any(|datum| datum.defined) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How far the base columns of a vertical bar hang below a plot of `size`: they stand on zero, which a floor above it
+/// leaves past the plot, unclipped, and the fit shrinks the plot to hold them with their outline (`vertical.rs`: the
+/// base's own columns).
+pub fn bottom_reach(plot: &Plane, size: Size) -> Result<f64, Diagnostic> {
+    let (Orient::Vertical, Some(style)) = (plot.orient(), &plot.mark_style().bars) else { return Ok(0.0) };
+    if matches!(plot.x().kind, ScaleKind::Linear(_) | ScaleKind::Padded(_)) {
+        return Ok(0.0);
+    }
+    let mut reach = 0.0_f64;
+    for layer in plot.layers().iter().filter(|layer| layer.mark == Mark::Bars && !style.ranged) {
+        let y = &linear(&plot.y()[plot.y_scale(layer, 0)], "y")?.domain;
+        if layer.panels[0].iter().any(|datum| datum.defined) {
+            let stroke = style.outline.as_ref().map_or(0.0, |(_, stroke)| *stroke);
+            reach = reach.max((1.0 - fraction(y, 0.0)) * size.height + stroke - size.height);
+        }
+    }
+    Ok(reach)
+}
+
+/// How far the bars' outlines reach left and right of a plot of `size`: a horizontal bar standing on the domain's end has the
+/// outline's full width past it, and a vertical band that fills its slot has it past each outer column (`boundStroke`;
+/// `horizontal.rs`, `vertical.rs`, `bar_ink`), which a side legend clears.
+pub fn across_reach(plot: &Plane, size: Size) -> Result<(f64, f64), Diagnostic> {
+    let mut reach = (0.0_f64, 0.0_f64);
+    for layer in plot.layers().iter().filter(|layer| layer.mark == Mark::Bars) {
+        // A single plot's one panel; a facet's cells size their own ink.
+        for (panel, datums) in layer.panels.iter().enumerate().take(1) {
+            if let Some(rects) = ink(plot, layer, panel, datums, size)? {
+                // A horizontal bar's rects reach along its measure alone, so only its right end can pass the plot.
+                let left = if plot.orient() == Orient::Horizontal { 0.0 } else { -rects.x1 };
+                reach = (reach.0.max(left), reach.1.max(rects.x2 - size.width));
+            }
+        }
+    }
+    Ok(reach)
+}
+
+/// A base bar's hover text: a vertical facet panel's bar is just the rows, Vega-Lite's own description, which bind wrote whole;
+/// any other datum's is [`hover_label`].
+fn base_hover_label(plot: &Plane, panel: usize, datum: &Datum) -> Result<String, Diagnostic> {
+    if matches!(plot.panels(), bind::bound::Panels::Grid(_)) && plot.orient() == bind::bound::Orient::Vertical {
+        return Ok(datum.tooltip.text());
+    }
+    hover_label(plot, panel, datum)
+}
+
+/// A datum's hover text: its category's header, then the tooltip's rows.
+pub fn hover_label(plot: &Plane, panel: usize, datum: &Datum) -> Result<String, Diagnostic> {
+    // A dated band's bind heads each hover with its date: the band's own text is an ISO bucket start. So does a
+    // time scale's, and a linear x's hover names its x among its rows.
+    if matches!(&plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(domain) if domain.grain().is_some()) || matches!(&plot.x_scale(panel).kind, ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Point { .. }) {
+        return Ok(datum.tooltip.text());
+    }
+    let Pos::Band(slot) = datum.x else {
+        return Err(diag::err_internal(format!("a hover over bars at x {:?}", datum.x)));
+    };
+    Ok(format!("{ROLE_HEADER}{}; {}", plot_text(plot, panel, slot)?, datum.tooltip.text()))
+}
+
+fn plot_text(plot: &Plane, panel: usize, slot: usize) -> Result<&str, Diagnostic> {
+    match &plot.x_scale(panel).kind {
         bind::bound::ScaleKind::Band(domain) => domain.text().get(slot).map(String::as_str).ok_or_else(|| diag::err_internal("a bar's band is in its domain")),
         _ => Err(diag::err_internal("bars on a scale that is not a band")),
     }
+}
+
+/// A bar layer's marks, its undercoat added to `undercoat`: both under the plot's clip (`clip_defined`: whether the chart's clip
+/// is defined yet) where the layer is clipped.
+pub(crate) fn painted_bar_layer(plot: &Plane, at: (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, scope): (&str, &str), line_inset: Option<f64>, clip_defined: &mut bool, undercoat: &mut Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
+    let knocked = layer_bars(plot, at, (marks, mark), size, canvas, scope, line_inset)?;
+    if !mark.clip {
+        undercoat.extend(knocked.undercoat);
+        return Ok(knocked.marks);
+    }
+    let plot = (size.width, size.height);
+    undercoat.extend(plot_clipped(scope, plot, clip_defined, knocked.undercoat));
+    Ok(plot_clipped(scope, plot, clip_defined, knocked.marks))
+}
+
+/// A plain bar layer's value labels on a plot of `size`, placed as the base's are over the bars and the layers painted before it
+/// (`paint_layer_labels`, whose label group is always named for layer 0): each layer's own text sites at its own scale, `after` the marks already painted and its own `nodes`.
+fn layer_bar_labels(plot: &Plane, panel: usize, (over, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, painted, nodes): (&str, &[Node], &[Node]), (book, chart_id): (&FontBook, &str)) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+    let y = &linear(&plot.y()[plot.y_scale(over, panel)], "y")?.domain;
+    let spots = Spots::of(plot, panel, over, size.width, 0, None)?;
+    let at = |value: f64| (1.0 - fraction(y, value)) * size.height;
+    let paints = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
+    let datums = over.panels.get(panel).map(Vec::as_slice).unwrap_or_default();
+    let under = DataMark::plot_marks(&painted.iter().chain(nodes).cloned().collect::<Vec<_>>());
+    let strikes = crate::plot::placement::strikes(&painted.iter().chain(nodes).cloned().collect::<Vec<_>>(), canvas)?;
+    let mut captions = LayerCaptions::default();
+    let (mut group, mut diagnostics) = (Vec::new(), Vec::new());
+    for (layer, sites) in label_layers(plot, panel, datums, &spots, &mark.bars, size, size, &at, &paints, &HashMap::new())? {
+        let (nodes, crowded, _) = value_labels(layer, false, &sites_of(&sites), &at, size, None, 0, (canvas, &under, &strikes), &mut captions, book, (chart_id, mark.bars.link_open))?;
+        group.extend(nodes);
+        diagnostics.extend(crowded);
+    }
+    Ok((group, diagnostics))
+}
+
+/// The layers past the bars of facet panel `panel` on a plot of `size`, painted into the bars' own `painted` in authored order
+/// (`render_vertical`'s layer loop; a facet panel's is the same over its own rows): the bar layers' undercoats ahead of the
+/// bars, a clipped bar layer under the plot's clip, and, beside a layer on a scale of its own, each layer's zero rule nested
+/// after its marks and the base's rules after the bars.
+pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, captions: &LayerCaptions, size: Size, (canvas, scope): (&str, &str), (book, chart_id): (&FontBook, &str)) -> Result<(), Diagnostic> {
+    let mut undercoat = Vec::new();
+    let mut bar_layers = 0;
+    let mut clip_defined = false;
+    let bars_end = painted.marks.len();
+    for (index, over) in plot.layers().iter().enumerate().skip(1) {
+        painted.marks.extend(match &over.mark {
+            Mark::Dots(_) => layer_dots(plot, (index, panel), size, 0.0, (book, chart_id), (canvas, &painted.marks))?,
+            Mark::BarLayer(mark) => {
+                bar_layers += 1;
+                let mut nodes = painted_bar_layer(plot, (index, bar_layers - 1, panel), (over, mark), size, (canvas, scope), None, &mut clip_defined, &mut undercoat)?;
+                // The layer's own value labels follow its marks (`paint_layer_labels`).
+                if !mark.bars.labels.is_empty() {
+                    let (labels, crowded) = layer_bar_labels(plot, panel, (over, mark), size, (canvas, &painted.marks, &nodes), (book, chart_id))?;
+                    painted.diagnostics.extend(crowded);
+                    nodes.extend(labels);
+                }
+                nodes
+            }
+            _ => layer_lines(plot, (index, panel), None, size, Some((scope, &mut clip_defined)), (book, chart_id), (canvas, &painted.marks), &[])?,
+        });
+        if plot.y().len() > plot.layer_scales_from() {
+            painted.nested_rules.extend(layer_rule(plot, index, size, painted.marks.len(), Rules::of(plot, size)?.past_rules())?);
+        }
+    }
+    if !captions.is_empty() {
+        let end = painted.marks.len();
+        captions.apply(&mut painted.marks, &[bars_end..end]).map_err(diag::err_internal)?;
+    }
+    let undercoated = undercoat.len();
+    painted.marks.splice(0..0, undercoat);
+    if plot.y().len() > plot.layer_scales_from() {
+        painted.rules_at = bars_end + undercoated;
+        painted.nested_rules.iter_mut().for_each(|nested| nested.at += undercoated);
+    }
+    Ok(())
 }

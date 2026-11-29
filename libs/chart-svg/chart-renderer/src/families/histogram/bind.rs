@@ -3,6 +3,7 @@
 //! legend's entries. It measures nothing and holds no size but the slot height the payload
 //! carries.
 
+use ::bind::formats::locale::active_number_locale;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -218,27 +219,24 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
             let span = format!("{} \u{2013} {}", fmt(x_spec, bin.start)?, fmt(x_spec, bin.end)?);
             // A link splits a series' rows into one segment per distinct link: a colored stack keeps
             // them in the order they appear, a colorless one stacks its links in descending order.
-            let runs: Vec<(usize, usize, Option<&str>)> = bin
+            let runs: Vec<(usize, usize, Option<String>)> = bin
                 .counts
                 .iter()
                 .enumerate()
                 .filter(|(_, n)| **n > 0)
                 .flat_map(|(series_idx, &n)| {
-                    let groups = &bin.hrefs[series_idx];
-                    if groups.is_empty() {
+                    let hrefs = &bin.hrefs[series_idx];
+                    if hrefs.is_empty() {
                         return vec![(series_idx, n, None)];
                     }
-                    let mut groups: Vec<(usize, Option<&str>)> = groups.iter().map(|(href, n)| (*n, Some(href.as_str()))).collect();
-                    if stack_color.is_none() {
-                        groups.sort_by(|a, b| b.1.cmp(&a.1));
-                    }
-                    groups.into_iter().map(|(n, href)| (series_idx, n, href)).collect()
+                    let runs = ::bind::stack::link_runs(hrefs.iter().cloned(), stack_color.is_some());
+                    runs.into_iter().map(|(href, n)| (series_idx, n, Some(href))).collect()
                 })
                 .collect();
             for (series_idx, n, href) in runs {
                 // A count axis with no label format prints the bare number.
                 let count = match y_fmt_spec {
-                    _ if affixed_card => r.style.tooltip_format.paint(n as f64)?,
+                    _ if affixed_card => r.style.tooltip_format.paint(&active_number_locale(), n as f64)?,
                     Some(spec) => fmt(spec, n as f64)?,
                     None => n.to_string(),
                 };
@@ -255,7 +253,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
                     Some(series) => series.fill.clone(),
                     None => Some(r.style.single_series_fill.clone()),
                 };
-                let mark = Mark { label: crate::contract::native_label(&rows), fill, href: href.map(str::to_string) };
+                let mark = Mark { label: crate::contract::native_label(&rows), fill, href };
                 segments.push(Segment { n, mark: Some(mark) });
             }
         }
@@ -408,7 +406,7 @@ fn stack_color(
                 .collect::<Vec<Option<f64>>>();
             let (lo, hi) = extent(&values);
             let aware = crate::families::heatmap::date_column_aware(types, rows, cf)?;
-            let label = |day: f64| crate::families::heatmap::legend_date_label(day, aware);
+            let label = |day: f64| ::bind::temporal::date_label(day, aware, true);
             let (dated, row_series) = continuous(values, ContinuousColor::dates(&d3rs::vega_schemes::BLUES, lo, hi, aware), &label)?;
             (StackColor { dated: true, ..dated }, row_series)
         }
@@ -447,7 +445,7 @@ fn nominal_color(
     }
     let fills: Vec<String> = ranked
         .iter()
-        .map(|(name, _)| crate::common::series_color(name, &color_domain, &r.series_palette, None, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color))
+        .map(|(name, _)| crate::common::series_color(name, &color_domain, &r.series_palette, None, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color))
         .collect::<Result<_, _>>()?;
     let mut series: Vec<Series> = Vec::new();
     if has_null {
@@ -524,5 +522,5 @@ fn legend_entries(
     names: &[&str],
     fill: impl Fn(&str) -> String,
 ) -> Vec<(String, String)> {
-    ::bind::legend::legend_order(legend.values.as_deref(), names).into_iter().map(|i| (names[i].to_string(), fill(names[i]))).collect()
+    ::bind::legend::legend_order(legend.values.as_deref(), names, None).into_iter().map(|i| (names[i].to_string(), fill(names[i]))).collect()
 }

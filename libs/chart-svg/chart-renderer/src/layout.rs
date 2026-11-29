@@ -5,35 +5,7 @@
 use diagnostic::Diagnostic;
 use scene::Node;
 
-/// An axis-aligned box in canvas pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-/// How far the chrome around the data box reaches into the cell on each side.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Insets {
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-    pub left: f64,
-}
-
-impl Rect {
-    /// The insets between `self`, a cell, and `inner`, the box inside it.
-    pub fn insets_of(&self, inner: &Rect) -> Insets {
-        Insets {
-            top: inner.y - self.y,
-            right: (self.x + self.width) - (inner.x + inner.width),
-            bottom: (self.y + self.height) - (inner.y + inner.height),
-            left: inner.x - self.x,
-        }
-    }
-}
+pub use ::layout::geom::{Insets, Rect};
 
 /// The widths a family can be hugged to: the narrowest it draws and the one it
 /// asks for.
@@ -56,16 +28,4 @@ pub struct Layout {
     /// Where the title group sits in `data_box` coordinates, for the caller that
     /// paints it (`FrameTitle::paint` takes it to place the title); `None` when untitled.
     pub title_pos: Option<(f64, f64)>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn insets_are_the_cell_edges_to_the_inner_box() {
-        let cell = Rect { x: 0.0, y: 0.0, width: 600.0, height: 400.0 };
-        let inner = Rect { x: 17.0, y: 44.0, width: 500.0, height: 340.0 };
-        assert_eq!(cell.insets_of(&inner), Insets { top: 44.0, right: 83.0, bottom: 16.0, left: 17.0 });
-    }
 }

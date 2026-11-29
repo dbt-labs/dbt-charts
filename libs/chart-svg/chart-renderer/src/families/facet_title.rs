@@ -3,7 +3,9 @@
 //! title above a Vega layout shares (scatter's fit arm, and the facet
 //! composites of scatter and heatmap).
 
-use crate::common::{Font, TitleBlock, TitleStyle};
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
+use crate::common::TitleBlock;
 use measure::FontBook;
 use crate::vega_fit;
 use scene::Node;
@@ -47,7 +49,7 @@ impl TitlePlan {
 
 impl TitleSource<'_> {
     fn effective_style(&self) -> Option<TitleStyle> {
-        crate::common::effective_title_style(self.title_font, self.title_style)
+        ::layout::chrome::title_style::effective_title_style(self.title_font, self.title_style)
     }
 }
 

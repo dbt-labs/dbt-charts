@@ -264,10 +264,21 @@ impl Walk<'_> {
         let scope = scope_of(self.root, self.nested, scope_key)?;
         let slot = self
             .slots
-            .entry((scope_key.unwrap_or("").to_string(), family))
-            .or_insert_with(|| Slot {
-                set: spelled(|f| chart.family_leaf_values(&scope.raw, f)),
-                filled: spelled(|f| chart.family_leaf_values(&scope.inherited, f)),
+            .entry((scope_key.unwrap_or("").to_string(), chart.family()))
+            .or_insert_with(|| {
+                let slot = |scope: &_| spelled(|f| chart.family_leaf_values(scope, f));
+                let raw = scope.raw();
+                let (mut set, mut filled) = (slot(&*raw), slot(&scope.inherited));
+                // A funnel is a bar under the scope's funnel recipe, which holds what the scope's bar does not.
+                if let ChartAuthored::Funnel(_) = chart {
+                    if let Tri::Value(recipe) = &raw.charts.funnel {
+                        set.extend(spelled(|f| recipe.leaf_values("", f)));
+                    }
+                    if let Tri::Value(recipe) = &scope.inherited.charts.funnel {
+                        filled.extend(spelled(|f| recipe.leaf_values("", f)));
+                    }
+                }
+                Slot { set, filled }
             });
         let prefix = format!("charts.{family}.");
         let own = leaves(&overlay);
@@ -435,7 +446,7 @@ impl Walk<'_> {
         };
         let time = match &regional.locale {
             Tri::Value(locale) => match &locale.time {
-                Some(TimeLocaleChoice::Name(name)) => Some(name.as_str()),
+                Tri::Value(TimeLocaleChoice::Name(name)) => Some(name.as_str()),
                 _ => None,
             },
             _ => None,

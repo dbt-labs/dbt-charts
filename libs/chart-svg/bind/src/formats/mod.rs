@@ -17,8 +17,14 @@
 pub mod locale;
 mod lanes;
 mod paint;
+pub mod ruler;
+mod wire;
 
-pub use lanes::{ColumnScale, Lanes};
+pub use lanes::{
+    check_percent_range, format_kpi_parts, py_lstrip, py_rstrip, suffix_at_register, ColumnScale, FormatParts, KpiParts,
+    PartsOptions, ScaledColumn,
+};
+pub use paint::split_si_suffix;
 
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
@@ -38,10 +44,11 @@ pub enum Notation {
 }
 
 /// Where a leading sign sits against the prefix: `−US$500` or `US$−500`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignPlacement {
     AfterPrefix,
+    #[default]
     BeforePrefix,
 }
 
@@ -77,12 +84,18 @@ impl fmt::Display for SignPlacement {
     }
 }
 
-impl fmt::Display for Repeat {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Repeat {
+    pub fn as_str(self) -> &'static str {
+        match self {
             Repeat::Anchor => "anchor",
             Repeat::Every => "every",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Repeat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -109,6 +122,47 @@ impl AuthoredFormat {
     pub fn named(spec: &str) -> Self {
         Self { spec: Some(spec.to_string()).filter(|spec| !spec.is_empty()), ..Self::default() }
     }
+}
+
+/// One leaf of a block format as one layer states it. A block merges field by field over the blocks
+/// below it (`merge_onto_base` recurses into models); a name or a `null` ends every leaf, since a block
+/// laid over a bare name replaces it whole and a name over a block replaces the block.
+pub fn block_leaf<'a, T>(format: model_core::Tri<&'a board_model::primitives::FormatSpec>, select: impl FnOnce(&'a Whole) -> &'a model_core::Tri<T>) -> model_core::Tri<&'a T> {
+    use board_model::primitives::FormatSpec;
+    match format {
+        model_core::Tri::Value(FormatSpec::Block(block)) => select(block).as_ref(),
+        model_core::Tri::Value(FormatSpec::Name(_)) | model_core::Tri::Null => model_core::Tri::Null,
+        model_core::Tri::Unset => model_core::Tri::Unset,
+    }
+}
+
+/// A family's format slot read over the board tiers that state it, strongest first (a donut's patch,
+/// then the pie's): the strongest layer that sets it decides. A name is the whole format, a block
+/// merges leaf by leaf over the blocks below it ([`block_leaf`]) and a `null` leaf clears one. The
+/// board's family tiers are overlays rebuilt without their nulls, so a `null` format inherits.
+pub fn authored_over(layers: &[model_core::Tri<&board_model::primitives::FormatSpec>]) -> Option<AuthoredFormat> {
+    use board_model::primitives::FormatSpec;
+    use model_core::Tri;
+    fn walk<'a, T>(layers: &[Tri<&'a FormatSpec>], select: impl Fn(&'a Whole) -> &'a Tri<T>) -> Option<&'a T> {
+        layers.iter().find_map(|layer| match block_leaf(layer.clone(), &select) {
+            Tri::Value(leaf) => Some(Some(leaf)),
+            Tri::Null => Some(None),
+            Tri::Unset => None,
+        })?
+    }
+    let at = layers.iter().position(|layer| matches!(layer, Tri::Value(_)))?;
+    let layers = &layers[at..];
+    if let Tri::Value(FormatSpec::Name(name)) = layers[0] {
+        return Some(AuthoredFormat::named(name.as_str()));
+    }
+    Some(AuthoredFormat {
+        spec: walk(layers, |block| &block.spec).filter(|spec| !spec.is_empty()).cloned(),
+        prefix: walk(layers, |block| &block.prefix).cloned(),
+        suffix: walk(layers, |block| &block.suffix).cloned(),
+        notation: walk(layers, |block| &block.notation).copied().map(notation_of),
+        sign_placement: walk(layers, |block| &block.sign_placement).copied().map(sign_placement_of),
+        repeat: walk(layers, |block| &block.repeat).copied().map(repeat_of),
+    })
 }
 
 /// What a `style.formats` alias names: another name or spec, or a mapping.
@@ -220,8 +274,24 @@ impl<'a> Formats<'a> {
         Self { aliases, whole_currency: locale::active_number_locale().whole_currency }
     }
 
+    /// The spec the board redefined `name` to, if it did.
+    pub fn alias_spec(&self, name: &str) -> Option<String> {
+        self.get(name)?.spec().map(str::to_string)
+    }
+
+    /// The aliases themselves, for a caller whose closure must own them.
+    pub fn aliases(&self) -> Option<&'a IndexMap<String, Alias>> {
+        self.aliases
+    }
+
     fn get(&self, name: &str) -> Option<&'a Alias> {
         self.aliases?.get(name)
+    }
+
+    /// Whether the board redefines one of the engine's per-grain date names (`date_month` and its kin) into a spec of its own
+    /// (`grain_is_redefined`): a time axis then labels that grain with the spec, which production reads off `grain_formats`.
+    pub fn redefines_a_grain(&self) -> bool {
+        d3rs::format_spec::GRAIN_NAMES.iter().any(|name| self.defines(name) && d3rs::format_spec::resolve_spec(name, &|alias| self.get(alias).map(Alias::spec)).is_ok_and(|spec| !spec.is_empty()))
     }
 
     /// Whether the board's `style.formats` defines `name`.
@@ -254,6 +324,19 @@ pub struct ResolvedFormat {
     pub sign_placement: Option<SignPlacement>,
     pub repeat: Option<Repeat>,
     pub raw: Option<String>,
+    /// Set by resolve on a run of value labels that joins its value axis's unit ([`Self::paint_bare`]). Never authored.
+    pub bare: Option<BareRun>,
+}
+
+/// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
+/// run's ordinary labels (those with `ordinary_digits` integer digits) print at `pad` places, zeros included; any other
+/// label trims its zeros, up to the `decimals` ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BareRun {
+    pub exponent: i32,
+    pub decimals: u32,
+    pub ordinary_digits: u32,
+    pub pad: u32,
 }
 
 /// Whether a format takes the engine's rules or prints its own spec.
@@ -406,6 +489,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         sign_placement: option(input.sign_placement, input, formats, |c| c.sign_placement, |_| None),
         repeat: option(input.repeat, input, formats, |c| c.repeat, |_| None),
         raw,
+        bare: None,
     })
 }
 
@@ -436,6 +520,15 @@ fn sub_unit_spec(raw: &str, formats: Formats<'_>) -> Result<String, Diagnostic> 
     } else {
         Ok(d3rs::format::sub_unit_engine_spec(fallback).to_string())
     }
+}
+
+/// `board_sub_unit_specs` (`render/engine.py`): each adaptive format's plain-digit sibling, resolved against
+/// the board's formats.
+pub fn board_sub_unit_specs(formats: Formats<'_>) -> Result<std::collections::BTreeMap<String, String>, Diagnostic> {
+    d3rs::predefined_formats::PREDEFINED_SUB_UNIT_FALLBACK
+        .iter()
+        .map(|(raw, _)| Ok((raw.to_string(), sub_unit_spec(raw, formats)?)))
+        .collect()
 }
 
 /// `sub_unit_spec_for_value`: the spec a per-value surface paints `value` with. An
@@ -570,6 +663,7 @@ fn merge_tiers(
                 sign_placement: instead.sign_placement.or(default.sign_placement),
                 repeat: instead.repeat.or(default.repeat),
                 spec: instead.spec,
+                ..ResolvedFormat::default()
             };
         }
         resolved.push(default);
@@ -587,6 +681,7 @@ fn merge_tiers(
         notation: resolved.iter().find_map(|f| f.notation),
         sign_placement: resolved.iter().find_map(|f| f.sign_placement),
         repeat: resolved.iter().find_map(|f| f.repeat),
+        bare: None,
     })
 }
 
@@ -608,6 +703,15 @@ pub fn column_format(
     format.notation = format.notation.or(notation);
     vote_sub_unit(&mut format, formats, values)?;
     Ok(format)
+}
+
+/// `ALL_PREDEFINED_NAMES` less the natives, sorted: what a slot that cannot carry a native may name.
+pub fn non_native_names() -> Vec<String> {
+    use d3rs::predefined_formats::{PREDEFINED_NATIVE, PREDEFINED_SPECS, PREDEFINED_TIME_SPECS};
+    let mut names: Vec<String> = PREDEFINED_SPECS.iter().map(|spec| spec.name).chain(PREDEFINED_TIME_SPECS.iter().map(|(name, _)| *name)).chain(TEXT_NAMES.iter().copied()).filter(|name| !PREDEFINED_NATIVE.contains(name)).map(str::to_string).collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// `ALL_PREDEFINED_NAMES`: the engine's number, time and text format names.
@@ -634,6 +738,16 @@ pub fn format_value(
     locale: &locale::NumberLocale,
 ) -> Result<String, Diagnostic> {
     let parts = column_format(Kind::Number, Tiers { own: Some(format), ..Tiers::default() }, formats, None, None, &[])?;
+    paint_parts(value, &parts, formats, locale)
+}
+
+/// [`format_value`] over a format already resolved: an axis' own, which `format_value` takes back as authored.
+pub fn paint_parts(
+    value: f64,
+    parts: &ResolvedFormat,
+    formats: Formats<'_>,
+    locale: &locale::NumberLocale,
+) -> Result<String, Diagnostic> {
     if let Some((number, unit)) = d3rs::native::predefined_native(&parts.spec, value).map_err(Diagnostic::refused)? {
         return Ok(format!("{}{number}{unit}{}", parts.prefix, parts.suffix));
     }

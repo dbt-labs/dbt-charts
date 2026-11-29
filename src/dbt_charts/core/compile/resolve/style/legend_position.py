@@ -32,10 +32,9 @@ from dbt_charts.core.compile.models.style.theme import (
     LegendPositionStyle,
     LegendTitleStyle,
 )
+from dbt_charts.core.constants.estimates import LEGEND_OVERLAID_PADDING_PX
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import ERR_LEGEND_POSITION_UNSUPPORTED
-
-OVERLAID_LEGEND_PADDING = 5.0
 
 _Patch = TypeVar("_Patch", bound=BaseModel)
 
@@ -201,7 +200,7 @@ def decide_legend_padding(authored: float | None, *, overlay: bool) -> float:
     """The authored padding, else 5 px while the legend floats over the plot, 0 beside it."""
     if authored is not None:
         return authored
-    return OVERLAID_LEGEND_PADDING if overlay else 0.0
+    return LEGEND_OVERLAID_PADDING_PX if overlay else 0.0
 
 
 def validate_cartesian_position(

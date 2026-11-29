@@ -21,11 +21,14 @@
 
 use crate::common::AxisStyle;
 use crate::families::axis_caption::{authored_time_format, bucket_text, padded_day_domain, vega_axis_format, AxisCaption, CaptionScale, MS_PER_DAY};
-use crate::families::cartesian::band_edge;
+use ::layout::plot::annotation::axis_map::band_edge;
+use ::layout::plot::support_table::strip_owners;
 use d3rs::scale::{Band, Continuous};
 use crate::families::line::{bare_label_anchor, bare_label_layout, flush_anchor_px, tilted_temporal_label};
-use crate::families::subday::{SubdayPlan, SubdaySource};
-use crate::families::temporal::{authored_tick_count, authored_tick_interval, bare_temporal_ticks, generic_layout, none_tick_labels, part_band_texts, time_part_ticks, build_all_temporal_labels, interval_axis, interval_labels_allowed, labels_unpinned, IntervalAxis, interval_tick_days, interval_tick_labels, build_temporal_labels, ResolvedVegaLabels, resolve_vega_x_labels, tooltip_header_date, TemporalLabel, time_unit_specifier, with_edge_point_labels, BareTick};
+use crate::families::subday::SubdaySource;
+use ::layout::plot::time_axis::ClockPlan;
+use ::layout::time_labels::{build_all_temporal_labels, interval_axis, IntervalAxis, generic_layout, build_temporal_labels, none_tick_labels, TemporalLabel};
+use crate::families::temporal::{authored_tick_count, authored_tick_interval, bare_temporal_ticks, part_band_texts, time_part_ticks, interval_labels_allowed, labels_unpinned, interval_tick_days, interval_tick_labels, ResolvedVegaLabels, resolve_vega_x_labels, time_unit_specifier, with_edge_point_labels, BareTick};
 use ::bind::temporal::{complete_buckets, parse_authored_time_unit};
 use layout::time_ladder::{native_tick_interval, AuthoredTickCadence};
 use ::bind::temporal::{TimePart, TimeUnit};
@@ -158,7 +161,7 @@ enum Ticks {
     Bare {
         cadence: Option<AuthoredTickCadence>,
         time_format: Option<String>,
-        subday: Option<SubdayPlan>,
+        subday: Option<ClockPlan>,
         /// A dropped grain's labels from the curated ladder, in place of d3's multi-scale text.
         curated: Option<Vec<BareTick>>,
     },
@@ -186,7 +189,7 @@ pub(crate) struct TemporalXAxis {
     /// The grain the structured tooltip names a date at: the data's own.
     tooltip_grain: Option<TimeUnit>,
     /// The tooltip header of timed values spanning two days at most, which names the time of day instead.
-    tooltip_time: Option<crate::families::subday::Header>,
+    tooltip_time: Option<::bind::plot::time::ClockHeader>,
     /// The column's instants print their clock in the board zone.
     aware: bool,
     /// An authored `labels.align` wins over every derived anchor.
@@ -395,7 +398,7 @@ impl TemporalXAxis {
             flush_points: false,
             ticks_interval_on_discrete: false,
             listed: labels_cfg.values.as_ref().map(|values| {
-                values.iter().filter_map(|v| v.as_str().and_then(crate::families::temporal::iso_format_day)).collect()
+                values.iter().filter_map(|v| v.as_str().and_then(::layout::time_labels::iso_format_day)).collect()
             }),
             edge_points: None,
             time: TimeAxis::new(AxisGrain::default(), std::collections::HashMap::new()),
@@ -426,7 +429,7 @@ impl TemporalXAxis {
             None => grain,
         };
         axis.aware = col.timed.aware();
-        axis.tooltip_time = crate::families::subday::Header::of(col.timed, labels_cfg.clock).filter(|_| axis.tooltip_grain.is_none());
+        axis.tooltip_time = col.timed.header(labels_cfg.clock)?.filter(|_| axis.tooltip_grain.is_none());
         let authored_domain = authored_day_domain(ax_x, "scatter")?;
         let time = axis.time.clone();
         let pad = match ax_x.scale.get("padding").and_then(serde_json::Value::as_f64) {
@@ -436,10 +439,10 @@ impl TemporalXAxis {
         };
         let fiscal = ax_x.fiscal_year_start_month;
         let label_grain = match grain {
-            Some(tu) => crate::families::temporal::LabelUnit::resolve(tu, labels_cfg.time_unit.as_deref())?.grain(),
+            Some(tu) => ::layout::time_labels::LabelUnit::resolve(tu, labels_cfg.time_unit.as_deref())?.grain(),
             None => None,
         };
-        let authored = crate::families::temporal::AuthoredTimeFormat::parse(
+        let authored = ::bind::time_format::AuthoredTimeFormat::parse(
             "scatter",
             crate::families::temporal::axis_time_format(labels_cfg.spec(), &ax_x.grain_formats, label_grain),
         )?;
@@ -638,8 +641,8 @@ impl TemporalXAxis {
                 }
                 _ => None,
             };
-            let time_format = labels_cfg.spec().filter(|f| crate::families::temporal::is_time_format(f)).map(str::to_string);
-            let subday = crate::families::subday::plan_for(col.timed, ax_x, cadence, time_format.is_some(), col.chart_width, col.chart_width);
+            let time_format = labels_cfg.spec().filter(|f| d3rs::format_spec::is_time_format(f)).map(str::to_string);
+            let subday = crate::families::subday::plan_for(col.timed, ax_x, cadence, time_format.is_some(), col.chart_width, col.chart_width)?;
             let keeps_ladder = crate::families::temporal::keeps_dropped_grain_ladder(ax_x, col.law.fill_grain, cadence, time_format.is_some(), subday.is_some(), authored_domain.is_some());
             let mut curated = None;
             let resolved = match layout_tu {
@@ -799,7 +802,7 @@ impl TemporalXAxis {
     /// `labelFlush` tests the pixel position against the range ends, so on a
     /// collapsed plot, where every tick sits at both, the right end wins.
     fn is_listed(&self, day: f64) -> bool {
-        self.listed.as_ref().is_none_or(|days| days.iter().any(|d| (d - day).abs() < 1e-9))
+        ::layout::time_labels::is_listed(self.listed.as_deref(), day)
     }
 
     fn labels_at(&self, pw: f64, fonts: &FontBook) -> Result<Vec<(f64, AxisLabel)>, String> {
@@ -861,7 +864,7 @@ impl TemporalXAxis {
                 let text = ::bind::time_zone::with_expression_local(aware, || {
                     expr.eval(&::layout::labels_expr::Tick::at(i, count, value, &default), &crate::labels_expr::env())
                 })
-                .map_err(|e| ::layout::labels_expr::describe(&e, "a validated tick"))?;
+                .map_err(|e| ::layout::labels_expr::describe(&e, "a validated tick", expr.src()))?;
                 let text = self.cased(&text)?;
                 let width = fonts.measure(&text, &self.family, self.font_size)?;
                 Ok((frac, AxisLabel { text, row2: None, width, ..label }))
@@ -884,7 +887,11 @@ impl TemporalXAxis {
             }
             Ticks::Fixed(labels) | Ticks::Interval { labels, .. } => Ok(labels
                 .iter()
-                .map(|l| (self.scale.frac(l.at, pw) - self.scale.band_shift(pw), l.clone()))
+                .map(|l| {
+                    let unlisted = matches!(l.at, At::Day(day) if !self.is_listed(day));
+                    let l = if unlisted { AxisLabel { text: String::new(), row2: None, width: 0.0, ..l.clone() } } else { l.clone() };
+                    (self.scale.frac(l.at, pw) - self.scale.band_shift(pw), l)
+                })
                 .filter(|&(frac, _)| matches!(self.scale, Scale::Point { .. } | Scale::Band { .. }) || in_range(frac))
                 .collect()),
             Ticks::Native { ladder, tu, format_tu, visibility_tu, fiscal, time_format, vl_default_labels, cadence } => {
@@ -892,7 +899,7 @@ impl TemporalXAxis {
                 // A tick's label reads the date it falls on, the half-day ticks of a short span included.
                 let days: Vec<i64> = instants.iter().map(|at| at.floor() as i64).collect();
                 let authored =
-                    crate::families::temporal::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
+                    ::bind::time_format::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
                 let ticks = if *vl_default_labels {
                     none_tick_labels(&days, *tu, authored)?
                 } else {
@@ -914,7 +921,7 @@ impl TemporalXAxis {
             }
             Ticks::Bare { cadence, time_format, subday, curated } => {
                 let (lo, hi) = self.scale.domain_at(pw);
-                let authored = crate::families::temporal::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
+                let authored = ::bind::time_format::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
                 let ticks = match curated {
                     Some(ticks) => ticks
                         .iter()
@@ -942,7 +949,7 @@ impl TemporalXAxis {
             }
             Ticks::Part { part, count, time_format } => {
                 let (lo, hi) = self.scale.domain_at(pw);
-                let authored = crate::families::temporal::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
+                let authored = ::bind::time_format::AuthoredTimeFormat::parse("scatter", time_format.as_deref())?;
                 time_part_ticks((lo, hi), pw, *part, *count, authored)?
                     .into_iter()
                     .map(|t| self.plain_label(t.text, None, t.at, t.frac, pw, fonts))
@@ -967,7 +974,7 @@ impl TemporalXAxis {
         let n = tls.len();
         let tls = if hi > lo && pw > 0.0 {
             let rel = |day: &f64| (self.scale.frac(At::Day(*day), pw) - f0) / (f1 - f0);
-            let authored = crate::families::temporal::AuthoredTimeFormat::parse("scatter", edge.time_format.as_deref())?;
+            let authored = ::bind::time_format::AuthoredTimeFormat::parse("scatter", edge.time_format.as_deref())?;
             let mut measure = |t: &str| fonts.measure_shaped(t, &self.family, self.font_size);
             with_edge_point_labels(
                 tls,
@@ -1103,19 +1110,33 @@ impl TemporalXAxis {
             Ticks::Interval { boundaries, .. } => boundaries.iter().copied().filter(|&b| b <= day).fold(f64::NEG_INFINITY, f64::max),
             _ => day,
         };
-        let periods: Vec<Option<f64>> = labels.iter().map(|(_, l)| match l.at { At::Day(day) => Some(period_of(day)), At::Index(_) => None }).collect();
-        Ok(days
+        // Each label names the days of its period: an interval label up to the next boundary, an on-tick label up to the
+        // next label's tick; a label the axis does not paint names none.
+        let spans: Vec<(f64, f64)> = labels
             .iter()
-            .map(|&day| {
-                let day = day.filter(|&day| lo <= day && day <= hi)?;
-                let owner = match &self.ticks {
-                    Ticks::Interval { .. } => periods.iter().position(|&p| p == Some(period_of(day))),
-                    _ => periods.iter().rposition(|&p| p.is_some_and(|p| p <= day)),
-                }?;
-                let (frac, l) = &labels[owner];
-                is_painted(kept[owner], &l.text).then(|| (owner, pw * frac, if self.angle != 0.0 { "middle" } else { self.anchor(l, *frac, pw) }))
+            .enumerate()
+            .map(|(i, (_, l))| match l.at {
+                At::Index(_) => (f64::INFINITY, f64::INFINITY),
+                At::Day(day) => {
+                    let from = match &self.ticks {
+                        Ticks::Interval { .. } => period_of(day),
+                        _ => day,
+                    };
+                    let to = match &self.ticks {
+                        _ if !is_painted(kept[i], &l.text) => from,
+                        Ticks::Interval { boundaries, .. } => boundaries.iter().copied().find(|&b| b > from).unwrap_or(f64::INFINITY),
+                        _ => f64::INFINITY,
+                    };
+                    (from, to)
+                }
             })
-            .collect())
+            .collect();
+        let days: Vec<Option<f64>> = days.iter().map(|&day| day.filter(|&day| lo <= day && day <= hi)).collect();
+        Ok(strip_owners(&spans, &days).into_iter().map(|owner| {
+            let owner = owner?;
+            let (frac, l) = &labels[owner];
+            Some((owner, pw * frac, if self.angle != 0.0 { "middle" } else { self.anchor(l, *frac, pw) }))
+        }).collect())
     }
 
     /// The whole UTC day a date of the axis falls on.
@@ -1152,7 +1173,7 @@ impl TemporalXAxis {
             Some(_) => self.time.civil_of(date),
             None => self.instant(date).date,
         };
-        tooltip_header_date(y, m, d, self.tooltip_grain)
+        ::bind::temporal::tooltip_header_date((y, m, d), self.tooltip_grain)
     }
 
     /// How far the first surviving label reaches left of the plot origin at a plot `pw` wide: a tick the

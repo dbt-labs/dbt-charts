@@ -2,8 +2,8 @@
 //! decides what a width decides (the blocks and the card's least height), `draw` places the nodes in
 //! a slot of a given height.
 //!
-//! The rules are `chart-renderer/src/families/callout.rs`'s (`callout_md_renderer`, `markdown_block`,
-//! `compose`, `draw`), cited at each constant; the markdown renders through `mdsvg`, as production's
+//! The rules are the callout card's (`callout_md_renderer`, `markdown_block`,
+//! `compose`, `draw`), named at each constant; the markdown renders through `mdsvg`, as production's
 //! does, and the card's `<svg class="dbt-chart-callout">` is part of the DOM contract and is emitted
 //! here. The resolved style is the caller's ([`CalloutStyle`]) until the spine's total style. A text
 //! taller than its line cap is clipped to it and warns, as production's `draw` does.
@@ -16,7 +16,9 @@ use bind::bound::Callout;
 use board_model::palette;
 use board_model::style::callout::CalloutChartStyle;
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use crate::family::{Constraints, Family, Layout};
+use crate::geom::{Insets, Rect};
+use diagnostic::{diag, Diagnostic};
 use crate::legacy;
 use mdsvg::renderer::SVGRenderer;
 use mdsvg::style::Style as MdsvgStyle;
@@ -63,8 +65,7 @@ impl CalloutStyle {
     /// `style` (`build_resolved_callout_chart`). Each color left as `by_tone` takes its tone's
     /// `{tone}.{role}` palette color (bg, border, solid, text); any other is the author's, which the
     /// style cascade has already resolved (`palette::hook::resolve`: a palette token or a bare theme
-    /// role becomes its color, a hex or CSS name stays). A word the cascade left that names no color
-    /// is refused by name rather than printed into the SVG; a token it left unresolved is a bug in
+    /// role becomes its color, a hex or CSS name stays). A word naming no color, or a token, that the cascade left is a bug in
     /// the style the caller passed (a chart's own tokens are resolved in `CompiledBoard.placed`). Every font
     /// stack carries the board's emoji family.
     pub fn of(chart: &CalloutChartStyle, style: &Style) -> Result<Self, Diagnostic> {
@@ -74,18 +75,15 @@ impl CalloutStyle {
                 let token = format!("{tone}.{role}");
                 return palette::color(&token).map_err(|e| diag::err_internal(format!("the callout's `{token}` color does not resolve: {e}")));
             }
-            if dbt_charts_color::is_color_token(value) {
-                return Err(diag::err_internal(format!("the callout color {value} is a token the cascade left unresolved")));
-            }
-            if dbt_charts_color::is_unknown_color_name(value) {
-                return Err(Diagnostic::refused(refuse!("a callout color that is not a resolved color is not supported")));
+            if dbt_charts_color::is_color_token(value) || dbt_charts_color::is_unknown_color_name(value) {
+                return Err(diag::err_internal(format!("the callout color {value} is a token or word the cascade left unresolved")));
             }
             Ok(value.to_string())
         };
         let element = |element: &board_model::style::callout::CalloutElementStyle, role: &str| {
             let font = &element.font;
             let ink = color(font.color.as_str(), role)?;
-            Ok::<_, Diagnostic>(Element { face: Face::of(font.family.as_str(), font.size, &font.weight, &ink, &style.font.emoji), y_offset: element.y_offset })
+            Ok::<_, Diagnostic>(Element { face: Face::of(font.family.as_str(), font.size, &font.weight, &ink), y_offset: element.y_offset })
         };
         let border = &chart.border;
         let pad = &chart.padding;
@@ -195,18 +193,48 @@ fn markdown_block(renderer: &SVGRenderer, text: &str, content_width: f64, scope:
 
 /// `image_assets.rewrite_markdown_text_images`: `text` with each project image's destination
 /// replaced by the `data:` URI its host supplies. Production hashes, warns and parses this text,
-/// so the engine does too. A project image the host does not supply is refused by name.
-fn resolved_text(text: &str, images: &std::collections::BTreeMap<String, String>) -> Result<String, Diagnostic> {
+/// so the engine does too. The host reads every project image before it draws
+/// (`project_images` raises `ERR-IMAGE-REF-UNRESOLVED` for one it cannot), so one missing here is the
+/// host's broken contract. A rewrite that reshapes the markdown is production's `ERR-IMAGE-REF-UNRESOLVED`,
+/// naming the first image, else the text's first 40 characters.
+fn resolved_text(text: &str, images: &std::collections::BTreeMap<String, String>, id: &str) -> Result<String, Diagnostic> {
     mdsvg::parser::rewrite_text_images(text, |url| {
         if !mdsvg::types::is_local_image(url) {
             return Ok(url.to_string());
         }
-        images.get(url).cloned().ok_or_else(|| Diagnostic::refused(refuse!("a callout image read from the project is not supported")))
+        images.get(url).cloned().ok_or_else(|| diag::err_internal(format!("the callout image {url} reaches layout with no `data:` URI: the host's `project_images` raises ERR-IMAGE-REF-UNRESOLVED for an image it cannot read")))
     })
     .map_err(|err| match err {
         mdsvg::parser::TextImageError::Resolve(refusal) => refusal,
-        mdsvg::parser::TextImageError::Reshaped => Diagnostic::refused(refuse!("a callout whose image syntax cannot be rewritten without changing other markdown is not supported")),
+        mdsvg::parser::TextImageError::Reshaped(image) => diag::err_image_ref_unresolved(shortened_ref(image), "the image syntax could not be rewritten without changing other markdown")
+            .with_sink_param("chart_id", id.into()),
     })
+}
+
+/// `file_refs.check_images_written_out`: ERR-IMAGE-REF-UNRESOLVED if `rendered`, the template filling of the markdown `authored`,
+/// names a project image that `authored` does not write out (a path holding a template names no file until rendered).
+fn check_images_written_out(authored: &str, rendered: &str) -> Result<(), Diagnostic> {
+    const TEMPLATED_IMAGE: &str = "a project image path must be written out, not built by a template; to switch images, put {% if %} around whole images";
+    if rendered == authored {
+        return Ok(());
+    }
+    let parsed = mdsvg::parse(authored);
+    let written: Vec<&str> = mdsvg::types::image_urls(&parsed).into_iter().filter(|url| mdsvg::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%")).collect();
+    let filled = mdsvg::parse(rendered);
+    match mdsvg::types::image_urls(&filled).into_iter().find(|url| mdsvg::types::is_local_image(url) && !written.contains(url)) {
+        Some(url) => Err(diag::err_image_ref_unresolved(url, TEMPLATED_IMAGE)),
+        None => Ok(()),
+    }
+}
+
+/// `image_assets._unresolved`: a `data:` ref is named by its header and size, never echoed whole.
+fn shortened_ref(reference: String) -> String {
+    if !reference.to_lowercase().starts_with("data:") {
+        return reference;
+    }
+    let header = reference.split(',').next().unwrap_or_default();
+    let kilobytes = (reference.chars().count() as f64 / 1024.0).round_ties_even().max(1.0);
+    format!("{header},… ({kilobytes} KB)")
 }
 
 /// callout.rs:`compose`: `block` held to `lines` of `face`, with the warning a cut text earns.
@@ -219,6 +247,11 @@ fn capped(block: Block, face: &Face, lines: usize, id: &str, field: &str, text: 
     (block, height)
 }
 
+/// callout.rs:`insets_of`. The chrome between the card's edges and its `data_box`.
+fn insets_of(data_box: &Rect, width: f64, bottom: f64) -> Insets {
+    Insets { top: data_box.y, right: width - data_box.x - data_box.width, bottom, left: data_box.x }
+}
+
 /// The card at `width` (floored at the minimum card width): both texts laid out in the content
 /// width. `book` holds the served faces.
 pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Diagnostic> {
@@ -229,9 +262,14 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
     // The link color is the title's ink in both blocks.
     let link = &style.title.face.color;
     let mut diagnostics = Vec::new();
+    // Production checks the message, then the title, before it draws either.
+    check_images_written_out(&card.callout.authored.message, &card.callout.message)?;
+    if let (Some(authored), Some(title)) = (&card.callout.authored.title, &card.callout.title) {
+        check_images_written_out(authored, title)?;
+    }
     let own = std::cell::RefCell::new(mdsvg::StyleScope::default());
     let scope = card.scope.unwrap_or(&own);
-    let title_text = card.callout.title.as_deref().map(|text| resolved_text(text, card.images)).transpose()?;
+    let title_text = card.callout.title.as_deref().map(|text| resolved_text(text, card.images, card.id)).transpose()?;
     let title = match &title_text {
         Some(text) => {
             let renderer = markdown_renderer(book, style, &style.title, link)?;
@@ -240,7 +278,7 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
         }
         None => None,
     };
-    let message_text = resolved_text(&card.callout.message, card.images)?;
+    let message_text = resolved_text(&card.callout.message, card.images, card.id)?;
     let renderer = markdown_renderer(book, style, &style.message, link)?;
     let block = markdown_block(&renderer, &message_text, content_width, &mut scope.borrow_mut())?;
     let message = capped(block, &style.message.face, MAX_MESSAGE_LINES, card.id, "message", &message_text, &mut diagnostics);
@@ -300,11 +338,11 @@ fn block_nodes(content: Vec<Node>, (x, y): (f64, f64), clip: Option<(String, f64
 }
 
 /// The card as nodes: its root `<svg class="dbt-chart-callout">`, drawn in a slot `height` tall
-/// (never less than the plan's natural height).
+/// (the plan's natural height or more: the contract refuses less).
 pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
     let style = card.style;
     let pad = &style.padding;
-    let h = height.max(plan.natural_height);
+    let h = height;
     let hash = clip_hash(card, &plan);
     let content_width = plan.content_width;
     let clip = |prefix: &str, block: &Block, drawn: f64| (block.height > drawn).then(|| (format!("{prefix}-clip-{hash}"), content_width, drawn));
@@ -326,15 +364,22 @@ pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
     vec![Node::new(Role::Chrome, Attrs::new().quick("class", "dbt-chart-callout"), Shape::Svg { extent, children })]
 }
 
-impl crate::family::Family for CalloutCard<'_> {
-    type Plan = Plan;
+impl Family for CalloutCard<'_> {
+    type Decisions = Plan;
 
-    fn plan(&self, env: &crate::family::Env, width: f64) -> Result<Plan, Diagnostic> {
-        plan(self, env.book, width)
-    }
-
-    fn draw(&self, plan: Plan, height: f64) -> Result<Vec<Node>, Diagnostic> {
-        Ok(draw(self, plan, height))
+    fn layout(&self, c: &Constraints<Plan>, book: &FontBook) -> Result<Layout<Plan>, Diagnostic> {
+        c.refuse_unhonored("a callout")?;
+        let (plan, diagnostics) = c.decided(|| {
+            let mut plan = plan(self, book, c.width)?;
+            let diagnostics = std::mem::take(&mut plan.diagnostics);
+            Ok((plan, diagnostics))
+        })?;
+        let height = c.height.resolve(self.id, plan.natural_height, plan.natural_height)?;
+        let pad = &self.style.padding;
+        let data_box = Rect { x: pad.left, y: pad.top, width: plan.content_width, height: height - pad.top - pad.bottom };
+        let insets = insets_of(&data_box, plan.width, pad.bottom);
+        let nodes = draw(self, plan.clone(), height);
+        Ok(Layout { nodes, data_box, insets, min_height: plan.natural_height, title: None, decisions: plan, diagnostics })
     }
 }
 
@@ -342,10 +387,21 @@ impl crate::family::Family for CalloutCard<'_> {
 mod tests {
     use super::*;
 
+    /// Python: `f"{ref.partition(',')[0]},… ({max(1, round(len(ref) / 1024))} KB)"`; `round` ties to even.
+    #[test]
+    fn a_data_ref_is_named_by_its_header_and_size_as_production_names_it() {
+        assert_eq!(shortened_ref("/img/logo.png".into()), "/img/logo.png");
+        assert_eq!(shortened_ref("DATA:image/png;base64,AAAA".into()), "DATA:image/png;base64,… (1 KB)");
+        let at = |len: usize| shortened_ref(format!("data:image/png,{}", "A".repeat(len - 15)));
+        assert_eq!(at(1536), "data:image/png,… (2 KB)");
+        assert_eq!(at(2560), "data:image/png,… (2 KB)");
+        assert_eq!(at(3072), "data:image/png,… (3 KB)");
+    }
+
     #[test]
     fn the_content_height_sums_in_production_s_order() {
         let (top, bottom, title, gap, message) = (12.047730434552244, 27.538651292631567, 48.25813012527192, 16.00904702991617, 96.55198851922388);
-        // chart-renderer/src/families/callout.rs's `compose` sums these left to right; these
+        // Production's `compose` sums these left to right; these
         // values tell that order from a title grouped with its gap.
         assert_ne!(top + bottom + title + gap + message, top + bottom + (title + gap) + message);
         let pad = Padding { top, bottom, left: 0.0, right: 0.0 };

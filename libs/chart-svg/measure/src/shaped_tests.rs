@@ -15,7 +15,7 @@ fn font(family: &str, size: f64, weight: f32) -> Font<'_> {
     Font {
         family,
         size,
-        weight,
+        weight: Some(weight),
         italic: false,
     }
 }
@@ -83,7 +83,7 @@ fn a_run_measures_in_its_own_face_not_inter() {
     let serif = Font {
         family: "'Source Serif 4', Georgia, serif",
         size: 12.0,
-        weight: 600.0,
+        weight: Some(600.0),
         italic: true,
     };
     kerned(b.run("Revenue", &serif).unwrap().advance, 43.3136044921875);
@@ -270,11 +270,23 @@ fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_production_does()
 }
 
 #[test]
+fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_production_does() {
+    let book = book();
+    let inter = font("Inter", 14.0, 600.0);
+    let default = book.weighted_advance("Wednesday 18", &font("Inter", 14.0, 400.0)).unwrap();
+    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, None), Ok(default));
+    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0)), book.weighted_advance("Wednesday 18", &inter));
+    assert_ne!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0)), Ok(default));
+    let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
+    assert!(book.painted_advance("Wednesday 18", medium.family, 10.0, None).unwrap() > 0.0);
+}
+
+#[test]
 fn a_shipped_face_beyond_the_painted_ones_resolves_to_the_same_bytes_each_time() {
     let book = book();
     let medium = font("'Source Serif 4 Medium'", 10.0, 400.0);
-    let first = book.production_face(medium.family);
-    let second = book.production_face(medium.family);
+    let first = book.production_file(medium.family).bytes();
+    let second = book.production_file(medium.family).bytes();
     assert!(std::ptr::eq(first, second));
 }
 
@@ -320,4 +332,85 @@ fn a_book_with_a_painted_face_that_does_not_parse_is_an_error() {
         .collect();
     let err = FontBook::from_files(files).err().unwrap();
     assert!(err.contains("NotoEmoji-Regular.ttf"), "{err}");
+}
+
+#[test]
+fn a_face_named_by_the_weighted_law_is_served_by_one_file() {
+    use crate::weighted::font_file;
+    for (family, italic, numeric, file) in [
+        ("Inter Variable", false, false, "InterVariable.ttf"),
+        ("Inter Variable", true, false, "InterVariable-Italic.ttf"),
+        ("Inter, sans-serif", true, false, "InterVariable.ttf"),
+        ("Source Serif 4", false, true, "SourceSerif4Variable.ttf"),
+        ("Source Serif 4", true, false, "SourceSerif4-Italic.ttf"),
+        ("Georgia", false, true, "DBTSansTabular-Regular.ttf"),
+    ] {
+        assert_eq!(painted_file(font_file(family, italic, numeric)).unwrap(), file, "{family} {italic} {numeric}");
+    }
+    assert!(painted_file("Comic Sans").is_err());
+}
+
+#[test]
+fn a_face_is_instanced_once_per_weight_not_once_per_run() {
+    let book = book();
+    for _ in 0..3 {
+        book.run("Revenue", &font(INTER, 12.0, 400.0)).unwrap();
+    }
+    assert_eq!(book.instances.lock().unwrap().len(), 1);
+    book.run("Revenue", &font(INTER, 12.0, 700.0)).unwrap();
+    assert_eq!(book.instances.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_production_face_is_parsed_once_per_weight_not_once_per_sum() {
+    let book = book();
+    let first = book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap(), first);
+    }
+    assert_eq!(book.productions.lock().unwrap().len(), 1);
+    book.weighted_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
+    assert_eq!(book.productions.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_run_is_shaped_once_per_text_and_font() {
+    let book = book();
+    let first = book.run("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(book.run("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap(), first);
+    }
+    assert_eq!(book.runs.lock().unwrap().len(), 1);
+    book.run("Jan 2024", &font(INTER, 13.0, 400.0)).unwrap();
+    book.run("Feb 2024", &font(INTER, 12.0, 400.0)).unwrap();
+    assert_eq!(book.runs.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn the_run_memo_is_bounded() {
+    let book = book();
+    for n in 0..=RUN_MEMO_CAP {
+        book.run(&n.to_string(), &font(INTER, 12.0, 400.0)).unwrap();
+    }
+    assert!(book.runs.lock().unwrap().len() <= RUN_MEMO_CAP);
+}
+
+#[test]
+fn a_memoized_run_equals_shaping_it_afresh_for_every_field_of_font() {
+    let book = book();
+    for family in [INTER, "'Source Serif 4', serif", "no such family"] {
+        for size in [0.0, -0.0, 11.5, 12.0] {
+            for weight in [None, Some(300.0), Some(400.0), Some(700.0)] {
+                for italic in [false, true] {
+                    let font = Font { family, size, weight, italic };
+                    for text in ["", "Jan 2024", "fi office", "日本語 αβγ", "😀 e\u{301}"] {
+                        let bits = |run: Run| (run.advance.to_bits(), run.ascent.to_bits(), run.descent.to_bits());
+                        let fresh = bits(book.shape(text, &font).unwrap());
+                        assert_eq!(bits(book.run(text, &font).unwrap()), fresh, "{font:?} {text:?}");
+                        assert_eq!(bits(book.run(text, &font).unwrap()), fresh, "{font:?} {text:?} (hit)");
+                    }
+                }
+            }
+        }
+    }
 }

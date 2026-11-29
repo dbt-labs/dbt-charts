@@ -9,13 +9,12 @@ use diagnostic::Diagnostic;
 use crate::families::layers::{OverlayBarLayer, OverlayLayer, OverlayLineLayer, OverlayScatterLayer, resolve_layer_rows};
 use d3rs::scale::Continuous;
 use crate::families::span;
-use crate::families::support_table_strip::{self, SupportTableConfig};
+use ::bind::support_table::SupportTableConfig;
 use crate::Payload;
 
 use serde_json::Value;
 use std::borrow::Cow;
 
-use super::labels::{INVISIBLE_BAR_PX, MIN_PLOT_SHARE, painted_extent};
 use super::{BarResolved, x_resolution};
 
 /// A bar chart bound to its rows.
@@ -84,7 +83,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
         (None, false) => Some(("x", r.x.as_str())),
         (None, true) => None,
     };
-    r.legend_view = crate::legend_view::LegendView::of(
+    r.legend_view = crate::legend_view::of(
         &prepared,
         &crate::legend_view::ViewFacts {
             family: crate::legend_view::Family::Bar,
@@ -96,12 +95,11 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
             continuous_color: r.numeric_color.is_some(),
         },
     )?;
-    r.selection = crate::selected::Selection::of(
+    r.selection = crate::selected::selection(
         &prepared,
         r.link.as_deref(),
         &selection_key.into_iter().collect::<Vec<_>>(),
-    )?
-    .viewing(r.legend_view.clone());
+    )?;
     // A date measure draws as day numbers on the numeric arms; a row missing either date refuses in
     // `with_day_numbers`.
     if let (Some("temporal"), Some(start_field)) = (r.measure_type.as_deref(), r.y_start.as_deref()) {
@@ -121,7 +119,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
         prepared = Cow::Owned(rekeyed);
     }
     // The value axis fits what a legend view draws; resolve baked its bounds and ladder off every row.
-    if let Some(narrowed) = r.legend_view.clone().and_then(|view| view.narrowed(&prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
+    if let Some(narrowed) = r.legend_view.clone().and_then(|view| crate::legend_view::narrowed(&view, &prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
         let stacked = matches!(r.stack.as_str(), "zero" | "center");
         let top = r.stacked_domain_top(&narrowed.payload.rows);
         if narrowed.refits_axes() && stacked && top.is_some() {
@@ -132,7 +130,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
             let shown: Vec<f64> = ends.flat_map(|field| narrowed.payload.rows.iter().filter_map(move |row| ::bind::rows::row_num(row, field))).collect();
             crate::legend_view::refit(&mut r.style.axis_y, &shown, r.orientation != "horizontal");
         }
-        r.unviewed = r.legend_view.as_ref().map(|view| view.unviewed(payload));
+        r.unviewed = r.legend_view.as_ref().map(|view| crate::legend_view::unviewed(view, payload));
         r.whole_rows = Some(narrowed.whole);
         prepared = Cow::Owned(narrowed.payload);
     }
@@ -154,7 +152,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
         support_table = r
             .support_table
             .as_ref()
-            .map(|v| support_table_strip::parse_config(v, "bar"))
+            .map(|v| ::bind::support_table::parse_config(v, "bar"))
             .transpose()?
             .map(|config| config.folded_from(&r.prefold_rows, r.wide_measures.len()));
     }
@@ -306,32 +304,9 @@ pub(super) fn rekey_to_enclosing_buckets(
         return Ok(None);
     };
     let fiscal = r.style.axis_x.fiscal_year_start_month;
-    let rekey = |rows: &[serde_json::Map<String, Value>]| {
-        let axis = ::bind::time_axis::TimeAxis::over(rows.iter().filter_map(|row| row.get(&r.x).and_then(Value::as_str)));
-        let mut changed = false;
-        let rekeyed: Vec<_> = rows
-            .iter()
-            .cloned()
-            .map(|mut row| {
-                let start = row
-                    .get(&r.x)
-                    .and_then(Value::as_str)
-                    .and_then(|text| axis.date(text))
-                    .and_then(|date| ::bind::temporal::off_anchor_bucket_start(date, tu, fiscal));
-                if let Some(start) = start {
-                    if let Some(raw) = row.insert(r.x.clone(), Value::String(start)) {
-                        row.insert(::bind::wide::RAW_X.to_string(), raw);
-                    }
-                    changed = true;
-                }
-                row
-            })
-            .collect();
-        (rekeyed, changed)
-    };
-    let (rows, changed) = rekey(&payload.rows);
-    let (prefold_rows, prefold_changed) = rekey(&r.prefold_rows);
-    Ok((changed || prefold_changed).then(|| (payload.with_inputs(payload.resolved.clone(), rows), prefold_rows)))
+    let rekey = |rows: &[serde_json::Map<String, Value>]| ::bind::temporal::rekey_rows(rows, &r.x, tu, fiscal, Some(::bind::wide::RAW_X));
+    let (rows, prefold_rows) = (rekey(&payload.rows), rekey(&r.prefold_rows));
+    Ok((rows.is_some() || prefold_rows.is_some()).then(|| (payload.with_inputs(payload.resolved.clone(), rows.unwrap_or_else(|| payload.rows.to_vec())), prefold_rows.unwrap_or_else(|| r.prefold_rows.to_vec()))))
 }
 
 /// Production's genuine-zero label (`features/zero_value_label.py`): the text
@@ -372,10 +347,7 @@ pub(super) fn zero_label(
         && !r.resolved_channels.contains_key("color");
     let px = |v: f64| scale.scale(v);
     let range = (scale.range[0], scale.range[1]);
-    let invisible = |row: &serde_json::Map<String, Value>| {
-        row_num(row, &r.y).is_some_and(|v| painted_extent(&px, range, v) * MIN_PLOT_SHARE < INVISIBLE_BAR_PX)
-    };
-    if !in_scope || !rows.iter().any(invisible) {
+    if !in_scope || !::layout::plot::bar_labels::zero_layer_drawn(rows.iter().filter_map(|row| row_num(row, &r.y)), &px, range) {
         return Ok(None);
     }
     let slot = authored.ok_or("bar: style.mark.labels absent (resolved payload required)")?;

@@ -43,6 +43,7 @@ from dbt_charts.core.colors import (
     wcag_contrast,
 )
 from dbt_charts.core.constants.contrast import LARGE_TEXT_MIN_RATIO, TEXT_MIN_RATIO
+from dbt_charts.core.execute.rows_wire import JsonDict
 
 if TYPE_CHECKING:
     from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
@@ -246,6 +247,23 @@ def check_ink_contrast(
         floor=TEXT_MIN_RATIO,
         large_text=False,
         path=path,
+    )
+    if record not in sinks[-1]:
+        sinks[-1].append(record)
+
+
+def record_engine_ink_contrast(params: JsonDict) -> None:
+    """Record the board-ink warning the engine drew, as `check_ink_contrast` does."""
+    if not (sinks := _sinks.get()):
+        return
+    record = ContrastRecord(
+        kind="ink",
+        ink=params["ink"],
+        background=params["background"],
+        ratio=params["ratio"],
+        floor=params["floor"],
+        large_text=False,
+        path=params["path"],
     )
     if record not in sinks[-1]:
         sinks[-1].append(record)

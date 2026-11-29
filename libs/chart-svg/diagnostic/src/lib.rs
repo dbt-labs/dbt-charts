@@ -11,7 +11,7 @@
 //! `Diagnostic::message` must reproduce). `tests/test_diagnostic_codes.py`
 //! fails on drift.
 //!
-//! `Diagnostic { code, params, range, path, related, hint }`, the warning sink
+//! `Diagnostic { code, params, range, path, related, hint, cause }`, the warning sink
 //! and `refuse!` live here. `hint` is built in `Diagnostic::new` by
 //! `hints.rs`; `message.rs` fills the compiled-in template.
 //!
@@ -27,6 +27,7 @@ use std::fmt;
 pub mod codes;
 #[rustfmt::skip]
 pub mod diag;
+pub mod channels;
 pub mod hints;
 mod message;
 mod restated;
@@ -102,11 +103,23 @@ pub struct Related {
     pub message: String,
 }
 
-/// A hint's text behind a thin pointer: a `Diagnostic` is the `Err` of most results in the spine,
-/// and clippy's `result_large_err` measures it against 128 bytes.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(transparent)]
-struct Hint(String);
+/// What only some diagnostics carry, behind one thin pointer: a `Diagnostic` is the `Err` of most results in the
+/// spine, and clippy's `result_large_err` measures it against 128 bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+struct Rider {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+    /// The error this one stands for (Python's `Diagnostic.cause`, built from `__cause__`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<Diagnostic>,
+    /// The data column the finding is about (Python's `Diagnostic.field`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+    /// The fix a warning's producer words from its own data, where the code's template is the generic one
+    /// (Python's `Diagnostic.fix`, which `WARN-AREA-UNSTACKED-READS-AS-STACKED` sets per occurrence).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<String>,
+}
 
 /// A location in the board model, one segment per key or index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,12 +163,11 @@ pub struct Diagnostic {
     pub path: Option<ModelPath>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<Related>,
-    /// What to try, for the codes whose Python `hint_generator` is ported ([`hints::PORTED`]) or
-    /// a producer that set one; `None` is no hint. Boxed to keep a `Diagnostic` under clippy's
-    /// `result_large_err` size, which every `Result<_, Diagnostic>` is measured by; read it with
-    /// [`Diagnostic::hint`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hint: Option<Box<Hint>>,
+    /// The hint, for the codes whose Python `hint_generator` is ported ([`hints::PORTED`]) or a producer
+    /// that set one, and the cause. Boxed to keep a `Diagnostic` under clippy's `result_large_err` size, which
+    /// every `Result<_, Diagnostic>` is measured by; read them with [`Diagnostic::hint`] and [`Diagnostic::cause`].
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    rider: Option<Box<Rider>>,
 }
 
 impl Diagnostic {
@@ -171,26 +183,71 @@ impl Diagnostic {
             params.keys().collect::<Vec<_>>(),
             code.params,
         );
-        let hint = hints::generate(code.id, &params).map(|h| Box::new(Hint(h)));
+        let rider = hints::generate(code.id, &params).map(|hint| Box::new(Rider { hint: Some(hint), ..Rider::default() }));
         Diagnostic {
             code: code.id,
             params,
             range: None,
             path: None,
             related: Vec::new(),
-            hint,
+            rider,
         }
+    }
+
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.rider_mut().field = Some(field.into());
+        self
     }
 
     /// A hint a producer sets at its raise site; it wins over the code's generator.
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(Box::new(Hint(hint.into())));
+        self.rider_mut().hint = Some(hint.into());
         self
+    }
+
+    /// A fix a producer words from the occurrence's data; it replaces the code's generic one.
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.rider_mut().fix = Some(fix.into());
+        self
+    }
+
+    /// The occurrence's own fix, if its producer set one.
+    pub fn fix(&self) -> Option<&str> {
+        self.rider.as_deref().and_then(|rider| rider.fix.as_deref())
     }
 
     /// The hint, if there is one.
     pub fn hint(&self) -> Option<&str> {
-        self.hint.as_deref().map(|h| h.0.as_str())
+        self.rider.as_deref().and_then(|rider| rider.hint.as_deref())
+    }
+
+    /// The data column this finding is about, if it names one.
+    pub fn field(&self) -> Option<&str> {
+        self.rider.as_deref().and_then(|rider| rider.field.as_deref())
+    }
+
+    /// The error this one stands for, if there is one.
+    pub fn cause(&self) -> Option<&Diagnostic> {
+        self.rider.as_deref().and_then(|rider| rider.cause.as_ref())
+    }
+
+    fn rider_mut(&mut self) -> &mut Rider {
+        self.rider.get_or_insert_with(|| Box::new(Rider::default()))
+    }
+
+    /// This error as the one the finding named by `chart_id` raises: the same code, with `chart_id` its chart (and
+    /// `charts.<chart_id>` its path), and this error as its cause. Its message stays this one's.
+    pub fn rekeyed(self, chart_id: &str) -> Diagnostic {
+        let mut keyed = self.clone();
+        keyed.params.insert("chart_id", Value::String(chart_id.to_string()));
+        keyed.path = Some(ModelPath(vec!["charts".to_string(), chart_id.to_string()]));
+        // The cause is the error as the code raises it: a param the sink added reads as the chart's, not the cause's.
+        let mut cause = self;
+        if let Some(code) = cause.registered() {
+            cause.params.retain(|name, _| code.params.contains(name));
+        }
+        keyed.rider_mut().cause = Some(cause);
+        keyed
     }
 
     pub fn at(mut self, range: SourceRange) -> Self {
@@ -227,8 +284,12 @@ impl Diagnostic {
         codes::lookup(self.code)
     }
 
-    /// The message rendered from the code's compiled-in template.
+    /// The message rendered from the code's compiled-in template. A cause is set only by [`Diagnostic::rekeyed`], so an
+    /// error with one is re-keyed and says what its cause does.
     pub fn message(&self) -> Result<String, MessageError> {
+        if let Some(cause) = self.cause() {
+            return cause.message();
+        }
         let code = self
             .registered()
             .ok_or(MessageError::UnknownCode(self.code))?;
@@ -239,8 +300,10 @@ impl Diagnostic {
     /// print (e.g. a flag that tells a recorded fact from a user warning).
     pub fn with_sink_param(mut self, name: &'static str, value: Value) -> Self {
         self.params.insert(name, value);
-        if self.hint.is_none() {
-            self.hint = hints::generate(self.code, &self.params).map(|h| Box::new(Hint(h)));
+        if self.hint().is_none() {
+            if let Some(hint) = hints::generate(self.code, &self.params) {
+                self.rider_mut().hint = Some(hint);
+            }
         }
         self
     }
@@ -320,6 +383,14 @@ impl fmt::Display for Diagnostic {
     }
 }
 
+/// A diagnostic carried through a `String`-error path (chart-renderer's payload families) as its
+/// `Display`, which starts with the code.
+impl From<Diagnostic> for String {
+    fn from(diagnostic: Diagnostic) -> Self {
+        diagnostic.to_string()
+    }
+}
+
 impl From<String> for Diagnostic {
     fn from(message: String) -> Self {
         Diagnostic::refused(message)
@@ -343,7 +414,8 @@ pub fn py_repr(v: &Value) -> String {
             Some(x) if n.is_f64() => float_repr(x),
             _ => n.to_string(),
         },
-        other => other.to_string(),
+        Value::Array(items) => format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
+        Value::Object(fields) => format!("{{{}}}", fields.iter().map(|(key, value)| format!("{}: {}", py_str_repr(key), py_repr(value))).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -428,4 +500,15 @@ pub fn collect<T>(render: impl FnOnce() -> T) -> (T, Vec<Diagnostic>) {
     let result = render();
     let warnings = SINK.with(|sink| sink.replace(outer)).unwrap_or_default();
     (result, warnings)
+}
+
+#[cfg(test)]
+mod py_repr_containers {
+    use super::*;
+
+    #[test]
+    fn a_list_and_an_object_print_as_python_does() {
+        assert_eq!(py_repr(&serde_json::json!([1, "a", null, [true], 2.5])), "[1, 'a', None, [True], 2.5]");
+        assert_eq!(py_repr(&serde_json::json!({"k": [1, 2], "o'k": {}})), "{'k': [1, 2], \"o'k\": {}}");
+    }
 }

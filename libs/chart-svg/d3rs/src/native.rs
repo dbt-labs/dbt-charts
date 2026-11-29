@@ -6,6 +6,11 @@ use crate::invariant::at;
 /// The house dash a missing value prints.
 pub const NULL_DISPLAY: &str = "\u{2014}";
 
+/// Joins the lines of a label that paints on several (an array a `labels.expr` returns, a table's list cell): a
+/// noncharacter, so no text meets it by accident. Measuring takes the widest line; layout paints a `tspan` per line, so the
+/// separator never reaches print.
+pub const LINE_SEP: char = '\u{FDD0}';
+
 /// Native formatters (`PREDEFINED_NATIVE`, `predefined_formats.py`) bypass d3
 /// entirely — the value already IS the caller's unit (whole-number percent,
 /// point delta, seconds, bytes). Returns `(number, unit)`; the house minus

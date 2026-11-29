@@ -248,6 +248,7 @@ pub struct TitleBase {
     /// an integer locks all titles in this board and its descendants to that H-level.
     pub level: Engine<u32, Auto>,
     /// Subtitle font styles.
+    #[model(cascade)]
     pub subtitle: TitleSubtitleStyle,
 }
 

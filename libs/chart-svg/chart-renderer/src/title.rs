@@ -811,14 +811,20 @@ mod tests {
     }
 
     #[test]
-    fn resolve_jinja_passes_plain_text_through() {
-        assert_eq!(resolve_jinja("Sales Overview", &vars(&[])).unwrap(), "Sales Overview");
-    }
-
-    #[test]
-    fn resolve_jinja_substitutes_a_bare_variable() {
-        let variables = vars(&[("region", Value::String("APAC".to_string()))]);
-        assert_eq!(resolve_jinja("Sales in {{ region }}", &variables).unwrap(), "Sales in APAC");
+    fn resolve_jinja_renders_the_supported_subset() {
+        let region = vars(&[("region", Value::String("APAC".to_string()))]);
+        let segment = vars(&[("segment", Value::String("Enterprise".to_string()))]);
+        for (template, variables, want) in [
+            ("Sales Overview", vars(&[]), "Sales Overview"),
+            ("Sales in {{ region }}", region, "Sales in APAC"),
+            ("Sales in {{ region }}", vars(&[]), "Sales in "),
+            ("{% if x %}Y{% endif %}", vars(&[]), ""),
+            ("{{ segment or 'All segments' }}", vars(&[]), "All segments"),
+            ("{{ segment or 'All segments' }}", segment, "Enterprise"),
+            ("{% raw %}literal {{ x }}{% endraw %}", vars(&[]), "literal {{ x }}"),
+        ] {
+            assert_eq!(resolve_jinja(template, &variables).unwrap(), want, "{template}");
+        }
     }
 
     #[test]
@@ -843,11 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_jinja_undefined_variable_renders_empty() {
-        assert_eq!(resolve_jinja("Sales in {{ region }}", &vars(&[])).unwrap(), "Sales in ");
-    }
-
-    #[test]
     fn resolve_jinja_refuses_a_filter() {
         let variables = vars(&[("region", Value::String("apac".to_string()))]);
         assert!(resolve_jinja("{{ region | upper }}", &variables).is_err());
@@ -857,11 +858,6 @@ mod tests {
     fn resolve_jinja_if_block_renders_the_true_branch() {
         let variables = vars(&[("x", Value::Bool(true))]);
         assert_eq!(resolve_jinja("{% if x %}Y{% endif %}", &variables).unwrap(), "Y");
-    }
-
-    #[test]
-    fn resolve_jinja_if_block_renders_nothing_when_falsy_with_no_else() {
-        assert_eq!(resolve_jinja("{% if x %}Y{% endif %}", &vars(&[])).unwrap(), "");
     }
 
     #[test]
@@ -888,14 +884,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_jinja_or_literal_falls_back_when_undefined() {
-        assert_eq!(
-            resolve_jinja("{{ segment or 'All segments' }}", &vars(&[])).unwrap(),
-            "All segments"
-        );
-    }
-
-    #[test]
     fn resolve_jinja_or_literal_falls_back_when_empty_string() {
         let variables = vars(&[("segment", Value::String(String::new()))]);
         assert_eq!(
@@ -905,40 +893,15 @@ mod tests {
     }
 
     #[test]
-    fn resolve_jinja_or_literal_keeps_a_truthy_value() {
-        let variables = vars(&[("segment", Value::String("Enterprise".to_string()))]);
-        assert_eq!(
-            resolve_jinja("{{ segment or 'All segments' }}", &variables).unwrap(),
-            "Enterprise"
-        );
-    }
-
-    #[test]
-    fn resolve_jinja_raw_block_passes_content_through_verbatim() {
-        assert_eq!(
-            resolve_jinja("{% raw %}literal {{ x }}{% endraw %}", &vars(&[])).unwrap(),
-            "literal {{ x }}"
-        );
-    }
-
-    #[test]
-    fn resolve_jinja_refuses_a_for_loop() {
-        assert!(resolve_jinja("{% for x in y %}{{ x }}{% endfor %}", &vars(&[])).is_err());
-    }
-
-    #[test]
-    fn resolve_jinja_refuses_an_if_with_a_non_identifier_condition() {
-        assert!(resolve_jinja("{% if x == 1 %}Y{% endif %}", &vars(&[])).is_err());
-    }
-
-    #[test]
-    fn resolve_jinja_refuses_an_or_expression_with_a_non_identifier_left_side() {
-        assert!(resolve_jinja("{{ 1foo or 'y' }}", &vars(&[])).is_err());
-    }
-
-    #[test]
-    fn resolve_jinja_refuses_a_non_identifier_expression() {
-        assert!(resolve_jinja("{{ 1foo }}", &vars(&[])).is_err());
+    fn resolve_jinja_refuses_what_it_does_not_model() {
+        for template in [
+            "{% for x in y %}{{ x }}{% endfor %}",
+            "{% if x == 1 %}Y{% endif %}",
+            "{{ 1foo or 'y' }}",
+            "{{ 1foo }}",
+        ] {
+            assert!(resolve_jinja(template, &vars(&[])).is_err(), "{template}");
+        }
     }
 
     #[test]
@@ -992,15 +955,15 @@ mod tests {
     }
 
     #[test]
-    fn compute_board_content_box_degenerates_with_no_title_or_text() {
-        let box_ = compute_board_content_box(0.0, 0.0, 0.0, 0.0, 8.0, 8.0, true, false, 16.0);
-        assert_eq!((box_.content_top, box_.non_layout_height, box_.gap_before_layout), (0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn compute_board_content_box_reserves_padding_and_gap_for_a_title() {
-        let box_ = compute_board_content_box(40.0, 0.0, 0.0, 0.0, 8.0, 8.0, true, false, 16.0);
-        assert_eq!((box_.content_top, box_.non_layout_height, box_.gap_before_layout), (16.0, 56.0, 8.0));
+    fn compute_board_content_box_reserves_padding_and_gap_only_for_what_draws() {
+        for (title, text, want) in [
+            (0.0, 0.0, (0.0, 0.0, 0.0)),
+            (40.0, 0.0, (16.0, 56.0, 8.0)),
+            (0.0, 20.0, (16.0, 36.0, 8.0)),
+        ] {
+            let box_ = compute_board_content_box(title, text, 0.0, 0.0, 8.0, 8.0, true, false, 16.0);
+            assert_eq!((box_.content_top, box_.non_layout_height, box_.gap_before_layout), want, "{title} {text}");
+        }
     }
 
     #[test]
@@ -1014,12 +977,6 @@ mod tests {
         let box_ = compute_board_content_box(40.0, 20.0, 0.0, 0.0, 8.0, 8.0, true, false, 16.0);
         // 40 (title) + 0 gap + 20 (text) + 16 (card_padding) = 76.
         assert_eq!((box_.content_top, box_.non_layout_height, box_.gap_before_layout), (16.0, 76.0, 8.0));
-    }
-
-    #[test]
-    fn compute_board_content_box_text_only_takes_the_normal_gap_to_layout() {
-        let box_ = compute_board_content_box(0.0, 20.0, 0.0, 0.0, 8.0, 8.0, true, false, 16.0);
-        assert_eq!((box_.content_top, box_.non_layout_height, box_.gap_before_layout), (16.0, 36.0, 8.0));
     }
 
     #[test]

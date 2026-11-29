@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use ttf_parser::{Face as TtfFont, Tag};
 
 use crate::east_asian_width;
+use d3rs::css_weight::CSS_WEIGHT_KEYWORDS;
 use d3rs::py_str::is_py_space;
 
 // One glyph's width for an emoji cluster, however many codepoints compose
@@ -691,17 +692,6 @@ pub fn weighted_advance_deltas(
     Ok(hvar_deltas_exact(hvar_data, glyphs, axis_index, location_value))
 }
 
-/// The CSS `font-weight` keywords the weighted measurer resolves
-/// (`font_measure.py:28-33`): `normal`/`bold` are absolute; `bolder`/`lighter`
-/// are relative to an inherited weight resolve does not track, so production
-/// measures them at the fixed 700/300.
-const CSS_WEIGHT_KEYWORDS: [(&str, f32); 4] = [
-    ("normal", 400.0),
-    ("bold", 700.0),
-    ("bolder", 700.0),
-    ("lighter", 300.0),
-];
-
 /// The `wght` value production instances a variable font at for a painted CSS
 /// weight (`font_measure.py:308-315` `css_weight_to_axis`, then the `int()`
 /// truncation at `:158`).
@@ -779,6 +769,7 @@ pub struct FontMeasurer {
     units_per_em: u16,
     ascent_raw: i16,
     descent_raw: i16,
+    cap_raw: Option<i16>,
     supports_weight: bool,
     /// Exact per-glyph HVAR advance-width delta at `weight`, computed once
     /// here exactly as Python's `_load_advance_deltas` does (eagerly, for
@@ -812,6 +803,7 @@ impl FontMeasurer {
             available: false,
             units_per_em: 1000,
             ascent_raw: 0,
+            cap_raw: None,
             descent_raw: 0,
             supports_weight: false,
             advance_deltas: None,
@@ -844,6 +836,7 @@ impl FontMeasurer {
         // the raw table value, so this reads the same field directly.
         let ascent_raw = font.tables().hhea.ascender;
         let descent_raw = font.tables().hhea.descender;
+        let cap_raw = font.capital_height();
         FontMeasurer {
             font_path,
             font_number,
@@ -853,6 +846,7 @@ impl FontMeasurer {
             units_per_em,
             ascent_raw,
             descent_raw,
+            cap_raw,
             supports_weight,
             advance_deltas,
         }
@@ -942,12 +936,10 @@ impl FontMeasurer {
         self.ascent_raw as f64 / self.units_per_em as f64
     }
 
-    /// Height of the capitals above the baseline (the font's OS/2 `sCapHeight`), as a fraction
-    /// of em.
-    pub fn cap_height_em(&self) -> Result<f64, String> {
+    /// Capital letters' height above the baseline (OS/2 `sCapHeight`), as a fraction of em; `None` for a face that declares none.
+    pub fn cap_height_em(&self) -> Option<f64> {
         self.require_vertical_metrics();
-        let cap = self.font_handle().capital_height().ok_or_else(|| format!("font {:?} declares no capital height", self.font_path))?;
-        Ok(cap as f64 / self.units_per_em as f64)
+        self.cap_raw.map(|c| c as f64 / self.units_per_em as f64)
     }
 
     /// Descender depth below the baseline, as a positive fraction of em.

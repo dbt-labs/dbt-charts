@@ -1044,12 +1044,13 @@ class TestDrawingBox:
                 svg,
             )
             assert body
-            boxes = re.findall(
-                r'class="dbt-box-inner" x="([\d.]+)" y="([\d.]+)"[^>]*'
-                r'\bheight="([\d.]+)"',
-                svg[: body.start()],
+            inner = re.findall(
+                r'<rect [^>]*class="dbt-box-inner"[^>]*>', svg[: body.start()]
             )
-            box = tuple(float(v) for v in boxes[-1])
+            box = tuple(
+                float(re.search(rf'(?<![-\w]){attr}="([\d.]+)"', inner[-1])[1])
+                for attr in ("x", "y", "height")
+            )
             return (box[0], box[1], box[2]), (
                 float(body[1]),
                 float(body[2]),
@@ -1065,6 +1066,9 @@ class TestDrawingBox:
 
 
 class TestReviewRegressions:
+    @pytest.mark.legacy_render(
+        "measures the spend through the Python budget counter; the engine keeps its own"
+    )
     def test_two_custom_charts_share_the_board_output_budget(
         self, tmp_path: Path
     ) -> None:

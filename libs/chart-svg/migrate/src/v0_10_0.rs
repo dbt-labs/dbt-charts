@@ -541,8 +541,8 @@ fn null_rewrite(schema: &'static Schema, model: Pos) -> Rewrite {
 /// Paths of every board-owned `style` block, root included.
 fn board_style_paths(g: &Grammars) -> Vec<KeyPath> {
     let tails = BTreeSet::from([path(&["style"])]);
-    let prefixes: BTreeSet<KeyPath> = Fields::new(g.target_schema)
-        .paths(&tails)
+    let prefixes: BTreeSet<KeyPath> = g
+        .paths_ending(&tails)
         .into_iter()
         .filter_map(|p| {
             let (last, prefix) = p.split_last()?;

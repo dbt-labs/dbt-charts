@@ -1,25 +1,27 @@
 //! What a bar is drawn as: rects and rounded paths, the layers' bars, the baseline rules and the column geometry.
 
-use crate::common::{AxisStyle, FormatSlot, axis_title_text};
+use crate::common::{AxisStyle, ResolvedFormat, axis_title_text};
 use ::bind::rows::{row_num, row_str};
 use crate::contract::Reads;
-use diagnostic::Diagnostic;
 use crate::families::bar_hover_band::HoverBand;
 use crate::families::cartesian::BandScale;
 use crate::families::layers::{BarLayerMark, LayerClaim, LayerStack, OverlayBarLayer, OverlayLayer, layer_series_text, row_order_stack};
 use ::bind::layers::{layer_color_of, layer_color_promoted, layer_color_text, layer_color_values};
 use crate::families::scatter_axis::TemporalXAxis;
 use crate::families::span::RangedBars;
-use crate::families::{span, support_table_strip};
+use crate::families::span;
+use ::layout::plot::support_table;
 use crate::vega_fit;
 
 use measure::FontBook;
 use scene::{Attrs, Node, PathData, Role};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 
 use super::domain::row_keys;
-use super::labels::{LabelPoint, LabelSide, LabelSpec, LabelStyle, label_font, label_need, label_position, label_spot, LayerCaptions, mark_labels, plain_label_place};
+use super::labels::{LabelPoint, LabelSpec, LabelStyle, LayerCaptions, label_font, mark_labels};
+use ::layout::plot::bar_labels::{LabelSide, label_need, label_spot, plain_label_place};
+
 use super::time_x::TimeX;
 use super::{BarResolved, MIN_COLUMN_WIDTH, Overlap};
 
@@ -98,7 +100,7 @@ impl RangedLayerAria {
         bl: &OverlayBarLayer,
         header: &str,
         row: &serde_json::Map<String, Value>,
-        format: &FormatSlot,
+        format: &ResolvedFormat,
     ) -> Result<String, String> {
         let color_value = bl.color.as_deref().filter(|_| self.promoted).map(|cf| layer_color_text(row, cf));
         let series = layer_series_text(&self.name, color_value.as_deref());
@@ -181,40 +183,9 @@ pub(super) fn horizontal_bar_layer_marks<'a>(
     Ok(marks)
 }
 
-/// `all_marks_degenerate` (`mark_extents.py`) over a bar chart's rects, and the
-/// `ERR-CHART-PAINTED-NO-MARKS` production raises when some measure should have
-/// painted (`rendering.py`; an all-zero chart is a faithful blank render). A
-/// vertical bar is never thinner than a quarter pixel (Vega-Lite's
-/// `max(0.25, bandwidth)`), so only a plot with no height flattens them; a
-/// horizontal bar's length is its width, so only a plot with no width does.
-/// Stroked layer marks keep a collapsed plot from reading as blank.
-pub(super) fn collapsed_bars(
-    horizontal: bool,
-    (plot_w, plot_h): (f64, f64),
-    stroked_layer_marks: bool,
-    (chart_id, card_width): (&str, f64),
-    rows: &[serde_json::Map<String, Value>],
-    val_field: &str,
-) -> Result<(), Diagnostic> {
-    let flat = if horizontal { plot_w <= 0.0 } else { plot_h <= 0.0 };
-    if flat && !stroked_layer_marks && rows.iter().any(|row| row_num(row, val_field).is_some_and(|v| v != 0.0)) {
-        return Err(crate::painted_no_marks(card_width, json!(chart_id), rows.len()));
-    }
-    Ok(())
-}
+pub(super) use ::layout::plot::bar_labels::capped_thickness;
 
-/// `marks.bar.max_size` caps a band's bar thickness (`cap_band_bar_size`):
-/// `min(band * bandwidth, max_size)`. The authored ceiling also turns the
-/// band-fraction shorthand into an explicit size, which Vega-Lite centers on
-/// its band.
-pub(super) fn capped_thickness(size: f64, max_size: Option<f64>) -> f64 {
-    max_size.map_or(size, |max| size.min(max))
-}
-
-/// A band bar's thickness: an authored `size` is the width outright, else `natural` capped by `max_size`.
-pub(super) fn band_thickness(natural: f64, size: Option<f64>, max_size: Option<f64>) -> f64 {
-    size.unwrap_or_else(|| capped_thickness(natural, max_size))
-}
+pub(super) use ::layout::plot::bar_labels::band_thickness;
 
 /// Where each category's support-table column stands at a plot `pw` wide: in the cell of the axis label naming its
 /// period. A time axis reads it off its labels; a band axis whose labels center on a coarser period
@@ -227,22 +198,19 @@ pub(super) fn strip_columns(
     period_centers: Option<&[Option<f64>]>,
     pw: f64,
     fonts: &FontBook,
-) -> Result<Vec<support_table_strip::Column>, String> {
+) -> Result<Vec<support_table::Column>, String> {
     if let Some((t, axis)) = time {
         return t.strip_columns(axis, pw, fonts);
     }
-    let mut columns = Vec::with_capacity(cat_domain.len());
-    for (i, cat) in cat_domain.iter().enumerate() {
-        let x = match period_centers.and_then(|centers| centers[i]) {
-            Some(at) => super::axes::bucket_x(band, cat_domain, at).ok_or("bar: an interval label sits off the band")?,
-            None => match band.position(cat) {
-                Some(left) => left + band.bandwidth() / 2.0,
-                None => continue,
-            },
-        };
-        columns.push(support_table_strip::Column::centered(x));
-    }
-    Ok(columns)
+    let centers = cat_domain
+        .iter()
+        .enumerate()
+        .map(|(i, cat)| match period_centers.and_then(|centers| centers[i]) {
+            Some(at) => super::axes::bucket_x(band, cat_domain, at).map(Some).ok_or("bar: an interval label sits off the band"),
+            None => Ok(band.position(cat).map(|left| left + band.bandwidth() / 2.0)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(support_table::band_columns(centers))
 }
 
 /// Port of `bar_sort_op` (`core/utils.py`): `Sum` only for a stacked bar
@@ -257,7 +225,7 @@ pub(super) fn strip_cell_aria(
     cat_domain: &[String],
     time: Option<&TimeX>,
     color_field: Option<&str>,
-) -> Result<support_table_strip::CellAria, String> {
+) -> Result<support_table::CellAria, String> {
     let x_text = |cat: &String| -> Result<String, String> {
         match time {
             Some(t) => t
@@ -267,7 +235,7 @@ pub(super) fn strip_cell_aria(
             None => Ok(cat.clone()),
         }
     };
-    Ok(support_table_strip::CellAria {
+    Ok(support_table::CellAria {
         x: cat_domain.iter().map(|c| Ok(format!("{x_title}: {}", x_text(c)?))).collect::<Result<_, String>>()?,
         color_title: color_field
             .map(|cf| crate::families::legend::color_channel_title(cf, &r.legend, &r.field_labels))
@@ -400,7 +368,7 @@ pub(crate) fn layer_bar_labels(
     plot_h: f64,
     aria: impl Fn(&BarLayerMark) -> Option<String>,
     link: Option<&crate::href::DatumLink>,
-    (board_style, canvas, under, strikes): (Option<&crate::BoardStyle>, &str, &[crate::annotation::DataMark], &[crate::placement::Obstacle]),
+    (board_style, canvas, under, strikes): (Option<&crate::BoardStyle>, &str, &[::layout::plot::annotation::DataMark], &[::layout::plot::placement::Obstacle]),
     (crowd, bar_widths): (crate::families::layers::LabelCrowd, &[f64]),
 ) -> Result<Vec<Node>, String> {
     let Some(ml) = bl.bar_mark.labels.as_ref().filter(|ml| ml.visible) else { return Ok(Vec::new()) };
@@ -428,7 +396,7 @@ pub(crate) fn layer_bar_labels(
                 ink: None,
                 font_color: None,
                 font_weight: None,
-                on: crate::pattern::LabelOn::Color,
+                on: ::layout::pattern::LabelOn::Color,
                 rect: None,
             })
         })
@@ -439,7 +407,7 @@ pub(crate) fn layer_bar_labels(
         Some(crowd.layer),
         boxes.into_iter().zip(bar_widths).map(|((ink, over_bar), &bar_width)| (ink, over_bar.then_some(bar_width))),
     );
-    mark_labels(ml, false, false, true, &points, 0, board_style, 0.0, 0.0, canvas, under, strikes, &mut LayerCaptions::default(), link.map(|link| link.open).unwrap_or_default())
+    mark_labels(ml, false, false, true, &points, 0, board_style, crowd.fonts, 0.0, 0.0, canvas, under, strikes, &mut LayerCaptions::default(), link.map(|link| link.open).unwrap_or_default())
 }
 
 /// A bar layer's label anchor and side: `plain_label_place` on the layer's own
@@ -477,7 +445,7 @@ fn layer_bar_label_boxes(
         .zip(centers)
         .map(|(mark, &center)| {
             let (extent, side) = layer_label_place(&spec, mark.value, position, plot_h, style.font.size);
-            let spot = label_spot(ml, &style.position, None, center, extent, None, side);
+            let spot = label_spot((ml.dx, ml.dy), &style.position, None, center, extent, None, side);
             let width = fonts.measure(&spec.text(Some(mark.row), mark.value, None)?.0, &style.font.family, style.font.size)?;
             let over_bar = style.inside_bar && !matches!(side, Some(LabelSide::Out(_)));
             Ok((vega_fit::text_ink(spot.x, spot.y, width, style.font.size, spot.align(), spot.baseline), over_bar))
@@ -623,10 +591,8 @@ pub(super) fn painted_series_bars(
 ) -> (Vec<(usize, String, String)>, usize) {
     match ranged {
         None => {
-            let series_major: Vec<(usize, String, String)> = color_domain
-                .iter()
-                .enumerate()
-                .flat_map(|(si, series)| cat_domain.iter().map(move |cat| (si, series.clone(), cat.clone())))
+            let series_major: Vec<(usize, String, String)> = ::bind::stack::series_major(color_domain.len(), cat_domain.len())
+                .map(|(si, ci)| (si, color_domain[si].clone(), cat_domain[ci].clone()))
                 .collect();
             // Vega paints marks in data order, which only shows where bars overlap;
             // a pair with no row has no mark and keeps its place after the others.
@@ -677,23 +643,6 @@ pub(super) fn sign_layers<T>(bars: Vec<T>, value: impl Fn(&T) -> f64, radius: Op
     direction_layers(bars, |b| value(b) >= 0.0, radius.filter(|_| mixed))
 }
 
-/// A rectangle with all four corners rounded — a ranged bar's outline, for
-/// either orientation.
-pub(super) fn all_corners_path(x: f64, y: f64, w: f64, h: f64, r: f64) -> PathData {
-    let (x2, y2) = (x + w, y + h);
-    PathData::new()
-        .move_to(x + r, y)
-        .line_to(x2 - r, y)
-        .arc_to(r, true, x2, y + r)
-        .line_to(x2, y2 - r)
-        .arc_to(r, true, x2 - r, y2)
-        .line_to(x + r, y2)
-        .arc_to(r, true, x, y2 - r)
-        .line_to(x, y + r)
-        .arc_to(r, true, x + r, y)
-        .close()
-}
-
 /// The panel's `BarHoverBandFeature` layer, `None` where production declares
 /// none: a facet panel, a layered, wide-measure or histogram bar, a `normalize`
 /// stack, or a stack with no series to carry the band.
@@ -709,7 +658,7 @@ pub(super) fn hover_band_for(r: &BarResolved, rows: &[serde_json::Map<String, Va
 }
 
 /// `nodes`, drawn at a position shifted by `anchor` (a ladder tile's origin, see
-/// [`crate::pattern::MarkPaint::anchor`]), in a group that shifts them back: the tile, whose origin is the user
+/// [`::layout::pattern::MarkPaint::anchor`]), in a group that shifts them back: the tile, whose origin is the user
 /// space's, then starts at the anchor. A zero anchor is no cut.
 pub(super) fn anchored(anchor: (f64, f64), nodes: Vec<Node>) -> Vec<Node> {
     if anchor == (0.0, 0.0) {
@@ -775,7 +724,7 @@ pub(super) fn bar_passes(
     let stroked = stroke_w > 0.0 && stroke != "none" && !stroke.is_empty();
     // The second stroke pass sits outside the datum's `<a>`, so `linked` never reaches it.
     let overlay = |attrs: Attrs| match href.and_then(|anchor| anchor.recede) {
-        Some(recede) => recede.recede_attrs(attrs),
+        Some(recede) => recede.recede_attrs(attrs, &["fill", "stroke"]),
         None => attrs,
     };
     let stroke_attrs = |attrs: Attrs| {
@@ -812,7 +761,7 @@ pub(super) fn bar_passes(
     let y2 = y + h; // bottom (baseline)
     // Stroke painted twice — see bar_passes's doc comment.
     let d = if ends == Rounded::Both {
-        all_corners_path(x, y, w, h, r)
+        ::layout::plot::bars::all_corners_path(x, y, w, h, r)
     } else if horizontal {
         if ends == Rounded::Positive {
             PathData::new()
@@ -902,50 +851,7 @@ pub(super) fn overlap_fraction(overlap: Option<&Overlap>, auto: f64) -> Result<f
     })
 }
 
-/// A front bar this far past the leader's value (as a share of it) is a crossing.
-const CROSSING_MARGIN: f64 = 0.05;
-/// The share of compared categories that may hold a crossing before the leader stops being clear.
-const CROSSING_CAP: f64 = 0.30;
-
-/// The one series of a two-series chart that is clearly the bigger one, as its
-/// index in `color_domain`. Categories where both series hold a value of one
-/// sign are compared; the leader is larger in magnitude in more of them (an even
-/// split has none), and stays clear while the front series exceeds it by more
-/// than `CROSSING_MARGIN` in at most `CROSSING_CAP` of them.
-pub(super) fn leading_series(color_domain: &[String], data_map: &HashMap<(String, String), f64>) -> Option<usize> {
-    let [first, second] = color_domain else { return None };
-    let (mut wins, mut compared) = ([0usize; 2], 0usize);
-    let mut cells: Vec<(f64, f64)> = Vec::new();
-    for ((cat, series), a) in data_map {
-        if series != first {
-            continue;
-        }
-        let Some(b) = data_map.get(&(cat.clone(), second.clone())) else { continue };
-        if a * b <= 0.0 {
-            continue;
-        }
-        cells.push((a.abs(), b.abs()));
-        compared += 1;
-        match a.abs().total_cmp(&b.abs()) {
-            std::cmp::Ordering::Greater => wins[0] += 1,
-            std::cmp::Ordering::Less => wins[1] += 1,
-            std::cmp::Ordering::Equal => {}
-        }
-    }
-    let leader = match wins[0].cmp(&wins[1]) {
-        std::cmp::Ordering::Greater => 0,
-        std::cmp::Ordering::Less => 1,
-        std::cmp::Ordering::Equal => return None,
-    };
-    let crossings = cells
-        .iter()
-        .filter(|&&(a, b)| {
-            let (lead, front) = if leader == 0 { (a, b) } else { (b, a) };
-            front > lead * (1.0 + CROSSING_MARGIN)
-        })
-        .count();
-    (crossings <= (CROSSING_CAP * compared as f64).floor() as usize).then_some(leader)
-}
+pub(super) use ::bind::stack::leading_series;
 
 /// The leader that `auto` overlap acts on: none when the chart authors its own overlap.
 /// An authored `series_order` keeps its slots, so it overlaps only when it already puts the leader first.
@@ -1022,7 +928,7 @@ impl BandColumns {
             let width = band_thickness((band_w * mark_band_width).min(band_w), size, max_size);
             return Self { step: band_w, lead: 0, width, pad: (band_w - width) / 2.0, anchor: band_w / 2.0, split: false, coincident: false };
         };
-        let step = support_table_strip::sub_band_step(band_w, split.n_series + split.lead, false);
+        let step = support_table::sub_band_step(band_w, split.n_series + split.lead, false);
         // `_fix_bar_band_width` (`_overlay.py:778`) runs ONLY inside a
         // LAYERED spec: it rewrites the base bar's `{"band": f}` width
         // shorthand to an explicit `f * bandwidth('xOffset')`, so both the
@@ -1044,7 +950,7 @@ impl BandColumns {
     /// The grouped columns of a time axis under value labels: Vega-Lite sizes them against the offset scale
     /// and leaves each at its sub-band's own leading edge.
     pub(super) fn left_aligned(band_w: f64, split: &ColumnSplit) -> Self {
-        let step = support_table_strip::sub_band_step(band_w, split.n_series + split.lead, false);
+        let step = support_table::sub_band_step(band_w, split.n_series + split.lead, false);
         let width = (split.width_steps * step).max(MIN_COLUMN_WIDTH);
         Self { step, lead: split.lead, width, pad: 0.0, anchor: step / 2.0, split: true, coincident: false }.touched(split)
     }
@@ -1052,7 +958,7 @@ impl BandColumns {
     /// The grouped columns of a point-dated time axis under value labels: every series' column is `width` wide
     /// at the band's center, and each value label sits in its series' sub-band.
     pub(super) fn centered_in_band(band_w: f64, width: f64, split: &ColumnSplit) -> Self {
-        let step = support_table_strip::sub_band_step(band_w, split.n_series + split.lead, false);
+        let step = support_table::sub_band_step(band_w, split.n_series + split.lead, false);
         Self { step, lead: split.lead, width, pad: (band_w - width) / 2.0, anchor: step / 2.0, split: true, coincident: true }
     }
 
@@ -1079,9 +985,8 @@ impl BandColumns {
     /// The grouped columns of a time bucket: Vega-Lite divides `0.8` of the grain's `reference` bucket
     /// among the series, ignoring the mark's `band_width`, and widens each by the overlap.
     pub(super) fn offset_bucket(reference: f64, split: &ColumnSplit) -> Self {
-        let step = 0.8 * reference / (split.n_series + split.lead) as f64;
-        let width = split.width_steps * step;
-        Self { step, lead: split.lead, width, pad: 0.1 * reference + (step - width) / 2.0, anchor: step / 2.0, split: true, coincident: false }.touched(split)
+        let (step, width, pad) = ::layout::plot::bins::offset_columns(reference, split.n_series + split.lead, split.width_steps);
+        Self { step, lead: split.lead, width, pad, anchor: step / 2.0, split: true, coincident: false }.touched(split)
     }
 
     /// These columns closed up to touch: each as wide as the spacing, the group keeping its footprint
@@ -1096,12 +1001,12 @@ impl BandColumns {
 
     /// Where a value label of series `slot` centers.
     pub(super) fn label_center(&self, band_x: f64, slot: usize) -> f64 {
-        self.sub_start(band_x, slot) + self.anchor
+        ::layout::plot::bar_labels::label_center(band_x, self.step, slot + self.lead, self.split, self.anchor)
     }
 
     /// Left edge of the band's column at series `slot` (ignored unsplit).
     pub(super) fn sub_start(&self, band_x: f64, slot: usize) -> f64 {
-        band_x + if self.split { support_table_strip::sub_band_start(self.step, slot + self.lead, false) } else { 0.0 }
+        ::layout::plot::bar_labels::sub_band_start(band_x, self.step, slot + self.lead, self.split)
     }
 
     pub(super) fn left(&self, band_x: f64, slot: usize) -> f64 {

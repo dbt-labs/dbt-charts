@@ -2,6 +2,7 @@
 //! The slices' fills, descriptions and links, the slice labels' text and ink, the center
 //! total's text and the attached table's rows. It measures nothing.
 
+use ::bind::formats::locale::active_number_locale;
 use serde_json::Value;
 
 use super::{Attachment, LegendConfig, Mode, Parts, Resolved};
@@ -38,7 +39,7 @@ pub(crate) struct Wheel {
 }
 
 pub(crate) struct Slice {
-    pub(crate) fill: crate::pattern::Paint,
+    pub(crate) fill: ::layout::pattern::Paint,
     /// The structured-tooltip description; `None` when the chart authors no tooltip format.
     pub(crate) aria: Option<String>,
     pub(crate) href: Option<String>,
@@ -151,7 +152,7 @@ fn bind_center(r: &Resolved, total: f64) -> Result<Option<String>, String> {
     }
     match &r.total {
         Some(total_cfg) if total_cfg.visible => Ok(Some(match &r.style.total_style.value.format {
-            Some(fmt) => fmt.paint(total).map_err(|e| format!("pie: total value format: {e}"))?,
+            Some(fmt) => fmt.paint(&active_number_locale(), total).map_err(|e| format!("pie: total value format: {e}"))?,
             None if total.fract() == 0.0 => format!("{}", total as i64),
             None => format!("{total}"),
         })),
@@ -188,7 +189,7 @@ fn bind_slices(
         .enumerate()
         .map(|(idx, patch)| {
             let fill = match (color_field, category_scale) {
-                _ if patch.fill.is_some() => crate::pattern::Paint::Color(patch.fill.clone().unwrap_or_default()),
+                _ if patch.fill.is_some() => ::layout::pattern::Paint::Color(patch.fill.clone().unwrap_or_default()),
                 (None, _) => r.patterns.category(0, 0, 1, &r.style.single_series_fill)?,
                 (Some(cf), Some(scale)) if !matches!(rows[idx].get(cf), None | Some(Value::Null)) => {
                     crate::common::category_paint(scale, &row_str(&rows[idx], cf), &r.palette, &r.patterns)?
@@ -251,10 +252,10 @@ pub(super) fn center_href(r: &Resolved, rows: &[serde_json::Map<String, Value>])
                 .link
                 .as_deref()
                 .map(|template| {
-                    crate::href::resolve_channel_href(template, |name| {
+                    bind::links::expand_channels(template, |name| {
                         names_channel = true;
                         if ::bind::links::MARK_CHANNELS.contains(&name) {
-                            pie_link_value(r, &serde_json::Map::new(), name)
+                            pie_link_value(r, &serde_json::Map::new(), name).map_err(Diagnostic::from)
                         } else {
                             Ok(String::new())
                         }
@@ -378,7 +379,7 @@ fn row_href(
     r.link
         .as_deref()
         .map(|template| {
-            crate::href::hosted(crate::href::resolve_channel_href(template, |channel| pie_link_value(r, &rows[idx], channel))?, r.link_context.as_ref())
+            crate::href::hosted(bind::links::expand_channels(template, |name| pie_link_value(r, &rows[idx], name).map_err(Diagnostic::from))?, r.link_context.as_ref())
         })
         .transpose()
 }
@@ -395,7 +396,7 @@ fn pie_link_value(
         "color" => r.resolved_channels.get("color").and_then(|c| c.data_field.as_deref()),
         "theta" => Some(r.theta.as_str()),
         "x" | "y" => None,
-        column => return crate::href::row_column(row, column),
+        column => return ::bind::links::row_column(row, column).map_err(String::from),
     };
     let field = field.ok_or_else(|| {
         format!(
@@ -403,7 +404,7 @@ fn pie_link_value(
              '{channel}' encoding assigned"
         )
     })?;
-    crate::href::js_string(row.get(field))
+    bind::links::js_string(row.get(field)).map_err(String::from)
 }
 
 fn identity_string(row: &serde_json::Map<String, Value>, field: Option<&String>) -> String {

@@ -44,7 +44,20 @@ const FONT_FAMILY_PATTERN: &str = r##"^(?!auto$)[^;{}<>"\\*\x00-\x1f\x7f]*$"##;
 const FONT_FAMILY_PATTERN_WITH_AUTO: &str = r##"^[^;{}<>"\\*\x00-\x1f\x7f]*$"##;
 
 macro_rules! facet {
+    (@owned $owned:path; $(#[$m:meta])* $name:ident = $facet:literal, $check:expr $(, $keywords:expr)?) => {
+        facet!(@core $(#[$m])* $name = $facet, $check $(, $keywords)?);
+
+        impl model_core::ResolvedFrom for $name {
+            fn resolved_from(text: String) -> Result<Self, (String, String)> {
+                $owned(text).map(Self)
+            }
+        }
+    };
     ($(#[$m:meta])* $name:ident = $facet:literal, $check:expr $(, $keywords:expr)?) => {
+        facet!(@core $(#[$m])* $name = $facet, $check $(, $keywords)?);
+        model_core::resolved_from_str!($name);
+    };
+    (@core $(#[$m:meta])* $name:ident = $facet:literal, $check:expr $(, $keywords:expr)?) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct $name(String);
@@ -206,6 +219,7 @@ macro_rules! open_names {
         }
         model_core::build_leaf!($name);
         model_core::from_scalar!($name, String);
+        model_core::resolved_from_str!($name);
     };
     (@free $facet:literal) => {
         &model_core::TypeExpr::Facet($facet, model_core::Scalar::Str)
@@ -228,6 +242,7 @@ open_names!(
 );
 
 facet!(
+    @owned font_family_owned;
     /// A font family or stack; entries that are not CSS identifiers are quoted.
     FontFamily = "font_family",
     font_family,
@@ -478,6 +493,78 @@ fn color(v: &str) -> Result<String, String> {
 
 fn font_family(stack: &str) -> Result<String, String> {
     reject_auto(stack)?;
+    if is_normal_stack(stack) {
+        return Ok(stack.to_string());
+    }
+    normalize_stack(stack)
+}
+
+/// Whether `stack` is already what [`normalize_stack`] returns for it, in one pass: entries joined by exactly `, `, each a
+/// quoted name holding no quote and no character a font name refuses, or identifier words one space apart (a word may lead
+/// with one `-`). Only ASCII is judged here.
+fn is_normal_stack(stack: &str) -> bool {
+    let b = stack.as_bytes();
+    if b.is_empty() || !b.is_ascii() {
+        return false;
+    }
+    let at = |i: usize| b.get(i).copied();
+    let word_byte = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    let mut i = 0;
+    loop {
+        match at(i) {
+            None => return false,
+            Some(b'\'') => {
+                i += 1;
+                let start = i;
+                while let Some(c) = at(i).filter(|c| *c != b'\'') {
+                    if matches!(c, b',' | b';' | b'{' | b'}' | b'<' | b'>' | b'"' | b'\\' | b'*') || c.is_ascii_control() {
+                        return false;
+                    }
+                    i += 1;
+                }
+                if at(i).is_none() || i == start {
+                    return false;
+                }
+                i += 1;
+            }
+            Some(_) => loop {
+                if at(i) == Some(b'-') {
+                    i += 1;
+                }
+                if !at(i).is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') {
+                    return false;
+                }
+                i += 1;
+                while at(i).is_some_and(word_byte) {
+                    i += 1;
+                }
+                if at(i) == Some(b' ') {
+                    i += 1;
+                    if at(i).is_none() {
+                        return false;
+                    }
+                    continue;
+                }
+                break;
+            },
+        }
+        match at(i) {
+            None => return true,
+            Some(b',') if at(i + 1) == Some(b' ') => i += 2,
+            Some(_) => return false,
+        }
+    }
+}
+
+/// [`font_family`] on text the caller owns: a stack already in its final form is kept as it is, with no copy.
+fn font_family_owned(text: String) -> Result<String, (String, String)> {
+    if text != "auto" && is_normal_stack(&text) {
+        return Ok(text);
+    }
+    font_family(&text).map_err(|reason| (reason, text))
+}
+
+fn normalize_stack(stack: &str) -> Result<String, String> {
     if stack.chars().any(|c| {
         matches!(c, ';' | '{' | '}' | '<' | '>' | '"' | '\\' | '*') || c.is_ascii_control()
     }) {
@@ -489,16 +576,18 @@ fn font_family(stack: &str) -> Result<String, String> {
     if stack.trim().is_empty() {
         return Ok(stack.to_string());
     }
-    let mut entries = Vec::new();
-    for raw in stack.split(',') {
+    let mut out = String::with_capacity(stack.len() + 4);
+    for (at, raw) in stack.split(',').enumerate() {
         let entry = raw.trim();
         if entry.is_empty() {
             return Err(format!("{} has an empty entry", repr(stack)));
         }
-        let quoted = |e: &str| format!("'{e}'");
-        let entry = if let Some(inner) = entry.strip_prefix('\'') {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        if let Some(inner) = entry.strip_prefix('\'') {
             match inner.strip_suffix('\'') {
-                Some(body) if !body.is_empty() && !body.contains('\'') => entry.to_string(),
+                Some(body) if !body.is_empty() && !body.contains('\'') => out.push_str(entry),
                 _ => {
                     return Err(format!(
                         "{} in {} is not a quoted family name",
@@ -517,13 +606,14 @@ fn font_family(stack: &str) -> Result<String, String> {
             .split_whitespace()
             .all(|w| is_ident(w.strip_prefix('-').unwrap_or(w)))
         {
-            entry.to_string()
+            out.push_str(entry);
         } else {
-            quoted(entry)
-        };
-        entries.push(entry);
+            out.push('\'');
+            out.push_str(entry);
+            out.push('\'');
+        }
     }
-    Ok(entries.join(", "))
+    Ok(out)
 }
 
 fn label_where(v: &str) -> Result<String, String> {
@@ -533,4 +623,67 @@ fn label_where(v: &str) -> Result<String, String> {
         return Ok(v.to_string());
     }
     Err("where: must be a non-empty expression or be omitted".to_string())
+}
+
+#[cfg(test)]
+mod font_family_tests {
+    use super::{font_family, normalize_stack};
+
+    /// The already-normal fast path returns exactly what the full normalization would.
+    #[test]
+    fn the_normal_stack_fast_path_agrees_with_the_full_normalization() {
+        for stack in [
+            "Inter",
+            "Inter, sans-serif",
+            "'Inter Variable', 'Noto Emoji', Inter, system-ui, sans-serif",
+            "-apple-system, BlinkMacSystemFont, Segoe UI",
+            "Source Serif 4, serif",
+            "'Source Serif 4', serif",
+            "A  B, c",
+            "a,b",
+            "a ,b",
+            "a, ,b",
+            "a,, b",
+            ", a",
+            "a, ",
+            "''",
+            "'",
+            "'a'b', c",
+            "'a,b', c",
+            "'a;b'",
+            "a;b",
+            "a\"b",
+            "a\\b",
+            "a*",
+            "a{b}",
+            "'a\tb'",
+            "a\tb, c",
+            "é, a",
+            "'é', a",
+            "9lives, a",
+            "-9, a",
+            "a-b_c, d_e-f",
+            "  a  ",
+            "",
+            "   ",
+            "'a', 'b'",
+            "'a' , 'b'",
+            "--x, a",
+            "-, a",
+            "a-, b-c",
+            "a b-c d_e",
+            "a, 'b c', d",
+            "'a''b'",
+            "'a'b",
+            "a 'b'",
+            "a, b,",
+            "a,b, c",
+            "a b ",
+            "_a, _b",
+            "'a b'",
+        ] {
+            let full = if stack == "auto" { Err(String::new()) } else { normalize_stack(stack) };
+            assert_eq!(font_family(stack), full, "{stack:?}");
+        }
+    }
 }

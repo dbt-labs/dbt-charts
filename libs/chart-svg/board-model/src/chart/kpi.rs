@@ -119,6 +119,14 @@ impl AsRef<str> for KpiBackground {
         }
     }
 }
+impl TryFrom<&str> for KpiBackground {
+    type Error = <Color as TryFrom<String>>::Error;
+    fn try_from(resolved: &str) -> Result<Self, Self::Error> {
+        Color::try_from(resolved).map(Self::Color)
+    }
+}
+model_core::resolved_from_str!(KpiBackground);
+
 impl TryFrom<String> for KpiBackground {
     type Error = <Color as TryFrom<String>>::Error;
     fn try_from(resolved: String) -> Result<Self, Self::Error> {

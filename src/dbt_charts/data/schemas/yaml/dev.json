@@ -39548,9 +39548,11 @@ true
 "zh-CN",
 "zh-TW"
 ]
+},
+{
+"type":"null"
 }
-],
-"default":"en-US"
+]
 }
 },
 "type":"object"
@@ -54798,10 +54800,6 @@ null
 "line_height":{
 "type":"number"
 },
-"max_rows":{
-"minimum":1,
-"type":"integer"
-},
 "max_width":{
 "type":"number"
 },
@@ -54829,7 +54827,6 @@ null
 "shadow",
 "swatch",
 "active_marker",
-"max_rows",
 "group_limit"
 ],
 "type":"object"
@@ -54904,10 +54901,6 @@ null
 },
 "line_height":{
 "type":"number"
-},
-"max_rows":{
-"minimum":1,
-"type":"integer"
 },
 "max_width":{
 "type":"number"

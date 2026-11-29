@@ -2,16 +2,12 @@
 //! under the board's number locale. The d3 digits, an SI letter respelled at the
 //! format's notation, then the affix with the sign placed against the prefix. Every
 //! painter takes the locale it prints in.
-//!
-//! It is the bind painter, the renderer's `FormatSlot` until the cutover:
-//! `ResolvedFormat::paint`, `paint_tick`, `paint_signed` and `paint_anchored` print the
-//! d3 digits, the SI letter in the locale's words, and the affix and sign placement
-//! under an explicit `NumberLocale`.
 
 use diagnostic::Diagnostic;
 
 use super::locale::NumberLocale;
-use super::{Notation, ResolvedFormat, SignPlacement};
+use super::{BareRun, Notation, ResolvedFormat, SignPlacement};
+use crate::bound::{AxisLabeling, Rung, Spelling};
 
 impl ResolvedFormat {
     /// `ResolvedFormat.has_affix`.
@@ -19,9 +15,85 @@ impl ResolvedFormat {
         !self.prefix.is_empty() || !self.suffix.is_empty() || self.notation.is_some()
     }
 
+    /// Whether production's axis carries a `labelExpr` that reads `datum.value` for this format (`compose_axis_format`):
+    /// an affix, a currency symbol, an SI notation, or one of the two natives with a Vega arm. Such an axis paints every
+    /// tick itself, so a log axis keeps the labels d3's `tickFormat` would have blanked.
+    pub fn composes_numeral_expr(&self) -> bool {
+        let parts = d3rs::format::parse_parts(&self.spec).ok();
+        self.has_affix_text()
+            || matches!(self.spec.as_str(), "bytes" | "duration")
+            || parts.as_ref().is_some_and(|p| p.symbol)
+            || (self.notation.is_some() && parts.is_some_and(|p| p.type_ == 's'))
+    }
+
+    /// Whether the format authors a prefix or suffix text (no notation).
+    pub fn has_affix_text(&self) -> bool {
+        !self.prefix.is_empty() || !self.suffix.is_empty()
+    }
+
+    /// The keys this format carries beyond its spec, in `ResolvedFormat` order: the ones a
+    /// painter must either paint or refuse.
+    pub fn carried(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [
+            ("prefix", !self.prefix.is_empty()),
+            ("suffix", !self.suffix.is_empty()),
+            ("notation", self.notation.is_some()),
+            ("sign_placement", self.sign_placement.is_some()),
+            ("repeat", self.repeat.is_some()),
+            ("bare_exponent", self.bare.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+    }
+
+    /// The first carried key a value-axis tick painter ([`Self::paint_tick`], or a baked
+    /// ladder when `ladder`) leaves unpainted: `repeat` paints only as `every` or on a ladder.
+    pub fn unpainted_key(&self, ladder: bool) -> Option<&'static str> {
+        let repeat_painted = ladder || self.repeat == Some(super::Repeat::Every);
+        self.carried().find(|&key| key == "repeat" && !repeat_painted)
+    }
+
     /// `ResolvedFormat.placement`: the authored placement, else the prefix's default.
     pub fn placement(&self) -> SignPlacement {
         self.sign_placement.unwrap_or_else(|| default_placement(&self.prefix))
+    }
+
+    /// The digits the value axis declares the unit of: `value / 10^exponent` with no currency
+    /// symbol, magnitude letter or percent sign, grouped. An ordinary label (the run's most common
+    /// integer-digit count) pads to the run's places; any other trims its trailing zeros, up to
+    /// `decimals`. A nonzero label below 1 in those units takes one significant digit instead
+    /// (`0.8`), so the shared places never print it as `0` or `1`.
+    pub fn paint_bare(&self, value: f64, run: BareRun) -> Result<String, String> {
+        let BareRun { exponent, decimals, ordinary_digits, pad } = run;
+        let parts = d3rs::format::parse_parts(&self.spec).map_err(|e| format!("mark label format {:?}: {e}", self.spec))?;
+        if !matches!(parts.type_, 's' | '%') {
+            return Err(format!("mark label format {:?}: a bare label needs an SI or percent spec", self.spec));
+        }
+        let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+        let scaled = if exponent >= 0 { value / 10f64.powi(exponent) } else { value * 10f64.powi(-exponent) };
+        // Half up on the shortest decimal (`0.15` -> `0.2`), which d3's binary `r` rounds down.
+        let (spec, scaled) = if scaled != 0.0 && scaled.abs() < 1.0 {
+            let shortest = format!("{:e}", scaled.abs());
+            let (mantissa, power) = shortest.split_once('e').ok_or_else(|| format!("{scaled} has no exponent form"))?;
+            let mantissa: f64 = mantissa.parse().map_err(|e| format!("{scaled}: {e}"))?;
+            let power: i32 = power.parse().map_err(|e| format!("{scaled}: {e}"))?;
+            let rounded = (mantissa + 0.5).floor() * 10f64.powi(power);
+            (format!("{sign},.{}~f", -power), rounded.copysign(scaled))
+        } else if scaled.abs().log10().floor() as i64 + 1 == i64::from(ordinary_digits) {
+            (format!("{sign},.{pad}f"), scaled)
+        } else {
+            (format!("{sign},.{decimals}~f"), scaled)
+        };
+        let painted = super::locale::d3_format(&spec, scaled).map_err(|e| format!("format {spec:?} on {scaled}: {e}"))?;
+        Ok(format!("{painted}{}", self.suffix))
+    }
+
+    /// The house `percent` / `percent_delta` with its zero-padding spec, as a slot that trims (`40%`, not `40.0%`).
+    /// `None` for any other slot, including a redefined name whose spec is not the house one.
+    pub fn trimmed_house_percent(&self) -> Option<ResolvedFormat> {
+        let raw = self.raw.as_deref().filter(|r| matches!(*r, "percent" | "percent_delta"))?;
+        (d3rs::format::predefined_spec(raw).map(|spec| spec.d3) == Some(self.spec.as_str()) && !self.has_affix())
+            .then(|| ResolvedFormat { spec: self.spec.replace('%', "~%"), ..self.clone() })
     }
 
     /// `format_d3(value, spec, prefix, suffix, notation, placement)`.
@@ -75,6 +147,16 @@ impl ResolvedFormat {
         Ok(self.wear(self.placement(), &sign.to_string(), &digits))
     }
 
+    /// A numeric span's `Δ` row (`_tooltip.py::span_tooltip_rows`): the unsigned extent when no bar runs backwards
+    /// (`rises_only`), else the signed move.
+    pub fn span_difference(&self, locale: &NumberLocale, rises_only: bool, start: f64, end: f64) -> Result<String, Diagnostic> {
+        let magnitude = (end - start).abs();
+        if rises_only {
+            return self.paint(locale, magnitude);
+        }
+        self.paint_signed(locale, if end >= start { '+' } else { '\u{2212}' }, magnitude)
+    }
+
     /// A plain value-axis tick (`compose_axis_format`, `vl_field_maps.py:217`): the zero
     /// tick bare, without the affix or the spec's own currency symbol; every other tick
     /// is [`Self::paint`].
@@ -91,18 +173,17 @@ impl ResolvedFormat {
 
     /// A rung of a ladder production does not bake, printed as Vega's axis prints it: `rung` is
     /// the tick's index and the ladder's length (`None` for a gutter estimate, which dresses every
-    /// candidate), `extent_hi` the top of the axis field's raw extent. A house SI format paints
-    /// each tick by its magnitude (`sub_unit_guarded_format`): the SI spec from 1 up, else the
-    /// plain significant-digit sibling, or the exponential one below 1e-10, and its anchored affix
-    /// wears the last tick, or the first when no value is above 0 (`ladderless_tick_label`). Any
-    /// other format with an anchored affix wears the last nonzero tick alone
-    /// (`affix_tick_label`); without one, every tick prints [`Self::paint_tick`].
+    /// candidate). A house SI format's estimate candidate prints at its own magnitude
+    /// (`sub_unit_guarded_format`): the SI spec from 1 up, else the plain significant-digit
+    /// sibling, or the exponential one below 1e-10, every nonzero one wearing the affix; its drawn
+    /// rungs are [`Self::label_unbaked`]'s shared tier. Any other format with an anchored affix
+    /// wears the last nonzero tick alone (`affix_tick_label`); without one, every tick prints
+    /// [`Self::paint_tick`].
     pub fn paint_unbaked_rung(
         &self,
         locale: &NumberLocale,
         value: f64,
         rung: Option<(usize, usize)>,
-        extent_hi: f64,
     ) -> Result<String, Diagnostic> {
         let affixed = !self.prefix.is_empty() || !self.suffix.is_empty();
         let anchored = self.repeat == Some(super::Repeat::Anchor) && affixed;
@@ -119,11 +200,7 @@ impl ResolvedFormat {
             };
         }
         let band = &self.sub_unit_band(value)?;
-        let wears = match rung {
-            Some((index, count)) if anchored => index == if extent_hi <= 0.0 { 0 } else { count - 1 },
-            _ => true,
-        };
-        if wears && affixed && value != 0.0 {
+        if affixed && value != 0.0 {
             return self.paint_anchored(locale, band, value, anchored);
         }
         self.bare_digits(locale, band, value)
@@ -138,35 +215,51 @@ impl ResolvedFormat {
         (start, stop): (f64, f64),
         target: usize,
         min_step: Option<f64>,
-        extent_hi: f64,
-        column_forming: bool,
-    ) -> Result<Vec<(f64, String)>, Diagnostic> {
+        labeling: &AxisLabeling,
+        top_baked: bool,
+    ) -> Result<Vec<Rung>, Diagnostic> {
         let count = d3rs::ticks::vega_tick_count(start, stop, target, min_step);
         let ticks = d3rs::ticks::d3_ticks(start, stop, count);
-        self.label_unbaked(locale, ticks, extent_hi, column_forming)
+        self.label_unbaked(locale, ticks, labeling, top_baked)
     }
 
-    /// `ticks` labeled as Vega's axis labels a ladder production does not bake: each printed by
-    /// [`Self::paint_unbaked_rung`], except a plain house SI ladder, labeled at one shared tier.
+    /// The rungs of a numeric x whose domain depends on the plot's width: d3's ticks at Vega's count for `target`, each
+    /// painted alone (`format_only_label`). Production bakes such an axis a `tick_label` when its house format is
+    /// ladderless and no `labels.expr` is authored, and Vega then paints the bare spec per tick (`2k`, not a shared
+    /// tier); any other axis paints [`Self::paint_tick`].
+    pub fn counted_rungs(&self, locale: &NumberLocale, (start, stop): (f64, f64), target: usize, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
+        let count = d3rs::ticks::vega_tick_count(start, stop, target, None);
+        let bare = self.is_house_si() && !labeling.label_expr;
+        d3rs::ticks::d3_ticks(start, stop, count)
+            .into_iter()
+            .map(|value| {
+                let text = if bare { crate::formats::locale::d3_format(&self.spec, value).map_err(diagnostic::diag::err_internal)? } else { self.paint_tick(locale, value)? };
+                Ok(Rung::spelled(value, Spelling::plain(text)))
+            })
+            .collect()
+    }
+
+    /// `ticks` labeled as Vega's axis labels a ladder production does not bake: a house SI ladder
+    /// at one shared tier, any other format's rungs each by [`Self::paint_unbaked_rung`].
     pub fn label_unbaked(
         &self,
         locale: &NumberLocale,
         ticks: Vec<f64>,
-        extent_hi: f64,
-        column_forming: bool,
-    ) -> Result<Vec<(f64, String)>, Diagnostic> {
-        if self.is_house_si() && self.prefix.is_empty() && self.suffix.is_empty() && !d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.symbol {
-            // A plain house SI ladder drawn at render time is labeled at one shared tier, as a
-            // baked one is (`rung_text`). An affixed or currency one keeps each rung's own
-            // magnitude: its anchored affix is not ported there.
-            let texts = crate::families::cartesian::rung_text(self, column_forming, &ticks, &ticks)?;
-            return Ok(ticks.into_iter().zip(texts).collect());
+        labeling: &AxisLabeling,
+        top_baked: bool,
+    ) -> Result<Vec<Rung>, Diagnostic> {
+        if self.is_house_si() {
+            // A house SI ladder drawn at render time is labeled at one shared tier, as a baked
+            // one is (`AxisStyle::labeling`'s ladderless arm, then `rung_text`), its affix and
+            // currency symbol included.
+            let texts = crate::families::cartesian::rung_text(self, labeling, &ticks, &ticks, top_baked)?;
+            return Ok(ticks.into_iter().zip(texts).map(|(value, spelling)| Rung::spelled(value, spelling)).collect());
         }
         let total = ticks.len();
         ticks
             .into_iter()
             .enumerate()
-            .map(|(index, value)| Ok((value, self.paint_unbaked_rung(locale, value, Some((index, total)), extent_hi)?)))
+            .map(|(index, value)| Ok(Rung::spelled(value, Spelling::plain(self.paint_unbaked_rung(locale, value, Some((index, total)))?))))
             .collect()
     }
 
@@ -270,7 +363,7 @@ fn split_sign(digits: &str) -> (&str, &str) {
 }
 
 /// A d3 SI string split after its last digit: the number and the SI letter (`12.3M`).
-pub(super) fn split_si_suffix(s: &str) -> (&str, &str) {
+pub fn split_si_suffix(s: &str) -> (&str, &str) {
     match s.char_indices().rev().find(|(_, c)| c.is_ascii_digit()) {
         Some((i, _)) => s.split_at(i + 1),
         None => (s, ""),

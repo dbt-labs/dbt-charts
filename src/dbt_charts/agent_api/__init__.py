@@ -167,6 +167,11 @@ if TYPE_CHECKING:
     from dbt_charts.core.render.chart_interactivity import (
         hover_runtime_source as hover_runtime_source,
     )
+    from dbt_charts.core.render.engine_router import (
+        EngineMode as EngineMode,
+        set_engine_mode as set_engine_mode,
+        set_route_observer as set_route_observer,
+    )
     from dbt_charts.core.render.errors import RenderError as RenderError
     from dbt_charts.core.render_format import (
         RenderOutputFormat as RenderOutputFormat,
@@ -193,6 +198,9 @@ __all__ = [
     "ProjectSession",
     "attribute",
     "set_surface",
+    "EngineMode",
+    "set_engine_mode",
+    "set_route_observer",
     "posix_relpath",
     "ProjectSourcesConfig",
     "QueryDiagnostic",
@@ -329,6 +337,12 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "extract_ref_calls": ("dbt_charts.core.dbt_ref_check", "extract_ref_calls"),
     "attribute": ("dbt_charts.core.attribution", "attribute"),
     "set_surface": ("dbt_charts.core.attribution", "set_surface"),
+    "EngineMode": ("dbt_charts.core.render.engine_router", "EngineMode"),
+    "set_engine_mode": ("dbt_charts.core.render.engine_router", "set_engine_mode"),
+    "set_route_observer": (
+        "dbt_charts.core.render.engine_router",
+        "set_route_observer",
+    ),
     "compile": ("dbt_charts.core.compile.compiler", "compile"),
     "CompileResult": ("dbt_charts.core.compile.compiler", "CompileResult"),
     "ProjectSourcesConfig": ("dbt_charts.core.compile.config", "ProjectSourcesConfig"),

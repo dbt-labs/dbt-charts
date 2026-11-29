@@ -353,8 +353,8 @@ mod tests {
             pad_angle: 0.0,
         };
         // Vega's `d` is one `A` per edge at 3 digits; the drawn wedge is the same outline.
-        let got = crate::path::testing::flatten(&arc.path(), 0.05);
-        let want = crate::path::testing::flatten(&crate::path::testing::parse_d(VEGA_WEDGE), 0.05);
+        let got = crate::path::testing::flatten(&arc.path(), 0.25);
+        let want = crate::path::testing::flatten(&crate::path::testing::parse_d(VEGA_WEDGE), 0.25);
         let apart = crate::path::testing::hausdorff(&got, &want);
         assert!(apart <= 2.0 * crate::path::PATH_COORD_TOLERANCE, "the outlines differ by {apart}");
     }

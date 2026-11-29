@@ -15,6 +15,7 @@ use d3rs::time_format::Locale;
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Locale>>> = const { RefCell::new(None) };
     static WEEK_START: Cell<u8> = const { Cell::new(0) };
+    static STATED_WEEK_START: Cell<Option<u8>> = const { Cell::new(None) };
 }
 
 struct Restore(Option<Rc<Locale>>);
@@ -46,9 +47,30 @@ pub fn with_week_start<T>(week_start: u8, render: impl FnOnce() -> T) -> T {
     render()
 }
 
-/// The board's first day of the week, 0 = Sunday; Sunday outside a scope.
+/// The day weeks start on, 0 = Sunday; Sunday outside a scope. A chart over weekly rows runs under the week start its
+/// rows take (`bind::weekly`).
 pub fn active_week_start() -> u8 {
     WEEK_START.with(Cell::get)
+}
+
+/// Run `render` with `stated` (0 = Sunday) as the first weekday the board's time locale states, `None` when the
+/// board states none.
+pub fn with_stated_week_start<T>(stated: Option<u8>, render: impl FnOnce() -> T) -> T {
+    let previous = STATED_WEEK_START.with(|active| active.replace(stated));
+    struct Reset(Option<u8>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            STATED_WEEK_START.with(|active| active.set(self.0));
+        }
+    }
+    let _reset = Reset(previous);
+    render()
+}
+
+/// The first weekday the board's time locale states (0 = Sunday); `None` when it states none, which lets weekly rows
+/// on a Sunday or a Monday choose their own.
+pub fn stated_week_start() -> Option<u8> {
+    STATED_WEEK_START.with(Cell::get)
 }
 
 /// The active time locale.
@@ -60,13 +82,6 @@ pub fn active_time_locale() -> Result<Rc<Locale>, String> {
          board_style carries no `time_locale`"
                 .to_string()
         })
-}
-
-/// The board language's word for each quarter of a year ("Q1" .. "Q4"): size-free text the time
-/// axis places.
-pub fn quarter_words() -> Result<[String; 4], String> {
-    let word = |n: u8| display_text::language::tr("time.quarter", None, &[("n", &n.to_string())]);
-    Ok([word(1)?, word(2)?, word(3)?, word(4)?])
 }
 
 /// The board language's words for 00:00 and 12:00: size-free text a clock axis places.

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use column_types::{CellRow, CellTag, CellText, ColumnTypes};
+use column_types::{CellRow, CellTag, CellText, ColumnType, ColumnTypes};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -12,31 +12,56 @@ pub fn tag_at<'a>(tags: &'a [CellRow], row: usize, column: &str) -> Option<&'a C
     tags.get(row)?.get(column)
 }
 
+/// What [`decode_cells`] read off the rows besides their numbers.
+#[derive(Debug, Default)]
+pub struct Decoded {
+    /// The tag of each tagged top-level cell, by row.
+    pub text: CellText,
+    /// By row, the columns holding a non-finite float marker nested in a list, struct or JSON value, which
+    /// was read as `null` there: no reader of the rows can tell that `null` from a plain one.
+    pub lost: Vec<std::collections::BTreeSet<String>>,
+}
+
 /// The one place the wire's cell markers are read, so every family sees plain
 /// numbers. JSON has no `NaN`/`Infinity`/exact Decimal, so the Python seam tags
 /// a finite Decimal as `{"decimal": str(value)}` and a non-finite float or
 /// Decimal as `{"non_finite": "nan" | "inf" | "-inf", "text": str(value)}`. A
 /// Decimal becomes the float it converts to; a non-finite value becomes `null`,
 /// the missing value every family already handles. Returns the tag of each
-/// tagged top-level cell; a malformed marker is an error.
-pub fn decode_cells(rows: &mut [serde_json::Map<String, Value>]) -> Result<CellText, String> {
-    rows.iter_mut()
-        .map(|row| {
-            let mut tags = CellRow::new();
-            for (column, cell) in row.iter_mut() {
-                if let Some(tag) = decode_value(cell)? {
-                    tags.insert(column.clone(), tag);
-                }
+/// tagged top-level cell, and where a nested marker was read as `null`; a malformed marker is an error.
+///
+/// `schema` says where a marker can stand: a JSON cell holds no Decimal and is left as written, so
+/// an object of the user's shaped like a marker stays theirs. A column the schema does not declare,
+/// and a position under no declared type, read markers wherever they are.
+pub fn decode_cells(rows: &mut [serde_json::Map<String, Value>], schema: &ColumnTypes) -> Result<Decoded, String> {
+    let mut decoded = Decoded::default();
+    for row in rows.iter_mut() {
+        let (mut tags, mut lost) = (CellRow::new(), std::collections::BTreeSet::new());
+        for (column, cell) in row.iter_mut() {
+            let mut nested = false;
+            if let Some(tag) = decode_value(cell, (schema.get(column).ok(), false), (&mut nested, true))? {
+                tags.insert(column.clone(), tag);
             }
-            Ok(tags)
-        })
-        .collect()
+            if nested {
+                lost.insert(column.clone());
+            }
+        }
+        decoded.text.push(tags);
+        decoded.lost.push(lost);
+    }
+    Ok(decoded)
 }
 
-fn decode_value(v: &mut Value) -> Result<Option<CellTag>, String> {
+/// `v` with its markers read; only a top-level one is tagged, and `nested` says one nested was read as `null`.
+/// `(declared, in_json)`: inside a JSON cell, which holds no Decimal (an object shaped like that marker is the
+/// user's) but can hold a non-finite float. `top`: `v` is the cell itself.
+fn decode_value(v: &mut Value, (declared, in_json): (Option<&ColumnType>, bool), (nested, top): (&mut bool, bool)) -> Result<Option<CellTag>, String> {
+    let in_json = in_json || matches!(declared, Some(ColumnType::Json));
+    let markable = in_json || matches!(declared, None | Some(ColumnType::Decimal | ColumnType::Float));
     match v {
         Value::Object(o) => {
-            let tag = match (o.get("decimal"), o.get("non_finite")) {
+            let decimal = (markable && !in_json).then(|| o.get("decimal")).flatten();
+            let tag = match (decimal, markable.then(|| o.get("non_finite")).flatten()) {
                 (Some(Value::String(text)), None) if o.len() == 1 => {
                     let number = text
                         .parse::<f64>()
@@ -53,21 +78,30 @@ fn decode_value(v: &mut Value) -> Result<Option<CellTag>, String> {
                         other => return Err(format!("cell tagged non_finite has unknown kind {other:?}")),
                     };
                     let text = o.get("text").and_then(Value::as_str).unwrap_or(kind);
+                    *nested |= !top;
                     Some((CellTag { text: text.to_string(), non_finite: Some(non_finite) }, Value::Null))
                 }
                 _ => None,
             };
             if let Some((tag, decoded)) = tag {
                 *v = decoded;
-                return Ok(Some(tag));
+                return Ok(top.then_some(tag));
             }
-            for child in o.values_mut() {
-                decode_value(child)?;
+            for (name, child) in o.iter_mut() {
+                let field = match declared {
+                    Some(ColumnType::Struct(fields)) => fields.iter().find(|(n, _)| n == name).map(|(_, t)| t),
+                    _ => None,
+                };
+                decode_value(child, (field, in_json), (&mut *nested, false))?;
             }
         }
         Value::Array(items) => {
+            let element = match declared {
+                Some(ColumnType::List(element)) => Some(&**element),
+                _ => None,
+            };
             for child in items {
-                decode_value(child)?;
+                decode_value(child, (element, in_json), (&mut *nested, false))?;
             }
         }
         _ => {}
@@ -83,6 +117,13 @@ fn decode_value(v: &mut Value) -> Result<Option<CellTag>, String> {
 pub struct ChartSort {
     pub by: String,
     pub order: SortDir,
+}
+
+impl From<&board_model::chart::annotation::ChartSort> for ChartSort {
+    fn from(sort: &board_model::chart::annotation::ChartSort) -> Self {
+        let order = if sort.order == board_model::chart::annotation::SortOrder::Desc { SortDir::Desc } else { SortDir::Asc };
+        ChartSort { by: sort.by.clone(), order }
+    }
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -101,6 +142,60 @@ pub enum SortDir {
 pub enum SortAggregate {
     Sum,
     Min,
+}
+
+/// A `connect:` cell: the order column holds all numbers, or all text (ISO dates sort as text).
+enum OrderKey<'a> {
+    Number(f64),
+    Text(&'a str),
+}
+
+/// `connect: <column>` draws the path in that column's ascending order: the row indices in that order. The sort is
+/// stable, so rows that tie keep the order the query returned them in.
+pub fn connect_order(id: &str, column: &str, rows: &[serde_json::Map<String, Value>]) -> Result<Vec<usize>, String> {
+    let mut keys = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        keys.push(match row.get(column) {
+            None | Some(Value::Null) => return Err(format!("line {id:?}: connect column {column:?} is empty in row {}", i + 1)),
+            Some(Value::String(s)) => OrderKey::Text(s),
+            Some(other) => match other.as_f64() {
+                Some(n) => OrderKey::Number(n),
+                None => return Err(format!("line {id:?}: connect column {column:?} holds {other} in row {}; it takes numbers or text", i + 1)),
+            },
+        });
+    }
+    if keys.windows(2).any(|w| matches!((&w[0], &w[1]), (OrderKey::Number(_), OrderKey::Text(_)) | (OrderKey::Text(_), OrderKey::Number(_)))) {
+        return Err(format!("line {id:?}: connect column {column:?} mixes numbers and text"));
+    }
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| match (&keys[a], &keys[b]) {
+        (OrderKey::Number(a), OrderKey::Number(b)) => a.total_cmp(b),
+        (OrderKey::Text(a), OrderKey::Text(b)) => a.cmp(b),
+        (OrderKey::Number(_), OrderKey::Text(_)) => std::cmp::Ordering::Less,
+        (OrderKey::Text(_), OrderKey::Number(_)) => std::cmp::Ordering::Greater,
+    });
+    Ok(order)
+}
+
+/// `rows` reordered by [`connect_order`].
+pub fn order_rows(id: &str, column: &str, rows: &mut Vec<serde_json::Map<String, Value>>) -> Result<(), String> {
+    let order = connect_order(id, column, rows)?;
+    let mut taken: Vec<Option<_>> = std::mem::take(rows).into_iter().map(Some).collect();
+    rows.extend(order.into_iter().map(|i| taken[i].take().expect("an order visits each row once")));
+    Ok(())
+}
+
+/// A narrowed panel's domain for `field`: the bands its own rows hold, in first-appearance order, or ranked by the authored sort
+/// over those rows (Vega sorts each panel's scale natively; only a shared domain is pinned).
+pub fn narrowed_domain(rows: &[serde_json::Map<String, Value>], field: &str, sort: Option<&ChartSort>) -> Result<Vec<String>, String> {
+    let domain = first_appearance(rows, field);
+    match sort {
+        Some(sort) => {
+            let refs: Vec<&serde_json::Map<String, Value>> = rows.iter().collect();
+            min_ranked_domain(domain, &refs, |row| row_str(row, field), sort).map_err(|e| format!("heatmap: {e}"))
+        }
+        None => Ok(domain),
+    }
 }
 
 /// Reorder `base_order` (a categorical domain in first-occurrence row
@@ -368,6 +463,48 @@ pub fn color_domain_of<'a>(
     domain
 }
 
+/// support_table per_series row order for a non-stacked line/non-stacked
+/// area — port of `_series_order_strip`'s "Line / non-stacked area" branch
+/// (support_table_attachment.py:2693-2718): ascending by each series' own
+/// y value at the chart's LAST x (ties broken alphabetically), so
+/// series_order[0] sits at the visual bottom of the chart, matching how the
+/// strip reads top-to-bottom against the chart's own top-to-bottom line
+/// order. "Last x" is the greatest `x_field` value of the rows it is handed, which
+/// callers rank by axis position (`x_ranked_rows`).
+pub fn last_y_ascending_order(
+    rows: &[serde_json::Map<String, Value>],
+    x_field: &str,
+    y_field: &str,
+    color_field: &str,
+    distinct: &[String],
+) -> Result<Vec<String>, String> {
+    // Production compares raw values with `max`, skipping nulls.
+    let mut last_x: Option<&Value> = None;
+    for x in rows.iter().filter_map(|r| r.get(x_field)).filter(|v| !v.is_null()) {
+        if last_x.map_or(Ok(true), |held| raw_x_order(x, held).map(|o| o.is_gt()))? {
+            last_x = Some(x);
+        }
+    }
+    let is_last_x = |r: &serde_json::Map<String, Value>| match (last_x, r.get(x_field)) {
+        (Some(last), Some(x)) if !x.is_null() => raw_x_order(x, last).is_ok_and(|o| o.is_eq()),
+        _ => false,
+    };
+    let mut last_y: std::collections::HashMap<String, f64> = distinct.iter().map(|s| (s.clone(), 0.0)).collect();
+    for row in rows.iter().filter(|r| is_last_x(r)) {
+        let s = row_str(row, color_field);
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(y) = row_num(row, y_field) {
+            last_y.insert(s, y);
+        }
+    }
+    let mut out = distinct.to_vec();
+    out.sort_by(|a, b| last_y[a].partial_cmp(&last_y[b]).unwrap().then_with(|| a.cmp(b)));
+    Ok(out)
+}
+
+
 #[cfg(test)]
 mod is_year_shaped_tests {
     use super::*;
@@ -445,6 +582,42 @@ mod is_year_shaped_tests {
 /// would silently disagree with what Vega actually draws.
 pub fn row_str(row: &serde_json::Map<String, Value>, field: &str) -> String {
     cell_str(row.get(field))
+}
+
+/// Distinct values of `field` in first-appearance order: Vega-Lite's domain for a nominal scale pinned
+/// `sort: null`.
+pub fn first_appearance<'a>(rows: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>, field: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter().map(|row| row_str(row, field)).filter(|v| seen.insert(v.clone())).collect()
+}
+
+/// How Vega prints a null category.
+pub const NULL_CATEGORY: &str = "null";
+
+/// A nominal color's domain as Vega builds it: values sorted by UTF-16 code unit, a null keyed by its text
+/// `null` with whichever came first (a real null ranks before every value, the text sorts in place), and
+/// whether that first was the real null.
+pub fn category_domain(rows: &[serde_json::Map<String, Value>], field: &str) -> (Vec<String>, bool) {
+    let mut null_is_js = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut domain: Vec<String> = Vec::new();
+    for row in rows {
+        let null_cell = row.get(field).is_none_or(Value::is_null);
+        let name = if null_cell { NULL_CATEGORY.to_string() } else { row_str(row, field) };
+        if name == NULL_CATEGORY {
+            null_is_js.get_or_insert(null_cell);
+        } else if seen.insert(name.clone()) {
+            domain.push(name);
+        }
+    }
+    if null_is_js == Some(false) {
+        domain.push(NULL_CATEGORY.to_string());
+    }
+    domain.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    if null_is_js == Some(true) {
+        domain.insert(0, NULL_CATEGORY.to_string());
+    }
+    (domain, null_is_js == Some(true))
 }
 
 /// `row_str` of one cell.
@@ -555,13 +728,23 @@ pub fn min_ranked_domain(
     category_of: impl Fn(&serde_json::Map<String, Value>) -> String,
     sort: &ChartSort,
 ) -> Result<Vec<String>, String> {
-    let keyed: Vec<(String, Value)> = domain
+    let named: Vec<(String, &serde_json::Map<String, Value>)> = rows.iter().map(|row| (category_of(row), *row)).collect();
+    min_ranked(domain, &named, sort)
+}
+
+/// [`min_ranked_domain`] over categories of any kind, each row named by its category.
+pub fn min_ranked<T: Clone + PartialEq>(
+    domain: Vec<T>,
+    rows: &[(T, &serde_json::Map<String, Value>)],
+    sort: &ChartSort,
+) -> Result<Vec<T>, String> {
+    let keyed: Vec<(T, Value)> = domain
         .into_iter()
         .map(|category| {
             let key = rows
                 .iter()
-                .filter(|row| category_of(row) == category)
-                .filter_map(|row| row.get(&sort.by).filter(|v| !v.is_null()))
+                .filter(|(of, _)| *of == category)
+                .filter_map(|(_, row)| row.get(&sort.by).filter(|v| !v.is_null()))
                 .fold(None::<&Value>, |min, v| min.filter(|m| !js_less(v, m)).or(Some(v)));
             (category, key.cloned().unwrap_or(Value::Null))
         })
@@ -761,7 +944,7 @@ mod cell_tests {
         .as_object()
         .unwrap()
         .clone()];
-        let text = decode_cells(&mut rows).unwrap();
+        let text = decode_cells(&mut rows, &ColumnTypes::default()).unwrap().text;
         assert_eq!(
             Value::Object(rows[0].clone()),
             serde_json::json!({"d": 2.5, "n": null, "f": 1.5, "spark": [1, null, 3.0]})
@@ -771,9 +954,44 @@ mod cell_tests {
         assert!(text[0]["n"].non_finite.unwrap().is_nan() && text[0]["n"].text == "NaN");
         assert_eq!(rows[0]["d"], serde_json::json!(2.5));
         let mut bad = vec![serde_json::json!({"d": {"decimal": "not a number"}}).as_object().unwrap().clone()];
-        assert!(decode_cells(&mut bad).is_err());
+        assert!(decode_cells(&mut bad, &ColumnTypes::default()).is_err());
         let mut unknown = vec![serde_json::json!({"n": {"non_finite": "huge"}}).as_object().unwrap().clone()];
-        assert!(decode_cells(&mut unknown).is_err());
+        assert!(decode_cells(&mut unknown, &ColumnTypes::default()).is_err());
+    }
+
+    #[test]
+    fn a_json_cell_keeps_a_decimal_shaped_object_and_reads_a_non_finite_float_as_null() {
+        let schema = ColumnTypes::default().with("doc", ColumnType::Json).with("amount", ColumnType::Decimal).with("top", ColumnType::Json);
+        let mut rows = vec![serde_json::json!({
+            "doc": {"decimal": "1.5", "nested": {"non_finite": "nan", "text": "nan"}},
+            "amount": {"decimal": "2.50"},
+            "top": {"non_finite": "inf", "text": "inf"},
+        })
+        .as_object()
+        .unwrap()
+        .clone()];
+        let decoded = decode_cells(&mut rows, &schema).unwrap();
+        assert_eq!(rows[0]["doc"], serde_json::json!({"decimal": "1.5", "nested": null}));
+        assert_eq!(rows[0]["top"], Value::Null);
+        assert_eq!(rows[0]["amount"], serde_json::json!(2.5));
+        // Only a top-level marker is tagged, as every reader of the tags (a pivot's headers) reads it; a nested one
+        // is flagged beside them.
+        assert_eq!(decoded.text[0].keys().collect::<Vec<_>>(), ["amount", "top"]);
+        assert_eq!(decoded.lost[0].iter().collect::<Vec<_>>(), ["doc"]);
+        let mut plain = vec![serde_json::json!({"doc": {"decimal": "1.5", "n": [1, null]}}).as_object().unwrap().clone()];
+        let decoded = decode_cells(&mut plain, &schema).unwrap();
+        assert!(decoded.text[0].is_empty() && decoded.lost[0].is_empty());
+    }
+
+    #[test]
+    fn a_nested_marker_is_lost_only_where_the_schema_lets_one_stand() {
+        let struct_of_text = ColumnType::List(Box::new(ColumnType::Struct(vec![("non_finite".to_string(), ColumnType::String)])));
+        let schema = ColumnTypes::default().with("floats", ColumnType::List(Box::new(ColumnType::Float))).with("texts", struct_of_text);
+        let mut rows = vec![serde_json::json!({"floats": [1.0, {"non_finite": "inf"}], "texts": [{"non_finite": "nan"}]}).as_object().unwrap().clone()];
+        let decoded = decode_cells(&mut rows, &schema).unwrap();
+        assert_eq!(rows[0]["floats"], serde_json::json!([1.0, null]));
+        assert_eq!(rows[0]["texts"], serde_json::json!([{"non_finite": "nan"}]), "a string field is the user's");
+        assert_eq!(decoded.lost[0].iter().collect::<Vec<_>>(), ["floats"]);
     }
 }
 
@@ -782,21 +1000,39 @@ mod cell_tests {
 pub fn coerce_numeric_cell(cell: Option<&Value>) -> Option<f64> {
     let value = match cell? {
         Value::Number(n) => n.as_f64()?,
-        Value::String(text) => py_float(text)?,
+        Value::String(text) => d3rs::py_str::py_float(text)?,
         _ => return None,
     };
     value.is_finite().then_some(value)
 }
+#[cfg(test)]
+mod last_y_order_tests {
+    use super::*;
 
-/// Python's `float(str)`: the text between whitespace, a single `_` allowed between two digits.
-fn py_float(text: &str) -> Option<f64> {
-    let text = text.trim_matches(d3rs::py_str::is_py_space);
-    let chars: Vec<char> = text.chars().collect();
-    let underscores_between_digits = chars.iter().enumerate().all(|(i, &c)| {
-        c != '_' || (i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit())
-    });
-    if !underscores_between_digits {
-        return None;
+    /// `last_y_ascending_order`'s "last x" compares raw values like Python's
+    /// `max`: a quantitative x of 1/9/12 ends at 12, not at the lexical "9", so
+    /// the series sort by their value at 12.
+    #[test]
+    fn support_table_per_series_orders_a_quantitative_x_by_the_numeric_last_value() {
+        let row = |x: f64, series: &str, y: f64| {
+            serde_json::json!({"week": x, "series": series, "signups": y}).as_object().unwrap().clone()
+        };
+        let rows = vec![
+            row(1.0, "A", 100.0), row(9.0, "A", 60.0), row(12.0, "A", 160.0),
+            row(1.0, "B", 40.0), row(9.0, "B", 150.0), row(12.0, "B", 130.0),
+        ];
+        let distinct = vec!["A".to_string(), "B".to_string()];
+        assert_eq!(last_y_ascending_order(&rows, "week", "signups", "series", &distinct).unwrap(), ["B", "A"]);
+        // A null x is skipped, not a switch to a text max; a mix of numbers and text refuses.
+        let mut with_null = rows.clone();
+        with_null.push(serde_json::json!({"week": null, "series": "A", "signups": 1.0}).as_object().unwrap().clone());
+        assert_eq!(last_y_ascending_order(&with_null, "week", "signups", "series", &distinct).unwrap(), ["B", "A"]);
+        // 12 and 12.0 are the same last x.
+        let mut mixed_repr = rows.clone();
+        mixed_repr.push(serde_json::json!({"week": 12, "series": "B", "signups": 500.0}).as_object().unwrap().clone());
+        assert_eq!(last_y_ascending_order(&mixed_repr, "week", "signups", "series", &distinct).unwrap(), ["A", "B"]);
+        let mut mixed = rows;
+        mixed.push(serde_json::json!({"week": "next", "series": "A", "signups": 1.0}).as_object().unwrap().clone());
+        assert!(last_y_ascending_order(&mixed, "week", "signups", "series", &distinct).unwrap_err().contains("no order"));
     }
-    text.replace('_', "").parse::<f64>().ok()
 }

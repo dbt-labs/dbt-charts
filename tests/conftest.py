@@ -59,6 +59,7 @@ from dbt_charts.core.project import (
     glob_to_regex,
     iter_dir_from_relpaths,
 )
+from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
 
 from ._paths import DBT_CHARTS_DIR
 
@@ -282,6 +283,26 @@ def routes(monkeypatch: pytest.MonkeyPatch) -> Mock:
     monkeypatch.setattr(run_stage, "run_route", run_route)
     monkeypatch.setattr(run_stage, "run_planned", run_planned)
     return answer
+
+
+@pytest.fixture(autouse=True)
+def legacy_render_engine(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Tests run the production routing (`auto`), unless `DCT_RENDER_ENGINE` names a mode
+    for the whole run; `test_engine_router.py` selects the routing it tests.
+    A `legacy_render(reason)` test observes what only the current renderer produces, so
+    it runs it alone whatever the run names."""
+    pinned = request.node.get_closest_marker("legacy_render")
+    if pinned is not None and not (pinned.args or pinned.kwargs.get("reason")):
+        raise ValueError(f"{request.node.nodeid}: legacy_render needs a reason")
+    name = "legacy" if pinned else os.environ.get("DCT_RENDER_ENGINE", "auto")
+    try:
+        set_engine_mode(EngineMode(name))
+    except ValueError:
+        raise ValueError(
+            f"DCT_RENDER_ENGINE is {name!r}; expected auto, legacy or engine"
+        ) from None
+    yield
+    set_engine_mode(EngineMode.AUTO)
 
 
 @pytest.fixture(autouse=True)

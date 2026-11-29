@@ -14,6 +14,8 @@ import re
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from .._lookup import render_via
 from ._svg_render import PINNED_RENDER_TIME
 
@@ -165,6 +167,9 @@ variables:
 
 
 class TestEndToEnd:
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_render_produces_svg(self):
 
         board = _compile_board()
@@ -172,6 +177,9 @@ class TestEndToEnd:
         result = render_via(executor, board, format="svg").output
         assert isinstance(result, str) and "<svg" in result
 
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_render_with_title_produces_svg(self):
         """Title rendering still works after ResolvedBoard migration."""
 
@@ -268,6 +276,9 @@ text: Hello
         assert wide_h - narrow_h == 40.0, "each extra margin px adds 2px of height"
         assert (narrow_w, wide_w) == (120.0, 160.0), "total_width is the board width"
 
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_nested_board_border_dash_array_emits_svg_dasharray(self):
         """A nested board's own style.border.dash_array reaches its stroked
         border rect (render_nested_board) when authored directly on that
@@ -303,6 +314,9 @@ rows:
         assert 'stroke-dasharray="4,4"' in svg
         assert 'stroke-linecap="round"' in svg
 
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_render_nested_board(self):
         """Nested board layout renders without crash."""
 

@@ -359,6 +359,9 @@ def test_attached_table_pie_stays_out_of_the_band(
     assert _chart_block(render_board_to_svg(_board(rows)), "donut") == banded
 
 
+@pytest.mark.legacy_render(
+    "its unshifted reference patches the legacy title-band function, which the engine ignores"
+)
 def test_spark_bar_title_and_bars_follow_their_shift(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -13,6 +13,7 @@
 
 mod board_files;
 mod board_warnings;
+mod canvas;
 pub mod cache;
 pub mod chart_checks;
 pub mod compile;
@@ -31,12 +32,14 @@ pub mod fill;
 pub mod fixtures;
 pub mod focus;
 pub mod format_checks;
+pub mod document;
 pub mod hoist;
 pub mod host_facts;
 pub mod ids;
 pub mod index;
 pub mod label_anchors;
 pub mod layer_axes;
+pub mod table_glyphs;
 pub mod links;
 pub mod lint;
 pub mod locate;

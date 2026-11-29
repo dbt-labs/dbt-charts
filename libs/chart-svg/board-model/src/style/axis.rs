@@ -870,10 +870,7 @@ pub struct TooltipSwatchStyle {
 #[derive(Debug, Clone, PartialEq, Model)]
 // One `range` names one field, so two bounds are two constraints.
 #[allow(clippy::duplicated_attributes)]
-#[model(
-    constraint(range(max_rows, ge = 1)),
-    constraint(range(group_limit, ge = 1))
-)]
+#[model(constraint(range(group_limit, ge = 1)))]
 pub struct TooltipStyle {
     /// Default tooltip value format.
     pub format: FormatName,
@@ -904,9 +901,6 @@ pub struct TooltipStyle {
     /// tints the row background; 'triangle' draws an edge-flush wedge in the
     /// box's left padding.
     pub active_marker: ActiveMarker,
-    /// Series rows a multi-row tooltip shows before folding the rest into '+N'.
-    /// One series past the cap shows as its own row instead of '+1'.
-    pub max_rows: u32,
     /// Series count at one x above which the tooltip shows only the hovered
     /// series and its total instead of every series.
     pub group_limit: u32,

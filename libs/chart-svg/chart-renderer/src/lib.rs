@@ -2,7 +2,6 @@
 //! no Vega-Lite, no JS runtime. One module per chart family; families own
 //! their payload structs and deserialize the raw `resolved` JSON themselves.
 
-pub mod annotation;
 mod axis_unit;
 pub mod board;
 pub mod common;
@@ -14,8 +13,6 @@ pub(crate) mod dash;
 pub mod embed_fonts;
 pub mod families;
 pub mod layout;
-pub(crate) mod placement;
-mod series_names;
 pub mod font_normalize;
 pub mod frame;
 pub mod href;
@@ -32,9 +29,7 @@ pub(crate) mod selected;
 pub mod sizing;
 pub mod step_band;
 pub mod svg;
-pub mod text;
-#[cfg(test)]
-mod dash_probe;
+pub(crate) use ::layout::text;
 #[cfg(test)]
 mod time_axis_laws;
 pub mod torn;
@@ -48,8 +43,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use diagnostic::{codes, Diagnostic, RenderOutput};
-use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape};
+use diagnostic::{Diagnostic, RenderOutput};
+use scene::Node;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -61,13 +56,7 @@ pub use title_shift::TitleShift;
 /// their render box was shrunk by (`common::card_box`). spark_bar is also
 /// a padding-shrunk SVG family but has no card-fill rect and reads this
 /// field for neither purpose.
-#[derive(Deserialize, Clone, Copy)]
-pub struct Padding {
-    pub left: f64,
-    pub right: f64,
-    pub top: f64,
-    pub bottom: f64,
-}
+pub use ::layout::geom::Insets as Padding;
 
 /// Semantic tone palette (`Style.tones` — board level, KpiTonesStyle):
 /// theme-provided hexes for the KPI support row (and, in production, table
@@ -217,6 +206,10 @@ pub struct BoardStyle {
     /// the board zone falls on. Absent is Sunday, d3's `timeWeek`.
     #[serde(default)]
     pub week_start: u8,
+    /// The first weekday the board's `regional.locale.time` states, 0 = Sunday; absent when the board states no time
+    /// locale, which lets weekly rows on a Sunday or a Monday choose their own week start.
+    #[serde(default)]
+    pub week_start_stated: Option<u8>,
     /// The board's resolved `regional.language`: the catalog every generated
     /// word prints from. Absent is `en`.
     #[serde(default)]
@@ -230,8 +223,10 @@ impl BoardStyle {
         ::bind::formats::locale::with_number_locale(&self.format_locale, || {
             ::bind::time_locale::with_time_locale(&self.time_locale, || {
                 ::bind::time_zone::with_time_zone(&self.time_zone, || {
-                    ::bind::time_locale::with_week_start(self.week_start, || {
-                        display_text::language::with_language(self.language, render)
+                    ::bind::time_locale::with_stated_week_start(self.week_start_stated, || {
+                        ::bind::time_locale::with_week_start(self.week_start, || {
+                            display_text::language::with_language(self.language, render)
+                        })
                     })
                 })
             })
@@ -274,43 +269,32 @@ pub struct PlaceholderFont {
 }
 
 impl PlaceholderStyle {
-    /// `placeholder.py::add_placeholder_overlay`'s text cased by `case`, and its
-    /// font weight as printed.
+    /// `placeholder.py::add_placeholder_overlay`'s text cased by `case` and its font weight as
+    /// printed: the same laws as `layout::placeholder::overlay`, read off the wire.
     pub fn overlay_label(&self, case: Option<&str>) -> Result<(String, String), Diagnostic> {
-        use d3rs::py_float::float_repr;
-        let overlay = &self.overlay;
-        let text = match case {
-            Some(case) if case != "none" => display_text::case::apply_case(&overlay.text, case)?,
-            _ => overlay.text.clone(),
-        };
-        let weight = match &overlay.font.weight {
-            Value::String(s) => s.clone(),
-            Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
-            Value::Number(n) => float_repr(n.as_f64().ok_or("placeholder font weight is not a number")?),
+        use ::board_model::facet::FontWeightValue;
+        let weight = match &self.overlay.font.weight {
+            Value::String(s) => FontWeightValue::Name(s.clone()),
+            Value::Number(n) => FontWeightValue::Number(n.as_f64().ok_or("placeholder font weight is not a number")?),
             other => return Err(format!("placeholder font weight {other} is neither a keyword nor a number").into()),
         };
-        Ok((text, weight))
+        let text = ::layout::placeholder::cased(&self.overlay.text, case)?;
+        Ok((text, ::layout::placeholder::weight_attr(&weight)))
     }
 
-    /// The overlay as nodes: a `width` x `height` wash and the label centered on it.
-    pub fn overlay_node(&self, width: f64, height: f64, family: &str, text: String, weight: String) -> Node {
+    /// `drawing` faded and the overlay laid over a `width` x `height` canvas, in `family`.
+    pub fn faded(&self, drawing: Vec<Node>, size: (f64, f64), family: &str, text: String, weight: String) -> Vec<Node> {
         let overlay = &self.overlay;
-        let wash = Node::rect(
-            Role::Chrome,
-            (0.0, 0.0, width, height),
-            Attrs::new().quick("class", "dbt-pointer-inert").quick("fill", overlay.background.as_str()),
-        );
-        let attrs = Attrs::new()
-            .quick("class", "dbt-pointer-inert")
-            .quick("text-anchor", "middle")
-            .quick("dominant-baseline", "middle")
-            .quick("font-family", family)
-            .num("font-size", overlay.font.size)
-            .quick("font-weight", weight)
-            .quick("fill", overlay.font.color.as_str());
-        let runs = vec![Run::Chars(Chars::new(text, Escape::Quick))];
-        let label = Node::new(Role::Label, attrs, Shape::Text { at: (width / 2.0, height / 2.0), bounds: None, runs });
-        Node::group(Role::Chrome, Attrs::new().quick("class", "placeholder-overlay"), vec![wash, label])
+        let overlay = ::layout::placeholder::Overlay {
+            opacity: self.opacity,
+            background: &overlay.background,
+            color: &overlay.font.color,
+            size: overlay.font.size,
+            family,
+            weight,
+            text,
+        };
+        ::layout::placeholder::faded(drawing, size, &overlay)
     }
 }
 
@@ -326,6 +310,7 @@ fn with_required_board_fields(mut style: Value) -> Value {
         serde_json::json!({"family": "'Inter Variable', 'Noto Emoji', Inter, system-ui, sans-serif", "size": 11.0})
     });
     fields.entry("font_color").or_insert(serde_json::json!("#313233"));
+    fields.entry("secondary_color").or_insert(serde_json::json!("#626366"));
     fields.entry("numeral_family").or_insert(serde_json::json!(common::TAB_FONT));
     fields.entry("column_block_share_warn_ratio").or_insert(serde_json::json!(0.4));
     fields
@@ -455,7 +440,7 @@ pub struct Payload {
     /// Where the host serves boards: a table's cell and row links are rewritten
     /// through it (`board_links.resolve_href`). Absent outside a board render.
     #[serde(default)]
-    pub link_context: Option<href::LinkContext>,
+    pub link_context: Option<::bind::links::LinkContext>,
     /// Every dataset production's own `build_chart_datasets` produced,
     /// keyed by query name — verbatim, no reshaping. `rows` is always
     /// `datasets[chart.query_name]`; a `chart.layers` entry whose own
@@ -652,18 +637,7 @@ pub enum ViewScale {
     Discrete,
 }
 
-/// `ERR-CHART-PAINTED-NO-MARKS`: production's guard for a chart whose every mark
-/// drew with zero width or height (`rendering.py`).
-pub(crate) fn painted_no_marks(card_width: f64, chart_id: Value, row_count: usize) -> Diagnostic {
-    Diagnostic::new(
-        &codes::ERR_CHART_PAINTED_NO_MARKS,
-        [
-            ("card_width", serde_json::json!(d3rs::py_float::format_g(card_width))),
-            ("chart_id", chart_id),
-            ("row_count", serde_json::json!(row_count)),
-        ],
-    )
-}
+pub(crate) use ::layout::labels_expr::painted_no_marks;
 
 /// The one place the wire's cell markers are decoded (`bind::rows::decode_cells`):
 /// every family reads plain numbers from `rows` and `datasets`.
@@ -676,9 +650,10 @@ impl<'de> Deserialize<'de> for Payload {
             .map_err(serde::de::Error::custom)?;
         #[cfg(not(test))]
         let mut payload = Payload::deserialize(deserializer)?;
-        payload.cell_text = Arc::new(::bind::rows::decode_cells(&mut payload.rows).map_err(serde::de::Error::custom)?);
-        for rows in payload.datasets.iter_mut().flat_map(HashMap::values_mut) {
-            ::bind::rows::decode_cells(rows).map_err(serde::de::Error::custom)?;
+        payload.cell_text = Arc::new(::bind::rows::decode_cells(&mut payload.rows, &payload.schema.rows).map_err(serde::de::Error::custom)?.text);
+        for (name, rows) in payload.datasets.iter_mut().flat_map(HashMap::iter_mut) {
+            let schema = payload.schema.datasets.get(name).ok_or_else(|| serde::de::Error::missing_field("schema"))?;
+            ::bind::rows::decode_cells(rows, schema).map_err(serde::de::Error::custom)?;
         }
         Ok(payload)
     }
@@ -770,7 +745,32 @@ fn render_family(
     payload: &Payload,
     fonts: &measure::FontBook,
 ) -> Result<(String, Option<f64>), Diagnostic> {
-    selected::settled(|| draw_family(payload, fonts))
+    let draw = || selected::settled(|| draw_family(payload, fonts));
+    match rows_week_start(payload) {
+        Some(day) => ::bind::time_locale::with_week_start(day, draw),
+        None => draw(),
+    }
+}
+
+/// The day a chart over weekly rows draws its weeks on, as the engine binds it (`bind::weekly`). `None` for any other chart and
+/// for rows that are not one date a week, which keep the board's.
+fn rows_week_start(payload: &Payload) -> Option<u8> {
+    let resolved = &payload.resolved;
+    if !matches!(resolved.get("chart_type")?.as_str()?, "line" | "area" | "bar" | "scatter") {
+        return None;
+    }
+    let x = resolved.get("x")?.as_str()?;
+    let texts: Vec<String> = payload
+        .rows
+        .iter()
+        .filter_map(|row| row.get(x))
+        .filter(|cell| !cell.is_null())
+        .map(|cell| match cell {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    ::bind::weekly::rows_week_start(&texts)
 }
 
 fn draw_family(
@@ -793,7 +793,7 @@ fn draw_family(
     // `None`), so no rows is its normal shape.
     // A custom template decides its own empty drawing: it gets `rows` as is.
     if chart_type == "custom" {
-        return families::custom::render(payload, fonts).map(|svg| (svg, None));
+        return families::custom::render(payload).map(|svg| (svg, None));
     }
     // A chart authored with no `x` or no `y` is an authoring state: it draws its empty frame.
     let authored_empty = unplotted(&payload.resolved, chart_type);
@@ -818,7 +818,7 @@ fn draw_family(
     payload_schema::refuse_text_measures(payload, chart_type)?;
     // A Vega-family root is `class="marks"`, the host of the hover markers.
     if chart_type == "callout" {
-        let (svg, natural_height) = families::callout::render_sized(payload)?;
+        let (svg, natural_height) = families::callout_card::render_sized(payload)?;
         return Ok((svg, Some(natural_height)));
     }
     let svg = match chart_type {
@@ -947,13 +947,11 @@ fn render_width_fitted(
     let chart_id = payload.resolved.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
     let actual_width = board::extract_svg_width(&svg)?;
     let orientation = payload.resolved.get("orientation").and_then(Value::as_str);
-    let corrected = sizing::support_table_width_correction(
+    let corrected = ::layout::plot::pad::support_table_width_correction(
         chart_id,
-        chart_type,
-        orientation,
+        chart_type == "bar" && orientation == Some("horizontal"),
         payload.width,
         actual_width,
-        constants::layout::SUPPORT_TABLE_PLOT_WIDTH_FLOOR_RATIO,
     )?;
     match corrected {
         None => Ok((svg, None)),
@@ -1055,7 +1053,7 @@ fn render_fitted_with_payload<'a>(
     let chart_id = natural.resolved.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
     // layout_sizing.py's `_correct_support_table_height` (the title
     // offset is a closed-form `plot_top` term, not part of this correction —
-    // `support_table_strip::support_table_title_offset_correction`): the
+    // `support_table::support_table_title_offset_correction`): the
     // SAME autosize:pad overshoot the width correction above measures on
     // the horizontal axis also overshoots vertically, so measure the
     // (possibly width-corrected) render's actual height and shrink again if
@@ -1072,7 +1070,7 @@ fn render_fitted_with_payload<'a>(
             return render_fitted_with_payload(slot, slot, fonts);
         }
     }
-    match sizing::support_table_height_correction(slot.height, actual_height) {
+    match ::layout::plot::pad::overshoot_correction(slot.height, actual_height) {
         None => Ok((svg, width_corrected_payload.map_or(Cow::Borrowed(natural), Cow::Owned), natural)),
         Some(shrunk_height) => {
             let mut corrected_payload = width_corrected_payload.unwrap_or_else(|| natural.clone());

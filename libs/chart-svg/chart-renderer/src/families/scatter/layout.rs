@@ -2,6 +2,7 @@
 //! both axes' label ink, the legends' stack and the annotations' reach; the marks, axes, legends and
 //! annotations are placed in the plot it settles on and returned as nodes.
 
+use ::bind::formats::locale::active_number_locale;
 use std::borrow::Cow;
 
 use measure::Measure;
@@ -9,20 +10,21 @@ use scene::{Attrs, Node, PathData, Role};
 
 use super::bind::Bound;
 use super::Frame;
-use super::{BarX, LogX, NominalRound, PlainXPaint, FacetX, LayeredLegend, LegendStack, LinearX, LogAxis, NO_EXTENT, PlainXAxis, PointDatum, RULE_POINT_SIZE, RuleFires, ScatterPanelOpts, XFrame, XLayers, YScale, category_text, color_legend_glyph_names, color_legend_layout, column_extent, date_axis, finite_frac, kept_reading, legend_entry_order, legend_gradient_id, linear_x_scale, log_x_axis, x_edge_pad, needs_band, plain_x_axis, point_glyph, point_scale_domain, point_x_padding, point_x_scale, quantitative_color, reads_chart_rows, rows_at, rule_aria, rule_point, shape_legend_fill, shape_merges_into_color, shape_scale_domain, size_legend, size_legend_nodes, unfilled_stroke, visible_tick_labels, x_has_nan_years, y_when_x_invalid};
+use super::{BarX, LogX, NominalRound, PlainXPaint, FacetX, LayeredLegend, LegendStack, LinearX, LogAxis, NO_EXTENT, PlainXAxis, PointDatum, RULE_POINT_AREA, RuleFires, ScatterPanelOpts, XFrame, XLayers, YScale, category_text, color_legend_glyph_names, color_legend_layout, column_extent, date_axis, finite_frac, kept_reading, legend_entry_order, legend_gradient_id, linear_x_scale, log_x_axis, x_edge_pad, needs_band, plain_x_axis, point_glyph, point_scale_domain, point_x_padding, point_x_scale, quantitative_color, reads_chart_rows, rows_at, rule_aria, rule_point, shape_legend_fill, shape_merges_into_color, shape_scale_domain, size_legend, size_legend_nodes, unfilled_stroke, visible_tick_labels, x_has_nan_years, y_when_x_invalid};
 use crate::{Padding, Payload};
 use crate::common::{AxisStyle, format_y_label, symbol_radius};
 use ::bind::rows::{row_num, row_str};
 use diagnostic::Diagnostic;
-use crate::families::{facet_compose, legend, multiples};
+use crate::families::{facet_compose, legend};
+use ::layout::facet::budget;
 use crate::families::axis_caption::{AxisCaption, CaptionScale, NumericScale, vega_axis_format};
 use crate::families::color_scale::{ContinuousColor, GradientAt};
 use crate::families::facet_compose::{GhostStyle, PanelGeometry, PanelXAxis};
 use crate::families::facet_title::{TitleLayout, layout_title};
 use crate::families::layers::{DualAxisTitles, LayerAxis, LayerAxisFrame, LayerAxisInk, LayerLabelStyle, LayerSide, MOVED_BASE_LABEL_PAD, OverlayBarLayer, OverlayLayer, YSides, layers_value_extent, panel_layer_rows, placed_bar_layer_marks};
-use crate::families::legend::{VEGA_LEGEND_OFFSET, stack_legends};
+use crate::families::legend::{stack_legends};
 use ::bind::temporal::{VegaType, infer_vega_type};
-use crate::frame::ChartFrame;
+use ::layout::chrome::frame::ChartFrame;
 use measure::FontBook;
 use serde_json::Value;
 use crate::vega_fit;
@@ -45,10 +47,10 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     if bound.r.multiples.is_some() {
         return Err("scatter: layout draws one plot; a multiples chart is composed by render".into());
     }
-    crate::annotation::reserve_key(
+    ::layout::plot::annotation::reserve_key(
         || layout_once(bound, cell, measure),
         || {
-            crate::annotation::force_numbers(&bound.r.annotations);
+            ::layout::plot::annotation::force_numbers(&bound.r.annotations);
             layout_once(bound, cell, measure)
         },
         |laid| &laid.diagnostics,
@@ -273,6 +275,9 @@ pub(super) fn fit(
     // The size value of each kept row, parallel to `kept` — empty when no
     // size channel is bound.
     let mut kept_size: Vec<f64> = Vec::new();
+    let mut cut_marks = 0;
+    let mut shown_kept: Vec<(f64, &serde_json::Map<String, Value>)> = Vec::new();
+    let y_pair = drawn_y_domain(ax_y, y_ladder_pass.2, !shared_layers.is_empty()).filter(|_| !ax_y.is_log_scale() && !y_nominal);
     // A layered facet's base layer carries the whole chart's data of its own, so
     // every panel draws every base mark.
     let base_rows: &[serde_json::Map<String, Value>] =
@@ -303,6 +308,12 @@ pub(super) fn fit(
         if !shown_by_view(row) {
             continue;
         }
+        // A cut mark still names its x category.
+        shown_kept.push((xv, row));
+        if yv.zip(y_pair).is_some_and(|(yv, (a, b))| !(a.min(b)..=a.max(b)).contains(&yv)) {
+            cut_marks += 1;
+            continue;
+        }
         if let Some(yv) = yv {
             kept_y.push(yv);
         }
@@ -311,17 +322,20 @@ pub(super) fn fit(
         }
         kept.push((xv, row));
     }
+    if let Some((lo, hi)) = y_pair.filter(|_| cut_marks > 0) {
+        diagnostic::warn(diagnostic::diag::warn_layer_data_outside_domain(r.id.as_str(), r.y.as_str(), y_dmin, y_dmax, lo, hi));
+    }
     // Layers on the shared scales join their domains (Vega-Lite unions them).
     y_dmin = y_dmin.min(layer_y_extent.0);
     y_dmax = y_dmax.max(layer_y_extent.1);
-    (y_dmin, y_dmax) = crate::annotation::widen_y((y_dmin, y_dmax), &r.annotations, crate::annotation::YAxis::Base, panel.filter(|o| o.independent_scale).map(|o| o.panel_key), ax_y.is_log_scale());
+    (y_dmin, y_dmax) = ::layout::plot::annotation::widen_y((y_dmin, y_dmax), &r.annotations, ::layout::plot::annotation::YAxis::Base, panel.filter(|o| o.independent_scale).map(|o| o.panel_key), ax_y.is_log_scale());
     if !x_nominal {
         x_min = x_min.min(layer_x_extent.0);
         x_max = x_max.max(layer_x_extent.1);
         // Annotation numbers join the extent as data does; a date axis takes
         // its annotation days in `date_axis`.
         if !x_dates {
-            (x_min, x_max) = crate::annotation::widen_numbers((x_min, x_max), &r.annotations);
+            (x_min, x_max) = ::layout::plot::annotation::widen_numbers((x_min, x_max), &r.annotations);
         }
     }
     // The color and shape scales read the rows Vega keeps over the whole
@@ -331,7 +345,7 @@ pub(super) fn fit(
         .filter(|shown| !shown.is_empty())
         .unwrap_or_else(|| drawn.clone());
     let whole_kept: Vec<(f64, &serde_json::Map<String, Value>)> = drawn.iter().map(|&row| (0.0, row)).collect();
-    let (category_rows, category_kept) = if r.whole_rows.is_some() { (domain_rows, whole_kept.as_slice()) } else { (payload.rows.as_slice(), kept.as_slice()) };
+    let (category_rows, category_kept) = if r.whole_rows.is_some() { (domain_rows, whole_kept.as_slice()) } else { (payload.rows.as_slice(), shown_kept.as_slice()) };
     // `_value_tooltip_field`'s own type inference (`infer_vega_type_from_
     // data`) would call an all-date-like nominal y "temporal" and format it
     // through `tooltip_header_date_expr` -- this port has no ported
@@ -389,7 +403,7 @@ pub(super) fn fit(
     let x_title_plain = crate::common::axis_title_text(&r.x, r.x_label.as_deref(), &r.field_labels)?;
     let facet_grid = ::bind::multiples::grid_counts(r.multiples.as_ref(), &r.panel_axes);
     let (x_box, y_box) = if panel.is_some() {
-        multiples::facet_title_boxes((payload.width, payload.height), (facet_grid.1, facet_grid.0), ax_y.mirror_requested("scatter")?, 0.0)
+        budget::facet_title_boxes((payload.width, payload.height), (facet_grid.1, facet_grid.0), ax_y.mirror_requested("scatter")?, 0.0)
     } else {
         ((svg_w, 1.0), (svg_h, 1.0))
     };
@@ -443,7 +457,7 @@ pub(super) fn fit(
             point_scale_domain(category_rows, category_kept, &r.x, None)?
         } else {
             let mut seen: Vec<String> = Vec::new();
-            for &(_, row) in &kept {
+            for &(_, row) in &shown_kept {
                 let category = category_text(row, &r.x);
                 if !seen.contains(&category) {
                     seen.push(category);
@@ -646,8 +660,8 @@ pub(super) fn fit(
             .axis_y
             .labels
             .spec()
-            .filter(|s| crate::families::temporal::is_time_format(s))
-            .map(|spec| crate::families::temporal::AuthoredTimeFormat::parse("scatter", Some(spec)))
+            .filter(|s| d3rs::format_spec::is_time_format(s))
+            .map(|spec| ::bind::time_format::AuthoredTimeFormat::parse("scatter", Some(spec)))
             .transpose()?
             .flatten();
         let spoken = crate::labels_expr::band_texts("y", &domain, &ax_y.labels).map_err(|e| format!("scatter: {e}"))?;
@@ -680,7 +694,7 @@ pub(super) fn fit(
             .iter()
             .filter_map(|row| kept_reading(row, r, x_nominal, x_dates, y_nominal)?.1)
             .fold(layer_y_extent, |(lo, hi), yv| (lo.min(yv), hi.max(yv)));
-        let (y_lo, y_hi) = crate::annotation::widen_y((y_lo, y_hi), &r.annotations, crate::annotation::YAxis::Base, panel.filter(|o| o.independent_scale).map(|o| o.panel_key), true);
+        let (y_lo, y_hi) = ::layout::plot::annotation::widen_y((y_lo, y_hi), &r.annotations, ::layout::plot::annotation::YAxis::Base, panel.filter(|o| o.independent_scale).map(|o| o.panel_key), true);
         // A layered spec reads the axis's own baked count where a lone chart's
         // log axis keeps d3's default.
         let y_tick_count = if overlays.is_empty() { 10 } else { ax_y.ticks.count.unwrap_or(6.0) as usize };
@@ -714,17 +728,7 @@ pub(super) fn fit(
         y_scale = Some(YScale::Bent(ax_y.transform(), (ladder.lo, ladder.hi)));
         layer_y_frac = Box::new(move |v| ladder.frac_from_top(v));
     } else {
-        let (y_min, y_max) = match authored_y_domain(ax_y, y_ladder_pass.2) {
-            // A layer union brings Vega-Lite's default `nice` back, which rounds an
-            // authored pair too.
-            Some((lo, hi)) if !shared_layers.is_empty() => {
-                if lo > hi {
-                    let (nice_hi, nice_lo) = d3rs::ticks::d3_nice(hi, lo, 10);
-                    (nice_lo, nice_hi)
-                } else {
-                    d3rs::ticks::d3_nice(lo, hi, 10)
-                }
-            }
+        let (y_min, y_max) = match drawn_y_domain(ax_y, y_ladder_pass.2, !shared_layers.is_empty()) {
             Some(pair) => pair,
             None => unauthored_measure_domain(ax_y, y_dmin, y_dmax, y_ladder_pass.2, !shared_layers.is_empty()),
         };
@@ -740,7 +744,7 @@ pub(super) fn fit(
         });
         // The ladder is the fitted domain's; the scale every consumer reads is widened past a padded tear.
         let (y_lo, y_hi) = match &y_tear {
-            Some(t) if t.padded => crate::torn::widen_past(y_transform, (y_min, y_max), t.tear.edge, t.tear.tear.pad() / y_ladder_pass.2),
+            Some(t) if t.padded => crate::torn::widen_past(y_transform, (y_min, y_max), t.tear.edge, crate::torn::pad(t.tear.tear.amplitude) / y_ladder_pass.2),
             _ => (y_min, y_max),
         };
         y_scale_caption = CaptionScale::Numeric { kind: NumericScale::of_axis(ax_y)?, domain: (y_lo, y_hi), format: vega_axis_format(ax_y, true)? };
@@ -981,7 +985,6 @@ pub(super) fn fit(
     // `chart.y_label or wide_measures_title(chart.wide_measures)?`), never
     // `slug_to_text` on the synthetic field name.
     let y_title_plain = crate::common::measure_title(&r.y, r.y_label.as_deref(), &r.wide_measures, &r.field_labels)?;
-    let base_y_title = y_title_plain.clone();
     let y_title_plain = if overlays.is_empty() || independent {
         y_title_plain
     } else {
@@ -995,8 +998,8 @@ pub(super) fn fit(
     let dual_titles = DualAxisTitles::new(independent, ax_y, r.y_label.as_deref());
     let (val_title_style, layer_title_style) = (dual_titles.base(ax_y), dual_titles.layer(ax_y));
     let y_title_extra = crate::common::y_title_extra(val_title_style, &y_title_text);
-    let x_title_w = crate::common::widest_title_line(&ax_x.title, &x_title_text, fonts)?;
-    let y_title_w = crate::common::widest_title_line(val_title_style, &y_title_text, fonts)?;
+    let x_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_x.title, &x_title_text, fonts)?;
+    let y_title_w = ::layout::chrome::axis_style::widest_title_line(val_title_style, &y_title_text, fonts)?;
     // Each independent layer's own scale, ladder, labels and title; an unpinned one
     // sits on the base's side.
     let (independents, layer_zero_rules) =
@@ -1012,7 +1015,7 @@ pub(super) fn fit(
                     .fold((0.0_f64, 0.0_f64), |(lo, hi), m| (lo.min(m.from).min(m.to), hi.max(m.from).max(m.to))),
                 OverlayLayer::Line(_) | OverlayLayer::Scatter(_) => p.value_extent(p.rows.iter()),
             };
-            let extent = crate::annotation::widen_y(extent, &r.annotations, crate::annotation::YAxis::Layer(i), None, false);
+            let extent = ::layout::plot::annotation::widen_y(extent, &r.annotations, ::layout::plot::annotation::YAxis::Layer(i), None, false);
             let frame = LayerAxisFrame {
                 family: "scatter",
                 ax_y,
@@ -1257,7 +1260,7 @@ pub(super) fn fit(
     };
     let value_label_size = value_label_font.and_then(|f| f.size).unwrap_or(11.0);
     let spot = value_labels
-        .map(|ml| crate::common::CaptionSpot::of(ml, None))
+        .map(|ml| ::layout::plot::placement::CaptionSpot::of(ml.position.as_deref().unwrap_or("top"), (ml.dx, ml.dy), None))
         .transpose()
         .map_err(|e| format!("scatter: {e}"))?;
     // Unread when no labels are drawn.
@@ -1471,14 +1474,14 @@ pub(super) fn fit(
 
     // The chart's own ink past the plot, set by the fit's ink closure on every
     // pass; the last write is the drawn size's.
-    let annotation_reach = std::cell::Cell::new(crate::annotation::Reach::default());
+    let annotation_reach = std::cell::Cell::new(::layout::plot::annotation::Reach::default());
     // The annotation maps at a plot size: the scales the marks draw with. A
     // scale an annotation cannot be mapped through is refused by name.
-    let annotation_ctx = |pw: f64, ph: f64| -> Result<crate::annotation::AnnotationCtx, Diagnostic> {
-        use crate::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
+    let annotation_ctx = |pw: f64, ph: f64| -> Result<::layout::plot::annotation::AnnotationCtx, Diagnostic> {
+        use ::layout::plot::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
         let refuse = |reason: &str| {
             let index = r.annotations.first().map_or(0, |a| a.index);
-            crate::annotation::model::payload_error(&r.id, index, reason)
+            ::layout::plot::annotation::model::payload_error(&r.id, index, reason)
         };
         let x = if x_nominal {
             let frame = x_frame(pw)?;
@@ -1715,7 +1718,7 @@ pub(super) fn fit(
                         if rule_shape {
                             b.union(
                                 &vega_fit::Bounds::new(0.0, ry, 0.0, ry)
-                                    .expand(crate::common::symbol_radius(RULE_POINT_SIZE)),
+                                    .expand(crate::common::symbol_radius(RULE_POINT_AREA)),
                             );
                         }
                     }
@@ -1729,16 +1732,16 @@ pub(super) fn fit(
                         if rule_shape {
                             b.union(
                                 &vega_fit::Bounds::new(rx, 0.0, rx, 0.0)
-                                    .expand(crate::common::symbol_radius(RULE_POINT_SIZE)),
+                                    .expand(crate::common::symbol_radius(RULE_POINT_AREA)),
                             );
                         }
                     }
                 }
                 // Annotation text clears the ink so far: axes, titles, marks.
-                annotation_reach.set(crate::annotation::Reach::past(b, pw, ph));
+                annotation_reach.set(::layout::plot::annotation::Reach::past(b, pw, ph));
                 let mut annotation_x2 = 0.0_f64;
                 if !r.annotations.is_empty() {
-                    if let Some(ab) = annotation_ctx(pw, ph).ok().and_then(|ctx| crate::annotation::bounds(&ctx)) {
+                    if let Some(ab) = annotation_ctx(pw, ph).ok().and_then(|ctx| ::layout::plot::annotation::bounds(&ctx)) {
                         b.union(&ab);
                         annotation_x2 = ab.x2;
                     }
@@ -1753,14 +1756,14 @@ pub(super) fn fit(
                 });
                 // A side legend clears annotation text past the plot too.
                 let right_edge = right_edge.max(annotation_x2);
-                let lx = right_edge + VEGA_LEGEND_OFFSET;
+                let lx = right_edge + ::layout::plot::legend::OFFSET;
                 let color_block = if legend_shown { Some((legend_w, legend_h)) } else { gradient_block(pw, ph)? };
                 let stack = legend_stack(color_block);
                 if edge_stack && !right_strip {
                     let x_bounds = (if y_left { -y_reach } else { 0.0 }, pw + ghost_reach);
                     let x_bounds = layer_axes.iter().fold(x_bounds, |bounds, la| la.widen_axes(bounds, pw, 0.0));
                     let x_bounds = (x_bounds.0, x_bounds.1.max(annotation_x2));
-                    let origin = legend::legend_origin(&r.legend.position, x_bounds, (x_axis.y1.min(annotation_ctx(pw, ph).ok().map_or(0.0, |c| crate::annotation::text_y1(&c))), x_axis.y2), (pw, ph), stack.size);
+                    let origin = legend::legend_origin(&r.legend.position, x_bounds, (x_axis.y1.min(annotation_ctx(pw, ph).ok().map_or(0.0, |c| ::layout::plot::annotation::text_y1(&c))), x_axis.y2), (pw, ph), stack.size);
                     legend_xy.set(origin);
                     if let Some(reach) = legend::legend_fit_bounds(&r.legend.position, origin, stack.size) {
                         b.union(&reach);
@@ -1885,12 +1888,12 @@ pub(super) fn fit(
         let value = lin.torn_edge(plot_w)?;
         let edge_px = if lin.frac(lin.domain_at(plot_w), value) < 0.5 { 0.5 } else { plot_w + 0.5 };
         let inward = crate::torn::torn_inward(edge_px, 0.0, plot_w);
-        Some((inward, edge_px, tear.cubics((0.5, plot_h + 0.5), edge_px, inward, value)))
+        Some((inward, edge_px, crate::torn::tear_cubics(tear.amplitude, (0.5, plot_h + 0.5), edge_px, inward, value)))
     });
     let y_rest = y_tear.as_ref().map(|t| {
         let edge_px = if t.bottom { plot_h + 0.5 } else { 0.5 };
         let inward = crate::torn::torn_inward(edge_px, 0.0, plot_h);
-        (inward, edge_px, t.tear.tear.cubics((0.5, plot_w + 0.5), edge_px, inward, t.tear.edge))
+        (inward, edge_px, crate::torn::tear_cubics(t.tear.tear.amplitude, (0.5, plot_w + 0.5), edge_px, inward, t.tear.edge))
     });
     // The tears' cubics, which the gridlines below run onto.
     let x_torn = x_rest.as_ref().map(|(inward, edge_px, cubics)| match &y_rest {
@@ -1982,7 +1985,7 @@ pub(super) fn fit(
     let annotations = (!r.annotations.is_empty()).then(|| annotation_ctx(plot_w, plot_h)).transpose()?;
     let under_annotations = plot.len();
     if let Some(ctx) = &annotations {
-        plot.extend(crate::annotation::nodes(ctx, crate::annotation::Plane::Background)?);
+        plot.extend(::layout::plot::annotation::nodes(ctx, ::layout::plot::annotation::Plane::Background)?);
     }
 
     // Points.
@@ -1990,7 +1993,7 @@ pub(super) fn fit(
         if color_domain.is_empty() {
             return Ok(r.style.single_series_fill.clone());
         }
-        crate::common::series_color(series, &color_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color)
+        crate::common::series_color(series, &color_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color)
     };
     // Any date x, even one typed ordinal, links as its ISO date.
     let x_law = if x_dates {
@@ -2209,7 +2212,7 @@ pub(super) fn fit(
             } else {
                 let yv = row_num(row, &r.y)
                     .ok_or_else(|| "scatter: internal error: tooltip y value missing".to_string())?;
-                r.style.tooltip_format.paint(yv).map_err(|e| format!("scatter: tooltip value {e}"))?
+                r.style.tooltip_format.paint(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?
             };
             let mut rows = vec![(x_axis_title.as_str(), x_value), (y_axis_title.as_str(), y_value)];
             if let Some(cf) = r.color.as_deref() {
@@ -2272,7 +2275,7 @@ pub(super) fn fit(
             };
             let yv = row_num(row, &r.y)
                 .ok_or_else(|| "scatter: internal error: tooltip y value missing".to_string())?;
-            let ys = r.style.tooltip_format.paint(yv).map_err(|e| format!("scatter: tooltip value {e}"))?;
+            let ys = r.style.tooltip_format.paint(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?;
             let series_title = display_text::language::tr("tooltip.series", None, &[])?;
             Some(format!("{x_axis_title}: {x_str}; {y_axis_title}: {ys}; {series_title}: {series}"))
         } else {
@@ -2308,7 +2311,7 @@ pub(super) fn fit(
             let stroke = if r.color.is_some() { channel_ink.clone() } else { ghost_ink.clone() };
             ghost_points.push((label.clone(), cx, cy, stroke, href.clone()));
             if r.shape.is_some() {
-                let glyph = point_glyph(r, row, &shape_domain, crate::common::symbol_radius(RULE_POINT_SIZE), None)?;
+                let glyph = point_glyph(r, row, &shape_domain, crate::common::symbol_radius(RULE_POINT_AREA), None)?;
                 ghost_symbols.push((glyph, cx, cy, fill.clone(), label.clone(), href.clone()));
             }
         }
@@ -2389,29 +2392,29 @@ pub(super) fn fit(
         let movable = value_labels.is_some_and(|ml| ml.auto);
         // An auto label of a point on the y axis that reads its tick's text only repeats the axis.
         let (value_label_marks, value_label_texts): (Vec<_>, Vec<_>) = if movable && paint_value_axis {
-            let ticks = crate::placement::tick_labels(&[(&value_axis_nodes, (0.0, 0.0))]);
+            let ticks = ::layout::plot::placement::tick_labels(&[(&value_axis_nodes, (0.0, 0.0))]);
             let edge_x = if y_left { 0.0 } else { plot_w };
             value_label_marks
                 .iter()
                 .cloned()
                 .zip(value_label_texts.iter().cloned())
-                .filter(|((cx, cy, ..), (text, _))| !((cx - edge_x).abs() < 1.0 && crate::placement::repeats_axis(*cy, text, &ticks).is_some()))
+                .filter(|((cx, cy, ..), (text, _))| !((cx - edge_x).abs() < 1.0 && ::layout::plot::placement::repeats_axis(*cy, text, &ticks).is_some()))
                 .unzip()
         } else {
             (value_label_marks.clone(), value_label_texts.clone())
         };
-        let preferred = crate::common::CaptionSpot { edge: None, align: value_label_align, baseline: value_label_baseline, dx: value_label_dx, dy: value_label_dy };
+        let preferred = ::layout::plot::placement::CaptionSpot { edge: None, align: value_label_align, baseline: value_label_baseline, dx: value_label_dx, dy: value_label_dy };
         let anchors: Vec<(f64, f64)> = value_label_marks.iter().map(|m| (m.0, m.1)).collect();
-        let sides = crate::placement::pair_sides(&anchors);
-        let grid_rows = crate::placement::grid_rows(&plot);
-        let reqs: Vec<crate::placement::LabelReq> = value_label_marks
+        let sides = ::layout::plot::placement::pair_sides(&anchors);
+        let grid_rows = ::layout::plot::placement::grid_rows(&plot);
+        let reqs: Vec<::layout::plot::placement::LabelReq> = value_label_marks
             .iter()
             .zip(&value_label_texts)
             .enumerate()
-            .map(|(owner, ((cx, cy, _, _, _, _, mark_r), (_, w)))| crate::placement::LabelReq {
+            .map(|(owner, ((cx, cy, _, _, _, _, mark_r), (_, w)))| ::layout::plot::placement::LabelReq {
                 anchor: (*cx, *cy),
                 width: *w,
-                preferred: sides[owner].filter(|_| movable).map_or(preferred, |side| crate::placement::pair_spot(side, (*cx, *cy), *w, value_label_size, plot_w, &grid_rows)),
+                preferred: sides[owner].filter(|_| movable).map_or(preferred, |side| ::layout::plot::placement::pair_spot(side, (*cx, *cy), *w, value_label_size, plot_w, &grid_rows)),
                 movable,
                 owner,
                 group: 0,
@@ -2420,10 +2423,10 @@ pub(super) fn fit(
                 gutter: None,
             })
             .collect();
-        let obstacles = crate::placement::obstacles(&plot, &[(&value_axis_nodes, (0.0, 0.0))], &r.canvas)?;
-        let mut field = crate::placement::Field { plot: (plot_w, plot_h), obstacles, paths: reqs.iter().map(|req| vec![req.anchor]).collect() };
+        let obstacles = ::layout::plot::placement::obstacles(&plot, &[(&value_axis_nodes, (0.0, 0.0))], &r.canvas).map_err(|e| e.to_string())?;
+        let mut field = ::layout::plot::placement::Field { plot: (plot_w, plot_h), obstacles, paths: reqs.iter().map(|req| vec![req.anchor]).collect() };
         let order: Vec<usize> = (0..reqs.len()).collect();
-        let spots = crate::placement::place_value_labels(&reqs, &order, value_label_size, &mut field);
+        let spots = ::layout::plot::placement::place_value_labels(&reqs, &order, value_label_size, &mut field);
         for ((cx, cy, aria, color, label_weight, href, _), ((text, w), spot)) in value_label_marks.iter().zip(value_label_texts.iter().zip(&spots)) {
             let Some(spot) = spot else { continue };
             let ink = vega_fit::text_ink(cx + spot.dx, cy + spot.dy, *w, value_label_size, spot.align, spot.baseline);
@@ -2446,7 +2449,7 @@ pub(super) fn fit(
         }
         let dropped = spots.iter().filter(|spot| spot.is_none()).count();
         if movable {
-            crate::placement::warn_value_labels_thinned(&r.id, dropped, spots.len());
+            ::layout::plot::placement::warn_value_labels_thinned(&r.id, dropped, spots.len());
         }
         if tooltip_labels {
             plot.push(::layout::contract::value_label_group(&format!("layer_{}_marks", fired_rule_count + 1), labels)?);
@@ -2483,12 +2486,12 @@ pub(super) fn fit(
             let x_text = match &temporal_x {
                 Some(axis) => axis.tooltip_date(&row_str(row, x_field))?,
                 None if native_affix && !x_nominal && x_field == r.x.as_str() => match row_num(row, x_field) {
-                    Some(xv) => x_tooltip_format.paint(xv)?,
+                    Some(xv) => x_tooltip_format.paint(&active_number_locale(), xv).map_err(|e| e.to_string())?,
                     None => row_str(row, x_field),
                 },
                 None => row_str(row, x_field),
             };
-            let val_text = if native_affix { layer_format.paint(val)? } else { val.to_string() };
+            let val_text = if native_affix { layer_format.paint(&active_number_locale(), val).map_err(|e| e.to_string())? } else { val.to_string() };
             Ok(Some(crate::contract::native_label(&[(x_title, x_text), (label.as_str(), val_text)])))
         };
         let caption = |row: &serde_json::Map<String, Value>, val: f64| describe_at(x_field, x_title, row, val);
@@ -2498,7 +2501,7 @@ pub(super) fn fit(
         let label_caption = |row: &serde_json::Map<String, Value>, val: f64| describe_at(&r.x, x_axis_title.as_str(), row, val);
         match overlay {
             OverlayLayer::Line(l) => {
-                let under = crate::annotation::DataMark::plot_marks(&plot);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
                 let line_subset = |subset: &[serde_json::Map<String, Value>], series_color: &str| -> Result<Vec<Node>, String> {
                     crate::families::layers::line_layer_marks(
                         index + 1,
@@ -2511,6 +2514,7 @@ pub(super) fn fit(
                             free_y: &y_of,
                             plot: (plot_w, plot_h),
                             clip: crate::families::layers::layer_clip(overlay.layer_type(), overlay.y(), rows, ax_y, false, independent),
+                            domain: y_pair,
                             clips: &clips,
                         },
                         false,
@@ -2540,7 +2544,7 @@ pub(super) fn fit(
                 let encoded = |row: &serde_json::Map<String, Value>| {
                     claim.row_color(&layered_legend.scale, sl.color.as_deref().expect("an encoded layer groups by color"), row)
                 };
-                let under = crate::annotation::DataMark::plot_marks(&plot);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
                 plot.extend(
                     crate::families::layers::scatter_layer_marks(
                         sl,
@@ -2607,7 +2611,7 @@ pub(super) fn fit(
                 let mut bars = knocked.marks;
                 let (sited, label_centers) = bar_label_sites(bl, rows, marks, plot_w)?;
                 let label_marks: Vec<_> = sited.iter().map(|&i| marks[i]).collect();
-                let under = crate::annotation::DataMark::plot_marks(&bars);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(&bars);
                 bars.extend(crate::families::bar::marks::layer_bar_labels(
                     bl,
                     rows,
@@ -2617,7 +2621,7 @@ pub(super) fn fit(
                     plot_h,
                     |mark| label_caption(mark.row, mark.value).expect("a plotted date parsed at resolve"),
                     crate::families::layers::layer_link(datum_link.as_ref(), (bl.query_name.as_deref(), r.query_name.as_deref())),
-                    (payload.board_style.as_ref(), bg, &under, &crate::placement::strikes(&plot, &r.canvas)?),
+                    (payload.board_style.as_ref(), bg, &under, &::layout::plot::placement::strikes(&plot, &r.canvas)?),
                     (
                         crate::families::layers::LabelCrowd { chart_id: &r.id, layer: index, fonts },
                         &sited.iter().map(|&i| bar_widths[i]).collect::<Vec<_>>(),
@@ -2651,13 +2655,13 @@ pub(super) fn fit(
         }
     }
     let annotations = annotations.map(|ctx| {
-        let mut occupied = crate::annotation::DataMark::plot_marks(&plot);
-        occupied.extend(crate::annotation::DataMark::labels_in(&plot, (0.0, 0.0)));
-        crate::annotation::AnnotationCtx { occupied, ..ctx }
+        let mut occupied = ::layout::plot::annotation::DataMark::plot_marks(&plot);
+        occupied.extend(::layout::plot::annotation::DataMark::labels_in(&plot, (0.0, 0.0)));
+        ::layout::plot::annotation::AnnotationCtx { occupied, ..ctx }
     });
     // Built where the data marks are known, painted right after the x axis so a rule on the plot edge covers its ticks.
     let foreground_annotations = match &annotations {
-        Some(ctx) => crate::annotation::nodes(ctx, crate::annotation::Plane::Foreground)?,
+        Some(ctx) => ::layout::plot::annotation::nodes(ctx, ::layout::plot::annotation::Plane::Foreground)?,
         None => Vec::new(),
     };
     if ghosts_on {
@@ -2676,19 +2680,9 @@ pub(super) fn fit(
             let mut symbols = Vec::new();
             for (glyph, cx, cy, fill, label, href) in &ghost_symbols {
                 let anchor = r.link_open.anchor(href.as_deref());
-                let symbol = Node::path(
-                    Role::Chrome,
-                    glyph.clone(),
-                    Attrs::new()
-                        .set("fill", fill.as_str())
-                        .num("stroke-width", 2.0)
-                        .num("opacity", 1.0)
-                        .extend(::layout::contract::aria_attrs(Some(label), ::layout::contract::ItemRole::Point)?),
-                )
-                .translate(*cx, *cy);
-                symbols.push(crate::href::linked(anchor, symbol));
+                symbols.push(crate::href::linked(anchor, ::layout::contract::ghost_symbol(glyph.clone(), (*cx, *cy), fill, label)?));
             }
-            plot.push(::layout::contract::mark_group("symbol", "ghost_symbol_marks", symbols)?);
+            plot.push(::layout::contract::ghost_symbol_layer(symbols)?);
         }
     }
 
@@ -2826,9 +2820,9 @@ pub(super) fn fit(
         (false, _) => plot_w + y_edge_at(plot_w, plot_h) + y_title_extra,
     };
     let x2 = layer_axes.iter().fold(x2, |edge, la| la.widen_axes((0.0, edge), plot_w, 0.0).1);
-    let annotation_x2 = annotations.as_ref().and_then(crate::annotation::bounds).map_or(0.0, |b| b.x2);
+    let annotation_x2 = annotations.as_ref().and_then(::layout::plot::annotation::bounds).map_or(0.0, |b| b.x2);
     let x2 = x2.max(annotation_x2);
-    let lx = x2.ceil() + VEGA_LEGEND_OFFSET;
+    let lx = x2.ceil() + ::layout::plot::legend::OFFSET;
     // The stack's origin: at the view ink's right edge on the right, else
     // where `legendParams` anchored it. A centered or end-aligned legend
     // slides every legend of the view together (`legend_shifts`).
@@ -2856,8 +2850,8 @@ pub(super) fn fit(
     let block = rects.iter().fold((0.0_f64, 0.0_f64), |(w, h), &(x, y, rw, rh)| (w.max(x + rw - base.0), h.max(y + rh - base.1)));
     let corner = if shape_legend.is_none() {
         legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), block, || {
-            let mut occupied = crate::annotation::DataMark::plot_marks(&plot);
-            occupied.extend(crate::annotation::DataMark::labels_in(&plot, (0.0, 0.0)));
+            let mut occupied = ::layout::plot::annotation::DataMark::plot_marks(&plot);
+            occupied.extend(::layout::plot::annotation::DataMark::labels_in(&plot, (0.0, 0.0)));
             occupied
         })
     } else {
@@ -2872,7 +2866,7 @@ pub(super) fn fit(
     if let Some((labels, lg)) = color_legend.as_ref().filter(|_| !layered) {
         let fills = color_domain
             .iter()
-            .map(|label| crate::common::series_color(label, &color_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color))
+            .map(|label| crate::common::series_color(label, &color_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color))
             .collect::<Result<Vec<_>, _>>()?;
         let glyphs = legend_glyph_names
             .iter()
@@ -2902,7 +2896,7 @@ pub(super) fn fit(
             .collect();
         let keys: Vec<Option<&str>> = legend_order.iter().map(|&idx| Some(color_domain[idx].as_str())).collect();
         let entries = match &r.legend_view {
-            Some(view) => view.entries(entries, &keys),
+            Some(view) => crate::legend_view::entries(view, entries, &keys),
             None => entries,
         };
         let (x, y) = (base.0 + color_off.0 + slide.0, base.1 + color_off.1 + slide.1);
@@ -2956,6 +2950,7 @@ pub(super) fn fit(
     let panel_layer_ink = panel.map(|_| layer_ink(plot_w, plot_h)).transpose()?;
     let plot_group = |children: Vec<Node>| Node::group(Role::Chrome, Attrs::new(), children).translate(group_x, group_y);
     let cuts = panel.map(|_| crate::families::facet_compose::PanelInk::new(&head, &plot_group, &plot, &[], Some(crate::families::facet_compose::ValueAxisAt::Plot(value_axis))));
+    let ghost_caption = ::layout::facet::compose::GhostCaption::of(&y_caption)?;
     let geometry = panel.zip(cuts).map(|(o, cuts)| {
         let (plot_left, plot_top) = (pad_l + left_margin, pad_t + top_margin);
         let (plot_right, plot_bottom) = (plot_left + plot_w, plot_top + plot_h);
@@ -2967,7 +2962,7 @@ pub(super) fn fit(
         }
         // So are the annotations' text and strokes, which the composite sizes
         // its row spacing from.
-        if let Some(mut marks) = annotations.as_ref().and_then(crate::annotation::bounds) {
+        if let Some(mut marks) = annotations.as_ref().and_then(::layout::plot::annotation::bounds) {
             marks.translate(plot_left, plot_top);
             ink.union(&marks);
         }
@@ -3072,7 +3067,7 @@ pub(super) fn fit(
                 Vec::new()
             },
             mirror_style: Some(GhostStyle {
-                caption: y_caption.clone(),
+                caption: ghost_caption,
                 val_font_size: y_font_size,
                 val_weight: y_label_weight.clone(),
                 val_style: ax_y.labels.font.style.clone(),
@@ -3120,13 +3115,27 @@ pub(super) struct Fitted {
 /// (`authored_domain_pair`), exactly as the legacy arm does. `scale.padding`
 /// widens the pair by that many pixels of the `plot_h`-tall range first
 /// (Vega's `padLinear`), and the nice rounding runs on the padded pair. A
-/// datum outside the (niced) pair is drawn unclipped past the plot edge while
-/// `autosize: fit` grows the view around it.
+/// datum outside the (niced) pair is not drawn and is warned on a linear axis; a log axis still
+/// draws it past the plot edge.
 pub(super) fn authored_y_domain(ax_y: &AxisStyle, plot_h: f64) -> Option<(f64, f64)> {
     let (lo, hi) = ax_y.coerced_continuous_domain()?;
     let pad = ax_y.scale.get("padding").and_then(Value::as_f64).unwrap_or(0.0);
     let (lo, hi) = vega_fit::pad_domain((lo, hi), plot_h, pad, ax_y.transform());
     Some(crate::families::cartesian::authored_domain_pair(ax_y, lo, hi))
+}
+
+/// The y pair a linear scatter draws when one is authored: `authored_y_domain`, niced again when
+/// layers share the scale (their union brings Vega-Lite's default `nice` back).
+pub(super) fn drawn_y_domain(ax_y: &AxisStyle, plot_h: f64, layered: bool) -> Option<(f64, f64)> {
+    let (lo, hi) = authored_y_domain(ax_y, plot_h)?;
+    Some(match (layered, lo > hi) {
+        (false, _) => (lo, hi),
+        (true, true) => {
+            let (nice_hi, nice_lo) = d3rs::ticks::d3_nice(hi, lo, 10);
+            (nice_lo, nice_hi)
+        }
+        (true, false) => d3rs::ticks::d3_nice(lo, hi, 10),
+    })
 }
 
 /// A y fraction's pixel position on a plot `extent` tall; `scale.round` rounds

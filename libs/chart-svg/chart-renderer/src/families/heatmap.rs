@@ -8,38 +8,36 @@
 pub mod bind;
 pub mod layout;
 
-use diagnostic::codes;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use crate::contract::HeatmapValue;
 use diagnostic::{warn, Diagnostic};
-use crate::constants::axis::GRADIENT_NICE_TICK_COUNT;
 use crate::layout::Rect;
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::common::{ScaleTarget, AxisStyle, Font, FormatSlot, StyleChannel, TitleStyle};
-use ::bind::rows::{row_num, row_str, ChartSort};
+use crate::common::{ScaleTarget, AxisStyle, ResolvedFormat, StyleChannel};
+use ::bind::rows::{row_num, row_str, ChartSort, NULL_CATEGORY};
 use crate::families::cartesian::BandScale;
 use crate::families::color_scale::{continuous_gradient_def, ContinuousColor};
 use scene::{Attrs, Chars, Escape, Node, Role, Run, Shape, Transform};
 use print::print;
 use crate::families::heatmap_facet::first_appearance;
 use crate::families::legend::{
-    gradient_labeled_values, gradient_length, gradient_tick_count, unit_position, LegendConfig, LegendEntry,
+    gradient_labeled_values, gradient_length, gradient_tick_count, LegendConfig, LegendEntry,
     LegendSymbol, GRADIENT_STOP_TICKS,
 };
 use ::bind::temporal::{infer_vega_type, VegaType};
 use measure::{FontBook, Measure};
-use crate::vega_fit;
 use crate::Payload;
+pub(crate) use ::layout::families::heatmap::{cell_rect, described, painted_stroke, stroke_attrs as layout_stroke_attrs, stroke_reach as layout_stroke_reach, tick_line, RectPaint};
 
 /// `utils.py::_BREATHING_ROOM_PX` — the gap production leaves between an
 /// own-side label's near edge and the plot it grows toward.
 pub(crate) const BREATHING_ROOM_PX: f64 = 4.0;
-/// Vega's `config.axis.translate`: every axis group is drawn half a pixel in
-/// from its anchor so 1px strokes land on a pixel boundary.
-pub(crate) const AXIS_TRANSLATE: f64 = 0.5;
+pub(crate) use ::layout::chrome::axis_style::AXIS_TRANSLATE;
 
 /// The tick count of a symbol legend over a continuous scale (Vega's `legend.tickCount` default).
 pub(crate) const SYMBOL_LEGEND_TICK_COUNT: usize = 5;
@@ -78,7 +76,7 @@ pub(crate) struct HeatmapResolved {
     link_open: crate::href::LinkOpen,
     /// The host's board URL scheme, from the payload; rewrites each datum href.
     #[serde(skip)]
-    link_context: Option<crate::href::LinkContext>,
+    link_context: Option<::bind::links::LinkContext>,
     /// Authored axis titles (`x_label`/`y_label`); the field's own name
     /// stands in for an absent one (`resolve_xy_titles`).
     #[serde(default, deserialize_with = "crate::common::de_nonempty_string")]
@@ -107,7 +105,7 @@ pub(crate) struct HeatmapResolved {
     pub(crate) series_palette: Vec<String>,
     /// The tiles the cells and legend swatches paint with when the chart opts into patterns.
     #[serde(skip)]
-    pub(crate) patterns: crate::pattern::PatternPlan,
+    pub(crate) patterns: ::layout::pattern::PatternPlan,
     /// Board-wide value→slot bindings; one bound to the color field refuses.
     #[serde(default)]
     pub(crate) category_colors: Vec<crate::common::CategoryColorScale>,
@@ -124,7 +122,7 @@ pub(crate) fn drop_invalid_color_rows(
     let valid = |row: &serde_json::Map<String, Value>| match kind {
         ColorKind::Categories => true,
         ColorKind::Dates => row.get(field).and_then(date_cell_day).is_some(),
-        ColorKind::Gradient => row_num(row, field).is_some_and(f64::is_finite),
+        ColorKind::Gradient => ::bind::families::heatmap::has_finite_color(row, field),
     };
     rows.into_iter().filter(|row| valid(row)).collect()
 }
@@ -228,7 +226,8 @@ impl ColorGradient {
         field: &str,
         legend_drawn: bool,
     ) -> Result<(f64, f64, Vec<f64>, Option<ContinuousColor>), Diagnostic> {
-        let (min, max, ticks) = gradient_ladder(rows, field, self, legend_drawn)?;
+        let bounds = self.domain.unwrap_or_default();
+        let (min, max, ticks) = ::bind::color_scale::gradient_ladder(rows, field, (bounds.min, bounds.max), self.nice, legend_drawn)?;
         let baked = self.resolved_stops.len() >= 2;
         if baked && self.hinge.is_none() {
             return Ok((min, max, ticks, None));
@@ -250,15 +249,7 @@ impl ColorGradient {
         let Some(pivot) = scale.pivot else {
             return Ok((min, max, ticks, Some(scale)));
         };
-        let mut ticks = if ticks.len() == 2 {
-            vec![scale.lo, scale.hi]
-        } else {
-            d3rs::ticks::d3_ticks(scale.lo, scale.hi, GRADIENT_NICE_TICK_COUNT)
-        };
-        if !ticks.contains(&pivot) {
-            ticks.push(pivot);
-            ticks.sort_by(f64::total_cmp);
-        }
+        let ticks = ::bind::color_scale::pivot_ticks(&ticks, (scale.lo, scale.hi), pivot);
         Ok((scale.lo, scale.hi, ticks, Some(scale)))
     }
 }
@@ -278,7 +269,7 @@ impl<'a> GradientColors<'a> {
 
     pub(crate) fn at(self, min: f64, max: f64, value: f64) -> Result<String, String> {
         match self {
-            Self::Stops(stops) => interp_color(stops, min, max, value),
+            Self::Stops(stops) => ::bind::color_scale::interp_color(stops, min, max, value),
             Self::Scale(scale) => Ok(scale.fill(value)),
         }
     }
@@ -294,36 +285,25 @@ pub(crate) struct RectMark {
 }
 
 impl RectMark {
-    /// The stroke that paints on a cell: its color and width, `None` without a
-    /// color, a positive width, or a visible mark.
+    /// The stroke that paints on a cell (`layout`'s `painted_stroke`).
     fn painted_stroke(&self) -> Option<(&crate::common::Stroke, &str, f64)> {
         let stroke = self.stroke.as_ref()?;
-        let (color, width) = (stroke.color.as_deref()?, stroke.width?);
-        (width > 0.0 && color != "none" && self.opacity != Some(0.0)).then_some((stroke, color, width))
+        let (color, width) = painted_stroke(stroke.color.as_deref(), stroke.width, self.opacity)?;
+        Some((stroke, color, width))
     }
 
-    /// How far a painted stroke grows the cells' bounds: Vega's `boundStroke`
-    /// expands them by the full stroke width on every side.
+    /// How far a painted stroke grows the cells' bounds (`layout`'s `stroke_reach`).
     pub(crate) fn stroke_reach(&self) -> f64 {
-        self.painted_stroke().map_or(0.0, |(_, _, width)| width)
+        let stroke = self.stroke.as_ref();
+        layout_stroke_reach(stroke.and_then(|stroke| stroke.color.as_deref()), stroke.and_then(|stroke| stroke.width), self.opacity)
     }
 
     /// The cell stroke attributes Vega writes for a stroked rect: nothing
     /// without a painted stroke, then the cap, join and dash.
     pub(crate) fn stroke_attrs(&self) -> Result<Attrs, String> {
         let Some((stroke, color, width)) = self.painted_stroke() else { return Ok(Attrs::new()) };
-        let mut attrs = Attrs::new().set("stroke", color).set("stroke-width", width.to_string());
-        if let Some(cap) = &stroke.cap {
-            attrs = attrs.set("stroke-linecap", cap.as_str());
-        }
-        if let Some(join) = &stroke.join {
-            attrs = attrs.set("stroke-linejoin", join.as_str());
-        }
-        if let Some(dasharray) = &stroke.dasharray {
-            let raw = dasharray.as_str().ok_or("heatmap: a rect mark stroke dasharray is not a string of lengths")?;
-            attrs = attrs.set("stroke-dasharray", crate::step_band::dasharray(&crate::step_band::parse("heatmap", raw, false)?, None));
-        }
-        Ok(attrs)
+        let dasharray = stroke.dasharray.as_ref().map(|dash| dash.as_str().ok_or("heatmap: a rect mark stroke dasharray is not a string of lengths")).transpose()?;
+        layout_stroke_attrs(color, width, (stroke.cap.as_deref(), stroke.join.as_deref()), dasharray)
     }
 }
 
@@ -343,7 +323,7 @@ pub(crate) struct HeatmapStyle {
     /// spec alone (the color encoding takes `tooltip_format.spec`,
     /// `emitters/heatmap.py:400`) and falls back to comma-integer.
     #[serde(default)]
-    pub(crate) tooltip_format: Option<FormatSlot>,
+    pub(crate) tooltip_format: Option<ResolvedFormat>,
     /// Width-resolved OBJECT title font — see `common::effective_title_style`.
     #[serde(default)]
     pub(crate) title_font: Option<Font>,
@@ -358,7 +338,7 @@ pub(crate) struct HeatmapStyle {
     pub(crate) strip_key: bool,
     /// The strip's two values print in the value-label format, not the tooltip's.
     #[serde(default)]
-    pub(crate) strip_key_format: Option<FormatSlot>,
+    pub(crate) strip_key_format: Option<ResolvedFormat>,
     #[serde(default)]
     pub(crate) strip_key_is_house: bool,
 }
@@ -367,7 +347,7 @@ impl HeatmapResolved {
     pub(crate) fn from_payload(payload: &Payload) -> Result<Self, String> {
         let mut r: Self = Deserialize::deserialize(&payload.resolved).map_err(|e| format!("heatmap payload: {e}"))?;
         r.series_palette = payload.series_palette(&r.palette);
-        r.patterns = crate::pattern::PatternPlan::from_resolved(&payload.resolved)?;
+        r.patterns = crate::pattern::plan(&payload.resolved)?;
         if r.style.tints {
             if !r.patterns.is_active() {
                 return Err(diagnostic::refuse!("heatmap: `tints` without a pattern ramp is not supported"));
@@ -406,7 +386,7 @@ pub(crate) fn y_labels_own_side(ax_y: &crate::common::AxisStyle, y_is_date: bool
 /// fill each takes.
 pub(crate) struct CategoryScale {
     pub(crate) domain: Vec<String>,
-    pub(crate) fills: Vec<crate::pattern::Paint>,
+    pub(crate) fills: Vec<::layout::pattern::Paint>,
     /// What each entry's legend swatch fills with: its pattern, never the small-cell tint.
     pub(crate) swatches: Vec<String>,
     /// Vega keys the domain by each value's text, so a null and the text
@@ -419,7 +399,7 @@ pub(crate) struct CategoryScale {
 impl CategoryScale {
     /// A scale whose entries are plain colors: a family with no pattern channel.
     pub(crate) fn plain(domain: Vec<String>, fills: Vec<String>) -> Self {
-        let paints = fills.iter().cloned().map(crate::pattern::Paint::Color).collect();
+        let paints = fills.iter().cloned().map(::layout::pattern::Paint::Color).collect();
         Self { domain, fills: paints, swatches: fills, null_is_js: false }
     }
 }
@@ -429,7 +409,7 @@ impl CategoryScale {
 /// palette slot its place in the domain gave it.
 pub(crate) fn category_legend_entries<'a>(scale: &'a CategoryScale, authored: Option<&[String]>) -> Vec<LegendEntry<'a>> {
     let names: Vec<&str> = scale.domain.iter().map(String::as_str).collect();
-    ::bind::legend::legend_order(authored, &names)
+    ::bind::legend::legend_order(authored, &names, None)
         .into_iter()
         .map(|i| LegendEntry {
             label: &scale.domain[i],
@@ -457,7 +437,7 @@ pub(crate) struct HeaderFmt<'a> {
     time: ::bind::time_axis::TimeAxis,
     tu: Option<::bind::temporal::TimeUnit>,
     standard_date: bool,
-    format: Option<crate::families::temporal::AuthoredTimeFormat<'a>>,
+    format: Option<::bind::time_format::AuthoredTimeFormat<'a>>,
 }
 
 impl<'a> HeaderFmt<'a> {
@@ -470,7 +450,7 @@ impl<'a> HeaderFmt<'a> {
             time,
             tu,
             standard_date: ::bind::temporal::x_is_standard_date(types, field, &strs)?,
-            format: crate::families::temporal::AuthoredTimeFormat::parse(
+            format: ::bind::time_format::AuthoredTimeFormat::parse(
                 "heatmap",
                 crate::families::temporal::grain_format(&axis.grain_formats, tu),
             )?,
@@ -491,7 +471,7 @@ pub(crate) struct CellPaint<'a> {
     pub(crate) fill: CellFill<'a>,
     /// The tooltip's value title and format, or `None` when the chart paints
     /// no tooltip.
-    pub(crate) tooltip: Option<(String, &'a FormatSlot)>,
+    pub(crate) tooltip: Option<(String, &'a ResolvedFormat)>,
     pub(crate) x_header: HeaderFmt<'a>,
     pub(crate) y_header: HeaderFmt<'a>,
     /// Vega's default description of a multi-measure cell: its x column and its measure, each `field: value`.
@@ -501,7 +481,7 @@ pub(crate) struct CellPaint<'a> {
     pub(crate) mirror: bool,
     /// A facet panel's rules carry the plain channel titles instead of the cell's structured label.
     pub(crate) ghost_titles: Option<(&'a str, &'a str)>,
-    pub(crate) patterns: &'a crate::pattern::PatternPlan,
+    pub(crate) patterns: &'a ::layout::pattern::PatternPlan,
     pub(crate) conditional: Option<&'a std::collections::BTreeMap<String, Vec<crate::conditional::MarkRule>>>,
     pub(crate) labels: Option<CellLabeling<'a>>,
 }
@@ -521,10 +501,9 @@ impl<'a> CellLabeling<'a> {
 
     /// The label of one cell, or `None` where its `labels.field` is null. The value is the cell's
     /// color measure, a category's own name, a date as the legend spells it, or the `labels.field` column. The ink is the
-    /// rule's or the author's font color, else whichever of the canvas color and [`opposite_ink`]
-    /// reads better on the cell's fill, deepened only where neither clears the floor.
+    /// rule's or the author's font color, else the one `label_ink` finds to read on the cell's fill.
     fn of_cell(&self, row: &serde_json::Map<String, Value>, value: Option<LabelValue>, fill: &str, patch: &crate::conditional::MarkPatch) -> Result<Option<CellLabel>, String> {
-        let is_house = self.ml.format.as_ref().is_some_and(FormatSlot::is_house);
+        let is_house = self.ml.format.as_ref().is_some_and(ResolvedFormat::is_house);
         let text = match (&self.ml.field, value) {
             (None, Some(LabelValue::Number(value))) => crate::common::format_mark_label(self.ml.format.as_ref(), value, is_house)?,
             (None, Some(LabelValue::Text(text))) => text,
@@ -537,38 +516,10 @@ impl<'a> CellLabeling<'a> {
                 text
             }
         };
-        let ink = match patch.font_color.clone().or_else(|| self.ml.font.as_ref().and_then(|f| f.color.clone())) {
-            Some(ink) => ink,
-            None => {
-                let ground = if fill == "none" { self.canvas } else { fill };
-                let floor = crate::constants::contrast::LABEL_INK_MIN_CONTRAST;
-                let opposite = opposite_ink(self.canvas)?;
-                let contrast = |ink: &str| dbt_charts_color::wcag_contrast(&hex(ink)?, &hex(ground)?);
-                let pick = if contrast(self.canvas)? >= contrast(&opposite)? { self.canvas } else { opposite.as_str() };
-                dbt_charts_color::readable_ink_on_fill(pick, ground, floor)?
-            }
-        };
+        let authored = patch.font_color.as_deref().or_else(|| self.ml.font.as_ref().and_then(|f| f.color.as_deref()));
+        let ink = ::layout::families::heatmap::label_ink(authored, self.canvas, fill)?;
         Ok(Some(CellLabel { text, ink, weight: patch.font_weight.clone() }))
     }
-}
-
-/// The neutral label ink on a light canvas.
-const NEUTRAL_INK: &str = "#313233";
-
-/// [`NEUTRAL_INK`], moved across `canvas` until it stands as far
-/// from it as that ink stands from white: `#313233` itself on a light canvas, an equally strong
-/// light gray on a dark one.
-fn opposite_ink(canvas: &str) -> Result<String, String> {
-    let neutral = NEUTRAL_INK;
-    let canvas = hex(canvas)?;
-    let strength = dbt_charts_color::wcag_contrast(neutral, "#ffffff")?;
-    let reachable = dbt_charts_color::wcag_contrast("#000000", &canvas)?.max(dbt_charts_color::wcag_contrast("#ffffff", &canvas)?);
-    dbt_charts_color::readable_ink_on_fill(neutral, &canvas, strength.min(reachable))
-}
-
-fn hex(color: &str) -> Result<String, String> {
-    let (r, g, b, _) = dbt_charts_color::parse_css_color(color)?;
-    Ok(dbt_charts_color::rgb01_to_hex(r, g, b))
 }
 
 /// What a cell's label prints when no `labels.field` names a column: the color measure (formatted),
@@ -586,19 +537,6 @@ pub(crate) struct CellLabel {
     weight: Option<String>,
 }
 
-/// The face the value labels paint in, and where they sit against the cell's center.
-pub(crate) struct ValueLabelFace {
-    family: String,
-    size: f64,
-    weight: String,
-    style: Option<String>,
-    dx: f64,
-    dy: f64,
-}
-
-/// A label keeps this much clear of its cell's edge, or it is omitted.
-const LABEL_CELL_PADDING: f64 = 2.0;
-
 /// How a cell's rect draws: its opacity and stroke, and how far the stroke grows its bounds.
 pub(crate) struct CellMarks {
     pub(crate) opacity: f64,
@@ -607,7 +545,7 @@ pub(crate) struct CellMarks {
     /// The painted stroke's color and width, which a conditional rule overrides one at a time.
     stroke_color: Option<String>,
     stroke_width: Option<f64>,
-    labels: Option<ValueLabelFace>,
+    labels: Option<::bind::bound::CellLabelFace>,
 }
 
 impl CellMarks {
@@ -617,11 +555,11 @@ impl CellMarks {
             Some(ml) => {
                 ml.refuse_anchors("heatmap")?;
                 let (family, size) = crate::common::value_label_face(ml.font.as_ref(), board_style)?;
-                Some(ValueLabelFace {
+                Some(::bind::bound::CellLabelFace {
                     family,
                     size,
                     weight: ml.font.as_ref().map_or_else(|| "400".into(), |f| f.weight_str()),
-                    style: ml.font.as_ref().and_then(|f| f.style.clone()),
+                    slant: ml.font.as_ref().and_then(|f| f.style.clone()),
                     dx: ml.dx.unwrap_or(0.0),
                     dy: ml.dy.unwrap_or(0.0),
                 })
@@ -678,7 +616,7 @@ pub(crate) fn tooltip_value_title(r: &HeatmapResolved) -> Result<Option<String>,
 pub(crate) struct Cell {
     pub(crate) x: usize,
     pub(crate) y: usize,
-    pub(crate) fill: crate::pattern::Paint,
+    pub(crate) fill: ::layout::pattern::Paint,
     /// The `aria-label` of the cell's rect.
     pub(crate) aria: Option<String>,
     pub(crate) href: Option<(String, crate::href::LinkOpen)>,
@@ -722,25 +660,25 @@ pub(crate) fn bind_cells(
                 let Some(cv) = row_num(row, c.color_field) else { continue };
                 let paint = match c.patterns.spec() {
                     // A pattern ramp stands for the gradient: inked in the end of it the value leans to.
-                    Some(spec) if spec.scale != crate::pattern::Scale::Category => {
-                        let end = if spec.scale == crate::pattern::Scale::Diverging && cv < 0.0 { min } else { max };
+                    Some(spec) if spec.scale != board_model::palette::PatternKind::Categorical => {
+                        let end = if spec.scale == board_model::palette::PatternKind::Diverging && cv < 0.0 { min } else { max };
                         c.patterns.step(c.patterns.step_of(cv, min, max)?, &colors.at(min, max, end)?)?
                     }
-                    _ => crate::pattern::Paint::Color(colors.at(min, max, cv)?),
+                    _ => ::layout::pattern::Paint::Color(colors.at(min, max, cv)?),
                 };
                 (paint, HeatmapValue::Number(cv), Some(LabelValue::Number(cv)))
             }
             CellFill::Dates { min, max, aware } => {
                 let Some(day) = row.get(c.color_field).and_then(date_cell_day) else { continue };
                 // A date label reads as the legend does; the tooltip prints the epoch milliseconds as a number.
-                let text = if c.labels.is_some() { Some(LabelValue::Text(legend_date_label(day, aware)?)) } else { None };
-                (crate::pattern::Paint::Color(date_color(min, max, day)), HeatmapValue::Number(day * MS_PER_DAY), text)
+                let text = if c.labels.is_some() { Some(LabelValue::Text(::layout::families::heatmap::legend_date_label(day, aware)?)) } else { None };
+                (::layout::pattern::Paint::Color(date_color(min, max, day)), HeatmapValue::Number(day * MS_PER_DAY), text)
             }
             CellFill::Categories(scale) => {
                 let null_cell = row.get(c.color_field).is_none_or(Value::is_null);
                 let name = if null_cell { NULL_CATEGORY.to_string() } else { row_str(row, c.color_field) };
                 if name == NULL_CATEGORY && null_cell != scale.null_is_js {
-                    (crate::pattern::Paint::Color("none".to_string()), HeatmapValue::Category(NULL_CATEGORY), None)
+                    (::layout::pattern::Paint::Color("none".to_string()), HeatmapValue::Category(NULL_CATEGORY), None)
                 } else {
                     let slot = scale
                         .domain
@@ -777,7 +715,7 @@ pub(crate) fn bind_cells(
         };
         let href = c.link.as_ref().map(|link| link.href(row)).transpose()?;
         let ghost = if c.mirror { ghost_label.or_else(|| aria.clone()) } else { None };
-        let fill = patch.fill.clone().map_or(fill, crate::pattern::Paint::Color);
+        let fill = patch.fill.clone().map_or(fill, ::layout::pattern::Paint::Color);
         let label = match &c.labels {
             Some(labeling) => labeling.of_cell(row, label_value, fill.color(), &patch)?,
             None => None,
@@ -797,7 +735,6 @@ pub(crate) fn cell_nodes(
     fonts: &measure::FontBook,
 ) -> Result<Vec<Node>, String> {
     use crate::contract::{ghost_layer, GhostRule, GhostRun};
-    use ::layout::contract::{aria_attrs, mark_group, ItemRole};
     let (cell_w, cell_h) = (x_scale.bandwidth(), y_scale.bandwidth());
     let mut nodes = Vec::with_capacity(cells.len() + 1);
     let mut rules = Vec::new();
@@ -807,8 +744,8 @@ pub(crate) fn cell_nodes(
         // A patterned cell outlines in its ink in place of the theme's cell stroke.
         let patch = &cell.patch;
         let stroke = match cell.fill {
-            crate::pattern::Paint::Pattern(_) => Attrs::new().set("stroke", &paint.stroke).num("stroke-width", paint.stroke_w),
-            crate::pattern::Paint::Color(_) if patch.stroke.is_some() || patch.stroke_w.is_some() => {
+            ::layout::pattern::Paint::Pattern(_) => Attrs::new().set("stroke", &paint.stroke).num("stroke-width", paint.stroke_w),
+            ::layout::pattern::Paint::Color(_) if patch.stroke.is_some() || patch.stroke_w.is_some() => {
                 let color = patch.stroke.as_ref().or(marks.stroke_color.as_ref());
                 let width = patch.stroke_w.or(marks.stroke_width);
                 let (Some(color), Some(width)) = (color, width) else {
@@ -816,19 +753,11 @@ pub(crate) fn cell_nodes(
                 };
                 Attrs::new().set("stroke", color.as_str()).set("stroke-width", width.to_string())
             }
-            crate::pattern::Paint::Color(_) => marks.stroke.clone(),
+            ::layout::pattern::Paint::Color(_) => marks.stroke.clone(),
         };
-        let rect = Node::rect(
-            Role::Mark { layer: 0, series: None, datum: Some(datum) },
-            (cx, cy, cell_w, cell_h),
-            Attrs::new()
-                .set("fill", &paint.fill)
-                .extend(stroke)
-                .num("opacity", patch.opacity.unwrap_or(marks.opacity))
-                .extend(aria_attrs(cell.aria.as_deref(), ItemRole::RectMark)?),
-        );
-        let mark = crate::href::linked(cell.anchor(), rect);
-        nodes.push(if cell.aria.is_some() { mark_group("rect", "marks", vec![mark])? } else { mark });
+        let paint = RectPaint { fill: &paint.fill, stroke: &stroke, opacity: patch.opacity.unwrap_or(marks.opacity), aria: cell.aria.as_deref() };
+        let rect = cell_rect(datum, (cx, cy, cell_w, cell_h), &paint)?;
+        nodes.push(described(crate::href::linked(cell.anchor(), rect), cell.aria.as_deref())?);
         if let Some(ghost) = &cell.ghost {
             rules.push(GhostRule {
                 aria: Some(ghost),
@@ -850,41 +779,19 @@ pub(crate) fn cell_nodes(
 
 /// One centered `<text>` per cell whose label fits inside its cell, a label that does not being
 /// omitted: the font never shrinks and the text never overflows.
-fn value_labels(cells: &[Cell], x_scale: &BandScale, y_scale: &BandScale, face: &ValueLabelFace, fonts: &measure::FontBook) -> Result<Vec<Node>, String> {
-    use ::layout::contract::{aria_attrs, value_label_group, ItemRole};
+fn value_labels(cells: &[Cell], x_scale: &BandScale, y_scale: &BandScale, face: &::bind::bound::CellLabelFace, fonts: &measure::FontBook) -> Result<Vec<Node>, String> {
+    use ::layout::families::heatmap::{value_label, value_label_layer};
     let (cell_w, cell_h) = (x_scale.bandwidth(), y_scale.bandwidth());
     let mut labels = Vec::new();
     let mut described = false;
     for cell in cells {
         let Some(label) = &cell.label else { continue };
-        let weight = label.weight.as_deref().unwrap_or(&face.weight);
-        let width = crate::common::measure_at_css_weight(fonts, &label.text, &face.family, face.size, weight)?;
-        // The shifted box must stay inside the cell, so an offset narrows the room on both sides.
-        if width + 2.0 * (LABEL_CELL_PADDING + face.dx.abs()) > cell_w || face.size + 2.0 * (LABEL_CELL_PADDING + face.dy.abs()) > cell_h {
-            continue;
-        }
-        let x = x_scale.position_at(cell.x) + cell_w / 2.0 + face.dx;
-        let middle = y_scale.position_at(cell.y) + cell_h / 2.0 + face.dy;
-        let ink = crate::vega_fit::text_ink(x, middle, width, face.size, "center", "middle");
-        let attrs = Attrs::new()
-            .set("text-anchor", "middle")
-            .vega("font-family", face.family.as_str())
-            .num("font-size", face.size)
-            .set("font-weight", weight)
-            .set_if(face.style.is_some(), "font-style", face.style.clone().unwrap_or_default())
-            .set("fill", label.ink.as_str())
-            .extend(aria_attrs(cell.aria.as_deref(), ItemRole::TextMark)?);
+        let at = (x_scale.position_at(cell.x), y_scale.position_at(cell.y), cell_w, cell_h);
+        let Some(text) = value_label(at, face, (&label.text, label.weight.as_deref(), &label.ink), cell.aria.as_deref(), fonts)? else { continue };
         described |= cell.aria.is_some();
-        let at = (x, middle + measure::baseline_shift("middle", face.size));
-        let text = Node::text(Role::Label, at, attrs, label.text.as_str())
-            .with_text_bounds(scene::Bounds { x1: ink.x1, y1: ink.y1, x2: ink.x2, y2: ink.y2 });
         labels.push(crate::href::linked(cell.anchor(), text));
     }
-    Ok(match (described, labels.is_empty()) {
-        (_, true) => Vec::new(),
-        (true, false) => vec![value_label_group("layer_1_marks", labels)?],
-        (false, false) => labels,
-    })
+    value_label_layer(labels, described)
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -901,33 +808,11 @@ pub(crate) fn color_categories(
     r: &HeatmapResolved,
     rows: &[serde_json::Map<String, Value>],
 ) -> Result<CategoryScale, String> {
-    let mut null_is_js = None;
-    let mut seen = std::collections::HashSet::new();
-    let mut domain: Vec<String> = Vec::new();
-    for row in rows {
-        let null_cell = row.get(&r.color).is_none_or(Value::is_null);
-        let name = if null_cell { NULL_CATEGORY.to_string() } else { row_str(row, &r.color) };
-        if name == NULL_CATEGORY {
-            if null_is_js.is_none() {
-                null_is_js = Some(null_cell);
-            }
-        } else if seen.insert(name.clone()) {
-            domain.push(name);
-        }
-    }
-    if null_is_js == Some(false) {
-        domain.push(NULL_CATEGORY.to_string());
-    }
-    domain.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    // Vega's `ascending` ranks a real null before every value; its legend and
-    // tooltip print the JS string.
-    if null_is_js == Some(true) {
-        domain.insert(0, NULL_CATEGORY.to_string());
-    }
+    let (domain, null_is_js) = ::bind::rows::category_domain(rows, &r.color);
     // A pattern names the categories itself, so the ordinal ramp is only the unpatterned default.
-    let fills: Vec<crate::pattern::Paint> = if infer_vega_type(types, rows, &r.color)? == VegaType::Ordinal && !r.patterns.is_active() {
+    let fills: Vec<::layout::pattern::Paint> = if infer_vega_type(types, rows, &r.color)? == VegaType::Ordinal && !r.patterns.is_active() {
         (0..domain.len())
-            .map(|i| crate::pattern::Paint::Color(d3rs::color::rgb_text(d3rs::color::quantize_sample(&d3rs::vega_schemes::BLUES, domain.len(), i))))
+            .map(|i| ::layout::pattern::Paint::Color(d3rs::color::rgb_text(d3rs::color::quantize_sample(&d3rs::vega_schemes::BLUES, domain.len(), i))))
             .collect()
     } else {
         // The theme's category range wraps past its last swatch, as Vega's
@@ -939,11 +824,8 @@ pub(crate) fn color_categories(
             .collect::<Result<Vec<_>, _>>()?
     };
     let swatches = fills.iter().map(|fill| fill.swatch("none", 0.0).fill).collect();
-    Ok(CategoryScale { domain, fills, swatches, null_is_js: null_is_js == Some(true) })
+    Ok(CategoryScale { domain, fills, swatches, null_is_js })
 }
-
-/// How Vega prints a null category.
-const NULL_CATEGORY: &str = "null";
 
 /// A rotated tick label: translate to the anchor, rotate, with the baseline shift as the text's
 /// own `y` (Vega's SVG text transform for a rotated item). `at` is `(x, anchor_y, angle, baseline
@@ -962,7 +844,7 @@ pub(crate) fn rotated_label(
     } else {
         // A second row rides the same rotated block, one line advance below.
         let run = |x, dy, text: &str| Run::Tspan { x, y: None, dx: None, dy, attrs: Attrs::new(), runs: vec![Run::Chars(Chars::new(text, Escape::Attr))] };
-        let runs = vec![run(None, None, text), run(Some(0.0), Some(vega_fit::label_row_advance(face.size)), row2)];
+        let runs = vec![run(None, None, text), run(Some(0.0), Some(crate::text::line_height(face.size)), row2)];
         Node::new(Role::Axis, attrs, Shape::Text { at, bounds: None, runs })
     };
     label
@@ -997,11 +879,6 @@ pub(crate) fn flat_label(role: Role, (x, y): (f64, f64), face: &LabelFace, hidde
     crate::text::label(role, (x, y), Attrs::new().set("text-anchor", face.anchor).extend(face.font()).set_if(hidden, "opacity", "0"), text)
 }
 
-/// An axis tick from `(x1, y1)` to `(x2, y2)`.
-pub(crate) fn tick_line(role: Role, from: (f64, f64), to: (f64, f64), color: &str, width: f64) -> Node {
-    Node::line(role, from, to, Attrs::new().set("stroke", color).num("stroke-width", width))
-}
-
 /// SVG `text-anchor` for a Vega `align`.
 pub(crate) fn svg_text_anchor(align: &str) -> &'static str {
     match align {
@@ -1011,81 +888,9 @@ pub(crate) fn svg_text_anchor(align: &str) -> &'static str {
     }
 }
 
-/// The gradient's color domain and its legend's labeled ticks — ONE list
-/// feeds both, so a painted cell can never disagree with the value printed
-/// beside it (`emitters/_channels.py`: `_nice_domain_ticks`,
-/// `gradient_scale_to_vl`, `apply_gradient_legend_endpoint_labels`).
-///
-/// An authored `min` AND `max` win outright. A single-sided bound is honored
-/// as that exact edge with the raw data extent for the free one — Vega
-/// compiles it to `domainMin`/`domainMax` and nices neither side (probed on
-/// the compiled scale). `nice: false` (or no legend drawn, with `nice` unset) keeps the
-/// raw extent with two endpoint labels. Otherwise the domain widens to
-/// `nice_tick_values(min, max, nice_tick_count)` and EVERY rung is labeled.
-pub(crate) fn gradient_ladder(
-    rows: &[serde_json::Map<String, Value>],
-    field: &str,
-    gradient: &ColorGradient,
-    legend_drawn: bool,
-) -> Result<(f64, f64, Vec<f64>), Diagnostic> {
-    // `is_vega_numeric_value`: a number or a boolean; a numeric string is nominal.
-    let vega_numeric = |row: &serde_json::Map<String, Value>| match row.get(field)? {
-        Value::Number(n) => n.as_f64(),
-        Value::Bool(b) => Some(f64::from(u8::from(*b))),
-        _ => None,
-    };
-    let (data_lo, data_hi) =
-        rows.iter().filter_map(vega_numeric).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    if !data_lo.is_finite() {
-        // `emitters/heatmap.py`: a quantitative color column with no number to span.
-        return Err(Diagnostic::new(&codes::ERR_HEATMAP_COLOR_NO_VALUES, [("field", Value::from(field))]));
-    }
-    let bounds = gradient.domain.unwrap_or_default();
-    if let (Some(lo), Some(hi)) = (bounds.min, bounds.max) {
-        return Ok((lo, hi, vec![lo, hi]));
-    }
-    if gradient.nice.unwrap_or(legend_drawn) && bounds.min.is_none() && bounds.max.is_none() {
-        let ticks = crate::families::color_scale::nice_ticks(data_lo, data_hi);
-        return Ok((ticks[0], ticks[ticks.len() - 1], ticks));
-    }
-    let lo = bounds.min.unwrap_or(data_lo);
-    let hi = bounds.max.unwrap_or(data_hi);
-    Ok((lo, hi, vec![lo, hi]))
-}
-
 const MS_PER_DAY: f64 = 86_400_000.0;
 
-/// A date cell's day number. `None` for a cell Vega-Lite filters out of a
-/// grid: null, or an invalid date. A number is epoch milliseconds, as `new Date(n)` reads it.
-pub(crate) fn date_cell_day(cell: &Value) -> Option<f64> {
-    match cell {
-        Value::String(text) => ::layout::labels_expr::js_date::parse_days(text),
-        Value::Number(ms) => ms.as_f64().filter(|ms| ms.abs() <= 8.64e15).map(|ms| ms / MS_PER_DAY),
-        _ => None,
-    }
-}
-
-/// A time scale's domain is the raw date extent (it is never niced); a column
-/// that is all one date has a zero-width domain. The flag is [`date_column_aware`].
-pub(crate) fn date_color_extent(types: &column_types::ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<(f64, f64, bool), String> {
-    let days = rows.iter().filter_map(|r| date_cell_day(r.get(field)?));
-    let (min, max) = days.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
-    if min > max {
-        return Err(format!("heatmap: the date color {field:?} holds no date"));
-    }
-    Ok((min, max, date_column_aware(types, rows, field)?))
-}
-
-/// Whether a date column holds instants: a declared `datetime_tz` does, a declared `date` or `datetime` never.
-/// A column of any other type is [`all_aware`](::bind::time_zone::all_aware) over its text cells.
-pub(crate) fn date_column_aware(types: &column_types::ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<bool, String> {
-    let texts = || rows.iter().filter_map(|r| r.get(field)?.as_str());
-    Ok(match types.get(field)? {
-        column_types::ColumnType::DatetimeTz => texts().next().is_some(),
-        column_types::ColumnType::Date | column_types::ColumnType::Datetime => false,
-        _ => ::bind::time_zone::all_aware(texts()),
-    })
-}
+pub(crate) use ::bind::temporal::{date_cell_day, date_color_extent, date_column_aware};
 
 /// Vega's `heatmap` color range (`yellowgreenblue`) on a two-value domain: the
 /// scheme sampled at `1/3` and `2/3` (`quantize(scheme, 2)`), then mixed in HCL.
@@ -1121,24 +926,10 @@ pub(crate) fn date_legend_values(min: f64, max: f64, plot_h: f64, authored: Opti
 /// A date legend's labeled days for `count` target ticks.
 pub(crate) fn date_legend_ticks(min: f64, max: f64, count: usize, authored: Option<&[String]>, aware: bool) -> Result<Vec<f64>, String> {
     match authored {
-        Some(values) => Ok(values.iter().map(|v| ::layout::labels_expr::js_date::parse_days(v).unwrap_or(f64::NAN)).collect()),
+        Some(values) => Ok(values.iter().map(|v| d3rs::js_date::parse_days(v).unwrap_or(f64::NAN)).collect()),
         None if min == max => Ok(vec![min]),
         None => Ok(gradient_labeled_values(date_ticks(min, max, count, aware)?, min, max)),
     }
-}
-
-/// Vega's date legend label, `%b %d, %Y`: the date on the board zone's wall
-/// clock for an `aware` scale; a `NaN` date prints as d3 formats an invalid one.
-pub(crate) fn legend_date_label(day: f64, aware: bool) -> Result<String, String> {
-    use crate::families::temporal::{vl_default_format};
-    use ::bind::temporal::{TimeUnit};
-    use d3rs::calendar::civil_from_days;
-    if day.is_nan() {
-        return Ok("NaN, 0NaN".to_string());
-    }
-    let day = if aware { ::bind::time_zone::wall_day(day)? } else { day };
-    let (y, m, d) = civil_from_days(day.floor() as i64);
-    vl_default_format(y, m, d, TimeUnit::YearMonthDate)
 }
 
 /// The gradient of a time-scale legend over `[min, max]` days.
@@ -1147,43 +938,7 @@ pub(crate) fn date_gradient_def(id: &str, min: f64, max: f64, aware: bool) -> Re
     Ok(continuous_gradient_def(id, &date_scale(min, max, aware), &ticks, true))
 }
 
-/// The resolved stops interpolated piecewise in sRGB (`d3.interpolateRgb`),
-/// printed the way d3 formats a color.
-pub(crate) fn interp_color(stops: &[String], domain_min: f64, domain_max: f64, value: f64) -> Result<String, String> {
-    let colors = stops
-        .iter()
-        .map(|stop| d3rs::color::parse_hex(stop).ok_or_else(|| format!("heatmap: gradient stop {stop:?} is not a #rrggbb color")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let t = unit_position(value, domain_min, domain_max).clamp(0.0, 1.0);
-    let mixed = d3rs::color::piecewise(d3rs::color::interpolate_rgb, &colors, t).map_err(|e| format!("heatmap: gradient {e}"))?;
-    Ok(d3rs::color::rgb_text(mixed))
-}
-
-/// The gradient legend's labels. Vega labels a diverging pivot that is no tick
-/// at the ladder's tick precision, whatever the tooltip format.
-pub(crate) fn legend_labels(ticks: &[f64], spec: Option<&str>, scale: Option<&ContinuousColor>) -> Result<Vec<String>, String> {
-    ticks
-        .iter()
-        .map(|&v| match scale {
-            Some(scale) if scale.pivot == Some(v) && !d3rs::ticks::d3_ticks(scale.lo, scale.hi, GRADIENT_NICE_TICK_COUNT).contains(&v) => {
-                let step = d3rs::ticks::d3_tick_step(scale.lo, scale.hi, GRADIENT_NICE_TICK_COUNT);
-                ::bind::formats::locale::d3_format(&::bind::formats::locale::vega_tick_spec(step), v)
-            }
-            _ => format_legend_value(v, spec),
-        })
-        .collect()
-}
-
-/// Format a legend value using the payload's d3 spec, or fall back to comma-integer.
-pub(crate) fn format_legend_value(v: f64, spec: Option<&str>) -> Result<String, String> {
-    match spec {
-        Some(s) => ::bind::formats::locale::d3_format(s, v)
-            .map_err(|e| format!("heatmap legend format {s:?}: {e}")),
-        None => ::bind::formats::locale::d3_format(",d", v)
-            .map_err(|e| format!("heatmap legend format ',d': {e}")),
-    }
-}
-
+pub(crate) use ::bind::color_scale::legend_labels;
 
 #[cfg(test)]
 mod tests {
@@ -1263,9 +1018,9 @@ mod tests {
         assert!(painted - regular > 2.0, "{regular} vs {painted}");
         let extent = crate::families::bar::CHROME_PX + ((regular + painted) / 2.0).floor();
         let lines = |weight: Value| {
-            let font = serde_json::from_value(json!({"family": TEST_FONT, "size": 11.0, "weight": weight}))
+            let font: ::layout::chrome::font::Font = serde_json::from_value(json!({"family": TEST_FONT, "size": 11.0, "weight": weight}))
                 .expect("font parses");
-            crate::common::wrap_axis_title(text, extent, 1.0, &font, &fonts).expect("wraps")
+            ::layout::chrome::wrap::wrap_axis_title(text, extent, 1.0, &|t| font.measure_weighted(&fonts, t, 11.0)).expect("wraps")
         };
         assert_eq!(lines(json!("400")), (vec![text.to_string()], false));
         let (wrapped, truncated) = lines(json!(600.0));
@@ -1482,17 +1237,11 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_honors_an_authored_ascending_sort() {
-        let json = sort_heatmap_payload(json!({"by": "seq", "order": "asc"}));
-        let svg = render_json(json);
+    fn heatmap_honors_an_authored_sort() {
+        let svg = render_json(sort_heatmap_payload(json!({"by": "seq", "order": "asc"})));
         assert_label_order(&svg, &["Jan", "Feb", "Mar"]);
         assert_label_order(&svg, &["alpha", "gamma"]);
-    }
-
-    #[test]
-    fn heatmap_honors_an_authored_descending_sort() {
-        let json = sort_heatmap_payload(json!({"by": "seq", "order": "desc"}));
-        let svg = render_json(json);
+        let svg = render_json(sort_heatmap_payload(json!({"by": "seq", "order": "desc"})));
         assert_label_order(&svg, &["Mar", "Feb", "Jan"]);
         assert_label_order(&svg, &["alpha", "gamma"]);
     }
@@ -1545,15 +1294,9 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_authored_sort_trails_an_unranked_category_ascending() {
-        let svg = render_json(sort_heatmap_payload_with_one_unranked_category("asc"));
-        assert_label_order(&svg, &["Jan", "Feb", "Mar"]);
-    }
-
-    #[test]
-    fn heatmap_authored_sort_trails_an_unranked_category_descending() {
-        let svg = render_json(sort_heatmap_payload_with_one_unranked_category("desc"));
-        assert_label_order(&svg, &["Feb", "Jan", "Mar"]);
+    fn heatmap_authored_sort_trails_an_unranked_category() {
+        assert_label_order(&render_json(sort_heatmap_payload_with_one_unranked_category("asc")), &["Jan", "Feb", "Mar"]);
+        assert_label_order(&render_json(sort_heatmap_payload_with_one_unranked_category("desc")), &["Feb", "Jan", "Mar"]);
     }
 
     fn attr(tag: &str, name: &str) -> f64 {
@@ -1654,22 +1397,6 @@ mod tests {
         }));
         assert!(svg.contains(">5,000</text>") && svg.contains(">58,396</text>"), "{svg}");
         assert!(!svg.contains(">60,000</text>"), "nice widening leaked: {svg}");
-    }
-
-    /// `nice` unset follows the legend: a drawn legend widens to round ends, none keeps the raw extent;
-    /// an authored value wins either way.
-    #[test]
-    fn an_unset_nice_follows_the_legend() {
-        let ladder = |nice: serde_json::Value, legend: bool| {
-            let gradient: super::ColorGradient = serde_json::from_value(serde_json::json!({"nice": nice})).unwrap();
-            let rows = [12.0, 50.0, 88.0].map(|v| serde_json::json!({"c": v}).as_object().unwrap().clone());
-            let (lo, hi, _) = super::gradient_ladder(&rows, "c", &gradient, legend).unwrap();
-            (lo, hi)
-        };
-        assert_eq!(ladder(serde_json::Value::Null, true), (0.0, 100.0));
-        assert_eq!(ladder(serde_json::Value::Null, false), (12.0, 88.0));
-        assert_eq!(ladder(serde_json::json!(true), false), (0.0, 100.0));
-        assert_eq!(ladder(serde_json::json!(false), true), (12.0, 88.0));
     }
 
     /// `nice: false` is the author's opt-out — raw extent, two endpoint
@@ -2231,8 +1958,8 @@ mod tests {
         let ticks = super::date_ticks(lo, hi, 4, true).unwrap();
         assert_eq!(ticks.len(), 2, "{ticks:?}");
         assert!(ticks.iter().all(|t| (t.fract() * 24.0).round() == 15.0), "Tokyo midnights are 15:00 UTC: {ticks:?}");
-        assert_eq!(super::legend_date_label(ticks[0], true).unwrap(), "Feb 01, 2024");
-        assert_eq!(super::legend_date_label(ticks[0], false).unwrap(), "Jan 31, 2024");
+        assert_eq!(::bind::temporal::date_label(ticks[0], true, true).unwrap(), "Feb 01, 2024");
+        assert_eq!(::bind::temporal::date_label(ticks[0], false, true).unwrap(), "Jan 31, 2024");
     }
 
     #[test]
@@ -2261,7 +1988,7 @@ mod tests {
         let values = super::date_legend_values(19723.0, 19783.0, 200.0, Some(&authored), false).unwrap();
         assert_eq!(values[0], 19723.0);
         assert!(values[1].is_nan());
-        assert_eq!(super::legend_date_label(values[1], false).unwrap(), "NaN, 0NaN");
+        assert_eq!(::bind::temporal::date_label(values[1], false, true).unwrap(), "NaN, 0NaN");
     }
 
     /// A zero-width time domain maps every date to the middle of the range.
@@ -2276,7 +2003,7 @@ mod tests {
 
     fn dimension(cells: &[&str], is_x: bool) -> (Vec<String>, Option<TimeUnit>) {
         let axis: crate::common::AxisStyle = serde_json::from_value(axis_json(true, None)).unwrap();
-        let (rows, grain) = crate::families::heatmap_facet::date_dimension(&column_types::ColumnTypes::default().with("d", column_types::ColumnType::String), &dimension_rows(cells), "d", &axis, is_x).unwrap();
+        let (rows, grain, _) = crate::families::heatmap_facet::date_dimension(&column_types::ColumnTypes::default().with("d", column_types::ColumnType::String), &dimension_rows(cells), "d", &axis.x_axis(), is_x).unwrap();
         (rows.iter().map(|r| row_str(r, "d")).collect(), grain)
     }
 
@@ -2299,7 +2026,7 @@ mod tests {
             .map(|c| json!({"d": c}).as_object().unwrap().clone())
             .collect();
         let axis: crate::common::AxisStyle = serde_json::from_value(axis_json(true, None)).unwrap();
-        let (rows, grain) = crate::families::heatmap_facet::date_dimension(&column_types::ColumnTypes::default().with("d", column_types::ColumnType::String), &rows, "d", &axis, true).unwrap();
+        let (rows, grain, _) = crate::families::heatmap_facet::date_dimension(&column_types::ColumnTypes::default().with("d", column_types::ColumnType::String), &rows, "d", &axis.x_axis(), true).unwrap();
         assert_eq!(rows.iter().map(|r| row_str(r, "d")).collect::<Vec<_>>(), ["2024-01-01", "2024-02-01", ""]);
         assert_eq!(grain, Some(TimeUnit::YearMonth));
     }
@@ -2316,33 +2043,6 @@ mod tests {
         assert_eq!(dimension(&four_weekly, true), (four_weekly.map(String::from).to_vec(), None));
         let names = ["b", "a"];
         assert_eq!(dimension(&names, true), (names.map(String::from).to_vec(), None));
-    }
-
-    /// A color field with no number raises whether or not the author pinned both bounds, and a
-    /// boolean counts as the number production's `is_vega_numeric_value` reads it as.
-    #[test]
-    fn a_gradient_color_with_no_number_raises_even_with_both_bounds_authored() {
-        let gradient: super::ColorGradient = serde_json::from_value(serde_json::json!({"nice": true, "domain": {"min": 0.0, "max": 10.0}})).unwrap();
-        let rows = |cells: &[serde_json::Value]| -> Vec<serde_json::Map<String, serde_json::Value>> {
-            cells.iter().map(|cell| serde_json::json!({"c": cell}).as_object().unwrap().clone()).collect()
-        };
-        let err = super::gradient_ladder(&rows(&[serde_json::json!("n/a"), serde_json::Value::Null]), "c", &gradient, true).unwrap_err();
-        assert_eq!(err.code, "ERR-HEATMAP-COLOR-NO-VALUES");
-        assert_eq!(err.params["field"], serde_json::json!("c"));
-        assert!(super::gradient_ladder(&rows(&[serde_json::json!(true)]), "c", &gradient, true).is_ok());
-    }
-
-    /// The stops interpolate piecewise in sRGB and print the way d3 formats a
-    /// color; a stop that is not `#rrggbb` is an error, not black.
-    #[test]
-    fn a_gradient_interpolates_its_stops_piecewise_in_srgb() {
-        let stops = ["#000000".to_string(), "#ff0000".to_string(), "#ffffff".to_string()];
-        assert_eq!(super::interp_color(&stops, 0.0, 10.0, 0.0).unwrap(), "rgb(0, 0, 0)");
-        assert_eq!(super::interp_color(&stops, 0.0, 10.0, 2.5).unwrap(), "rgb(128, 0, 0)");
-        assert_eq!(super::interp_color(&stops, 0.0, 10.0, 7.5).unwrap(), "rgb(255, 128, 128)");
-        assert_eq!(super::interp_color(&stops, 0.0, 10.0, 99.0).unwrap(), "rgb(255, 255, 255)");
-        let err = super::interp_color(&["red".to_string(), "#fff".to_string()], 0.0, 1.0, 0.5).unwrap_err();
-        assert!(err.contains("\"red\""), "{err}");
     }
 
     // ── The family contract ──────────────────────────────────────────────
@@ -2525,10 +2225,10 @@ mod tests {
         let mut by_lightness: Vec<(f64, &str)> = bound
             .cells
             .iter()
-            .map(|c| (dbt_charts_color::hex_to_oklch(&super::hex(c.fill.color()).unwrap()).unwrap().0, c.label.as_ref().unwrap().ink.as_str()))
+            .map(|c| (dbt_charts_color::hex_to_oklch(&::layout::families::heatmap::hex(c.fill.color()).unwrap()).unwrap().0, c.label.as_ref().unwrap().ink.as_str()))
             .collect();
         by_lightness.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(by_lightness.last().map(|c| c.1), Some(super::NEUTRAL_INK), "{by_lightness:?}");
+        assert_eq!(by_lightness.last().map(|c| c.1), Some(::layout::families::heatmap::NEUTRAL_INK), "{by_lightness:?}");
         assert_eq!(by_lightness.first().map(|c| c.1), Some("#ffffff"), "{by_lightness:?}");
     }
 
@@ -2543,11 +2243,11 @@ mod tests {
                 .map(|i| json!({"region": format!("r{i}"), "category": "c", "revenue": i * 5}))
                 .collect::<Vec<_>>());
         });
-        let neutral = dbt_charts_color::wcag_contrast(super::NEUTRAL_INK, "#ffffff").unwrap();
-        let light: Vec<&str> = bound.cells.iter().map(|c| c.label.as_ref().unwrap().ink.as_str()).filter(|ink| dbt_charts_color::is_light_canvas(&super::hex(ink).unwrap()).unwrap()).collect();
+        let neutral = dbt_charts_color::wcag_contrast(::layout::families::heatmap::NEUTRAL_INK, "#ffffff").unwrap();
+        let light: Vec<&str> = bound.cells.iter().map(|c| c.label.as_ref().unwrap().ink.as_str()).filter(|ink| dbt_charts_color::is_light_canvas(&::layout::families::heatmap::hex(ink).unwrap()).unwrap()).collect();
         assert!(!light.is_empty());
         for ink in light {
-            let ratio = dbt_charts_color::wcag_contrast(&super::hex(ink).unwrap(), "#181818").unwrap();
+            let ratio = dbt_charts_color::wcag_contrast(&::layout::families::heatmap::hex(ink).unwrap(), "#181818").unwrap();
             assert!(ratio >= neutral - 0.05, "{ink} is {ratio:.2} against the canvas, want {neutral:.2}");
         }
     }

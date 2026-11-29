@@ -5,18 +5,21 @@
 //! [`edge_pad`]) or at the band centers of a point scale, in an opaque fill or as a ring over the mark's
 //! interior, sized by the point mark or by a size scale, so anything else reaching the painter is an engine bug.
 
-use bind::bound::{self, Datum, Mark, MarkLayer, Paint, Pos, Scale, ScaleKind, Shape, SizeScale, Unfilled, ValueAxis};
+use bind::bound::{self, Datum, Mark, MarkLayer, Orient, Plane, Pos, Scale, ScaleKind, Shape, SizeScale, Unfilled, ValueAxis};
 use board_model::primitives::SizeScaleType;
 use d3rs::scale::Transform;
 use d3rs::vega_symbol::VegaSymbol;
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role};
+use measure::shaped::FontBook;
 
-use crate::contract::{aria_attrs, mark_group, ItemRole};
-use crate::geom::Size;
+use crate::contract::{aria_attrs, ghost_symbol, ghost_symbol_layer, layer_point, mark_group, ItemRole, RULE_POINT_AREA};
+use crate::geom::{Insets, Size};
 use crate::plot::band_axis::BandGeometry;
-use crate::plot::lines::x_edge_pad;
+use crate::plot::bars::{band_of, hover_label};
+use crate::plot::lines::{layer_of, series_ink, x_edge_pad};
 use crate::plot::time_axis::{day_extent, x_on_range};
+use crate::plot::tear;
 use crate::plot::value_axis::fraction;
 use crate::scene_path::scene_path;
 
@@ -32,7 +35,7 @@ pub(crate) fn linear<'a>(scale: &'a Scale, axis: &str) -> Result<&'a ValueAxis, 
 /// The area a sized point of value `v` draws: its place in the transformed domain, then linear onto the
 /// `style.size` range (the law of chart-renderer's `legend::SizeScale::area`). A zero-width domain maps
 /// every value to the middle of the range, as d3's `normalize` does.
-fn size_area(size: &SizeScale, v: f64) -> f64 {
+pub(crate) fn size_area(size: &SizeScale, v: f64) -> f64 {
     let (lo, hi) = size.domain;
     let transform = match size.style.r#type {
         SizeScaleType::Linear => Transform::Identity,
@@ -51,81 +54,189 @@ fn point_style(plot: &bound::Plane) -> Result<&bound::PointStyle, Diagnostic> {
 }
 
 /// Where a point scale of `padding` places band `slot` of the domain `keys`, on an axis `extent` px long.
-fn point_at(keys: usize, padding: f64, slot: usize, extent: f64) -> f64 {
-    BandGeometry::point(padding).center(keys, slot, extent)
+fn point_at(keys: usize, (padding, as_band): (f64, bool), slot: usize, extent: f64) -> f64 {
+    BandGeometry::point(padding, as_band).center(keys, slot, extent)
 }
 
 /// The pixels a continuous x range keeps off each plot edge: the largest dot the layer draws and two
 /// (`x_edge_pad`; with a size channel the scale's largest, `scatter.rs`: `x_edge_pad`).
 pub fn edge_pad(plot: &bound::Plane) -> Result<f64, Diagnostic> {
-    let [layer] = plot.layers() else {
-        return Err(diag::err_internal("an edge pad of a plot that is not one layer"));
+    let [layer, over @ ..] = plot.layers() else {
+        return Err(diag::err_internal("an edge pad of a plot with no layer"));
     };
+    if !over.iter().all(|layer| matches!(layer.mark, Mark::Dots(_) | Mark::Lines(_))) {
+        return Err(diag::err_internal("an edge pad of a plot with a layer that is no dot or line layer over the points"));
+    }
     let Mark::Points { size: sizes, .. } = &layer.mark else {
         return Err(diag::err_internal(format!("an edge pad of a {:?} layer", layer.mark)));
     };
-    let constant = point_style(plot)?.size;
-    Ok(x_edge_pad(sizes.as_ref().map_or(constant, |sizes| size_area(sizes, sizes.domain.1))))
+    Ok(x_edge_pad(largest_area(plot, sizes.as_ref())?))
 }
 
-/// Where `pos` stands on the x scale of a plot `width` across, as an offset from its left edge: a number by
-/// its fraction of the domain, an instant on the range `pad` px off each edge leaves.
-fn x_at(scale: &Scale, pos: &Pos, pad: f64, width: f64) -> Result<f64, Diagnostic> {
+/// The area of the largest dot a point layer draws: the size scale's, else the point mark's constant size.
+fn largest_area(plot: &bound::Plane, sizes: Option<&SizeScale>) -> Result<f64, Diagnostic> {
+    let constant = point_style(plot)?.size;
+    Ok(sizes.map_or(constant, |sizes| size_area(sizes, sizes.domain.1)))
+}
+
+/// The area whose radius is the outer radius of the dots an annotation clears (`point_radius`): the largest dot's, and
+/// an unfilled one's ring on top of it.
+pub(crate) fn annotated_area(plot: &bound::Plane) -> Result<f64, Diagnostic> {
+    let Some(Mark::Points { size: sizes, .. }) = plot.layers().first().map(|layer| &layer.mark) else {
+        unreachable!("an annotated scatter's base layer is points")
+    };
+    let style = point_style(plot)?;
+    let ring = if style.unfilled.is_some() { style.stroke_width } else { 0.0 };
+    Ok((2.0 * (largest_area(plot, sizes.as_ref())?.sqrt() / 2.0 + ring)).powi(2))
+}
+
+/// How far a layer over the points keeps its marks off each edge: the points' own pad on a time x, where the scale keeps
+/// them off the edge; none on a linear one, whose domain already holds it.
+pub fn layer_pad(plot: &bound::Plane) -> Result<f64, Diagnostic> {
+    match plot.x().kind {
+        ScaleKind::Time(_) => edge_pad(plot),
+        _ => Ok(0.0),
+    }
+}
+
+/// Where `pos` stands on the x scale of a plot `width` across, as an offset from its left edge: an instant on
+/// the range `pad` px off each edge leaves, a number by its fraction of the domain on the range `linear_inset`
+/// leaves (a scatter pads its linear domain instead, so it insets none), a category at its point.
+pub(crate) fn x_at(scale: &Scale, pos: &Pos, pad: f64, linear_inset: f64, width: f64) -> Result<f64, Diagnostic> {
     match (&scale.kind, pos) {
-        (ScaleKind::Linear(axis), Pos::Num(value)) => Ok(fraction(&axis.domain, *value) * width),
+        (ScaleKind::Linear(axis), Pos::Num(value)) => Ok(linear_inset + (width - 2.0 * linear_inset).max(0.0) * fraction(&axis.domain, *value)),
+        // A padded numeric scale settles its domain at the plot's width (the bars' own pad), so no inset of its own.
+        (ScaleKind::Padded(padded), Pos::Num(value)) => Ok(width * fraction(&padded.at(width)?.domain, *value)),
+        // Vega reads a year below 100 as NaN, which paints at the plot's left edge, off the pad.
+        (ScaleKind::Time(_), Pos::Time(instant)) if instant.nan => Ok(0.0),
         (ScaleKind::Time(domain), Pos::Time(instant)) => Ok(x_on_range(day_extent(domain, false), pad, instant.pos, width)),
-        (ScaleKind::Point { domain, padding }, Pos::Band(slot)) => Ok(point_at(domain.keys().len(), *padding, *slot, width)),
+        (ScaleKind::Point { domain, padding, as_band, .. }, Pos::Band(slot)) => Ok(point_at(domain.keys().len(), (*padding, *as_band), *slot, width)),
+        // A plateau owns its whole band, so a label on it stands at the band's middle.
+        (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Ok((*slot as f64 + 0.5) * width / domain.keys().len() as f64),
         _ => Err(diag::err_internal(format!("a point at x {pos:?} on a {:?} scale", scale.kind))),
     }
 }
 
 /// Where the value `y1` stands on the y scale of a plot `height` across, as an offset from its top edge:
 /// a number by its fraction of the domain, a band's index at its center.
-fn y_at(scale: &Scale, y1: f64, height: f64) -> Result<f64, Diagnostic> {
-    match &scale.kind {
-        ScaleKind::Linear(axis) => Ok((1.0 - fraction(&axis.domain, y1)) * height),
-        ScaleKind::Point { domain, padding } => Ok(point_at(domain.keys().len(), *padding, y1 as usize, height)),
-        _ => Err(diag::err_internal(format!("a point at y {y1} on a {:?} scale", scale.kind))),
+fn y_at(plot: &Plane, index: usize, y1: f64, height: f64) -> Result<f64, Diagnostic> {
+    match &plot.y()[index].kind {
+        ScaleKind::Linear(axis) => Ok(tear::down(tear::LineTear::on(plot, index).as_ref(), &axis.domain, y1, height)),
+        ScaleKind::Point { domain, padding, as_band, .. } => Ok(point_at(domain.keys().len(), (*padding, *as_band), y1 as usize, height)),
+        _ => Err(diag::err_internal(format!("a point at y {y1} on a {:?} scale", plot.y()[index].kind))),
     }
 }
 
 /// A datum's drawn area: the size scale's, else the point mark's constant size. [`bound::Plane::new`]
 /// holds that a sized layer has a size for every datum's row.
 fn area_of(constant: f64, sizes: Option<&SizeScale>, datum: &Datum) -> f64 {
-    sizes.map_or(constant, |sizes| size_area(sizes, sizes.by_row[datum.row.0]))
+    sizes.map_or(constant, |sizes| size_area(sizes, sizes.by_row[&datum.row.0]))
 }
 
-/// How far a point's disc reaches past the plot's left and right edges on a plot of `size`, at most each:
-/// a right value axis stands off the plot by the right reach (`edge_reach` in `scatter/layout.rs`), and
-/// both join the fit as mark ink. Zero for a plot without a point layer.
-pub fn edge_overhang(plot: &bound::Plane, size: Size) -> Result<(f64, f64), Diagnostic> {
-    let [layer] = plot.layers() else { return Ok((0.0, 0.0)) };
-    let Mark::Points { size: sizes, .. } = &layer.mark else { return Ok((0.0, 0.0)) };
+/// Each point of facet panel `panel` (`None`: of every panel) on a plot of `size`: its center in plot
+/// coordinates and how far its ink reaches from it. `boundStroke` grows an unfilled symbol's ink by the
+/// full stroke width, a filled one's by nothing (`symbol_stroke_ink`), whatever its shape: the ink reaches
+/// by the circle's radius. Empty for a plot without a point layer.
+pub fn reaches(plot: &bound::Plane, panel: Option<usize>, size: Size) -> Result<Vec<(f64, f64, f64)>, Diagnostic> {
+    placed(plot, panel, size, true)
+}
+
+/// Each point's center and its symbol's radius, its ring's stroke added where `ringed`.
+fn placed(plot: &bound::Plane, panel: Option<usize>, size: Size, ringed: bool) -> Result<Vec<(f64, f64, f64)>, Diagnostic> {
+    let [layer, ..] = plot.layers() else { return Ok(Vec::new()) };
+    let Mark::Points { size: sizes, .. } = &layer.mark else { return Ok(Vec::new()) };
     let (pad, style) = (edge_pad(plot)?, point_style(plot)?);
-    // `boundStroke` grows an unfilled symbol's ink by the full stroke width, a filled one's by nothing
-    // (`symbol_stroke_ink`), whatever its shape: the fit reaches by the circle's radius.
-    let ring = style.unfilled.as_ref().map_or(0.0, |_| style.stroke_width);
-    let (mut left, mut right) = (0.0_f64, 0.0_f64);
-    for datum in layer.panels.iter().flatten() {
-        let radius = VegaSymbol::radius(area_of(style.size, sizes.as_ref(), datum)) + ring;
-        let at = x_at(plot.x(), &datum.x, pad, size.width)?;
-        left = left.max(radius - at);
-        right = right.max(at + radius - size.width);
+    let ring = style.unfilled.as_ref().filter(|_| ringed).map_or(0.0, |_| style.stroke_width);
+    let panels: Vec<(usize, &Vec<Datum>)> = match panel {
+        Some(index) => vec![(index, layer.panels.get(index).ok_or_else(|| diag::err_internal(format!("no facet panel {index}")))?)],
+        None => layer.panels.iter().enumerate().collect(),
+    };
+    panels
+        .into_iter()
+        .flat_map(|(index, datums)| {
+            datums.iter().map(move |datum| (index, datum))
+        })
+        .map(|(index, datum)| {
+            let radius = VegaSymbol::radius(area_of(style.size, sizes.as_ref(), datum)) + ring;
+            Ok((x_at(plot.x(), &datum.x, pad, 0.0, size.width)?, y_at(plot, plot.y_scale(layer, index), datum.y1, size.height)?, radius))
+        })
+        .collect()
+}
+
+/// How far a point's ink (an unfilled point's ring included) reaches past the plot's left and right edges on a
+/// plot of `size`, at most each: both join the fit as mark ink ([`stand_off`] places a right value axis). `panel` reads one facet panel's points, `None` every panel's. Zero for
+/// a plot without a point layer.
+pub fn edge_overhang(plot: &bound::Plane, panel: Option<usize>, size: Size) -> Result<(f64, f64), Diagnostic> {
+    let dots = dot_reaches(plot, size)?;
+    Ok(reaches(plot, panel, size)?.into_iter().chain(dots).fold((0.0_f64, 0.0_f64), |(left, right), (x, _, radius)| (left.max(radius - x), right.max(x + radius - size.width))))
+}
+
+/// How far a point's ink reaches past the plot's top and bottom edges on a plot of `size`, at most each: a point beyond its
+/// authored y domain is not clipped, so its ink joins the fit like any mark. Zero for a plot without a point layer.
+pub fn y_overhang(plot: &bound::Plane, panel: Option<usize>, size: Size) -> Result<Insets, Diagnostic> {
+    Ok(reaches(plot, panel, size)?.into_iter().fold(Insets::ZERO, |ink, (_, y, radius)| Insets { top: ink.top.max(radius - y), bottom: ink.bottom.max(y + radius - size.height), ..ink }))
+}
+
+/// Each dot of a scatter layer: where it stands along x and how far its ink reaches, its circle and a hollow
+/// one's full ring (`mark_reach`), which production adds to the plot's fit ink.
+fn dot_reaches(plot: &bound::Plane, size: Size) -> Result<Vec<(f64, f64, f64)>, Diagnostic> {
+    let mut found = Vec::new();
+    for layer in plot.layers() {
+        let Mark::Dots(style) = &layer.mark else { continue };
+        // A horizontal bar's fit adds a point layer's reach only on a date measure (`horizontal.rs:1404-1415`),
+        // which bind refuses, so its dots reach nothing.
+        if plot.orient() == Orient::Horizontal {
+            continue;
+        }
+        let reach = VegaSymbol::radius(style.size) + style.ring.as_ref().map_or(0.0, |ring| ring.stroke_width);
+        for datum in layer.panels.iter().flatten() {
+            found.push((dot_x(plot, &datum.x, size.width, 0.0)?, 0.0, reach));
+        }
     }
-    Ok((left, right))
+    Ok(found)
+}
+
+/// Where a dot at `pos` stands along x on a plot `width` across: at its band's center over bars, at its value on a
+/// linear x (a scatter's, which pads its domain instead of insetting its range).
+/// A time x (a line's) keeps its dots `pad` px off each edge.
+fn dot_x(plot: &bound::Plane, pos: &Pos, width: f64, pad: f64) -> Result<f64, Diagnostic> {
+    match pos {
+        // A line's text x is a point scale: its dots stand where its stroke's datums do.
+        Pos::Band(_) if matches!(plot.x().kind, ScaleKind::Point { .. }) => x_at(plot.x(), pos, pad, pad, width),
+        Pos::Band(slot) => {
+            let (band, _) = band_of(plot, 0, width)?;
+            Ok(band.position(*slot) + band.bandwidth / 2.0)
+        }
+        Pos::Num(_) => x_at(plot.x(), pos, 0.0, 0.0, width),
+        Pos::Time(instant) if plot.mark_style().bars.is_some() => bars_time_x(plot, instant, width),
+        // A line's time x keeps its marks `pad` px off each edge, the dots' with them.
+        Pos::Time(_) => x_at(plot.x(), pos, pad, pad, width),
+        other => Err(diag::err_internal(format!("a dot at x {other:?}"))),
+    }
+}
+
+/// How far a right value axis stands off a plot of `size`: how far a point's symbol reaches past its right
+/// edge, an unfilled point's ring left out (`scatter/layout.rs`: `edge_reach` reads the mark's radius alone).
+pub fn stand_off(plot: &bound::Plane, panel: Option<usize>, size: Size) -> Result<f64, Diagnostic> {
+    Ok(placed(plot, panel, size, false)?.into_iter().fold(0.0_f64, |right, (x, _, radius)| right.max(x + radius - size.width)))
+}
+
+/// The Vega symbol a rule's `shape` names.
+pub(crate) fn named_symbol(name: &str) -> Result<VegaSymbol, Diagnostic> {
+    VegaSymbol::from_name(name).ok_or_else(|| diag::err_internal(format!("the point shape {name:?} is no Vega symbol")))
 }
 
 /// The datums of `marks`, the plot's layer `layer`, in one panel on a plot of `size`, under the
 /// plot's point mark. `group` is the mark group's name, which production numbers after the rule
 /// layers drawn before it. [`Plot::new`] holds that every layer's y scale and every datum's
 /// series exist, and that a plot with a point layer carries its point mark.
-pub fn points(plot: &bound::Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {
+pub fn points(plot: &bound::Plane, (layer, panel): (usize, usize), marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {
     let Mark::Points { shape, size: sizes } = &marks.mark else {
         return Err(diag::err_internal(format!("points painting a {:?} layer", marks.mark)));
     };
     let style = point_style(plot)?;
     let pad = edge_pad(plot)?;
-    let y_scale = &plot.y()[marks.y_scale];
+    let y_index = plot.y_scale(marks, panel);
     let single = plot.series().len() == 1;
     datums
         .iter()
@@ -133,42 +244,167 @@ pub fn points(plot: &bound::Plane, layer: usize, marks: &MarkLayer, datums: &[Da
         .map(|(index, datum)| {
             let Datum { x: pos, y1, series, tooltip, .. } = datum;
             let drawn = &plot.series()[*series];
-            let symbol = match shape {
-                Shape::Symbol(symbol) => *symbol,
-                Shape::Channel(scale) => scale.of_row(datum.row),
+            let patch = style.patches.get(&datum.row.0);
+            // A matched rule's shape and size replace the point's own, over its channels'.
+            let symbol = match (patch.and_then(|patch| patch.shape.as_deref()), shape) {
+                (Some(name), _) => named_symbol(name)?,
+                (None, Shape::Symbol(symbol)) => *symbol,
+                (None, Shape::Channel(scale)) => scale.of_row(datum.row),
             };
-            let d = scene_path(&symbol.draw(area_of(style.size, sizes.as_ref(), datum)));
-            let Paint::Solid(fill) = drawn.paint;
+            let d = scene_path(&symbol.draw(patch.and_then(|patch| patch.size).unwrap_or_else(|| area_of(style.size, sizes.as_ref(), datum))));
+            let fill = drawn.paint.rgba();
             if fill.3 != 1.0 {
                 return Err(diag::err_internal(format!("a translucent point fill {fill:?}")));
             }
             let series_hex = dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2);
-            let attrs = match &style.unfilled {
+            let ruled = |leaf: fn(&bind::mark_conditional::MarkPatch) -> Option<f64>| patch.and_then(leaf);
+            let stroke_width = ruled(|patch| patch.stroke_width).unwrap_or(style.stroke_width);
+            // A rule's `filled` over the mark's own: either way the ring is the mark's `hollow` one, its ink the rule's `color`.
+            let ring = match (patch.and_then(|patch| patch.filled), &style.unfilled) {
+                (Some(filled), _) => (!filled).then_some(&style.hollow),
+                (None, unfilled) => unfilled.as_ref(),
+            };
+            let attrs = match ring {
                 // An unfilled point keeps the authored interior and rings it in the series color, or in
                 // the mark's own with no color channel (`point_unfilled` in `scatter/layout.rs`).
                 Some(Unfilled { interior, stroke }) => Attrs::new()
-                    .set("fill", interior.as_str())
-                    .set("stroke", stroke.as_deref().unwrap_or(&series_hex))
-                    .num("stroke-width", style.stroke_width)
+                    .set("fill", patch.and_then(|patch| patch.fill.as_deref()).unwrap_or(interior))
+                    .set("stroke", patch.and_then(|patch| patch.color.as_deref()).or(stroke.as_deref()).unwrap_or(&series_hex))
+                    .num("stroke-width", stroke_width)
                     .set_if(miter_limit(symbol).is_some(), "stroke-miterlimit", miter_limit(symbol).unwrap_or_default()),
                 // Production prints a filled point's width only when it draws one.
                 None => {
-                    let attrs = Attrs::new().set("fill", series_hex.as_str());
-                    if style.stroke_width > 0.0 { attrs.num("stroke-width", style.stroke_width) } else { attrs }
+                    let attrs = Attrs::new().set("fill", patch.and_then(|patch| patch.color.as_deref()).unwrap_or(&series_hex));
+                    if stroke_width > 0.0 { attrs.num("stroke-width", stroke_width) } else { attrs }
                 }
             };
-            let attrs = attrs.num("opacity", style.opacity).extend(aria_attrs(Some(&tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?);
+            let attrs = attrs.num("opacity", ruled(|patch| patch.opacity).unwrap_or(style.opacity)).extend(aria_attrs(Some(&tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?);
             let role = Role::Mark { layer, series: (!single).then(|| drawn.display.clone()), datum: Some(index) };
-            let at = (x_at(plot.x(), pos, pad, size.width)?, y_at(y_scale, *y1, size.height)?);
-            mark_group("symbol", group, vec![Node::path(role, d, attrs).translate(at.0, at.1)]).map_err(diag::err_internal)
+            let at = (x_at(plot.x(), pos, pad, 0.0, size.width)?, y_at(plot, y_index, *y1, size.height)?);
+            mark_group("symbol", group, vec![crate::contract::linked(datum.href.as_ref(), style.link_open, Node::path(role, d, attrs).translate(at.0, at.1))]).map_err(diag::err_internal)
         })
         .collect()
+}
+
+/// The value labels of the points of panel `panel`, on a plot of `size`: placed once the y axis exists, as a line's are.
+pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_id): (&FontBook, &str)) -> Result<Option<crate::plot::line_labels::Late>, Diagnostic> {
+    let Some(style) = plot.mark_style().points.as_ref() else { return Ok(None) };
+    let Some(labels) = &style.labels else { return Ok(None) };
+    let [layer, ..] = plot.layers() else { return Err(diag::err_internal("point labels on a plot with no layer")) };
+    let Mark::Points { size: sizes, .. } = &layer.mark else { return Err(diag::err_internal(format!("point labels on a {:?} layer", layer.mark))) };
+    let pad = edge_pad(plot)?;
+    let y_scale = plot.y_scale(layer, panel);
+    let at = |datum: &Datum| Ok((x_at(plot.x(), &datum.x, pad, 0.0, size.width)?, y_at(plot, y_scale, datum.y1, size.height)?));
+    let fills = labels.series_ink.then(|| plot.series().iter().map(|series| {
+        let ink = series.paint.rgba();
+        dbt_charts_color::rgb01_to_hex(ink.0, ink.1, ink.2)
+    }).collect());
+    let radius = |datum: &Datum| VegaSymbol::radius(style.patches.get(&datum.row.0).and_then(|patch| patch.size).unwrap_or_else(|| area_of(style.size, sizes.as_ref(), datum)));
+    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, radius: &radius };
+    let datums = layer.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel}")))?;
+    let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, (book, chart_id))?;
+    let patched = |datum: &Datum| style.patches.get(&datum.row.0).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
+    Ok(Some(late.patched(patched, datums, labels, panel).opening(style.link_open)))
+}
+
+/// The ink of each point label of panel `panel` at its preferred spot, which the fit unions in.
+pub fn label_inks(plot: &bound::Plane, panel: usize, size: Size, chart: (&FontBook, &str)) -> Result<Vec<scene::Bounds>, Diagnostic> {
+    Ok(late_labels(plot, panel, size, chart)?.map_or_else(Vec::new, |late| late.inks().into_iter().map(scene::Bounds::from).collect()))
+}
+
+/// A scatter layer `layer` of `plot`, whose dots stand at their band's center over bars, or at their value on a linear
+/// x, and at their value on the shared y scale, kept on the plot (`scatter_layer_marks`): one `layer_N_marks` group holding every dot of facet panel `panel`, each
+/// in its series' paint, as production's layer painter lays them down, then its captions. On a line's time x `pad` is how far the scale keeps its marks off each edge; elsewhere zero.
+pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Size, pad: f64, (book, chart_id): (&FontBook, &str), ground: (&str, &[Node])) -> Result<Vec<Node>, Diagnostic> {
+    let (marks, datums) = layer_of(plot, layer, panel)?;
+    let Mark::Dots(style) = &marks.mark else {
+        return Err(diag::err_internal(format!("layer {layer} is not a dot layer")));
+    };
+    let y_scale = plot.y_scale(marks, panel);
+    let radius = VegaSymbol::radius(style.size);
+    let ring = style.ring.as_ref().map(|ring| (ring.interior.as_str(), ring.stroke_width));
+    let dots = datums
+        .iter()
+        .map(|datum| {
+            // A facet panel's scatter layer over bars may carry Vega-Lite's own description with no heading, which bind wrote whole.
+            let described = datum.tooltip.heads.is_empty() && matches!(plot.panels(), bind::bound::Panels::Grid(_)) && plot.orient() == bind::bound::Orient::Vertical && matches!(plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(_));
+            let label = (!datum.tooltip.heads.is_empty() || !datum.tooltip.entries.is_empty()).then(|| if described { Ok(datum.tooltip.text()) } else { hover_label(plot, panel, datum) }).transpose()?;
+            Ok(crate::contract::linked(datum.href.as_ref(), style.link_open, layer_point(layer, ring, dot_at(plot, y_scale, datum, size, pad)?, radius, &series_ink(plot, datum.series)?, label.as_deref()).map_err(diag::err_internal)?))
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let mut nodes = vec![mark_group("symbol", &format!("layer_{layer}_marks"), dots).map_err(diag::err_internal)?];
+    if let Some(labels) = &marks.labels {
+        let captions = dot_captions(plot, (layer, panel), size, pad, book)?;
+        crate::plot::layer_labels::warn_crowded(chart_id, layer - 1, labels, &captions);
+        nodes.extend(crate::plot::layer_labels::nodes(labels, &captions, style.link_open, (ground.0, &crate::plot::annotation::DataMark::plot_marks(ground.1)))?);
+    }
+    Ok(nodes)
+}
+
+/// Where a dot layer's datum stands on a plot of `size`, its x `pad` px off the edges: a horizontal bar's categories run down
+/// its band axis, so a dot centers on its band along the height. Only the value coordinate clamps.
+pub(crate) fn dot_at(plot: &bound::Plane, y_scale: usize, datum: &Datum, size: Size, pad: f64) -> Result<(f64, f64), Diagnostic> {
+    let y = &linear(&plot.y()[y_scale], "y")?.domain;
+    Ok(if plot.orient() == Orient::Horizontal {
+        ((fraction(y, datum.y1) * size.width).clamp(0.0, size.width), dot_x(plot, &datum.x, size.height, pad)?)
+    } else {
+        (dot_x(plot, &datum.x, size.width, pad)?, tear::down(tear::LineTear::on(plot, y_scale).as_ref(), y, datum.y1, size.height).clamp(0.0, size.height))
+    })
+}
+
+/// The captions of dot layer `layer`'s value labels in panel `panel`, each at its dot, its x `pad` px off the edges.
+pub(crate) fn dot_captions(plot: &bound::Plane, (layer, panel): (usize, usize), size: Size, pad: f64, book: &FontBook) -> Result<Vec<crate::plot::layer_labels::Caption>, Diagnostic> {
+    let (marks, datums) = layer_of(plot, layer, panel)?;
+    let Some(labels) = &marks.labels else { return Ok(Vec::new()) };
+    let y_scale = plot.y_scale(marks, panel);
+    crate::plot::layer_labels::captions(labels, (panel, datums), |at| Ok((dot_at(plot, y_scale, &datums[at], size, pad)?, super::lines::caption_color(plot, datums[at].series)?)), book)
+}
+
+/// The points a mirror's rule layer draws under a shape channel ([`ghost_symbol`]), one per datum of `marks`
+/// in one panel on a plot of `size`, in the point's own fill (an unfilled point's interior). `None` without a
+/// shape channel.
+pub fn ghost_symbols(plot: &bound::Plane, marks: &MarkLayer, datums: &[Datum], size: Size) -> Result<Option<Node>, Diagnostic> {
+    let Mark::Points { shape: Shape::Channel(scale), .. } = &marks.mark else { return Ok(None) };
+    let style = point_style(plot)?;
+    let pad = edge_pad(plot)?;
+    let symbols = datums
+        .iter()
+        .map(|datum| {
+            let fill = match &style.unfilled {
+                Some(Unfilled { interior, .. }) => interior.clone(),
+                None => {
+                    let fill = plot.series()[datum.series].paint.rgba();
+                    dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2)
+                }
+            };
+            let at = (x_at(plot.x(), &datum.x, pad, 0.0, size.width)?, y_at(plot, marks.y_scale, datum.y1, size.height)?);
+            ghost_symbol(scene_path(&scale.of_row(datum.row).draw(RULE_POINT_AREA)), at, &fill, &datum.tooltip.text()).map_err(diag::err_internal)
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    ghost_symbol_layer(symbols).map(Some).map_err(diag::err_internal)
 }
 
 /// The `stroke-miterlimit` a stroked glyph carries: Vega's 10 where a corner is sharp enough that the SVG
 /// default of 4 would bevel it, which only the wedge's tip is (`scatter_shape.rs`: `miter_limit`).
 pub(crate) fn miter_limit(symbol: VegaSymbol) -> Option<&'static str> {
     (symbol == VegaSymbol::Wedge).then_some("10")
+}
+
+/// Where a point mark of a layer over bars on a time scale stands on a plot `width` across: on its instant, or at the middle
+/// of the bucket its bar spans, so a combo chart's line meets its bars' centers (`TimeX::anchors`).
+pub(crate) fn bars_time_x(plot: &bound::Plane, instant: &bind::time_axis::Instant, width: f64) -> Result<f64, Diagnostic> {
+    let (ScaleKind::Time(domain), Some(bars)) = (&plot.x().kind, &plot.mark_style().bars) else {
+        return Err(diag::err_internal("a time x under bars"));
+    };
+    let time = bars.time.as_ref().ok_or_else(|| diag::err_internal("bars on a time scale carry their sizing"))?;
+    let bucketed = time.sizing == bound::TimeSizing::Bucket;
+    let extent = super::time_axis::day_extent(domain, bucketed);
+    let at = |day: f64| super::time_axis::x_on_range(extent, time.pad, day, width);
+    match (bucketed, instant.end) {
+        (true, Some(end)) => Ok(at(instant.pos) + (at(end) - at(instant.pos)) / 2.0),
+        (true, None) => Err(diag::err_internal("a bucketed bar's instant has its bucket's end")),
+        (false, _) => Ok(at(instant.pos)),
+    }
 }
 
 #[cfg(test)]
@@ -190,9 +426,10 @@ mod tests {
                 _ => SizeScaleType::Log,
             };
             let size = SizeScale {
+                title: String::new(),
                 domain: (num(&domain[0]), num(&domain[1])),
                 style: SizeScaleStyle { range: AreaRange { low: num(&range[0]), high: num(&range[1]) }, r#type },
-                by_row: Vec::new(),
+                by_row: Default::default(),
             };
             let area = size_area(&size, num(&case["value"]));
             assert!((area - num(&case["area"])).abs() < 1e-9, "{case}: drew {area}");

@@ -50,22 +50,8 @@ fn inferred(s: &Signals) -> Option<InputType> {
     }
     let refined = s
         .options
-        .and_then(|o| board_model::variable::refine_options(&spelled(o)));
+        .and_then(|o| board_model::variable::refine_options(&o.spelled()));
     Some(refined.map_or(InputType::Select, |r| r.input))
-}
-
-/// The option values as Python's `str(value)` spells them.
-fn spelled(options: &StaticOptions) -> Vec<String> {
-    match options {
-        StaticOptions::Strings(s) => s.clone(),
-        StaticOptions::Numbers(n) => n
-            .iter()
-            .map(|n| match n.fract() == 0.0 && n.abs() < 1e15 {
-                true => format!("{n:.0}"),
-                false => d3rs::py_float::float_repr(*n),
-            })
-            .collect(),
-    }
 }
 
 /// The findings for one variable declared at `here` (`variables.region`, `rows.0.variables.region`).

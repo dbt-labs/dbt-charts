@@ -4,7 +4,7 @@
 //! ([`super::prose_plan`]) and the paint ([`super::prose::text`]) both read a block through
 //! [`columns_of`], so the width a grid is chosen at is the width the text is wrapped at.
 
-use diagnostic::{refuse, Diagnostic};
+use diagnostic::Diagnostic;
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
 use mdsvg::types::{AnyBlock, Document};
 
@@ -32,6 +32,8 @@ pub struct Text {
     pub char_px: f64,
     pub max_chars: Option<u32>,
     pub max_number: Option<u32>,
+    /// What resolving the text's images reported; only the paint pass sends them on.
+    pub diagnostics: Vec<diagnostic::Diagnostic>,
 }
 
 impl Text {
@@ -41,16 +43,9 @@ impl Text {
         span_text.min(readable_measure(self.char_px, self.max_chars))
     }
 
-    /// `measure_blocks`, with the one shape the measurer refuses (a line an inline image makes
-    /// taller than the rest) named as a refusal.
+    /// `measure_blocks`.
     pub fn metrics(&self, blocks: &Document, width: f64) -> Result<Vec<BlockMetrics>, Diagnostic> {
-        self.renderer.measure_blocks(blocks, width).map_err(|message| {
-            if message.starts_with("mdsvg-rs: inline image taller than its line") {
-                Diagnostic::refused(refuse!("a board's text with an inline image taller than its line is not supported"))
-            } else {
-                crate::markdown_style::mdsvg_error(message)
-            }
-        })
+        self.renderer.measure_blocks(blocks, width).map_err(crate::markdown_style::mdsvg_error)
     }
 }
 

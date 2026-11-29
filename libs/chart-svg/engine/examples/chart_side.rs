@@ -33,32 +33,48 @@ mod inputs;
 #[path = "../tests/it/recorded.rs"]
 mod recorded;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use recorded::{render, Project, Sidecar, NEEDS_DATA, NO_RECORDING};
+use recorded::{Project, Sidecar, NEEDS_DATA, NO_RECORDING};
 use serde_json::{json, Value};
 
 /// The answer for the board of `project` rendered over the results in the sidecar `raw`, or the bug
 /// the render hit.
 fn answer(raw: &str, project: &Project) -> Result<Value, String> {
-    match render("board", project, || {
-        let sidecar = Sidecar::read_unchecked(raw)?;
-        sidecar.page_stylesheet()?;
-        Ok(Some(sidecar))
-    }) {
-        Ok(rendered) => {
-            let diagnostics: Vec<Value> = rendered
+    match recorded::draw(
+        "board",
+        project,
+        || {
+            let sidecar = Sidecar::read_unchecked(raw)?;
+            sidecar.page_stylesheet()?;
+            Ok(Some(sidecar))
+        },
+        |board, styles, run, facts| Ok((engine::render_board(board, styles, run, inputs::book(), facts)?, styles.public_ids.clone())),
+    ) {
+        Ok((rendered, ids)) => {
+            // A layout warning names its chart by internal id, a bind one by public id; neither may name a chart the board does not have.
+            let public_ids: BTreeMap<String, String> = ids.iter().map(|(id, public)| (id.as_str().to_string(), public.clone())).collect();
+            let publics: BTreeSet<&String> = public_ids.values().collect();
+            let public = |id: &str| -> Result<String, String> {
+                match public_ids.get(id) {
+                    Some(public) => Ok(public.clone()),
+                    None if publics.contains(&id.to_string()) => Ok(id.to_string()),
+                    None => Err(format!("no public id for the chart {id}")),
+                }
+            };
+            let diagnostics = rendered
                 .report
                 .diagnostics
                 .iter()
-                .map(|d| json!({"code": d.code, "params": d.params, "chart": d.params.get("chart_id")}))
-                .collect();
+                .map(|d| Ok(json!({"code": d.code, "params": d.params, "chart": d.params.get("chart_id").and_then(Value::as_str).map(public).transpose()?})))
+                .collect::<Result<Vec<Value>, String>>()?;
             let mut placed: BTreeMap<String, usize> = BTreeMap::new();
             let mut boxes = serde_json::Map::new();
             for (_, chart, r) in &rendered.report.boxes {
-                let n = placed.entry(chart.as_str().to_string()).or_default();
+                let id = public(chart.as_str())?;
+                let n = placed.entry(id.clone()).or_default();
                 *n += 1;
-                let key = if *n == 1 { chart.as_str().to_string() } else { format!("{chart}#{n}") };
+                let key = if *n == 1 { id } else { format!("{id}#{n}") };
                 boxes.insert(key, json!({"x": r.x, "y": r.y, "width": r.width, "height": r.height}));
             }
             let extent = json!({"width": rendered.report.width, "height": rendered.report.height});
@@ -113,6 +129,41 @@ mod tests {
         assert_eq!(answer["diagnostics"], json!([]));
         assert!(answer["boxes"]["p"]["width"].as_f64().unwrap() > 0.0, "{answer}");
         assert!(answer["extent"]["height"].as_f64().unwrap() > 0.0, "{answer}");
+    }
+
+    #[test]
+    fn a_warning_on_an_inline_chart_names_a_box_the_board_reports() {
+        let values: String = (0..60).map(|i| format!("      - [c{i}, {i}]\n")).collect();
+        let board = format!("queries:\n  q:\n    type: values\n    columns: [a, b]\n    values:\n{values}rows:\n  - type: scatter\n    query: queries.q\n    x: a\n    y: b\n");
+        let text = json!({"kind": "string", "element": null, "fields": null});
+        let int = json!({"kind": "integer", "element": null, "fields": null});
+        let data: Vec<Value> = (0..60).map(|i| json!({"a": format!("c{i}"), "b": i})).collect();
+        let raw = sidecar(json!({"q": {"rows": data, "schema": {"a": text, "b": int}}}));
+        let answer = answer(&raw, &Project::single(&board)).unwrap();
+        let warned: std::collections::BTreeSet<String> = answer["diagnostics"].as_array().unwrap().iter().filter_map(|d| d["chart"].as_str().map(str::to_string)).collect();
+        let boxed: std::collections::BTreeSet<String> = answer["boxes"].as_object().unwrap().keys().cloned().collect();
+        assert!(!warned.is_empty(), "{answer}");
+        assert_eq!(warned, boxed, "{answer}");
+        assert_eq!(boxed, ["row0".to_string()].into(), "{answer}");
+    }
+
+    #[test]
+    fn two_sibling_nested_boards_with_a_warning_each_key_their_boxes_by_placement() {
+        let values: String = (0..60).map(|i| format!("      - [c{i}, {i}]\n")).collect();
+        let section = |title: &str| format!("- title: {title}\n  rows:\n  - type: scatter\n    query: queries.q\n    x: a\n    y: b\n");
+        let board = format!("queries:\n  q:\n    type: values\n    columns: [a, b]\n    values:\n{values}cols:\n{}{}", section("First"), section("Second"));
+        let text = json!({"kind": "string", "element": null, "fields": null});
+        let int = json!({"kind": "integer", "element": null, "fields": null});
+        let data: Vec<Value> = (0..60).map(|i| json!({"a": format!("c{i}"), "b": i})).collect();
+        let raw = sidecar(json!({"q": {"rows": data, "schema": {"a": text, "b": int}}}));
+        let answer = answer(&raw, &Project::single(&board)).unwrap();
+        let boxed: std::collections::BTreeSet<String> = answer["boxes"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(boxed, ["row0".to_string(), "row0#2".to_string()].into(), "{answer}");
+        let warnings = answer["diagnostics"].as_array().unwrap();
+        let collisions: std::collections::BTreeSet<&str> = warnings.iter().filter(|d| d["code"] == "WARN-AXIS-LABEL-COLLISION").filter_map(|d| d["params"]["chart_id"].as_str()).collect();
+        assert_eq!(collisions.len(), 2, "each nested board's layout warning names its own chart: {answer}");
+        let named: std::collections::BTreeSet<&str> = warnings.iter().filter_map(|d| d["chart"].as_str()).collect();
+        assert_eq!(named, ["row0"].into(), "both boards' charts share the public id row0: {answer}");
     }
 
     #[test]

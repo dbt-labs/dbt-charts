@@ -222,12 +222,33 @@ pub type CellText = Vec<CellRow>;
 /// One query result as the board payload carries it: rows plus their types. The rows hold plain
 /// numbers: the wire's cell markers are decoded once, where the host's text becomes a `Dataset`,
 /// and `cell_text` keeps the text they carried.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Dataset {
     pub rows: SharedRows,
     pub schema: ColumnTypes,
+    /// The limit that cut the result short, when one did: a table's pager reads its total with a trailing `+`.
+    #[serde(default)]
+    pub truncation: Option<Truncation>,
     #[serde(skip)]
     pub cell_text: CellText,
+    /// By row, the columns whose cell held a non-finite float the seam read as `null` inside a list, struct
+    /// or JSON value (`bind::rows::decode_cells`): a `null` there may stand for it, which no reader of the
+    /// rows can tell. A top-level one is tagged in `cell_text`.
+    #[serde(skip)]
+    pub lost: Vec<std::collections::BTreeSet<String>>,
+}
+
+/// What cut a query result short: the limit that stopped it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Truncation {
+    pub reason: TruncationReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TruncationReason {
+    MaxRows,
+    MaxResultBytes,
 }
 
 /// One chart's datasets, keyed by query name.

@@ -353,10 +353,10 @@ tabs:
 """
 
 
-def _svg_width(svg: str) -> str:
+def _svg_width(svg: str) -> float:
     match = re.search(r'viewBox="0 0 ([0-9.]+) ', svg)
     assert match is not None
-    return match.group(1)
+    return float(match.group(1))
 
 
 def test_board_width_does_not_depend_on_the_open_tab(

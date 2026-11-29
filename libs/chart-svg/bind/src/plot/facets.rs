@@ -5,10 +5,17 @@
 
 use std::collections::HashMap;
 
+use board_model::chart::{MultiplesConfig, MultiplesScale};
+use board_model::style::axis::AxisMirror;
+use column_types::Dataset;
 use diagnostic::{diag, Diagnostic};
+
 use serde_json::{Map, Value};
 
-use crate::bound::{Grid, Key, PanelId, Panels, Sharing};
+use board_model::style::style::Style;
+
+use crate::bound::{Grid, Key, PanelId, Panels, Sharing, ViewWidth};
+use crate::decode::Decoded;
 
 /// A facet field and its decoded key per row.
 #[derive(Clone, Copy)]
@@ -25,6 +32,7 @@ pub struct Facets<'a> {
     pub x: Sharing,
     pub y: Sharing,
     pub mirror: bool,
+    pub view: ViewWidth,
 }
 
 /// One drawn panel: its key (the row-axis value, then the column-axis value, for the axes set)
@@ -95,9 +103,77 @@ pub fn partition(rows: &[Map<String, Value>], facets: Option<&Facets>) -> Result
         }
     }
     let tracks = |axis: Option<usize>| axis.map(|at| values[at].clone());
-    let grid = Grid::new(tracks(row_axis), tracks(column_axis), cells, facets.x, facets.y, facets.mirror)
+    let grid = Grid::new(tracks(row_axis), tracks(column_axis), cells, facets.x, facets.y, facets.mirror, facets.view)
         .expect("an axis is set, distinct tracks, one cell each, panels numbered in cell order");
     Ok(Partition { panels, layout: Panels::Grid(grid) })
+}
+
+/// A partition of the whole dataset narrowed to the rows `kept` keeps, their indices renumbered into the kept rows: a panel
+/// whose every row went stays, empty, as a facet value still heads its panel when no row of it draws.
+pub fn keeping(whole: Partition, kept: &[bool]) -> Partition {
+    let renumbered: Vec<usize> = kept.iter().scan(0, |next, &keep| Some(std::mem::replace(next, *next + usize::from(keep)))).collect();
+    let panels = whole.panels.into_iter().map(|panel| Panel { key: panel.key, rows: panel.rows.into_iter().filter(|&row| kept[row]).map(|row| renumbered[row]).collect() }).collect();
+    Partition { panels, layout: whole.layout }
+}
+
+/// Which of the theme's default view widths a chart's x scale takes (`view_width`).
+#[derive(Clone, Copy)]
+pub enum ViewScale {
+    Continuous,
+    Discrete,
+}
+
+/// The width a panel takes in a card the facet chrome leaves none: `view.continuous_width` for a linear or time x,
+/// `view.discrete_width` for a band or point one.
+pub fn view_width(style: &Style, scale: ViewScale) -> ViewWidth {
+    match scale {
+        ViewScale::Continuous => ViewWidth { width: Some(style.charts.view.continuous_width), key: "continuous_width" },
+        ViewScale::Discrete => ViewWidth { width: style.charts.view.discrete_width, key: "discrete_width" },
+    }
+}
+
+/// Whether production mirrors the value axis of a chart under `multiples` that neither its author nor
+/// its theme mirrors (`_apply_multiples_mirror`, `resolve/chart/_axes.py`): its panels stand in columns
+/// on a shared scale, and its one quantitative measure runs up the y axis of a chart with no layers. The
+/// far columns sit away from the one value axis, so it is repeated on the grid's other edge.
+fn mirrors_by_default(multiples: &MultiplesConfig, measure_on_y: bool) -> bool {
+    measure_on_y && multiples.columns.is_some() && multiples.scale == MultiplesScale::Shared
+}
+
+/// Whether the panels' value axis is mirrored on the grid's other edge (`_apply_multiples_mirror`): an authored
+/// or themed `mirror` wins over the default, `false` included. `mirror` on panels of independent scales has no
+/// shared edge to repeat. Outside `multiples:` the plot draws its own ghost.
+pub fn mirrors(chart_id: &str, multiples: Option<&MultiplesConfig>, authored: Option<&AxisMirror>, measure_on_y: bool) -> Result<bool, Diagnostic> {
+    let Some(multiples) = multiples else { return Ok(false) };
+    match authored {
+        Some(AxisMirror::Off) => Ok(false),
+        Some(AxisMirror::Verbatim | AxisMirror::Relabel(_)) if multiples.scale == MultiplesScale::Independent => Err(diag::err_multiples_independent_scale_mirror(chart_id)),
+        Some(AxisMirror::Verbatim | AxisMirror::Relabel(_)) => Ok(true),
+        None => Ok(mirrors_by_default(multiples, measure_on_y)),
+    }
+}
+
+/// A chart's rows split by its `multiples:`, or into one panel without it, on shared or independent value
+/// scales as `multiples.scale` says. Each
+/// axis's field is read with the keys decoded per row; a field the query lacks is production's
+/// `ERR-MULTIPLES-FIELD-NOT-FOUND`, found by the partition's own scan. `mirror`: the panels' value axis
+/// is mirrored on the grid's other edge.
+pub fn partition_rows<'a>(multiples: Option<&'a MultiplesConfig>, decoded: &'a Decoded, dataset: &Dataset, mirror: bool, view: ViewWidth) -> Result<Partition, Diagnostic> {
+    let Some(multiples) = multiples else { return partition(&dataset.rows, None) };
+    if multiples.rows.is_some() && multiples.rows == multiples.columns {
+        return Err(diag::err_multiples_self_crossed(multiples.rows.clone()));
+    }
+    let axis = |field: &'a Option<String>| -> Result<Option<FacetAxis<'a>>, Diagnostic> {
+        let Some(field) = field else { return Ok(None) };
+        let keys = if dataset.schema.get(field).is_ok() { decoded.keys(field)? } else { &[] };
+        Ok(Some(FacetAxis { field, keys }))
+    };
+    let y = match multiples.scale {
+        MultiplesScale::Shared => Sharing::Shared,
+        MultiplesScale::Independent => Sharing::Independent,
+    };
+    let facets = Facets { rows: axis(&multiples.rows)?, columns: axis(&multiples.columns)?, x: Sharing::Shared, y, mirror, view };
+    partition(&dataset.rows, Some(&facets))
 }
 
 #[cfg(test)]
@@ -118,11 +194,11 @@ mod tests {
 
     fn keys(rows: &[Map<String, Value>], field: &str, declared: ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([(field.to_string(), declared)]));
-        decode(&Dataset { rows: rows.to_vec().into(), schema, cell_text: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
+        decode(&Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new(), lost: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
     }
 
     fn facets<'a>(rows: Option<FacetAxis<'a>>, columns: Option<FacetAxis<'a>>) -> Facets<'a> {
-        Facets { rows, columns, x: Sharing::Shared, y: Sharing::Shared, mirror: false }
+        Facets { rows, columns, x: Sharing::Shared, y: Sharing::Shared, mirror: false, view: ViewWidth { width: Some(400.0), key: "continuous_width" } }
     }
 
     fn text(rows: &[Map<String, Value>], field: &str) -> Vec<Key> {

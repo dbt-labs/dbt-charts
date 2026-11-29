@@ -16,12 +16,9 @@ pub fn ladder_zone(aware: bool) -> Option<TimeZone> {
     (aware && zone != TimeZone::UTC).then_some(zone)
 }
 
-/// The zone and week start a [`ladder_zone`] ticks with: the board's week start in a zone, Sunday's in UTC.
+/// The zone and week start a [`ladder_zone`] ticks with: the board zone or UTC, and the active week start in either.
 pub fn ladder_clock(zone: Option<&TimeZone>) -> (TimeZone, u8) {
-    match zone {
-        Some(zone) => (zone.clone(), ::bind::time_locale::active_week_start()),
-        None => (TimeZone::UTC, 0),
-    }
+    (zone.cloned().unwrap_or(TimeZone::UTC), ::bind::time_locale::active_week_start())
 }
 
 /// Fractional days to whole milliseconds, the way d3's dates hold them.

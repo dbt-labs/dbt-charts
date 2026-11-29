@@ -20,10 +20,10 @@ use ::bind::table_dates;
 use crate::common::ScaleTarget;
 use diagnostic::codes;
 use crate::common::{
-    format_kpi_parts, FormatParts, FormatSlot, PartsOptions,
+    format_kpi_parts, FormatParts, ResolvedFormat, PartsOptions,
 };
 use diagnostic::{warn, Diagnostic};
-use crate::layout::{Insets, IntrinsicWidth, Layout, Rect};
+use crate::layout::{Insets, Layout, Rect};
 use crate::{Payload, TonesStyle};
 use measure::weighted::weighted_width;
 use measure::wrap::wrap_label;
@@ -66,7 +66,7 @@ struct Resolved {
     support: Option<SupportCfg>,
     variant: Variant,
     #[serde(deserialize_with = "Option::deserialize")]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     format_native: bool,
     style: KpiStyleWrap,
     resolved_channels: serde_json::Map<String, Value>,
@@ -96,7 +96,7 @@ enum Variant {
 struct SupportCfg {
     value: Option<String>,
     label: Option<String>,
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     glyph: Option<String>,
     /// The sign rules `support.good` lowers to (`KpiGoodRule`). The key always
     /// serializes, null when `good` is unset, so a payload without it is
@@ -345,21 +345,6 @@ fn coerce_numeric_cell(v: &Value) -> Option<f64> {
     v.as_f64().filter(|f| f.is_finite())
 }
 
-fn cell_to_display(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => {
-            if *b {
-                "True".to_string()
-            } else {
-                "False".to_string()
-            }
-        }
-        other => other.to_string(),
-    }
-}
-
 /// `(prefix, number_str, suffix, is_numeric)` of one cell of a column declared
 /// `declared`: only a declared date or timestamp reads as a moment.
 /// `cascaded` is true only for the headline value, whose format can be a
@@ -368,7 +353,7 @@ fn cell_to_display(v: &Value) -> String {
 fn format_value_parts(
     cell: &Value,
     declared: &ColumnType,
-    spec: Option<&FormatSlot>,
+    spec: Option<&ResolvedFormat>,
     native: bool,
     chart_id: &str,
     cascaded: bool,
@@ -387,12 +372,12 @@ fn format_value_parts(
             let text = if cell.is_null() {
                 String::new()
             } else {
-                cell_to_display(cell)
+                bind::kpi::cell_to_display(cell)
             };
             Ok((String::new(), text, String::new(), false))
         }
         Some(numeric) => {
-            let parts = spec.map(FormatSlot::parts).unwrap_or_default();
+            let parts = spec.map(ResolvedFormat::parts).unwrap_or_default();
             let options = PartsOptions {
                 native,
                 keep_affix_gaps,
@@ -433,13 +418,13 @@ fn time_alias<'a>(
 fn format_temporal(
     parsed: Result<Option<table_dates::Moment>, table_dates::TemporalError>,
     cell: &str,
-    spec: Option<&FormatSlot>,
+    spec: Option<&ResolvedFormat>,
     chart_id: &str,
     cascaded: bool,
     formats: Option<&serde_json::Map<String, Value>>,
 ) -> Result<(String, String, String, bool), Diagnostic> {
     let FormatParts { spec: authored, prefix, suffix, .. } =
-        spec.map(FormatSlot::parts).unwrap_or_default();
+        spec.map(ResolvedFormat::parts).unwrap_or_default();
     // A name the board redefined (`style.formats`) resolves through its alias,
     // the alias's affix filling what the slot left unset (`column_format("time")`).
     let name = authored.filter(|a| !a.is_empty()).unwrap_or("date_short");
@@ -747,8 +732,6 @@ struct SupportRow {
     glyph_fill: String,
 }
 
-/// The predefined formats that write a signed change.
-const DELTA_FORMATS: [&str; 4] = ["delta", "percent_delta", "percent_number_delta", "percentage_points_delta"];
 
 fn resolve_support_row(
     support: &Option<SupportCfg>,
@@ -803,7 +786,7 @@ fn resolve_support_row(
         .format
         .as_ref()
         .and_then(|f| f.raw.as_deref())
-        .is_some_and(|raw| DELTA_FORMATS.contains(&raw));
+        .is_some_and(|raw| ::bind::kpi::DELTA_FORMATS.contains(&raw));
     // A delta value is colored by its sign and `tone` is the direction
     // (positive: up is good, negative: up is bad; unset reads as positive);
     // zero and a non-number stay un-toned. warning/info are fixed colors.
@@ -1117,7 +1100,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     let link = url
         .map(|url| {
             Ok::<_, String>(CardLink {
-                url: crate::href::checked_href(url)?.to_string(),
+                url: bind::links::checked_href(url).map_err(|refusal| refusal.to_string())?.to_string(),
                 open,
             })
         })
@@ -1232,17 +1215,6 @@ fn card_height(arrangement: Variant, vertical: &Vertical, requested: f64) -> f64
     }
 }
 
-/// The height the card draws at `width` in a cell of the theme's
-/// `default_height`, the box a card with no slot of its own takes.
-pub fn height_for_width(bound: &Bound, width: f64, measure: &Measure) -> Result<f64, Diagnostic> {
-    let (label_lines, _) = wrap_label_lines(bound, measure, width)?;
-    Ok(card_height(
-        arrangement(bound, measure, width)?,
-        &vertical(bound, label_lines.len()),
-        bound.kpi.default_height,
-    ))
-}
-
 // ── Width ──────────────────────────────────────────────────────────────────
 
 /// The width of the value run, each part in its own slot font; the number is
@@ -1353,38 +1325,6 @@ fn compact_block_width(
     } else {
         value_run_width
     })
-}
-
-/// The narrowest width that keeps the headline whole, and the width the card's
-/// own arrangement asks for: the widest of value, label and support when
-/// stacked, the one row when inline, the rigid block when compact.
-pub fn intrinsic(bound: &Bound, measure: &Measure) -> Result<Option<IntrinsicWidth>, Diagnostic> {
-    let padding = bound.kpi.content_padding.horizontal();
-    let value = measure_value_run(bound, measure)?;
-    let arrangement = match bound.variant {
-        Variant::Inline => inline_run_width(bound, measure)?,
-        Variant::Compact => compact_block_width(measure, value, &compact_column(bound))?,
-        Variant::Stacked => {
-            let label = if bound.label_text.is_empty() {
-                0.0
-            } else {
-                bound
-                    .slots
-                    .label
-                    .measure(measure, &bound.label_text, false)?
-            };
-            let support = bound
-                .support
-                .as_ref()
-                .map(|s| support_runs(s, &bound.slots, &bound.colors.secondary))
-                .unwrap_or_default();
-            value.max(label).max(runs_width(&support, measure)?)
-        }
-    };
-    Ok(Some(IntrinsicWidth {
-        min: padding + value,
-        preferred: padding + arrangement,
-    }))
 }
 
 /// The title-overflow wrap, reported as
@@ -1895,7 +1835,7 @@ mod format_tests {
 
     /// The wire `resolve_format_parts(authored)` emits: a predefined name
     /// resolves to its spec and rides along as `raw`.
-    fn wire(authored: &str, prefix: &str, suffix: &str) -> FormatSlot {
+    fn wire(authored: &str, prefix: &str, suffix: &str) -> ResolvedFormat {
         let spec = crate::common::predefined_number_spec(authored).unwrap_or(authored);
         serde_json::from_value(json!({"spec": spec, "prefix": prefix, "suffix": suffix, "raw": authored}))
             .unwrap()
@@ -1943,7 +1883,7 @@ mod format_tests {
 
     fn fmt(value: f64, authored: Option<&str>, native: bool) -> (String, String, String) {
         let input = authored.map(|a| wire(a, "", ""));
-        kpi_lanes(value, &input.as_ref().map(FormatSlot::parts).unwrap_or_default(), native)
+        kpi_lanes(value, &input.as_ref().map(ResolvedFormat::parts).unwrap_or_default(), native)
     }
 
     fn fmt_affixed(value: f64, authored: &str, prefix: &str, suffix: &str) -> (String, String, String) {
@@ -2024,7 +1964,7 @@ mod format_tests {
     fn the_production_format_battery_formats_byte_for_byte() {
         #[derive(Deserialize)]
         struct Case {
-            format: Option<FormatSlot>,
+            format: Option<ResolvedFormat>,
             keep_affix_gaps: bool,
             value: String,
             repr: String,
@@ -2150,7 +2090,7 @@ mod format_tests {
         let mut locale = en_us();
         locale.insert("number".into(), ",.1f".into());
         let input = Some(wire("number", "", ""));
-        let parts = input.as_ref().map(FormatSlot::parts).unwrap_or_default();
+        let parts = input.as_ref().map(ResolvedFormat::parts).unwrap_or_default();
         let got = kpi_lanes_under(0.5, &parts, false, &locale).unwrap();
         assert_eq!(got, ("".into(), "0.5".into(), "".into()));
     }
@@ -2600,12 +2540,6 @@ mod render_tests {
 
     // ── Support explainer overflow ───────
 
-    const EXPECTED_STACKED: (f64, f64) = (74.97447128471163, 114.12158736554012);
-    const EXPECTED_STACKED_SUPPORT: (f64, f64) = (74.97447128471163, 114.12158736554012);
-    const EXPECTED_INLINE: (f64, f64) = (74.97447128471163, 187.09605865025176);
-    const EXPECTED_INLINE_SUPPORT: (f64, f64) = (74.97447128471163, 295.1464900423406);
-    const EXPECTED_COMPACT: (f64, f64) = (74.97447128471163, 187.09605865025173);
-    const EXPECTED_COMPACT_SUPPORT: (f64, f64) = (74.97447128471163, 187.09605865025173);
     const LONG_EXPLAINER: &str = "of them with a public bug report latency (the rest embargoed)";
 
     fn support_overflow(width: f64) -> (String, Vec<Diagnostic>) {
@@ -3341,117 +3275,6 @@ mod render_tests {
             ),
             "{svg}"
         );
-    }
-
-    #[test]
-    fn height_for_width_is_the_height_a_stacked_card_grows_to() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        for p in [kpi_payload("stacked", 300.0), with_support(kpi_payload("stacked", 300.0))] {
-            let bound = bind(&p).unwrap();
-            let natural = height_for_width(&bound, 300.0, &measure).unwrap();
-            for requested in [0.0, natural, natural + 40.0] {
-                let cell = Rect { x: 0.0, y: 0.0, width: 300.0, height: requested };
-                let laid_out = layout(&bound, cell, &measure).unwrap();
-                let Some(extent) = scene::root_extent(&laid_out.nodes) else {
-                    panic!("a card is one root");
-                };
-                assert_eq!(extent.height, requested.max(natural));
-                let Insets { top, bottom, .. } = laid_out.insets;
-                assert_eq!(top + laid_out.data_box.height + bottom, extent.height);
-            }
-        }
-    }
-
-    #[test]
-    fn an_inline_card_that_falls_back_grows_to_height_for_width() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        let bound = bind(&with_support(kpi_payload("inline", 150.0))).unwrap();
-        let cell = Rect { x: 0.0, y: 0.0, width: 150.0, height: 10.0 };
-        let laid_out = layout(&bound, cell, &measure).unwrap();
-        let Some(extent) = scene::root_extent(&laid_out.nodes) else {
-            panic!("a card is one root");
-        };
-        assert_eq!(extent.height, height_for_width(&bound, 150.0, &measure).unwrap());
-    }
-
-    /// The height `layout` draws the card in a `height`-tall cell.
-    fn drawn_height(bound: &Bound, width: f64, height: f64) -> f64 {
-        let fonts = test_fonts();
-        let cell = Rect { x: 0.0, y: 0.0, width, height };
-        let laid_out = layout(bound, cell, &Measure { fonts: &fonts }).unwrap();
-        let Some(extent) = scene::root_extent(&laid_out.nodes) else {
-            panic!("a card is one root");
-        };
-        extent.height
-    }
-
-    #[test]
-    fn height_for_width_is_the_height_layout_draws_in_a_natural_height_cell() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        for variant in ["stacked", "inline", "compact"] {
-            for supported in [false, true] {
-                for width in [60.0, 150.0, 300.0, 700.0] {
-                    let mut p = kpi_payload(variant, width);
-                    if supported {
-                        p = with_support(p);
-                    }
-                    let bound = bind(&p).unwrap();
-                    let natural = height_for_width(&bound, width, &measure).unwrap();
-                    let at = format!("{variant} supported={supported} width={width}");
-                    assert_eq!(drawn_height(&bound, width, natural), natural, "{at}");
-                    assert_eq!(drawn_height(&bound, width, DEFAULT_HEIGHT), natural, "{at}");
-                    // The sizing path renders a card with no slot of its own at the
-                    // theme's default height and reads the box back.
-                    p.height = DEFAULT_HEIGHT;
-                    assert_eq!(extract_svg_height(&svg_of(&p)), natural, "{at}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_inline_or_compact_card_that_fits_wants_the_theme_default_height() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        for variant in ["inline", "compact"] {
-            let bound = bind(&kpi_payload(variant, 700.0)).unwrap();
-            assert_eq!(height_for_width(&bound, 700.0, &measure).unwrap(), DEFAULT_HEIGHT, "{variant}");
-        }
-    }
-
-    #[test]
-    fn an_inline_card_that_falls_back_wants_the_stacked_height() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        let inline = bind(&with_support(kpi_payload("inline", 150.0))).unwrap();
-        let stacked = bind(&with_support(kpi_payload("stacked", 150.0))).unwrap();
-        let wanted = height_for_width(&inline, 150.0, &measure).unwrap();
-        assert_eq!(wanted, height_for_width(&stacked, 150.0, &measure).unwrap());
-        assert!(wanted > DEFAULT_HEIGHT);
-    }
-
-    #[test]
-    fn intrinsic_pins_the_headline_and_the_arrangement_per_variant() {
-        let fonts = test_fonts();
-        let measure = Measure { fonts: &fonts };
-        let cases = [
-            (kpi_payload("stacked", 300.0), EXPECTED_STACKED),
-            (with_support(kpi_payload("stacked", 300.0)), EXPECTED_STACKED_SUPPORT),
-            (kpi_payload("inline", 300.0), EXPECTED_INLINE),
-            (with_support(kpi_payload("inline", 300.0)), EXPECTED_INLINE_SUPPORT),
-            (kpi_payload("compact", 300.0), EXPECTED_COMPACT),
-            (with_support(kpi_payload("compact", 300.0)), EXPECTED_COMPACT_SUPPORT),
-        ];
-        for (index, (p, (min, preferred))) in cases.into_iter().enumerate() {
-            let got = intrinsic(&bind(&p).unwrap(), &measure).unwrap().unwrap();
-            assert!(
-                (got.min - min).abs() < 1e-6 && (got.preferred - preferred).abs() < 1e-6,
-                "case {index}: {got:?}"
-            );
-        }
     }
 
     #[test]

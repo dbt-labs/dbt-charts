@@ -153,10 +153,10 @@ fn bind_chart(payload: &Payload, draw_areas: bool, name_inside: bool) -> Result<
     let mut x = x_axis(&r, &prepared, &overlays, draw_areas)?;
     if let Some(order) = &r.connect {
         let payload = prepared.to_mut();
-        order_rows(&r.id, order, &mut payload.rows)?;
+        ::bind::rows::order_rows(&r.id, order, &mut payload.rows)?;
         x.domain = key_revisits(&r, &overlays, payload)?;
     }
-    r.legend_view = crate::legend_view::LegendView::of(
+    r.legend_view = crate::legend_view::of(
         &prepared,
         &crate::legend_view::ViewFacts {
             family: crate::legend_view::Family::Line,
@@ -169,7 +169,7 @@ fn bind_chart(payload: &Payload, draw_areas: bool, name_inside: bool) -> Result<
         },
     )?;
     // The value axis fits what a legend view draws; resolve baked its bounds and ladder off every row.
-    if let Some(narrowed) = r.legend_view.clone().and_then(|view| view.narrowed(&prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
+    if let Some(narrowed) = r.legend_view.clone().and_then(|view| crate::legend_view::narrowed(&view, &prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
         if narrowed.refits_axes() {
             let shown: Vec<f64> = narrowed.payload.rows.iter().filter_map(|row| ::bind::rows::row_num(row, &r.y)).collect();
             if r.stack.is_some() {
@@ -178,45 +178,11 @@ fn bind_chart(payload: &Payload, draw_areas: bool, name_inside: bool) -> Result<
                 crate::legend_view::refit(&mut r.style.axis_y, &shown, true);
             }
         }
-        r.unviewed = r.legend_view.as_ref().map(|view| view.unviewed(payload));
+        r.unviewed = r.legend_view.as_ref().map(|view| crate::legend_view::unviewed(view, payload));
         r.whole_rows = Some(narrowed.whole);
         prepared = Cow::Owned(narrowed.payload);
     }
     Ok(Bound { payload: prepared, r, overlays, draw_areas, wide_series: wide.series, wide_labels: wide.labels, x, overlay_attempt: None, auto_attempt: false, origin: Cow::Borrowed(payload), line_slots: std::cell::OnceCell::new() })
-}
-
-/// A `connect:` cell: the order column holds all numbers, or all text (ISO dates sort as text).
-enum OrderKey {
-    Number(f64),
-    Text(String),
-}
-
-/// `connect: <column>` draws the path in that column's ascending order. The sort is stable, so
-/// rows that tie keep the order the query returned them in.
-fn order_rows(id: &str, order: &str, rows: &mut Vec<serde_json::Map<String, Value>>) -> Result<(), Diagnostic> {
-    let mut keyed = Vec::with_capacity(rows.len());
-    for (i, row) in rows.drain(..).enumerate() {
-        let key = match row.get(order) {
-            None | Some(Value::Null) => return Err(format!("line {id:?}: connect column {order:?} is empty in row {}", i + 1).into()),
-            Some(Value::String(s)) => OrderKey::Text(s.clone()),
-            Some(other) => match other.as_f64() {
-                Some(n) => OrderKey::Number(n),
-                None => return Err(format!("line {id:?}: connect column {order:?} holds {other} in row {}; it takes numbers or text", i + 1).into()),
-            },
-        };
-        keyed.push((key, row));
-    }
-    if keyed.windows(2).any(|w| matches!((&w[0].0, &w[1].0), (OrderKey::Number(_), OrderKey::Text(_)) | (OrderKey::Text(_), OrderKey::Number(_)))) {
-        return Err(format!("line {id:?}: connect column {order:?} mixes numbers and text").into());
-    }
-    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
-        (OrderKey::Number(a), OrderKey::Number(b)) => a.total_cmp(b),
-        (OrderKey::Text(a), OrderKey::Text(b)) => a.cmp(b),
-        (OrderKey::Number(_), OrderKey::Text(_)) => std::cmp::Ordering::Less,
-        (OrderKey::Text(_), OrderKey::Number(_)) => std::cmp::Ordering::Greater,
-    });
-    rows.extend(keyed.into_iter().map(|(_, row)| row));
-    Ok(())
 }
 
 /// The marker a revisited x carries after its value: `3\u{1}1` is the second time a series is at
@@ -390,28 +356,7 @@ fn rekey_to_enclosing_buckets(r: &LineResolved, payload: &Payload, draw_areas: b
         return Ok(None);
     };
     let fiscal = r.style.axis_x.fiscal_year_start_month;
-    let axis = ::bind::time_axis::TimeAxis::over(payload.rows.iter().filter_map(|row| row.get(&r.x).and_then(Value::as_str)));
-    let mut changed = false;
-    let rows: Vec<_> = payload
-        .rows
-        .iter()
-        .cloned()
-        .map(|mut row| {
-            let start = row
-                .get(&r.x)
-                .and_then(Value::as_str)
-                .and_then(|text| axis.date(text))
-                .and_then(|date| ::bind::temporal::off_anchor_bucket_start(date, tu, fiscal));
-            if let Some(start) = start {
-                if let Some(raw) = row.insert(r.x.clone(), Value::String(start)) {
-                    row.insert(::bind::wide::RAW_X.to_string(), raw);
-                }
-                changed = true;
-            }
-            row
-        })
-        .collect();
-    Ok(changed.then(|| payload.with_inputs(payload.resolved.clone(), rows)))
+    Ok(::bind::temporal::rekey_rows(&payload.rows, &r.x, tu, fiscal, Some(::bind::wide::RAW_X)).map(|rows| payload.with_inputs(payload.resolved.clone(), rows)))
 }
 
 /// A calendar-bucketed x that resolves an ordinal axis (a `curve: step`'s band

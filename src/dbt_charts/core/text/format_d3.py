@@ -268,6 +268,10 @@ _TIME_LOCALE: ContextVar[TimeLocaleDefinition] = ContextVar(
     "dct_time_locale", default=EN_US_TIME
 )
 _WEEK_START: ContextVar[int] = ContextVar("dct_week_start", default=0)
+# The first weekday the board's time locale states; None when it states none.
+_STATED_WEEK_START: ContextVar[int | None] = ContextVar(
+    "dct_stated_week_start", default=None
+)
 # UTC outside a board scope: a value formatted with no board behind it (a
 # direct format_value call) prints as on a board with the default zone.
 _UTC_ZONE = ZoneInfo("UTC")
@@ -282,10 +286,12 @@ def regional_scope(
     week_start: int,
     zone: ZoneInfo,
     language: str = "en",
+    stated_week_start: int | None = None,
 ) -> Generator[None]:
     number_token = _NUMBER_LOCALE.set(number)
     time_token = _TIME_LOCALE.set(time)
     week_token = _WEEK_START.set(week_start)
+    stated_token = _STATED_WEEK_START.set(stated_week_start)
     zone_token = _TIME_ZONE.set(zone)
     language_token = _LANGUAGE.set(language)
     try:
@@ -293,6 +299,7 @@ def regional_scope(
     finally:
         _LANGUAGE.reset(language_token)
         _TIME_ZONE.reset(zone_token)
+        _STATED_WEEK_START.reset(stated_token)
         _WEEK_START.reset(week_token)
         _TIME_LOCALE.reset(time_token)
         _NUMBER_LOCALE.reset(number_token)
@@ -320,6 +327,10 @@ def active_time_locale() -> TimeLocaleDefinition:
 
 def active_week_start() -> int:
     return _WEEK_START.get()
+
+
+def active_stated_week_start() -> int | None:
+    return _STATED_WEEK_START.get()
 
 
 def active_time_zone() -> ZoneInfo:

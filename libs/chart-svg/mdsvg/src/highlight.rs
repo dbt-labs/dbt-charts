@@ -4,7 +4,7 @@
 //! Python asks Pygments for a lexer by the fence's alias and for a style by
 //! the theme name. Here the alias table and the corpus styles are data
 //! (`pygments_data.rs`, generated from Pygments 2.21.0), and the lexers are
-//! ports: YAML (`pygments_yaml.rs`), the `RegexLexer`s SQL, Python and
+//! ports: YAML (`pygments_yaml.rs`), JSON (`pygments_json.rs`), the `RegexLexer`s SQL, Python and
 //! Bash (`pygments_lexer.rs`), and plain `text`. An alias Pygments resolves to a lexer that is
 //! not ported, and a theme that is not ported, refuse by name, since
 //! production would have colored the block; an alias Pygments does not know
@@ -15,6 +15,7 @@ use std::collections::HashSet;
 
 use crate::pygments_data::{PygmentsStyle, LEXER_ALIASES, STANDARD_TYPES, STYLES};
 use crate::pygments_lexer::{self, Span};
+use crate::pygments_json;
 use crate::pygments_yaml;
 
 /// One `(text, color)` token; `color` is `"#rrggbb"`, or `""` for the
@@ -113,6 +114,7 @@ fn preprocess(code: &str) -> String {
 enum Port {
     Regex(&'static pygments_lexer::Lexer),
     Yaml,
+    Json,
     Text,
 }
 
@@ -134,6 +136,7 @@ pub fn highlight_code(
     };
     let port = match (class, pygments_lexer::lexer(class)) {
         ("YamlLexer", _) => Port::Yaml,
+        ("JsonLexer", _) => Port::Json,
         ("TextLexer", _) => Port::Text,
         (_, Some(lexer)) => Port::Regex(lexer),
         _ => {
@@ -154,6 +157,7 @@ pub fn highlight_code(
     let spans: Vec<Span> = match port {
         Port::Regex(lexer) => lexer.tokenize(&text),
         Port::Yaml => pygments_yaml::tokenize(&text),
+        Port::Json => pygments_json::tokenize(&text),
         // `TextLexer.get_tokens_unprocessed`: the whole text, one `Token.Text`.
         Port::Text => vec![("Token.Text", 0, text.len())],
     };

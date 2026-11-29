@@ -164,20 +164,20 @@ pub fn restamp(panels: &mut [Panel], axes: &[PartitionAxis], field: &str) {
     }
 }
 
-/// `_cartesian.py::_panel_domain_is_proper_subset`: true when at least one
-/// panel's rows hold a proper subset of `field`'s values across the whole
-/// chart. A field with at most one distinct value overall has no narrower
-/// state, and panels holding no value for it do not count.
-pub fn field_is_proper_subset_in_a_panel(panels: &[Panel], field: &str) -> bool {
-    let per_panel: Vec<std::collections::HashSet<String>> = panels
-        .iter()
-        .map(|panel| {
-            panel.rows.iter().filter_map(|row| row.get(field).filter(|v| !v.is_null())).map(canonical_key).collect()
-        })
-        .filter(|values: &std::collections::HashSet<String>| !values.is_empty())
-        .collect();
+/// `_cartesian.py::_panel_domain_is_proper_subset`, the one copy: true when at least one panel holds a proper
+/// subset of a field's values across the whole chart. `per_panel` is each panel's set of the field's values. A field
+/// with at most one distinct value overall has no narrower state, and panels holding no value for it do not count.
+pub fn some_panel_narrower(per_panel: impl IntoIterator<Item = std::collections::HashSet<String>>) -> bool {
+    let per_panel: Vec<_> = per_panel.into_iter().filter(|values| !values.is_empty()).collect();
     let domain_len = per_panel.iter().flatten().collect::<std::collections::HashSet<_>>().len();
     domain_len > 1 && per_panel.iter().any(|values| values.len() < domain_len)
+}
+
+/// [`some_panel_narrower`] over the values `field` takes in each panel's rows.
+pub fn field_is_proper_subset_in_a_panel(panels: &[Panel], field: &str) -> bool {
+    some_panel_narrower(panels.iter().map(|panel| {
+        panel.rows.iter().filter_map(|row| row.get(field).filter(|v| !v.is_null())).map(canonical_key).collect()
+    }))
 }
 
 /// Row-major cartesian product of N value lists — `itertools.product(*lists)`:

@@ -21,6 +21,7 @@ crate-type = ["cdylib"]
 bind = { path = "../bind" }
 chart-renderer = { path = "../chart-renderer" }
 column-types = { path = "../column-types" }
+custom = { path = "../custom" }
 diagnostic = { path = "../diagnostic" }
 layout = { path = "../layout" }
 display-text = { path = "../display-text" }
@@ -37,7 +38,7 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 [dependencies.pyo3]
 version = "0.29.2"
-features = ["extension-module", "abi3-py311"]
+features = ["extension-module", "abi3-py311", "indexmap"]
 
 [profile.release]
 strip = true

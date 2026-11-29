@@ -15,9 +15,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
+from dbt_charts import _engine
 from dbt_charts.core.column_refs import extract_base_column_refs
-from dbt_charts.core.compile.compiler import compile_file
+from dbt_charts.core.compile.engine import engine_compile, refusal_diagnostics
 from dbt_charts.core.compile.errors import CompilationError
+from dbt_charts.core.compile.host_facts import parse_host_facts
+from dbt_charts.core.diagnostics.codes_compile import ERR_PROJECT_FILE_UNREADABLE
 from dbt_charts.core.inspect.manifest_utils import (
     INSPECT_TEMPLATE_MANIFEST,
 )
@@ -98,8 +101,23 @@ def column_impact(
         boards_scanned += 1
         relpath = board_path.relpath
         try:
-            result = compile_file(board_path.read_board(), declared_sources=True)
-        except (OSError, UnicodeDecodeError, CompilationError) as exc:
+            compiled = engine_compile(board_path)
+        except _engine.CompileError as refusal:
+            unreadable = [
+                d.message
+                for d in refusal_diagnostics(refusal)
+                if d.code == ERR_PROJECT_FILE_UNREADABLE.code
+            ]
+            reason = (
+                f"the board could not be read or compiled: {'; '.join(unreadable)}"
+                if unreadable
+                else "the board does not compile, so its queries cannot be analyzed"
+            )
+            indeterminate.append(
+                ColumnImpactIndeterminate(board=relpath, query="*", reason=reason)
+            )
+            continue
+        except CompilationError as exc:
             indeterminate.append(
                 ColumnImpactIndeterminate(
                     board=relpath,
@@ -108,16 +126,10 @@ def column_impact(
                 )
             )
             continue
-        if not result.success:
-            indeterminate.append(
-                ColumnImpactIndeterminate(
-                    board=relpath,
-                    query="*",
-                    reason="the board does not compile, so its queries cannot be analyzed",
-                )
-            )
-            continue
-        for query_name, refs in extract_base_column_refs(result).items():
+        facts = parse_host_facts(compiled.host_facts_json())
+        for query_name, refs in extract_base_column_refs(
+            facts["queries"], project.declared_sources.sources
+        ).items():
             if refs.indeterminate is not None:
                 indeterminate.append(
                     ColumnImpactIndeterminate(

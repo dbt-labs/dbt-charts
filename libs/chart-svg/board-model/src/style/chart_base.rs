@@ -5,7 +5,7 @@
 //! cannot be flattened, so it lists the painted fields itself.
 //!
 //! A per-family `*StylePatch | None` that `SkipInheritSlots` keeps sparse (`title`,
-//! the axes, `annotations`) or that Python leaves `None` unless authored (`legend`)
+//! the axes, `annotations`) or that Python leaves `None` unless authored (`key`)
 //! is a `Patch<T>` slot marked `local`: the specificity walk finishes it, never the
 //! static inherit. One that is slot-filled (`support_table`,
 //! the geo `border`) is the total model with `inherit_slot`; its `None` only meant
@@ -88,7 +88,7 @@ pub struct PaintedChartStyleBase {
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct LineAreaKeyedChartStyleBase {
     /// How the chart names its series, a sparse override of `ChartsStyle.key`.
-    #[model(absent = "the chart's key follows style.charts.key", local)]
+    #[model(absent = "the chart's key follows style.charts.key")]
     pub key: Option<Patch<LineAreaKeyStyle>>,
 }
 
@@ -96,7 +96,7 @@ pub struct LineAreaKeyedChartStyleBase {
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct BarKeyedChartStyleBase {
     /// How the chart names its series, a sparse override of `ChartsStyle.key`.
-    #[model(absent = "the chart's key follows style.charts.key", local)]
+    #[model(absent = "the chart's key follows style.charts.key")]
     pub key: Option<Patch<BarKeyStyle>>,
 }
 
@@ -104,7 +104,7 @@ pub struct BarKeyedChartStyleBase {
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct LegendKeyedChartStyleBase {
     /// How the chart names its series, a sparse override of `ChartsStyle.key`.
-    #[model(local, default_empty)]
+    #[model(default_empty)]
     pub key: Patch<LegendOnlyKeyStyle>,
 }
 
@@ -112,7 +112,7 @@ pub struct LegendKeyedChartStyleBase {
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct PieKeyedChartStyleBase {
     /// How the chart names its slices, a sparse override of `ChartsStyle.key`.
-    #[model(absent = "the pie key follows style.charts.key", local)]
+    #[model(absent = "the pie key follows style.charts.key")]
     pub key: Option<Patch<PieKeyStyle>>,
 }
 

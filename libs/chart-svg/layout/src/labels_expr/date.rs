@@ -21,12 +21,12 @@ pub fn to_date_string(ms: f64) -> String {
     )
 }
 
-/// `Date.parse` / `new Date(string)`: V8's parser, `js_date`'s, which also reads a column's dates. A
+/// `Date.parse` / `new Date(string)`: V8's parser, `d3rs::js_date`'s, which also reads a column's dates. A
 /// string naming no zone reads on the local clock.
 pub fn parse_date(s: &str) -> Res<f64> {
     // The parser tokenizes the whole string first: a token and its word take about 130 bytes.
     super::val::charge(s.len().saturating_mul(130))?;
-    match super::js_date::parse_ms_zoned(s) {
+    match d3rs::js_date::parse_ms_zoned(s) {
         Some((ms, true)) => Ok(ms),
         Some((wall, false)) => from_local_wall(wall),
         None => Ok(f64::NAN),

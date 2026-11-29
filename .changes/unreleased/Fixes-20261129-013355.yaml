@@ -1,0 +1,3 @@
+kind: Fixes
+body: Weekly charts whose dates fall on a Wednesday or Saturday draw instead of raising an error.
+time: 2026-11-29T01:33:55.787612841Z

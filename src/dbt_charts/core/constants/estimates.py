@@ -22,6 +22,10 @@ LEGEND_DIMENSION_AXIS_RESERVE_CHROME_PX: Final[float] = 43.0
 LEGEND_ROW_HEIGHT_PX: Final[float] = 16.0
 # Vega's legend symbol stroke width, which the renderer's entry cell counts in (`VEGA_SYMBOL_STROKE_WIDTH` in `chart-renderer/src/families/legend.rs`).
 LEGEND_SYMBOL_STROKE_PX: Final[float] = 1.5
+# The padding a legend left at `auto` gets while it floats over the plot (`decide_legend_padding`); 0 beside the plot.
+LEGEND_OVERLAID_PADDING_PX: Final[float] = 5.0
+# The legend glyph's side the renderer's geometry is written for (Vega's `symbolSize` 100), which `legend.symbol.size` scales from.
+LEGEND_SYMBOL_SIDE_PX: Final[float] = 10.0
 # Fixed title and padding chrome above a wrapped legend's rows.
 LEGEND_CHROME_HEIGHT_PX: Final[float] = 47.0
 # Marginal cost of one wrapped compact-legend row against the plot-height floor; not LEGEND_ROW_HEIGHT_PX, whose total already carries fixed chrome.

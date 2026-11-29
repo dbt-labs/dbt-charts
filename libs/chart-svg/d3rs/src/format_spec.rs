@@ -15,6 +15,23 @@ pub enum ParseError {
 }
 
 impl ParseError {
+    /// `D3FormatError.reason`; `repr` is Python's `repr(str)`.
+    pub fn reason(&self, repr: impl Fn(&str) -> String) -> String {
+        match self {
+            Self::Precision { .. } => "precision requires at least one digit after '.'".to_string(),
+            Self::Type { found, .. } => format!(
+                "invalid type {}; the engine draws the types f, %, s, d, r, g, p, e, or none for the default",
+                repr(&found.to_string())
+            ),
+            Self::Trailing { rest, .. } => format!("unexpected characters {} after type", repr(rest)),
+        }
+    }
+
+    /// `str(D3FormatError)` for `spec`; `repr` is Python's `repr(str)`.
+    pub fn message(&self, spec: &str, repr: impl Fn(&str) -> String) -> String {
+        format!("d3-format parse error at position {} in {}: {}", self.position(), repr(spec), self.reason(&repr))
+    }
+
     pub fn position(&self) -> usize {
         match self {
             Self::Precision { position }

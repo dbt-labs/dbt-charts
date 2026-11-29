@@ -115,7 +115,7 @@ rows:
 """
 
 
-def test_cramped_rail_warns_and_distributes_evenly() -> None:
+def test_cramped_rail_warns_and_folds_the_rest_into_plus_n_more() -> None:
     result = compile(_CRAMPED)
     assert result.success and result.board is not None, result.errors
     executor = _make_executor(result.board, result.query_registry, _rows())
@@ -132,20 +132,19 @@ def test_cramped_rail_warns_and_distributes_evenly() -> None:
     assert warning.fix
 
     assert render_result.output is not None
-    ys = [
+    ys = sorted(
         float(y)
         for y in re.findall(
             r'concat_1_marks"[^>]*><text x="0" y="([\-0-9.]+)"', render_result.output
         )
-    ]
+    )
     assert ys
-    ys.sort()
+    more = re.search(r">\+(\d+) more</text>", render_result.output)
+    assert more is not None, "the labels with no room are listed under '+N more'"
+    assert int(more.group(1)) == len(_SERIES) - len(ys)
     gaps = [b - a for a, b in zip(ys, ys[1:], strict=False)]
-    # Even distribution: every successive gap is the same, within rounding —
-    # the pre-fix pile-up produces wildly unequal (near-zero) gaps instead.
-    assert max(gaps) - min(gaps) < 0.5, (
-        f"overflowed rail must distribute labels evenly across the plot; "
-        f"got gaps {gaps}"
+    assert all(gap >= 11 for gap in gaps), (
+        f"kept labels never overprint; got gaps {gaps}"
     )
 
 
@@ -236,48 +235,42 @@ rows:
 """
 
 
-def test_local_overflow_warns_and_drops_only_what_does_not_fit() -> None:
+def test_a_clustered_rail_keeps_the_isolated_and_bottom_labels_and_folds_the_rest() -> (
+    None
+):
     result = compile(_LOCAL_OVERFLOW)
     assert result.success and result.board is not None, result.errors
     executor = _make_executor(result.board, result.query_registry, _clustered_rows())
 
     render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
 
-    codes = {w.code for w in render_result.warnings}
-    assert _OVERFLOW_CODE in codes, (
-        "11 anchors (a dense cluster plus an isolated one) that pass the "
-        "global fit check but overrun locally must report the narrower "
-        "rail_overflow code"
+    rail_warnings = [
+        w for w in render_result.warnings if w.code in {_CODE, _OVERFLOW_CODE}
+    ]
+    assert [w.code for w in rail_warnings] == [_CODE], (
+        "11 anchors folded to fit warn with the one gap-overflow code"
     )
-    assert _CODE not in codes, "not the global gap_did_not_fit degradation"
-    warning = next(w for w in render_result.warnings if w.code == _OVERFLOW_CODE)
+    warning = rail_warnings[0]
     assert warning.chart == "trend"
     assert warning.fix
-    assert "1 of 11" in warning.message
+    assert "11 endpoint labels" in warning.message
 
     assert render_result.output is not None
-    match = re.search(
-        r"concat_1_marks[^>]*>(.*?)</g></g>", render_result.output, re.DOTALL
+    # Each label is its own text mark group; a rail label reads "{value} {name}".
+    groups = re.findall(
+        r"concat_1_marks[^>]*>(.*?)</g>", render_result.output, re.DOTALL
     )
-    assert match is not None
-    label_block = match.group(1)
-    # A rail label reads "{value} {name}".
     drawn_names = {
-        text.split(" ", 1)[1] for text in re.findall(r">([^<]+)</text>", label_block)
+        text.split(" ", 1)[1]
+        for group in groups
+        for text in re.findall(r">([^<]+)</text>", group)
     }
-
-    # A regression here (e.g. the warning's dropped count going stale while
-    # the pane still drew everyone, or the wrong series getting dropped)
-    # would pass every assertion above and only get caught by checking what
-    # the pane actually painted.
-    assert "TOP" in drawn_names, (
-        "the isolated anchor with genuine room must still be drawn, not "
-        f"discarded for a distant cluster's overflow; drawn={sorted(drawn_names)}"
-    )
-    assert len(drawn_names) == 10, (
-        f"expected 10 series drawn (11 - 1 dropped), got {len(drawn_names)}: "
-        f"{sorted(drawn_names)}"
-    )
+    # Each kept label stands at its own end: the isolated anchor with genuine room
+    # and the bottom series stay, and the cluster between them folds.
+    assert {"TOP", "s00"} <= drawn_names, sorted(drawn_names)
+    more = re.search(r">\+(\d+) more</text>", render_result.output)
+    assert more is not None
+    assert int(more.group(1)) == 11 - len(drawn_names)
 
 
 # 21 series, no domain override: the render-first sizing pass's early trials
@@ -348,3 +341,56 @@ def test_cols_alignment_stretch_does_not_leave_a_stale_overflow() -> None:
         "endpoints fit — a warning here means a discarded, cramped sizing "
         "trial leaked through instead of the render that actually shipped"
     )
+
+
+_WIDE_BAR = """
+title: Wide bar rail
+charts:
+  trend:
+    query: q
+    type: bar
+    x: month
+    y:
+      - units_sold
+      - units_returned
+      - units_refunded
+      - units_exchanged
+      - units_credited
+      - units_voided
+    height: 80
+    style:
+      key:
+        type: direct
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+rows:
+  - cols:
+      - trend
+"""
+
+
+def test_a_wide_bars_more_node_lists_the_display_names_of_the_folded_measures() -> None:
+    result = compile(_WIDE_BAR)
+    assert result.success and result.board is not None, result.errors
+    rows: list[dict[str, object]] = [
+        {
+            "month": "2024-01-01",
+            "units_sold": 100.0,
+            "units_returned": 90.0,
+            "units_refunded": 80.0,
+            "units_exchanged": 70.0,
+            "units_credited": 60.0,
+            "units_voided": 50.0,
+        }
+    ]
+    executor = _make_executor(result.board, result.query_registry, rows)
+
+    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
+
+    assert render_result.output is not None
+    more = re.search(r'data-dbt-more-series="([^"]*)"', render_result.output)
+    assert more is not None, "the cramped rail folds some measures under '+N more'"
+    assert "units_" not in more.group(1), more.group(1)
+    assert "Units" in more.group(1), more.group(1)

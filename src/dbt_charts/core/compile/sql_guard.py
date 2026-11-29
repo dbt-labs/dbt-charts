@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from itertools import pairwise
 from typing import Any, Final, overload
 
@@ -106,7 +106,7 @@ def source_dialect(source_type: str | None) -> str | None:
 
 def registered_source_type(
     source: str | None,
-    sources: dict[str, Any],  # type-state: explicit_any — raw or validated registry
+    sources: Mapping[str, Any],  # type-state: explicit_any — raw or validated registry
 ) -> str | None:
     """The `type` of the registry entry named `source`, or None when there is none."""
     if source is None:
@@ -127,7 +127,7 @@ def registered_source_type(
 
 def dialect_for_source(
     source: str | None,
-    sources: dict[str, Any],  # type-state: explicit_any — raw or validated registry
+    sources: Mapping[str, Any],  # type-state: explicit_any — raw or validated registry
 ) -> str | None:
     """The sqlglot dialect for a query's source, or None when unresolvable.
 

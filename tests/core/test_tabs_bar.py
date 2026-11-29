@@ -54,7 +54,7 @@ def _bar(
 
 
 def _centers(svg: str) -> list[float]:
-    tabs = re.findall(r'translate\(([\d.]+), 0\)"[^>]*>.*?<text x="([\d.]+)"', svg)
+    tabs = re.findall(r'translate\(([\d.]+),\s*0\)"[^>]*>.*?<text x="([\d.]+)"', svg)
     return [float(x) + float(cx) for x, cx in tabs]
 
 
@@ -70,7 +70,7 @@ def test_inactive_tab_link_contains_a_full_cell_hit_rect() -> None:
     assert link is not None
     bar_height = resolve_style(get_theme_style()).layout.tabs.bar_height
     assert re.search(
-        rf'translate\(96.0, 0\)".*<rect class="dbt-box-inner" x="0" y="0" '
+        rf'translate\(96(?:\.0)?,\s*0\)".*<rect class="dbt-box-inner" x="0" y="0" '
         rf'width="96" height="{bar_height:g}" fill="transparent"/>',
         link.group(0),
     )
@@ -206,7 +206,7 @@ def _tablist_chain(svg: str) -> list[tuple[float, float]]:
         el: ElementTree.Element, chain: list[tuple[float, float]]
     ) -> list[tuple[float, float]] | None:
         moved = re.fullmatch(
-            r"translate\(([\d.]+), ([\d.]+)\)", el.get("transform", "")
+            r"translate\(([\d.]+),\s*([\d.]+)\)", el.get("transform", "")
         )
         here = [*chain, (float(moved[1]), float(moved[2]))] if moved else chain
         if el.get("role") == "tablist":
@@ -236,7 +236,7 @@ def test_root_tabs_bar_sits_a_card_padding_below_title_and_filters() -> None:
     slot, inset = _tablist_chain(svg)[-2:]
     assert inset == (0.0, _CARD_PADDING)
     # The inset is the bar's own: the slot top is still the filters' bottom.
-    assert re.search(rf'<g transform="translate\(36, {slot[1]:g}\)"><rect ', svg)
+    assert re.search(rf'<g transform="translate\(36,\s*{slot[1]:g}\)"><rect ', svg)
 
 
 def test_bare_tabs_board_insets_the_bar_like_card_ink() -> None:
@@ -256,19 +256,24 @@ def test_tabs_nested_after_a_text_row_inset_the_bar() -> None:
 def test_panel_starts_below_inset_plus_bar_and_height_counts_it() -> None:
     svg = render_board_to_svg("tabs:\n" + _TWO_TABS)
     content_y = _CARD_PADDING + _BAR_HEIGHT
-    assert re.search(rf'translate\(0, {content_y:g}\)"', svg)
-    height = re.search(
-        r'<rect x="0" y="0" width="[\d.]+" height="([\d.]+)" fill="#FFFFFF" rx', svg
-    )
-    assert height is not None
-    assert float(height[1]) > content_y
+    assert re.search(rf'translate\(0,\s*{content_y:g}\)"', svg)
+    assert _card_height(svg) > content_y
+
+
+def _card_height(svg: str) -> float:
+    """The tabs card's own height: its white background rect, in any attribute order."""
+    card = re.search(r'<rect (?=[^>]*fill="#FFFFFF")(?=[^>]*\brx=)[^>]*>', svg)
+    assert card is not None, svg
+    height = re.search(r'(?<![-\w])height="([\d.]+)"', card[0])
+    assert height is not None, card[0]
+    return float(height[1])
 
 
 def _rail_cells(svg: str) -> list[tuple[float, float]]:
     return [
         (float(x), float(y))
         for x, y in re.findall(
-            r'role="tab"[^>]*transform="translate\(([\d.]+), ([\d.]+)\)"', svg
+            r'role="tab"[^>]*transform="translate\(([\d.]+),\s*([\d.]+)\)"', svg
         )
     ]
 
@@ -297,21 +302,21 @@ def test_left_rail_outline_opens_right_onto_a_full_height_rule() -> None:
 def test_left_rail_pane_sits_right_of_rail_and_gutter() -> None:
     svg = render_board_to_svg(_LEFT + "tabs:\n" + _TWO_TABS)
     assert _tablist_chain(svg)[-1] == (0.0, _CARD_PADDING)
-    cell = re.search(r'class="dbt-box-inner" x="0" y="0" width="([\d.]+)"', svg)
+    cell = re.search(
+        r'<rect [^>]*?(?<![-\w])width="([\d.]+)"[^>]*class="dbt-box-inner"'
+        r'|<rect [^>]*class="dbt-box-inner"[^>]*?(?<![-\w])width="([\d.]+)"',
+        svg,
+    )
     assert cell is not None
-    pane_x = float(cell[1]) + _CARD_PADDING
-    assert re.search(rf'translate\({pane_x:g}, 0\)"', svg)
-    assert not re.search(rf'translate\(0, {_CARD_PADDING + _BAR_HEIGHT:g}\)"', svg)
+    pane_x = float(cell[1] or cell[2]) + _CARD_PADDING
+    assert re.search(rf'translate\({pane_x:g},\s*0\)"', svg)
+    assert not re.search(rf'translate\(0,\s*{_CARD_PADDING + _BAR_HEIGHT:g}\)"', svg)
 
 
 def test_left_rail_board_is_never_shorter_than_its_rail() -> None:
     items = "".join(f"  T{i}:\n    text: x\n" for i in range(8))
     svg = render_board_to_svg(_LEFT + "tabs:\n" + items)
-    height = re.search(
-        r'<rect x="0" y="0" width="[\d.]+" height="([\d.]+)" fill="#FFFFFF" rx', svg
-    )
-    assert height is not None
-    assert float(height[1]) >= _CARD_PADDING + 8 * _BAR_HEIGHT
+    assert _card_height(svg) >= _CARD_PADDING + 8 * _BAR_HEIGHT
 
 
 TWO_LINE_LABEL = "Quarterly Revenue Breakdown by Region"
@@ -335,11 +340,7 @@ def test_top_bar_still_truncates_a_long_label_on_one_line() -> None:
 def test_left_rail_height_counts_one_bar_per_tab() -> None:
     items = "".join(f'  "{TWO_LINE_LABEL} {i}":\n    text: x\n' for i in range(6))
     svg = render_board_to_svg(_LEFT + "tabs:\n" + items)
-    height = re.search(
-        r'<rect x="0" y="0" width="[\d.]+" height="([\d.]+)" fill="#FFFFFF" rx', svg
-    )
-    assert height is not None
-    assert float(height[1]) >= _CARD_PADDING + 6 * _BAR_HEIGHT
+    assert _card_height(svg) >= _CARD_PADDING + 6 * _BAR_HEIGHT
 
 
 def test_a_cut_tab_label_collapses_whitespace_runs_as_the_engine_does() -> None:
@@ -410,7 +411,12 @@ def test_tab_fill_follows_the_rule_around_the_tab_and_reaches_the_pane() -> None
     fill, rule = re.findall(r'<path d="([^"]+)"', svg)[:2]
     stroke = resolve_style(get_theme_style()).layout.tabs.border.width
     # The same walk as the rule, met at the bar's bottom edge, where the pane starts.
-    assert fill == rule.replace(f"{_BAR_HEIGHT - stroke / 2:g}", f"{_BAR_HEIGHT}")
+    met = rule.replace(f"{_BAR_HEIGHT - stroke / 2:g}", f"{_BAR_HEIGHT:g}")
+
+    def whole(d: str) -> str:  # "40.0" and "40" are one number in either renderer
+        return re.sub(r"(?<=\d)\.0(?!\d)", "", d)
+
+    assert whole(fill) == whole(met)
 
 
 def _selected_label_ink(svg: str) -> str:

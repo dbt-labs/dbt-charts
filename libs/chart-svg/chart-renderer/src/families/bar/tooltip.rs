@@ -5,9 +5,10 @@
 //! (`chart.wide_measures`) and `chart.layers` combo charts are out of scope for this pass -- their
 //! base marks paint with `aria_label: None`, never an approximate label.
 
-use crate::common::FormatSlot;
+use ::bind::formats::locale::active_number_locale;
+use crate::common::ResolvedFormat;
 use crate::families::legend::LegendConfig;
-use crate::families::temporal::{AuthoredTimeFormat};
+use ::bind::time_format::AuthoredTimeFormat;
 use ::bind::temporal::{TimeUnit};
 
 use std::collections::HashMap;
@@ -41,11 +42,7 @@ pub(super) fn tooltip_order_domain(
     category_scale: Option<&crate::common::CategoryColorScale>,
 ) -> Option<Vec<String>> {
     if is_stacked {
-        let mut domain = series_order.to_vec();
-        if reverse_for_vertical {
-            domain.reverse();
-        }
-        Some(domain)
+        Some(::bind::stack::stack_listed(series_order, reverse_for_vertical).into_iter().map(String::from).collect())
     } else if is_grouped && category_scale.is_some() {
         Some(grouped_legend_domain(color_domain, legend, &HashMap::new()))
     } else {
@@ -94,7 +91,7 @@ pub(super) fn bar_datum_aria(
     series: Option<&str>,
     order: Option<i64>,
     value_title: &str,
-    value_format: &FormatSlot,
+    value_format: &ResolvedFormat,
     value: f64,
     percent: Option<f64>,
     total: Option<(&'static str, f64)>,
@@ -105,7 +102,7 @@ pub(super) fn bar_datum_aria(
         return Ok(None);
     }
     if let Some(titles) = native {
-        let mut rows = vec![(titles.x.as_str(), cat.to_string()), (value_title, value_format.paint(value)?)];
+        let mut rows = vec![(titles.x.as_str(), cat.to_string()), (value_title, value_format.paint(&active_number_locale(), value).map_err(|e| e.to_string())?)];
         rows.extend(series.map(|s| (titles.series.as_str(), s.to_string())));
         let mut label = crate::contract::native_label(&rows);
         for row in extra {

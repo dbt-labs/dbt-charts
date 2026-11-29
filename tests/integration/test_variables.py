@@ -165,7 +165,9 @@ rows:
 
         # The strip must be INSIDE the nested board SVG, not in a root variable
         # bar. The nested board starts with <svg width=; the anchor follows it.
-        nested_svg_pos = svg_output.find("<svg width=")
+        nested_svg_pos = (
+            svg_output.find("<svg", 1) if svg_output.count("<svg") > 1 else -1
+        )
         anchor_pos = svg_output.find("data-dbt-variables-box")
         assert nested_svg_pos > 0, "no nested board SVG found"
         assert anchor_pos > nested_svg_pos, (
@@ -290,7 +292,7 @@ rows:
 
         svg_output_custom = render(
             result.board,
-            executor.ctx,
+            executor.under({"year": 2024}),
             executor.ledger,
             format="svg",
             variables={"year": 2024},
@@ -383,7 +385,7 @@ rows:
 
         svg_output_custom = render(
             result.board,
-            executor.ctx,
+            executor.under({"year": 2024, "quarter": 2}),
             executor.ledger,
             format="svg",
             variables={"year": 2024, "quarter": 2},
@@ -530,7 +532,7 @@ rows:
         # Changed variable
         svg_changed = render(
             result.board,
-            executor.ctx,
+            executor.under({"name": "Alice"}),
             executor.ledger,
             format="svg",
             variables={"name": "Alice"},

@@ -78,7 +78,67 @@ fn needle_line(text: &str, value: &Node, needle: &str) -> Option<SourceRange> {
     None
 }
 
-fn resolve(root: &Node, text: &str, path: &ModelPath, needle: Option<&str>) -> Option<SourceRange> {
+/// Where the SQL parser stopped: its line and columns within the SQL text, and that line's text.
+struct SqlPosition<'a> {
+    line: usize,
+    start_col: usize,
+    end_col: usize,
+    line_text: &'a str,
+}
+
+impl<'a> SqlPosition<'a> {
+    fn of(d: &'a Diagnostic) -> Option<Self> {
+        let number = |name: &str| d.params.get(name)?.as_u64().map(|n| n as usize);
+        Some(Self {
+            line: number("sql_line")?,
+            start_col: number("sql_start_col")?,
+            end_col: number("sql_end_col")?,
+            line_text: d.params.get("sql_line_text")?.as_str()?,
+        })
+    }
+}
+
+/// The token the parser stopped at, in a literal block scalar (Python's `_narrow_to_sql_token`):
+/// only when the block's own line is the line the parser measured, so a rewrite of the SQL on its
+/// way to the parser never lands the mark on the wrong token.
+fn sql_token(text: &str, value: &Node, at: &SqlPosition) -> Option<SourceRange> {
+    if !text[value.span.start..].starts_with('|') {
+        return None;
+    }
+    let first = line_end(text, value.span.start) + 1;
+    let first_line = text.get(first..)?.lines().next()?;
+    let indent = first_line.len() - first_line.trim_start().len();
+    let mut start = first;
+    let line = text
+        .get(first..)?
+        .split_inclusive('\n')
+        .nth(at.line.checked_sub(1)?)?;
+    for earlier in text.get(first..)?.split_inclusive('\n').take(at.line - 1) {
+        start += earlier.len();
+    }
+    let body = line.trim_end_matches(['\n', '\r']);
+    let content = body.get(indent..).filter(|c| *c == at.line_text)?;
+    // Columns are 1-based, the end one past the token (sqlglot's, as Python adds them to its own).
+    let byte = |col: usize| {
+        let index = col.checked_sub(1)?;
+        match index == content.chars().count() {
+            true => Some(content.len()),
+            false => content.char_indices().nth(index).map(|(i, _)| i),
+        }
+    };
+    Some(SourceRange::new(
+        start + indent + byte(at.start_col)?,
+        start + indent + byte(at.end_col)?,
+    ))
+}
+
+fn resolve(
+    root: &Node,
+    text: &str,
+    path: &ModelPath,
+    needle: Option<&str>,
+    sql: Option<&SqlPosition>,
+) -> Option<SourceRange> {
     let mut path = path.clone();
     let (start, node) = loop {
         if let Some(found) = find(root, &path) {
@@ -102,7 +162,9 @@ fn resolve(root: &Node, text: &str, path: &ModelPath, needle: Option<&str>) -> O
             false => range,
         });
     }
-    let narrowed = needle.and_then(|n| needle_line(text, node, n));
+    let narrowed = sql
+        .and_then(|at| sql_token(text, node, at))
+        .or_else(|| needle.and_then(|n| needle_line(text, node, n)));
     Some(narrowed.unwrap_or(range))
 }
 
@@ -123,13 +185,19 @@ pub fn stamp(diagnostics: &mut [Diagnostic], root: &Node, text: &str) {
                 .and_then(Value::as_str)
                 .map(|p| ModelPath(p.split('.').map(str::to_string).collect()));
             if let Some(path) = d.path.as_ref().or(named.as_ref()) {
-                d.range = resolve(root, text, path, needle.as_deref());
+                d.range = resolve(
+                    root,
+                    text,
+                    path,
+                    needle.as_deref(),
+                    SqlPosition::of(d).as_ref(),
+                );
             }
         }
         for r in &mut d.related {
             if r.range.is_none() {
                 if let Some(path) = &r.path {
-                    r.range = resolve(root, text, path, None);
+                    r.range = resolve(root, text, path, None, None);
                 }
             }
         }
@@ -300,6 +368,7 @@ mod tests {
             text,
             &ModelPath(path.split('.').map(str::to_string).collect()),
             None,
+            None,
         )
     }
 
@@ -330,11 +399,11 @@ mod tests {
         row.get_mut("text").unwrap().value.span = migrate::SYNTHETIC;
         row.get_mut("title").unwrap().key_span = migrate::SYNTHETIC;
         // the row itself is authored, so a made value or key lands on it, never on line 1
-        let row_range = resolve(&node, text, &path("rows.0"), None).unwrap();
+        let row_range = resolve(&node, text, &path("rows.0"), None, None).unwrap();
         assert!(row_range.start > 0);
         for made in ["rows.0.text", "rows.0.title"] {
             assert_eq!(
-                resolve(&node, text, &path(made), None),
+                resolve(&node, text, &path(made), None, None),
                 Some(row_range),
                 "{made}"
             );
@@ -352,5 +421,51 @@ mod tests {
         assert!(wire_range(&source, &SourceRange::new(0, 99)).is_none());
         // byte 4 is the middle of the two-byte character
         assert!(wire_range(&source, &SourceRange::new(0, 4)).is_none());
+    }
+
+    fn token(text: &str, at: &SqlPosition) -> Option<(usize, usize)> {
+        let root = yaml::parse_node(text).ok()?;
+        let Kind::Map(top) = &root.kind else {
+            return None;
+        };
+        let value = &top.get("sql")?.value;
+        sql_token(text, value, at).map(|r| (r.start, r.end))
+    }
+
+    #[test]
+    fn a_literal_block_is_narrowed_to_the_token_the_parser_stopped_at() {
+        let text = "sql: |\n  SELECT a\n  FROM t WHERE ((\n";
+        let at = SqlPosition {
+            line: 2,
+            start_col: 15,
+            end_col: 16,
+            line_text: "FROM t WHERE ((",
+        };
+        let (start, end) = token(text, &at).unwrap();
+        assert_eq!(&text[start..end], "(");
+    }
+
+    #[test]
+    fn a_line_the_parser_did_not_measure_keeps_the_whole_block() {
+        let text = "sql: |\n  SELECT a\n";
+        let at = SqlPosition {
+            line: 1,
+            start_col: 1,
+            end_col: 7,
+            line_text: "SELECT {{ x }}",
+        };
+        assert_eq!(token(text, &at), None);
+    }
+
+    #[test]
+    fn a_column_past_the_line_keeps_the_whole_block() {
+        let text = "sql: |\n  SELECT a\n";
+        let at = SqlPosition {
+            line: 1,
+            start_col: 20,
+            end_col: 21,
+            line_text: "SELECT a",
+        };
+        assert_eq!(token(text, &at), None);
     }
 }

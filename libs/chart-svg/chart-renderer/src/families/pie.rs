@@ -20,6 +20,8 @@
 pub mod bind;
 pub mod layout;
 
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use std::collections::HashMap;
 
 use measure::{FontBook, Measure};
@@ -27,7 +29,7 @@ use print::print;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::common::{Font, FormatSlot, Stroke, StyleChannel, TitleStyle};
+use crate::common::{ResolvedFormat, Stroke, StyleChannel};
 use diagnostic::{warn, Diagnostic};
 use crate::families::legend::LegendConfig;
 use crate::layout::Rect;
@@ -123,7 +125,7 @@ struct Resolved {
     link_open: crate::href::LinkOpen,
     /// Where the host serves boards: each expanded href resolves in it, as a bar's does.
     #[serde(skip)]
-    link_context: Option<crate::href::LinkContext>,
+    link_context: Option<::bind::links::LinkContext>,
     /// The slices a held link variable selects.
     #[serde(skip)]
     selection: crate::selected::Selection,
@@ -132,14 +134,14 @@ struct Resolved {
     legend_view: Option<crate::legend_view::LegendView>,
     /// The tiles the wedges and legend swatches paint with.
     #[serde(skip)]
-    patterns: crate::pattern::PatternPlan,
+    patterns: ::layout::pattern::PatternPlan,
 }
 
 impl Resolved {
     /// The pie `payload` resolves, its link selection read from the payload.
     fn of(payload: &Payload) -> Result<Self, String> {
         let mut r: Self = Deserialize::deserialize(&payload.resolved).map_err(|e| format!("pie payload: {e}"))?;
-        r.legend_view = crate::legend_view::LegendView::of(
+        r.legend_view = crate::legend_view::of(
             payload,
             &crate::legend_view::ViewFacts {
                 family: crate::legend_view::Family::Pie,
@@ -152,8 +154,8 @@ impl Resolved {
             },
         )?;
         let keys: Vec<(&str, &str)> = bind::color_field_of(&r).map(|field| ("color", field)).into_iter().collect();
-        r.selection = crate::selected::Selection::of(payload, r.link.as_deref(), &keys)?.viewing(r.legend_view.clone());
-        r.patterns = crate::pattern::PatternPlan::from_resolved(&payload.resolved)?;
+        r.selection = crate::selected::selection(payload, r.link.as_deref(), &keys)?;
+        r.patterns = crate::pattern::plan(&payload.resolved)?;
         r.link_context = payload.link_context.clone();
         Ok(r)
     }
@@ -179,7 +181,7 @@ struct TotalStyle {
 struct TotalValueStyle {
     font: Font,
     #[serde(default)]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
 }
 
 #[derive(Deserialize)]
@@ -202,7 +204,7 @@ struct PieStyle {
     /// fixtures) or empty means no tooltip aria-labels for this chart, same
     /// gate as bar's own `tooltip_labels` (`chart.style.tooltip_format`).
     #[serde(default)]
-    tooltip_format: FormatSlot,
+    tooltip_format: ResolvedFormat,
     /// `style.conditional`: per-column rules restyling a slice by its own row.
     #[serde(default)]
     conditional: Option<std::collections::BTreeMap<String, Vec<crate::conditional::MarkRule>>>,

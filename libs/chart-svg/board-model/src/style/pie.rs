@@ -18,6 +18,7 @@ pub struct PieChartMarksStyle {
     /// Slice mark overrides; inherits from global.
     pub slice: SliceMarkStyle,
     /// Text mark overrides; inherits from global.
+    #[model(cascade)]
     pub text: TextMarkStyle,
 }
 

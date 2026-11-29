@@ -87,7 +87,7 @@ pub fn layer_color_tokens(
             let Err(CascadeError::Refused(refused)) = scope.resolved_layer(&layer) else {
                 continue;
             };
-            let reason = refused.first().map(|r| r.why.clone()).unwrap_or_default();
+            let reason = refused.first().map(crate::scope::chart_reason).unwrap_or_default();
             found.push(diag::err_color_token(
                 format!("chart '{}'", public_id(&structure.index, name)?),
                 reason,

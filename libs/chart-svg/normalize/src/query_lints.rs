@@ -80,7 +80,7 @@ fn named_fields(family: &str) -> &'static [&'static str] {
 
 fn family(chart: &ChartAuthored) -> Option<&'static str> {
     Some(match chart {
-        ChartAuthored::Bar(_) => "bar",
+        ChartAuthored::Bar(_) | ChartAuthored::Funnel(_) => "bar",
         ChartAuthored::Histogram(_) => "histogram",
         ChartAuthored::Line(_) => "line",
         ChartAuthored::Area(_) => "area",

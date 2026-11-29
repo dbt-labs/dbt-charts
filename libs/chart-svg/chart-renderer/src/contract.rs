@@ -6,27 +6,20 @@
 //! `render/converters/chart.py` (`safe_svg_id`, `svg_utils.authored_kind_attr`).
 //! See `docs/laws-shared.md#front-end-contract`.
 
-use display_text::language::tr;
-use crate::families::axis_caption::AxisCaption;
-use crate::common::FormatSlot;
-use ::layout::contract::{aria_attrs, mark_group, ItemRole, CATEGORY_KEY, SERIES_KEY};
+use ::bind::formats::locale::active_number_locale;
+use crate::common::ResolvedFormat;
+use ::layout::contract::{aria_attrs, mark_group, ItemRole};
+pub use ::layout::contract::{owner_attrs, series_label_attrs, ROLE_HEADER, ROLE_HEADER_SWATCHED, ROLE_SERIES};
 use scene::{Attrs, Node, Role};
 use print::print;
 use std::fmt::Write as _;
 
-/// `_tooltip.py:56-73`'s exact codepoints -- `chart_interactivity.js`
-/// mirrors these; keep the two in sync.
-pub const ROLE_HEADER: char = '\u{2061}'; // FUNCTION APPLICATION
-pub const ROLE_HEADER_SWATCHED: char = '\u{2064}'; // INVISIBLE PLUS -- header IS the color dim (pie)
-pub const ROLE_SERIES: char = '\u{2062}'; // INVISIBLE TIMES
 pub const ROLE_TOTAL: char = '\u{2063}'; // INVISIBLE SEPARATOR
 pub const ROLE_ORDER: char = '\u{200C}'; // ZERO WIDTH NON-JOINER
 /// Prefixes a row the author added with the chart's `tooltip:` -- a
 /// `label: value` row that follows the mark's own value rows.
 pub const ROLE_EXTRA: char = '\u{200D}'; // ZERO WIDTH JOINER
-/// The one part of an imputed stack slot's label that is not identity: the slot
-/// names its x and series but has no datum to report.
-pub const ROLE_IMPUTED: char = '\u{034F}'; // COMBINING GRAPHEME JOINER
+pub use ::bind::bound::ROLE_IMPUTED;
 /// Stands for a `;` inside an authored value, which the runtime splits rows on;
 /// `parseAriaLabel` turns it back.
 pub const SEMICOLON_ESCAPE: char = '\u{E000}'; // PRIVATE USE AREA
@@ -38,7 +31,7 @@ pub const SEMICOLON_ESCAPE: char = '\u{E000}'; // PRIVATE USE AREA
 pub const MUTED: char = '\u{2060}'; // WORD JOINER
 /// Follows `ROLE_EXTRA` on an authored row whose value is a link's href (a `url` or
 /// `email` column): the runtime draws it as a link a pinned card can follow.
-pub const ROLE_LINK: char = '\u{206F}'; // NOMINAL DIGIT SHAPES
+pub use ::bind::tooltip::ROLE_LINK;
 /// One authored `tooltip:` row.
 pub fn extra_row(label: &str, value: &str) -> String {
     format!("{ROLE_EXTRA}{label}: {value}")
@@ -49,7 +42,7 @@ pub fn link_row(label: &str, href: &str) -> String {
 }
 
 /// Brackets a value row's swatch color: `SWATCH #hex SWATCH` leads its title.
-pub const SWATCH: char = '\u{200B}'; // ZERO WIDTH SPACE
+pub use ::bind::bound::SWATCH;
 
 /// The opening tags of a childless `group`, for a caller that writes the children as markup
 /// itself and closes with [`mark_group_close`].
@@ -62,80 +55,7 @@ pub fn mark_group_close(out: &mut String) {
     out.push_str("</g>");
 }
 
-/// Which of Vega's two axis channels a group describes. `chart_interactivity.js`
-/// finds an axis by its group's `data-dct-role` (`x-axis` / `y-axis`); the
-/// `aria-label` beside it is a label, never a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AxisChannel {
-    X,
-    Y,
-}
-
-/// Open the labeled axis group Vega draws around an axis's ticks, labels and
-/// domain: `.role-axis` carrying Vega's description of the axis (`caption`),
-/// which Vega writes in English whatever the board's language,
-/// whose first child `<g>` is the axis's own coordinate frame. The runtime reads
-/// that frame's origin as the x-axis baseline (`panelXAxis`, the drop line's
-/// foot) and the group's rendered box as the y-axis's vertical band
-/// (`yAxisBands`).
-///
-/// This engine draws axis items in plot-card coordinates, so the frame is
-/// opened at `origin` and the items sit in a second `<g>` that undoes the
-/// translate: the frame origin is the real axis origin and no item moves.
-///
-/// A bare axis (Vega-Lite drops it) is `children` alone.
-pub fn axis_group(
-    channel: AxisChannel,
-    caption: &AxisCaption,
-    origin: (f64, f64),
-    children: Vec<Node>,
-) -> Result<Vec<Node>, String> {
-    let label = caption.describe(channel)?;
-    if caption.bare {
-        return Ok(children);
-    }
-    let key = match channel {
-        AxisChannel::X => "x-axis",
-        AxisChannel::Y => "y-axis",
-    };
-    Ok(vec![::layout::contract::axis_frame(key, &label, origin, children)])
-}
-
-pub fn rule(role: Role, from: (f64, f64), to: (f64, f64), stroke: &str, width: f64) -> Node {
-    Node::line(role, from, to, Attrs::new().set("stroke", stroke).num("stroke-width", width))
-}
-
-/// The authored label an axis title edits: the key a click-to-edit writes back.
-/// An axis carries one only when the chart's channels pin it unambiguously (a
-/// facet's panels do not, and a dual axis's secondary title never does).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LabelKey {
-    X,
-    Y,
-}
-
-/// The attributes of the group Vega draws around an axis title, stamped with the authored
-/// key it edits (`converters/chart.py::_stamp_axis_title_kinds`).
-pub fn axis_title_attrs(key: Option<LabelKey>) -> Attrs {
-    ::layout::contract::axis_title_attrs(key.map(|key| match key {
-        LabelKey::X => "x_label",
-        LabelKey::Y => "y_label",
-    }))
-}
-
-/// The group Vega draws around a facet header (`role-title-text`), holding its `text`. The
-/// authored-kind stamp is the converter's regex over every such group, so a header carries the
-/// chart-title kind exactly as the chart's own title does.
-pub fn facet_header(header: &str, text: Node) -> Result<Node, String> {
-    let attrs = Attrs::new()
-        .set("class", "mark-text role-title-text")
-        .set("data-authored-kind", "title")
-        .set("role", "graphics-symbol")
-        .set("aria-roledescription", tr("aria.title", None, &[])?)
-        .set("aria-label", tr("aria.title_text", None, &[("header", header)])?)
-        .set("pointer-events", "none");
-    Ok(Node::group(Role::Title, attrs, vec![text]))
-}
+pub use ::layout::chrome::axis_caption::axis_group;
 
 /// Every `aria-label` value in `svg`, in document order.
 #[cfg(test)]
@@ -228,31 +148,6 @@ pub fn stamp_view_root(svg: String) -> Result<String, String> {
     Ok(format!("{ROOT} class=\"marks\"{rest}"))
 }
 
-/// The attributes a support-table cell carries; a cell nobody described stays bare.
-pub fn cell_label_attrs(label: &str) -> Result<Attrs, String> {
-    aria_attrs((!label.is_empty()).then_some(label), ItemRole::TextMark)
-}
-
-/// The attributes a series-label rail text carries: Vega's default
-/// description of a text mark bound to a nominal field, the raw `field: value`
-/// pair (never the truncated display text).
-pub fn series_label_attrs(color_field: &str, series: &str) -> Result<Attrs, String> {
-    aria_attrs(Some(&format!("{color_field}: {series}")), ItemRole::TextMark)
-}
-
-/// The mark a datum's label belongs to: the header and series its own description names, as the
-/// `data-dbt-category` and `data-dbt-series` the hover runtime lights and fades the label by. A
-/// description with neither (a native facet label) stamps nothing.
-pub fn owner_attrs(aria: Option<&str>) -> Attrs {
-    let Some(label) = aria else { return Attrs::new() };
-    let part = |markers: &[char]| {
-        label.split(';').map(str::trim).find_map(|row| markers.iter().find_map(|marker| row.strip_prefix(*marker)))
-    };
-    let category = part(&[ROLE_HEADER, ROLE_HEADER_SWATCHED]).map(|text| (CATEGORY_KEY, text));
-    let series = part(&[ROLE_SERIES]).map(|text| (SERIES_KEY, text.strip_prefix(SWATCH).and_then(|rest| rest.split_once(SWATCH)).map_or(text, |(_, name)| name)));
-    category.into_iter().chain(series).fold(Attrs::new(), |attrs, (key, value)| attrs.set(key, value))
-}
-
 /// One cartesian datum's structured-tooltip content -- shared by bar,
 /// line, and area (`features/structured_tooltip.py::_cartesian_roles`/
 /// `_stack_group_total` assembled through `emitters/_tooltip.py::
@@ -282,7 +177,7 @@ pub struct BarTooltip<'a> {
     /// channel with a palette binds).
     pub order: Option<i64>,
     pub value_title: &'a str,
-    pub value_format: &'a FormatSlot,
+    pub value_format: &'a ResolvedFormat,
     /// Share-of-total (`%`) row (`normalize` stacks only) -- a fraction, rendered
     /// at the fixed `.0%` tooltip convention (`_PERCENT_TOOLTIP_FORMAT`).
     pub percent: Option<f64>,
@@ -299,7 +194,7 @@ pub struct BarTooltip<'a> {
 /// user-authored shape this port cannot reproduce, so it refuses by
 /// propagating the `Err` rather than drawing an approximate label.
 pub fn bar_aria_label(t: &BarTooltip, value: f64) -> Result<String, String> {
-    let value_s = t.value_format.paint(value).map_err(|e| format!("bar: tooltip value {e}"))?;
+    let value_s = t.value_format.paint(&active_number_locale(), value).map_err(|e| format!("bar: tooltip value {e}"))?;
     bar_aria_label_text(t, &value_s)
 }
 
@@ -333,7 +228,7 @@ fn bar_aria_label_text(t: &BarTooltip, value_s: &str) -> Result<String, String> 
     parts.push(format!("{}: {value_s}", t.value_title));
     parts.extend(t.extra.iter().cloned());
     if let Some((total_title, total_value)) = t.total {
-        let total_s = t.value_format.paint(total_value).map_err(|e| format!("bar: tooltip total {e}"))?;
+        let total_s = t.value_format.paint(&active_number_locale(), total_value).map_err(|e| format!("bar: tooltip total {e}"))?;
         parts.push(format!("{ROLE_TOTAL}{total_title}: {total_s}"));
     }
     Ok(parts.join("; "))
@@ -349,39 +244,18 @@ pub struct GhostRule<'a> {
     pub(crate) anchor: Option<crate::href::Anchor<'a>>,
 }
 
-/// How far a ghost rule runs from its datum.
-#[derive(Clone, Copy)]
-pub enum GhostRun {
-    /// A column chart's rule drops to the plot floor, this far down from the top.
-    Down(f64),
-    /// A horizontal bar's rule runs back to the plot's left edge.
-    ToLeftEdge,
-    /// A heatmap cell's rule runs back to the plot's origin.
-    ToOrigin,
-}
+pub(crate) use ::layout::contract::{rule, AxisChannel, GhostRun, LabelKey};
 
-/// [`mirror_ghost_layer`]'s group.
+/// [`ghost_layer`]'s group, each rule wrapped in its datum's link.
 pub fn ghost_layer(rules: &[GhostRule], run: GhostRun) -> Result<Node, String> {
     let lines = rules
         .iter()
         .map(|rule| {
-            let (x2, y2) = match run {
-                GhostRun::Down(floor) => (0.0, floor - rule.y),
-                GhostRun::ToLeftEdge => (-rule.x, 0.0),
-                GhostRun::ToOrigin => (-rule.x, -rule.y),
-            };
-            // Placed by a translation, as Vega places a rule: the runtime reads a datum's position off the CTM.
-            let line = Node::line(
-                Role::Chrome,
-                (0.0, 0.0),
-                (x2, y2),
-                Attrs::new().set("stroke", rule.stroke).num("opacity", 0.0).extend(aria_attrs(rule.aria, ItemRole::RuleMark)?),
-            )
-            .translate(rule.x, rule.y);
+            let line = ::layout::contract::ghost_rule(&::layout::contract::GhostRule { aria: rule.aria, x: rule.x, y: rule.y, stroke: rule.stroke }, run)?;
             Ok(crate::href::linked(rule.anchor, line))
         })
         .collect::<Result<_, String>>()?;
-    mark_group("rule", "ghost_marks", lines)
+    ::layout::contract::ghost_layer(lines)
 }
 
 /// Vega-Lite's own description of a mark: one `title: value` row per described
@@ -441,7 +315,7 @@ pub struct PieTooltip<'a> {
     /// -- never re-derived here).
     pub share: f64,
     pub value_title: &'a str,
-    pub value_format: &'a FormatSlot,
+    pub value_format: &'a ResolvedFormat,
     pub value: f64,
     pub total: f64,
     /// The authored `tooltip:` rows, after the value row and before the Σ footer.
@@ -460,10 +334,10 @@ pub fn pie_aria_label(t: &PieTooltip) -> Result<String, String> {
     let share_s = ::bind::formats::locale::d3_format(".0%", t.share)
         .map_err(|e| format!("pie: tooltip share format: {e}"))?;
     parts.push(format!("%: {share_s}"));
-    let value_s = t.value_format.paint(t.value).map_err(|e| format!("pie: tooltip value {e}"))?;
+    let value_s = t.value_format.paint(&active_number_locale(), t.value).map_err(|e| format!("pie: tooltip value {e}"))?;
     parts.push(format!("{MUTED}{}: {value_s}", t.value_title));
     parts.extend(t.extra.iter().cloned());
-    let total_s = t.value_format.paint(t.total).map_err(|e| format!("pie: tooltip total {e}"))?;
+    let total_s = t.value_format.paint(&active_number_locale(), t.total).map_err(|e| format!("pie: tooltip total {e}"))?;
     parts.push(format!("{MUTED}{ROLE_TOTAL}Σ: {total_s}"));
     Ok(parts.join("; "))
 }
@@ -473,7 +347,7 @@ pub fn pie_aria_label(t: &PieTooltip) -> Result<String, String> {
 /// category (a dot plot's nominal y), unlike bar/pie's fixed measure-only
 /// rows.
 pub enum ScatterValue<'a> {
-    Quantitative(f64, &'a FormatSlot),
+    Quantitative(f64, &'a ResolvedFormat),
     Nominal(&'a str),
 }
 
@@ -495,7 +369,7 @@ pub struct ScatterTooltip<'a> {
 
 fn scatter_value_row(title: &str, value: &ScatterValue) -> Result<String, String> {
     let rendered = match value {
-        ScatterValue::Quantitative(v, fmt) => fmt.paint(*v).map_err(|e| format!("scatter: tooltip value {e}"))?,
+        ScatterValue::Quantitative(v, fmt) => fmt.paint(&active_number_locale(), *v).map_err(|e| format!("scatter: tooltip value {e}"))?,
         ScatterValue::Nominal(s) => (*s).to_string(),
     };
     Ok(format!("{title}: {rendered}"))
@@ -515,7 +389,7 @@ pub struct DotPlotTooltip<'a> {
     pub order: Option<i64>,
     pub value_title: &'a str,
     pub value: f64,
-    pub value_format: &'a FormatSlot,
+    pub value_format: &'a ResolvedFormat,
     /// The authored `tooltip:` rows, after the value row.
     pub extra: &'a [String],
 }
@@ -548,7 +422,7 @@ pub struct HeatmapTooltip<'a> {
     pub x: &'a str,
     pub y: &'a str,
     pub value_title: &'a str,
-    pub value_format: &'a FormatSlot,
+    pub value_format: &'a ResolvedFormat,
     pub value: HeatmapValue<'a>,
 }
 
@@ -561,9 +435,9 @@ pub enum HeatmapValue<'a> {
 }
 
 impl HeatmapValue<'_> {
-    pub fn text(&self, format: &FormatSlot) -> Result<String, String> {
+    pub fn text(&self, format: &ResolvedFormat) -> Result<String, String> {
         match self {
-            Self::Number(n) => format.paint(*n),
+            Self::Number(n) => format.paint(&active_number_locale(), *n).map_err(|e| e.to_string()),
             Self::Category(name) => Ok((*name).to_string()),
         }
     }
@@ -594,7 +468,7 @@ pub fn tooltip_header_text(
     date: Option<(i32, u8, u8)>,
     detected_tu: Option<::bind::temporal::TimeUnit>,
     is_standard_date: bool,
-    grain_format: Option<crate::families::temporal::AuthoredTimeFormat>,
+    grain_format: Option<::bind::time_format::AuthoredTimeFormat>,
 ) -> Result<String, String> {
     if detected_tu.is_none() && !is_standard_date {
         return Ok(cat.to_string());
@@ -602,7 +476,7 @@ pub fn tooltip_header_text(
     let (y, m, d) = date.ok_or_else(|| format!("tooltip header: unparsed date {cat:?}"))?;
     match grain_format {
         Some(format) => Ok(format.text(y, m, d)),
-        None => crate::families::temporal::tooltip_header_date(y, m, d, detected_tu),
+        None => ::bind::temporal::tooltip_header_date((y, m, d), detected_tu),
     }
 }
 
@@ -781,7 +655,7 @@ mod tests {
             series: None,
             order: None,
             value_title: "revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: None,
             extra: &[],
@@ -798,7 +672,7 @@ mod tests {
             series: None,
             order: None,
             value_title: "Revenue",
-            value_format: &FormatSlot::from("$,.0f"),
+            value_format: &ResolvedFormat::from("$,.0f"),
             percent: None,
             total: None,
             extra: &[],
@@ -816,7 +690,7 @@ mod tests {
             series: Some("Organic"),
             order: None,
             value_title: "revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: None,
             extra: &[],
@@ -842,7 +716,7 @@ mod tests {
             series: Some("Accessories"),
             order: Some(1),
             value_title: "revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: Some(("Σ", 120588.0)),
             extra: &[],
@@ -875,7 +749,7 @@ mod tests {
             series: Some("Electronics"),
             order: Some(0),
             value_title: "revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: Some(("Σ", 120588.0)),
             extra: &[],
@@ -901,7 +775,7 @@ mod tests {
             series: Some("new"),
             order: Some(0),
             value_title: "ticket count",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: Some(47.0 / 69.0),
             total: Some(("Σ", 69.0)),
             extra: &[],
@@ -923,7 +797,7 @@ mod tests {
             series: None,
             order: None,
             value_title: "revenue",
-            value_format: &FormatSlot::from("not-a-real-spec"),
+            value_format: &ResolvedFormat::from("not-a-real-spec"),
             percent: None,
             total: None,
             extra: &[],
@@ -936,10 +810,8 @@ mod tests {
     #[test]
     fn temporal_header_matches_the_corpus() {
         let _en = ::bind::time_locale::en_us_scope();
-        let header = crate::families::temporal::tooltip_header_date(
-            2024,
-            2,
-            1,
+        let header = ::bind::temporal::tooltip_header_date(
+            (2024, 2, 1),
             Some(::bind::temporal::TimeUnit::YearMonth),
         ).unwrap();
         let t = BarTooltip {
@@ -947,7 +819,7 @@ mod tests {
             series: None,
             order: None,
             value_title: "value",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: None,
             extra: &[],
@@ -975,7 +847,7 @@ mod tests {
     #[test]
     fn tooltip_header_text_paints_a_redefined_grain() {
         let _locale = ::bind::time_locale::en_us_scope();
-        use crate::families::temporal::{AuthoredTimeFormat};
+        use ::bind::time_format::AuthoredTimeFormat;
         use ::bind::temporal::{TimeUnit};
         let spec = AuthoredTimeFormat::parse("test", Some("%b '%y")).unwrap();
         assert_eq!(
@@ -1027,7 +899,7 @@ mod tests {
             header: Some("Electronics"),
             share: 197_199.0 / 443_023.0,
             value_title: "Revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: 197_199.0,
             total: 443_023.0,
             extra: &[],
@@ -1047,7 +919,7 @@ mod tests {
             header: Some("Tools"),
             share: 93_320.0 / 443_023.0,
             value_title: "Revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: 93_320.0,
             total: 443_023.0,
             extra: &[],
@@ -1067,7 +939,7 @@ mod tests {
             header: Some("Gadget X"),
             share: 1_786.0 / 14_849.0,
             value_title: "Units",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: 1_786.0,
             total: 14_849.0,
             extra: &[],
@@ -1088,7 +960,7 @@ mod tests {
             header: None,
             share: 0.5,
             value_title: "Revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: 50.0,
             total: 100.0,
             extra: &[],
@@ -1108,7 +980,7 @@ mod tests {
             header: Some("Electronics"),
             share: 0.45,
             value_title: "Revenue",
-            value_format: &FormatSlot::from("not-a-real-spec"),
+            value_format: &ResolvedFormat::from("not-a-real-spec"),
             value: 197_199.0,
             total: 443_023.0,
             extra: &[],
@@ -1125,9 +997,9 @@ mod tests {
         let t = ScatterTooltip {
             header: None,
             y_title: "pipeline value",
-            y_value: ScatterValue::Quantitative(140.0, &FormatSlot::from(",.2~f")),
+            y_value: ScatterValue::Quantitative(140.0, &ResolvedFormat::from(",.2~f")),
             x_title: "ad spend",
-            x_value: ScatterValue::Quantitative(18.0, &FormatSlot::from(",.2~f")),
+            x_value: ScatterValue::Quantitative(18.0, &ResolvedFormat::from(",.2~f")),
             extra: &[],
         };
         assert_eq!(scatter_aria_label(&t).unwrap(), "pipeline value: 140; ad spend: 18");
@@ -1144,7 +1016,7 @@ mod tests {
             y_title: "Team",
             y_value: ScatterValue::Nominal("Escalations"),
             x_title: "Hours",
-            x_value: ScatterValue::Quantitative(5.3, &FormatSlot::from(",.2~f")),
+            x_value: ScatterValue::Quantitative(5.3, &ResolvedFormat::from(",.2~f")),
             extra: &[],
         };
         assert_eq!(scatter_aria_label(&t).unwrap(), "Team: Escalations; Hours: 5.3");
@@ -1158,9 +1030,9 @@ mod tests {
         let t = ScatterTooltip {
             header: Some("Baseline"),
             y_title: "lift",
-            y_value: ScatterValue::Quantitative(0.10, &FormatSlot::from(".0%")),
+            y_value: ScatterValue::Quantitative(0.10, &ResolvedFormat::from(".0%")),
             x_title: "confidence",
-            x_value: ScatterValue::Quantitative(0.68, &FormatSlot::from(".0%")),
+            x_value: ScatterValue::Quantitative(0.68, &ResolvedFormat::from(".0%")),
             extra: &[],
         };
         assert_eq!(scatter_aria_label(&t).unwrap(), "⁤Baseline; lift: 10%; confidence: 68%");
@@ -1173,9 +1045,9 @@ mod tests {
         let t = ScatterTooltip {
             header: None,
             y_title: "pipeline value",
-            y_value: ScatterValue::Quantitative(140.0, &FormatSlot::from("not-a-real-spec")),
+            y_value: ScatterValue::Quantitative(140.0, &ResolvedFormat::from("not-a-real-spec")),
             x_title: "ad spend",
-            x_value: ScatterValue::Quantitative(18.0, &FormatSlot::from(",.2~f")),
+            x_value: ScatterValue::Quantitative(18.0, &ResolvedFormat::from(",.2~f")),
             extra: &[],
         };
         assert!(scatter_aria_label(&t).is_err());
@@ -1192,7 +1064,7 @@ mod tests {
             order: None,
             value_title: "value",
             value: 59.1,
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             extra: &[],
         };
         assert_eq!(dot_plot_aria_label(&t).unwrap(), "\u{2061}Region E; \u{2062}2019; value: 59.1");
@@ -1214,7 +1086,7 @@ mod tests {
             x: "East",
             y: "Accessories",
             value_title: "Revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: HeatmapValue::Number(47_368.0),
         };
         assert_eq!(
@@ -1231,7 +1103,7 @@ mod tests {
             x: "East",
             y: "Accessories",
             value_title: "Revenue",
-            value_format: &FormatSlot::from("not-a-real-spec"),
+            value_format: &ResolvedFormat::from("not-a-real-spec"),
             value: HeatmapValue::Number(47_368.0),
         };
         assert!(heatmap_aria_label(&t).is_err());
@@ -1252,7 +1124,7 @@ mod tests {
             series: Some("Tools"),
             order: Some(0),
             value_title: "revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             percent: None,
             total: Some(("Σ", 120588.0)),
             extra: &extra,
@@ -1270,7 +1142,7 @@ mod tests {
             header: Some("Tools"),
             share: 0.5,
             value_title: "Revenue",
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             value: 50.0,
             total: 100.0,
             extra: &extra,
@@ -1287,9 +1159,9 @@ mod tests {
         let t = ScatterTooltip {
             header: None,
             y_title: "pipeline value",
-            y_value: ScatterValue::Quantitative(140.0, &FormatSlot::from(",.2~f")),
+            y_value: ScatterValue::Quantitative(140.0, &ResolvedFormat::from(",.2~f")),
             x_title: "ad spend",
-            x_value: ScatterValue::Quantitative(18.0, &FormatSlot::from(",.2~f")),
+            x_value: ScatterValue::Quantitative(18.0, &ResolvedFormat::from(",.2~f")),
             extra: &extra,
         };
         assert_eq!(
@@ -1307,7 +1179,7 @@ mod tests {
             order: None,
             value_title: "value",
             value: 59.1,
-            value_format: &FormatSlot::from(",.2~f"),
+            value_format: &ResolvedFormat::from(",.2~f"),
             extra: &extra,
         };
         assert_eq!(
@@ -1335,8 +1207,8 @@ mod tests {
         assert_eq!(out.matches(" data-dct-role=\"y-axis\"").count(), 1);
     }
 
-    fn empty_caption(bare: bool) -> AxisCaption {
-        AxisCaption {
+    fn empty_caption(bare: bool) -> crate::families::axis_caption::AxisCaption {
+        crate::families::axis_caption::AxisCaption {
             title: None,
             scale: crate::families::axis_caption::CaptionScale::Discrete { values: Vec::new(), format: None },
             bare,
@@ -1359,7 +1231,7 @@ mod tests {
     #[test]
     fn an_axis_title_group_prints_its_authored_kind() {
         assert_eq!(
-            print(&[Node::group(Role::Axis, axis_title_attrs(Some(LabelKey::Y)), vec![])]),
+            print(&[Node::group(Role::Axis, ::layout::contract::axis_title_attrs(Some(LabelKey::Y.kind())), vec![])]),
             "<g class=\"mark-text role-axis-title\" pointer-events=\"none\" data-authored-kind=\"y_label\"></g>"
         );
     }

@@ -167,6 +167,8 @@ class ExecContext:
     memo: PlanMemo = field(default_factory=PlanMemo)
     # The fetch bound of every query this context runs; None is the execution ceiling.
     row_limit: RowFetchLimit | None = None
+    # The charts the plan is restricted to; None is the whole board.
+    only_charts: list[str] | None = None
 
     @property
     def variables(self) -> VariableValues:
@@ -222,6 +224,7 @@ def make_context(
         rendered_at=clock(),
         board_slug=board_slug,
         row_limit=row_limit,
+        only_charts=planned.only_charts,
     )
 
 

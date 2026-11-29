@@ -139,28 +139,36 @@ pub fn rows_by_query(datasets: &QueryDatasets) -> HashMap<String, SharedRows> {
 #[cfg(test)]
 pub(crate) fn test_schema_json(rows: &[Map<String, Value>]) -> Value {
     let columns: std::collections::BTreeSet<&String> = rows.iter().flat_map(Map::keys).collect();
-    let kind_of = |cells: &[&Value]| -> &'static str {
+    // A tagged Decimal or non-finite float is the cell its column declares `decimal` or `float` for.
+    let marker = |c: &Value, key: &str| c.as_object().is_some_and(|o| o.contains_key(key));
+    fn kind_of(cells: &[&Value], marker: &dyn Fn(&Value, &str) -> bool) -> Value {
         let text = |f: &dyn Fn(&str) -> bool| cells.iter().all(|c| c.as_str().is_some_and(f));
         let date = |s: &str| s.len() == 10 && s.as_bytes()[4] == b'-' && s[..4].bytes().all(|b| b.is_ascii_digit());
         let stamp = |s: &str| s.len() > 10 && date(&s[..10]) && matches!(s.as_bytes()[10], b'T' | b' ');
         let aware = |s: &str| s.ends_with('Z') || s[11..].contains(['+', '-']);
-        match cells {
+        let scalar = |kind: &str| json!({"kind": kind, "element": null, "fields": null});
+        if !cells.is_empty() && cells.iter().all(|c| c.is_array()) {
+            let items: Vec<&Value> = cells.iter().flat_map(|c| c.as_array().into_iter().flatten()).filter(|v| !v.is_null()).collect();
+            return json!({"kind": "list", "element": kind_of(&items, marker), "fields": null});
+        }
+        scalar(match cells {
             [] => "string",
             _ if cells.iter().all(|c| c.is_boolean()) => "boolean",
             _ if cells.iter().all(|c| c.is_i64() || c.is_u64()) => "integer",
-            _ if cells.iter().all(|c| c.is_number()) => "float",
+            _ if cells.iter().all(|c| marker(c, "decimal")) => "decimal",
+            _ if cells.iter().all(|c| c.is_number() || marker(c, "non_finite")) => "float",
             _ if text(&date) => "date",
             _ if text(&|s| stamp(s) && aware(s)) => "datetime_tz",
             _ if text(&stamp) => "datetime",
             _ if cells.iter().all(|c| c.is_string()) => "string",
             _ => "json",
-        }
-    };
+        })
+    }
     let declared: Map<String, Value> = columns
         .into_iter()
         .map(|column| {
             let cells: Vec<&Value> = rows.iter().filter_map(|r| r.get(column)).filter(|v| !v.is_null()).collect();
-            (column.clone(), json!({"kind": kind_of(&cells), "element": null, "fields": null}))
+            (column.clone(), kind_of(&cells, &marker))
         })
         .collect();
     Value::Object(declared)

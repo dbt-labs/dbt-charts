@@ -162,6 +162,39 @@ rows:
             f"'file' key must not appear in wire output: {first}"
         )
 
+    def test_get_dashboard_returns_the_board_document(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """`board` is the engine's versioned board document, not the full compiled board."""
+        dashboard = tmp_path / "sales.yml"
+        dashboard.write_text(
+            """
+title: Sales
+queries:
+  q:
+    columns: [region, revenue]
+    values:
+      - [East, 1]
+charts:
+  rev:
+    type: bar
+    query: q
+    x: region
+    y: revenue
+rows:
+  - rev
+"""
+        )
+
+        result = get_board(dashboard, project=local_project(tmp_path))
+
+        assert result.success is True, result.errors
+        assert result.board is not None
+        assert result.board["version"] == 1
+        assert result.board["title"] == "Sales"
+        assert [c["id"] for c in result.board["charts"]] == ["rev"]
+        assert result.board["layout"]["items"] == [{"kind": "chart", "id": "rev"}]
+
     def test_get_dashboard_invalid_yaml(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:

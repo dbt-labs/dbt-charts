@@ -61,8 +61,8 @@ pub fn fractional_digit_count(num_str: &str, decimal: &str) -> usize {
 /// `_unscaled_decimal_pad`'s decision over a row's own printed cells: the
 /// precision to pad to, the deepest fractional depth printed, when every
 /// finite non-zero cell shares one printed unit and the depths differ.
-pub fn unscaled_pad_precision(cells: &[(f64, String)], decimal: &str) -> Option<usize> {
-    if !column_shares_one_printed_unit(cells) {
+pub fn unscaled_pad_precision(cells: &[(f64, String)], decimal: &str, trailing_currency: &str) -> Option<usize> {
+    if !column_shares_one_printed_unit(cells, trailing_currency) {
         return None;
     }
     let depths: HashSet<usize> = cells.iter().map(|(_, text)| fractional_digit_count(text, decimal)).collect();
@@ -71,9 +71,10 @@ pub fn unscaled_pad_precision(cells: &[(f64, String)], decimal: &str) -> Option<
 
 /// `_printed_si_suffix`: the trailing SI magnitude-suffix letters a d3
 /// `s`-type spec printed, or `""` for a value printed with none. A closing
-/// accounting `)` is stripped first.
-fn printed_si_suffix(formatted: &str) -> String {
+/// accounting `)` is stripped first, then the locale's currency a locale places after the digits (`"12,1k €"`).
+fn printed_si_suffix(formatted: &str, trailing_currency: &str) -> String {
     let text = formatted.strip_suffix(')').unwrap_or(formatted);
+    let text = if trailing_currency.is_empty() { text } else { text.strip_suffix(trailing_currency).unwrap_or(text) };
     let end = text
         .char_indices()
         .rev()
@@ -86,19 +87,19 @@ fn printed_si_suffix(formatted: &str) -> String {
 /// value's actual printed SI suffix agrees, the gate a no-shared-tier
 /// decimal-pad bake must pass before it means anything to pad cells
 /// together at all. `cells` pairs each value with its own formatted text.
-pub fn column_shares_one_printed_unit(cells: &[(f64, String)]) -> bool {
+pub fn column_shares_one_printed_unit(cells: &[(f64, String)], trailing_currency: &str) -> bool {
     let suffixes: HashSet<String> = cells
         .iter()
         .filter(|(v, _)| *v != 0.0 && v.is_finite())
-        .map(|(_, text)| printed_si_suffix(text))
+        .map(|(_, text)| printed_si_suffix(text, trailing_currency))
         .collect();
     suffixes.len() <= 1
 }
 
 /// Whether any non-zero finite cell printed an SI suffix: a column of plain
 /// digits (3.5, 12.1) prints none and so is no evidence of a compact notation.
-pub fn prints_si_suffix(cells: &[(f64, String)]) -> bool {
-    cells.iter().any(|(v, text)| *v != 0.0 && v.is_finite() && !printed_si_suffix(text).is_empty())
+pub fn prints_si_suffix(cells: &[(f64, String)], trailing_currency: &str) -> bool {
+    cells.iter().any(|(v, text)| *v != 0.0 && v.is_finite() && !printed_si_suffix(text, trailing_currency).is_empty())
 }
 
 #[cfg(test)]
@@ -131,16 +132,20 @@ mod tests {
     #[test]
     fn an_unscaled_row_pads_to_its_deepest_cell_only_when_the_depths_differ_under_one_unit() {
         let cell = |v: f64, t: &str| (v, t.to_string());
-        assert_eq!(unscaled_pad_precision(&[cell(15e3, "15k"), cell(3.5e3, "3.5k")], "."), Some(1));
-        assert_eq!(unscaled_pad_precision(&[cell(15e3, "15k"), cell(5e3, "5k")], "."), None);
-        assert_eq!(unscaled_pad_precision(&[cell(12.1e3, "12.1k"), cell(900.0, "900")], "."), None);
+        assert_eq!(unscaled_pad_precision(&[cell(15e3, "15k"), cell(3.5e3, "3.5k")], ".", ""), Some(1));
+        assert_eq!(unscaled_pad_precision(&[cell(15e3, "15k"), cell(5e3, "5k")], ".", ""), None);
+        assert_eq!(unscaled_pad_precision(&[cell(12.1e3, "12.1k"), cell(900.0, "900")], ".", ""), None);
     }
 
     #[test]
     fn a_column_with_two_printed_units_shares_none() {
         let cells = [(12_100.0, "12.1k".to_string()), (900.0, "900".to_string())];
-        assert!(!column_shares_one_printed_unit(&cells));
+        assert!(!column_shares_one_printed_unit(&cells, ""));
         let same = [(12_100.0, "12.1k".to_string()), (5_000.0, "5k".to_string())];
-        assert!(column_shares_one_printed_unit(&same));
+        assert!(column_shares_one_printed_unit(&same, ""));
+        // A currency the locale places after the digits is no part of the unit (`"12,1k €"`).
+        let euros = [(12.1e3, "12,1k\u{a0}€".to_string()), (3.5e3, "3,5k\u{a0}€".to_string()), (900.0, "900\u{a0}€".to_string())];
+        assert!(!column_shares_one_printed_unit(&euros, "\u{a0}€"));
+        assert!(column_shares_one_printed_unit(&euros[..2], "\u{a0}€"));
     }
 }

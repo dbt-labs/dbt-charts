@@ -65,6 +65,9 @@ class Planned:
 
     compiled: _engine.CompiledBoard
     plan: QueryPlan
+    # The charts the plan was restricted to while the compile holds charts outside them: the engine
+    # would draw those too. None where the plan covers the whole board or the compile is narrowed to them.
+    only_charts: list[str] | None = None
 
 
 def _sql_entry(plan: QueryPlan, name: str) -> PlannedSqlQuery | QueryResult:

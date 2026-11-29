@@ -6,12 +6,14 @@ use ::bind::rows::{row_num, row_str};
 use diagnostic::Diagnostic;
 use crate::families::axis_caption::value_axis_caption;
 use d3rs::scale::Continuous;
-use crate::families::facet_compose::PanelGeometry;
+use crate::families::facet_compose::{FacetXAxis, PanelGeometry};
 use crate::families::layers::{AreaFrame, BarLayerMark, DualAxisTitles, LayerAxis, LayerAxisFrame, LayerAxisInk, LayerScale, LayerSide, MOVED_BASE_LABEL_PAD, OverlayAxisY, OverlayLayer, PointColor, YSides, claim_layers, layer_series_text, merged_legend_title, panel_layer_rows, placed_bar_layer_marks, scope_group_top};
 use ::bind::layers::{layer_color_groups, layer_color_promoted, layer_color_text, merged_axis_title};
 use crate::families::legend::{LegendEntry, LegendSymbol, drawn_symbol_legend, legend_fit_bounds, legend_origin, legend_slide, legend_title_text, vega_legend};
-use crate::families::{facet_compose, multiples};
-use crate::frame::{ChartFrame, FrameTitle};
+use crate::families::facet_compose;
+use ::layout::facet::budget;
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::FrameTitle;
 use crate::layout::Rect;
 use crate::{Padding, Payload, vega_fit};
 
@@ -24,13 +26,17 @@ use std::collections::HashMap;
 use super::axes::ContinuousXAxis;
 use super::bind::zero_label;
 use super::domain::nice_shared_scale;
-use super::labels::{LabelPoint, LabelSpec, label_font, label_spot, LayerCaptions, mark_labels, zero_label_at};
+use super::labels::{LabelPoint, LabelSpec, LayerCaptions, label_font, mark_labels};
+use ::layout::plot::bar_labels::zero_label_at;
+use ::layout::plot::continuous_bars::{LayerBarSizing, continuous_width, place_bars};
+use ::layout::plot::bar_labels::label_spot;
+
 use super::layout::{Drawn, clipped_if};
 use super::legend::{grouped_legend_domain, numeric_legends_of, scatter_legend_entries};
-use super::marks::{Rounded, bar_passes, base_mark, baseline_rule_layers, baseline_rules, collapsed_bars, datum_by_key, hover_band_for, layer_bar, layer_bar_labels, link_hrefs, unity_rule};
+use super::marks::{Rounded, bar_passes, base_mark, baseline_rule_layers, baseline_rules, datum_by_key, hover_band_for, layer_bar, layer_bar_labels, link_hrefs, unity_rule};
 use super::ribbons::RibbonDraft;
 use super::tooltip::{NativeTitles, bar_datum_aria};
-use super::{BarResolved, ContinuousWidth, MarkStyle, continuous_pad_px, min_adjacent_step, min_gap, x_resolution};
+use super::{BarResolved, MarkStyle, continuous_pad_px, min_adjacent_step, x_resolution};
 
 /// The overlay layers a quantitative-x bar draws on its one linear x scale, in
 /// authored order, with the payload their own datasets are read from.
@@ -106,14 +112,15 @@ pub(super) fn continuous_x_shape_ok(rows: &[serde_json::Map<String, Value>], r: 
         .is_none_or(|t| t == "linear")
         && x_cont.and_then(|c| c.get("domain")).is_none_or(Value::is_null)
         && ax_x.scale.get("nice").and_then(Value::as_bool) != Some(false);
-    let labels_on = r.style.mark.labels.as_ref().is_some_and(|l| l.visible);
     field_number_typed(&r.y)
-        && r.color.is_none()
-        && r.stack == "none"
-        && !labels_on
-        && x_scale_untouched
-        && ax_y.position.as_deref() == Some("right")
-        && !ax_y.tick_values.is_empty()
+        && ::bind::families::bar::ContinuousXShape {
+            colorless: r.color.is_none(),
+            stack_none: r.stack == "none",
+            labels_off: !r.style.mark.labels.as_ref().is_some_and(|l| l.visible),
+            x_scale_untouched,
+            y_right_baked: ax_y.position.as_deref() == Some("right") && !ax_y.tick_values.is_empty(),
+        }
+        .holds()
 }
 
 /// The x scale is linear only where the one x-type law resolves it
@@ -121,13 +128,6 @@ pub(super) fn continuous_x_shape_ok(rows: &[serde_json::Map<String, Value>], r: 
 /// authored `axis_x.type` overrides the data.
 pub(super) fn x_is_linear(r: &BarResolved, chart_rows: &[serde_json::Map<String, Value>]) -> Result<bool, String> {
     Ok(x_resolution(r, chart_rows)?.resolution.vl_type == ::bind::temporal::VegaType::Quantitative)
-}
-
-/// One bar's horizontal extent in plot pixels, and the x its value label centers on.
-pub(super) struct Placed {
-    pub(super) left: f64,
-    pub(super) width: f64,
-    pub(super) center: f64,
 }
 
 /// The quantitative-x arm's routing gate: the sub-shapes
@@ -190,7 +190,7 @@ pub(super) fn render_vertical_continuous_x_panel(
     // ghost's labels there and leaves the primary's to the composer's `row_header`.
     left_flip: bool,
     // What the axis titles wrap against; `None` off a facet.
-    title_boxes: Option<multiples::FacetTitleBoxes>,
+    title_boxes: Option<budget::FacetTitleBoxes>,
 ) -> Result<Option<(Drawn, Option<PanelGeometry>)>, Diagnostic> {
     let paint_value_axis = paint_value_axis && !ghost_only;
     if !continuous_x_gate(rows, chart_rows, r)? {
@@ -267,49 +267,34 @@ pub(super) fn render_vertical_continuous_x_panel(
     if x_max_raw <= x_min_raw {
         return Ok(None); // a single x value has no continuous span to draw on
     }
-    let (x_min_raw, x_max_raw) = crate::annotation::widen_numbers((x_min_raw, x_max_raw), &r.annotations);
-    let min_step = min_gap(xs);
+    let (x_min_raw, x_max_raw) = ::layout::plot::annotation::widen_numbers((x_min_raw, x_max_raw), &r.annotations);
+    let min_step = ::bind::plot::bar_width::min_gap(xs);
 
     // ── Width ladder + scale padding ─────────────────────────────────────
     let mark = &r.style.mark;
-    let width = ContinuousWidth::of(mark)?;
+    let width = continuous_width(&mark.sizing())?;
     let pad_px = continuous_pad_px(mark, ax_x)?;
     // Vega padLinear + nice, per candidate plot width: the pixel padding
     // expands the RAW domain by span·p/(pw − 2p), then d3's nice loop
     // (count 10) rounds the padded extent.
-    let x_domain_at = |pw: f64| -> (f64, f64) {
-        let span = x_max_raw - x_min_raw;
-        let denom = pw - 2.0 * pad_px;
-        let frac = if denom > 0.0 { span * pad_px / denom } else { 0.0 };
-        d3rs::ticks::d3_nice(x_min_raw - frac, x_max_raw + frac, 10)
-    };
-    let bar_w_at = |pw: f64, x_lo: f64, x_hi: f64| -> f64 { width.at(min_step * pw / (x_hi - x_lo)) };
+    let x_domain_at = |pw: f64| ::bind::plot::bar_width::padded_domain((x_min_raw, x_max_raw), pad_px, pw);
+    let bar_w_at = |pw: f64, x_lo: f64, x_hi: f64| ::bind::plot::bar_width::bar_px(&width, min_step, pw, (x_lo, x_hi));
 
-    let place = |pw: f64| -> Vec<Placed> {
+    let place = |pw: f64| {
         let (x_lo, x_hi) = x_domain_at(pw);
-        let bw = bar_w_at(pw, x_lo, x_hi);
-        bars_data
-            .iter()
-            .map(|&(xv, _)| {
-                let center = (xv - x_lo) / (x_hi - x_lo) * pw;
-                Placed { left: center - bw / 2.0, width: bw, center }
-            })
-            .collect()
+        place_bars(bars_data.iter().map(|&(xv, _)| xv), (x_lo, x_hi), bar_w_at(pw, x_lo, x_hi), pw)
     };
     // A bar layer sizes its own bars on the shared scale from its own x column.
-    let layer_bars: Vec<Option<(ContinuousWidth, f64, Vec<BarLayerMark>)>> = layers
+    let layer_bars: Vec<Option<(LayerBarSizing, Vec<BarLayerMark>)>> = layers
         .all
         .iter()
         .zip(&layer_rows)
         .map(|(l, rows)| {
             let OverlayLayer::Bar(bl) = l else { return Ok(None) };
             let x_field = bl.x.as_deref().unwrap_or(&r.x);
-            Ok(Some((ContinuousWidth::of(&bl.bar_mark)?, min_adjacent_step(rows, x_field), placed_bar_layer_marks(bl, rows, x_field, &crate::families::layers::never_nan, |row| row_num(row, x_field).is_some()))))
+            Ok(Some((LayerBarSizing::new(&bl.bar_mark.sizing(), min_adjacent_step(rows, x_field))?, placed_bar_layer_marks(bl, rows, x_field, &crate::families::layers::never_nan, |row| row_num(row, x_field).is_some()))))
         })
         .collect::<Result<_, String>>()?;
-    let layer_bar_w_at = |bar: &(ContinuousWidth, f64, Vec<BarLayerMark>), pw: f64, x_lo: f64, x_hi: f64| -> f64 {
-        bar.0.at(bar.1 * pw / (x_hi - x_lo))
-    };
 
     // ── Y domain and baked ladder ────────────────────────────────────────
     // Every layer on the shared value scale joins its data extent; a baked
@@ -326,7 +311,7 @@ pub(super) fn render_vertical_continuous_x_panel(
         Some((lo, hi)) => crate::families::cartesian::authored_domain_pair(ax_y, lo, hi),
         None => {
             // A bar pins its `domainMin` at the ladder's floor rung, layered or not.
-            let zero_floor = crate::common::zero_anchor_pinned_floor(ax_y).unwrap_or_else(|| y_dmin.min(0.0));
+            let zero_floor = ax_y.zero_anchor_floor().unwrap_or_else(|| y_dmin.min(0.0));
             (
                 ax_y.domain_min.unwrap_or(if y_zero { zero_floor } else { y_dmin }),
                 ax_y.domain_max.unwrap_or(if y_zero { y_dmax.max(0.0) } else { y_dmax }),
@@ -415,7 +400,7 @@ pub(super) fn render_vertical_continuous_x_panel(
     // Labels above their gridlines sit flush to the gutter's outer edge; the tick marks go unpainted but their length stays reserved.
     let y_above = ax_y.labels_above();
     let y_baseline = ax_y.value_label_baseline();
-    let y_start_outer = y_above && !val_on_right && ax_y.labels.align.as_deref() == Some("left");
+    let y_start_outer = ax_y.labels_start_outer(val_on_right);
     // `axis_y.mirror`: a ghost axis on the left edge repeating the labels at
     // the primary's own offset (a facet's composer paints its own).
     let ghost = ax_y.mirror_ghost("bar")?;
@@ -430,17 +415,8 @@ pub(super) fn render_vertical_continuous_x_panel(
     let widest = |ws: &[f64]| ws.iter().map(|w| w.min(y_limit)).fold(0.0_f64, f64::max);
     let (right_widest, ghost_widest) = (widest(right_ws), widest(&ghost_ws));
     let y_label_y_anchor = |pw: f64| -> (f64, &'static str) {
-        if y_start_outer {
-            (-(y_tick_eff + y_gutter), "left")
-        } else if !val_on_right {
-            (-(y_tick_eff + y_label_pad), "right")
-        } else if val_away && y_above {
-            (pw + y_tick_eff + y_label_pad + right_widest, "right")
-        } else if val_away {
-            (pw + y_tick_eff + y_label_pad, "left")
-        } else {
-            (pw + y_tick_eff + y_gutter, "right")
-        }
+        let gutter = if val_away { y_label_pad + right_widest } else { y_gutter };
+        ::layout::chrome::axis_style::value_label_x(::layout::chrome::axis_style::LabelSide::of(val_on_right, val_away), y_above, y_start_outer, pw, y_tick_eff, y_label_pad, gutter)
     };
 
     let y_title_text = axis_title_text(&r.y, r.y_label.as_deref(), &r.field_labels)?;
@@ -459,8 +435,8 @@ pub(super) fn render_vertical_continuous_x_panel(
     let (val_title_style, layer_title_style) = (dual_titles.base(ax_y), dual_titles.layer(ax_y));
     let y_title_extra = crate::common::y_title_extra(val_title_style, &y_title_paint);
     let x_title_extra = crate::common::x_title_extra(&ax_x.title, &x_title_paint);
-    let x_title_w = crate::common::widest_title_line(&ax_x.title, &x_title_paint, fonts)?;
-    let y_title_w = crate::common::widest_title_line(val_title_style, &y_title_paint, fonts)?;
+    let x_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_x.title, &x_title_paint, fonts)?;
+    let y_title_w = ::layout::chrome::axis_style::widest_title_line(val_title_style, &y_title_paint, fonts)?;
     // Each layer's own scale, ladder, labels and title once any layer pins a side.
     let (scaled, layer_zero_rules) =
         y_sides.as_ref().map_or_else(Default::default, |sides| sides.scaled(layers.all, &layer_rows, &r.x, ax_y));
@@ -470,12 +446,12 @@ pub(super) fn render_vertical_continuous_x_panel(
         .enumerate()
         .map(|(i, (p, bars))| {
             let extent = match bars {
-                Some((_, _, marks)) => marks.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), m| {
+                Some((_, marks)) => marks.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), m| {
                     (lo.min(m.from).min(m.to), hi.max(m.from).max(m.to))
                 }),
                 None => p.value_extent(p.rows.iter()),
             };
-            let extent = crate::annotation::widen_y(extent, &r.annotations, crate::annotation::YAxis::Layer(i), None, false);
+            let extent = ::layout::plot::annotation::widen_y(extent, &r.annotations, ::layout::plot::annotation::YAxis::Layer(i), None, false);
             p.axis(
                 extent,
                 &LayerAxisFrame {
@@ -494,10 +470,10 @@ pub(super) fn render_vertical_continuous_x_panel(
         .collect::<Result<_, _>>()?;
     // The chart's own ink past the plot, set by the fit's ink closure on every
     // pass; the last write is the drawn size's.
-    let annotation_reach = Cell::new(crate::annotation::Reach::default());
+    let annotation_reach = Cell::new(::layout::plot::annotation::Reach::default());
     // The annotation maps at a plot size: the scales the bars draw with.
     let annotation_ctx = |pw: f64, ph: f64| {
-        use crate::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
+        use ::layout::plot::annotation::{AnnotationCtx, AxisMap, Orientation, PlotRect};
         let y = AxisMap::Linear { domain: (y_min, y_max), range: (ph, 0.0) };
         let layer_y = crate::families::layers::layer_y_maps(&y, &layer_axes, layers.all.len(), ph);
         AnnotationCtx {
@@ -520,7 +496,7 @@ pub(super) fn render_vertical_continuous_x_panel(
     // A line or scatter layer's value labels join the fit like any text mark:
     // per layer row its x, measure, caption width and spot, on the shared scale
     // or the layer's own.
-    let layer_label_fit: Vec<(usize, crate::families::layers::LayerLabelStyle, Vec<(f64, f64, f64, crate::common::CaptionSpot)>)> =
+    let layer_label_fit: Vec<(usize, crate::families::layers::LayerLabelStyle, Vec<(f64, f64, f64, ::layout::plot::placement::CaptionSpot)>)> =
         layers
             .all
             .iter()
@@ -573,7 +549,7 @@ pub(super) fn render_vertical_continuous_x_panel(
     // entry per painted series, each carrying its own mark's glyph.
     let legend_shown = r.legend.visible && layered;
     // The base series is named by its field label; `y_label` titles only the axis.
-    let base_entries = [(crate::common::axis_title_text(&r.y, None, &r.field_labels)?, r.style.single_series_fill.clone())];
+    let base_entries = [(axis_title_text(&r.y, None, &r.field_labels)?, r.style.single_series_fill.clone())];
     let mut layer_scale = LayerScale::new(&base_entries, false);
     let claim_pairs: Vec<_> = layers.all.iter().zip(layer_rows.iter().copied()).collect();
     let claims = claim_layers(&mut layer_scale, &claim_pairs, &r.field_labels)?;
@@ -770,8 +746,8 @@ pub(super) fn render_vertical_continuous_x_panel(
                     }
                 }
                 // Annotation text clears the ink so far: axes, titles, marks.
-                annotation_reach.set(crate::annotation::Reach::past(b, pw, ph));
-                if let Some(ab) = crate::annotation::bounds(&annotation_ctx(pw, ph)) {
+                annotation_reach.set(::layout::plot::annotation::Reach::past(b, pw, ph));
+                if let Some(ab) = ::layout::plot::annotation::bounds(&annotation_ctx(pw, ph)) {
                     b.union(&ab);
                 }
                 // A facet panel's legend is chart-level: the composer lays it out.
@@ -804,7 +780,7 @@ pub(super) fn render_vertical_continuous_x_panel(
                         .zip(&layer_bars)
                         .enumerate()
                         .filter_map(|(i, (layer, bars))| match (layer, bars) {
-                            (OverlayLayer::Bar(bl), Some((_, _, marks))) => {
+                            (OverlayLayer::Bar(bl), Some((_, marks))) => {
                                 let top = if independent_y {
                                     layer_axes[i].value_max
                                 } else {
@@ -829,8 +805,8 @@ pub(super) fn render_vertical_continuous_x_panel(
                         })
                         .fold(0.0, f64::min);
                     let bars_top = base_top.min(layer_bars_top).min(line_top);
-                    let axes = (axes.0, axes.1.max(crate::annotation::text_x2(&annotation_ctx(pw, ph))));
-                    let origin = legend_origin(&r.legend.position, axes, (bars_top.min(x_axis_y1).min(crate::annotation::text_y1(&annotation_ctx(pw, ph))), x_axis_y2), (pw, ph), size);
+                    let axes = (axes.0, axes.1.max(::layout::plot::annotation::text_x2(&annotation_ctx(pw, ph))));
+                    let origin = legend_origin(&r.legend.position, axes, (bars_top.min(x_axis_y1).min(::layout::plot::annotation::text_y1(&annotation_ctx(pw, ph))), x_axis_y2), (pw, ph), size);
                     legend_xy.set(origin);
                     if let Some(reach) = legend_fit_bounds(&r.legend.position, origin, size) {
                         b.union(&reach);
@@ -847,10 +823,10 @@ pub(super) fn render_vertical_continuous_x_panel(
                 let scale_of = |i: usize| if independent_y { layer_axes[i].scale(ph) } else { Continuous::linear([y_min, y_max], [ph, 0.0]) };
                 for (i, (layer, bars)) in layers.all.iter().zip(&layer_bars).enumerate() {
                     let (OverlayLayer::Bar(bl), Some(bar)) = (layer, bars) else { continue };
-                    let bw = layer_bar_w_at(bar, pw, x_lo, x_hi);
+                    let bw = bar.0.at(pw, (x_lo, x_hi));
                     let stroke = bl.bar_mark.border.width.unwrap_or(0.0);
                     let scale = scale_of(i);
-                    for mark in &bar.2 {
+                    for mark in &bar.1 {
                         let cx = (row_num(mark.row, bl.x.as_deref().unwrap_or(&r.x)).expect("marks keep rows with an x") - x_lo) / x_span * pw;
                         let (from, to) = (scale.scale(mark.from).min(ph), scale.scale(mark.to).min(ph));
                         b.union(&vega_fit::Bounds::new(cx - bw / 2.0, from.min(to), cx + bw / 2.0, from.max(to)).expand(stroke));
@@ -876,10 +852,10 @@ pub(super) fn render_vertical_continuous_x_panel(
                     let linear = Continuous::linear([y_min, y_max], [ph, 0.0]);
                     let spec = LabelSpec::new(ml, false, false, rows, &r.y);
                     // A layer that labels nothing at this size moves nothing.
-                    let labels_any = bars_data.iter().any(|&(_, yv)| !zero_label_at(&spec, yv, &linear, ph, font.size).2);
+                    let labels_any = bars_data.iter().any(|&(_, yv)| !zero_label_at(&spec.position, (yv, spec.anchor(yv)), &|v| linear.scale(v), ph, font.size).2);
                     for ((&(_, yv), p), &width) in bars_data.iter().zip(&placed).zip(&zero_label_widths).filter(|_| labels_any) {
-                        let (extent, side, blank) = zero_label_at(&spec, yv, &linear, ph, font.size);
-                        let spot = label_spot(ml, "above", None, p.center, extent, None, side);
+                        let (extent, side, blank) = zero_label_at(&spec.position, (yv, spec.anchor(yv)), &|v| linear.scale(v), ph, font.size);
+                        let spot = label_spot((ml.dx, ml.dy), "above", None, p.center, extent, None, side);
                         b.union(&vega_fit::text_ink(spot.x, spot.y, if blank { 0.0 } else { width }, font.size, spot.align(), spot.baseline));
                     }
                 }
@@ -898,7 +874,7 @@ pub(super) fn render_vertical_continuous_x_panel(
         return Err(e.into());
     }
     let stroked_layer_marks = layers.all.iter().any(|l| matches!(l, OverlayLayer::Line(_) | OverlayLayer::Scatter(_)));
-    collapsed_bars(false, (m.plot_w, m.plot_h), stroked_layer_marks, (layers.payload.chart_id()?, svg_w), rows, &r.y)?;
+    ::layout::plot::bars::collapsed_bars(false, (m.plot_w, m.plot_h), stroked_layer_marks, (layers.payload.chart_id()?, svg_w), rows.len(), rows.iter().any(|row| row_num(row, &r.y).is_some_and(|v| v != 0.0)))?;
 
     // The composite's own outer top-margin reserve — see `top_overhang`'s
     // own doc comment above. `0.0` whenever no tick's own label crosses
@@ -981,7 +957,7 @@ pub(super) fn render_vertical_continuous_x_panel(
 
     let annotations = annotation_ctx(plot_w, plot_h);
     let under_annotations = plot.len();
-    plot.extend(crate::annotation::nodes(&annotations, crate::annotation::Plane::Background)?);
+    plot.extend(::layout::plot::annotation::nodes(&annotations, ::layout::plot::annotation::Plane::Background)?);
 
     // Bars. A facet panel's marks carry Vega's default description instead
     // (the facet composer owns it), so only the single chart wires the tooltip.
@@ -1098,7 +1074,7 @@ pub(super) fn render_vertical_continuous_x_panel(
             false,
             None,
             aria.as_deref(),
-            r.selection.mark(r.link_open.anchor(hrefs.get(&key).map(String::as_str))))?);
+            r.link_open.marked(&r.selection, hrefs.get(&key).map(String::as_str)))?);
         bar_patches.push(patch);
     }
     // Rows arrive in query order; the bars sit in x order, one stop per distinct x.
@@ -1158,10 +1134,10 @@ pub(super) fn render_vertical_continuous_x_panel(
         let name = crate::common::axis_title_text(layer.y(), layer.label(), &r.field_labels)?;
         match layer {
             OverlayLayer::Bar(bl) => {
-                let (_, _, marks) = layer_bars[i].as_ref().expect("a bar layer sized its bars");
+                let (_, marks) = layer_bars[i].as_ref().expect("a bar layer sized its bars");
                 let bar = layer_bars[i].as_ref().expect("a bar layer sized its bars");
                 let promoted = bl.color.as_deref().is_some_and(|cf| layer_color_promoted(layer_rows, cf));
-                let bw = layer_bar_w_at(bar, plot_w, x_lo, x_hi);
+                let bw = bar.0.at(plot_w, (x_lo, x_hi));
                 // A scale pinned away from the 0 baseline clips the layer and drops its radius.
                 let clip = crate::families::layers::layer_clip(layer.layer_type(), layer.y(), layer_rows, ax_y, false, independent_y);
                 let mut layer_rects: Vec<Node> = Vec::new();
@@ -1185,7 +1161,7 @@ pub(super) fn render_vertical_continuous_x_panel(
                 );
                 layer_undercoat.borrow_mut().extend(clipped_if(clip, &clips, (plot_w, plot_h), knocked.undercoat));
                 out.extend(clipped_if(clip, &clips, (plot_w, plot_h), knocked.marks));
-                let under = crate::annotation::DataMark::plot_marks(out);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(out);
                 out.extend(layer_bar_labels(
                     bl,
                     layer_rows,
@@ -1195,13 +1171,13 @@ pub(super) fn render_vertical_continuous_x_panel(
                     plot_h,
                     |mark| layer_caption(x_title, &name, mark.row, mark.value),
                     crate::families::layers::layer_link(link.as_ref(), (bl.query_name.as_deref(), r.query_name.as_deref())),
-                    (board_style, r.canvas.as_str(), &under, &crate::placement::strikes(out, r.canvas.as_str())?),
+                    (board_style, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(out, r.canvas.as_str())?),
                     (crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts }, &vec![bw; marks.len()]),
                 )?);
             }
             OverlayLayer::Line(l) => {
                 let promoted = l.color.as_deref().is_some_and(|cf| layer_color_promoted(layer_rows, cf));
-                let under = crate::annotation::DataMark::plot_marks(out);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(out);
                 let paint = |series_rows: &[serde_json::Map<String, Value>], series_color: &str| -> Result<Vec<Node>, String> {
                     crate::families::layers::line_layer_marks(
                         1 + i,
@@ -1210,7 +1186,7 @@ pub(super) fn render_vertical_continuous_x_panel(
                         |row| row_num(row, x_field).map(x_pos),
                         None,
                         |val| crate::families::layers::clamp_unless_clipped(scale.scale(val), plot_h, layer_clipped),
-                        &AreaFrame { free_y: &|val| scale.scale(val), plot: (plot_w, plot_h), clip: crate::families::layers::layer_clip(layer.layer_type(), layer.y(), layer_rows, ax_y, false, independent_y), clips: &clips },
+                        &AreaFrame { free_y: &|val| scale.scale(val), plot: (plot_w, plot_h), clip: crate::families::layers::layer_clip(layer.layer_type(), layer.y(), layer_rows, ax_y, false, independent_y), domain: ax_y.authored_continuous_domain().map(|_| (y_min, y_max)), clips: &clips },
                         false,
                         series_color,
                         r.canvas.as_str(),
@@ -1242,7 +1218,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
                 let encoded = |row: &serde_json::Map<String, Value>| {
                     claims[i].row_color(&layer_scale, sl.color.as_deref().expect("an encoded layer groups by color"), row)
                 };
-                let under = crate::annotation::DataMark::plot_marks(out);
+                let under = ::layout::plot::annotation::DataMark::plot_marks(out);
                 out.extend(crate::families::layers::scatter_layer_marks(
                     sl,
                     layer_rows,
@@ -1323,7 +1299,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
             .zip(&bar_cat)
             .zip(&bar_patches)
             .map(|((((&(_, yv), aria), p), cat), patch)| {
-                let (extent, side, blank) = zero_label_at(&spec, yv, &linear, plot_h, font.size);
+                let (extent, side, blank) = zero_label_at(&spec.position, (yv, spec.anchor(yv)), &|v| linear.scale(v), plot_h, font.size);
                 Ok(LabelPoint {
                     center: p.center,
                     extent,
@@ -1340,15 +1316,15 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
                     ink: None,
                     font_color: patch.label_color.clone(),
                     font_weight: patch.label_weight.clone(),
-                    on: crate::pattern::LabelOn::Color,
+                    on: ::layout::pattern::LabelOn::Color,
                     rect: None,
                 })
             })
             .collect::<Result<Vec<LabelPoint>, String>>()?;
-        let under = crate::annotation::DataMark::plot_marks(&plot);
-        plot.extend(mark_labels(ml, false, false, true, &points, painted_layers, board_style, 0.0, 0.0, r.canvas.as_str(), &under, &crate::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);
+        let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
+        plot.extend(mark_labels(ml, false, false, true, &points, painted_layers, board_style, fonts, 0.0, 0.0, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);
     }
-    let annotations = crate::annotation::AnnotationCtx { occupied: crate::annotation::DataMark::plot_marks(&plot), ..annotations };
+    let annotations = ::layout::plot::annotation::AnnotationCtx { occupied: ::layout::plot::annotation::DataMark::plot_marks(&plot), ..annotations };
     if let Some((nodes, block)) = drawn_legend.filter(|_| r.legend.position.overlay) {
         let (corner_x, corner_y) = crate::families::legend::overlay_corner_shift(&r.legend.position, (m.plot_w, m.plot_h), block, || annotations.occupied.clone());
         if (corner_x, corner_y) != (0.0, 0.0) {
@@ -1358,7 +1334,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
         }
     }
     // Built where the data marks are known, painted right after the x axis so a rule on the plot edge covers its ticks.
-    let foreground_annotations = crate::annotation::nodes(&annotations, crate::annotation::Plane::Foreground)?;
+    let foreground_annotations = ::layout::plot::annotation::nodes(&annotations, ::layout::plot::annotation::Plane::Foreground)?;
 
     // X ticks + labels + title (flush anchors at the plot edges) — a facet
     // panel that suppresses its own x-axis skips this whole call, matching
@@ -1548,7 +1524,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
             ),
             ghost_labels: if r.multiples.is_some() && !left_flip && ghost.is_some() { ghost_texts.clone() } else { Vec::new() },
             mirror_style: Some(facet_compose::GhostStyle {
-                caption: y_caption.clone(),
+                caption: ::layout::facet::compose::GhostCaption::of(&y_caption)?,
                 val_font_size: y_font_size,
                 val_weight: y_label_weight.to_string(),
                 val_style: ax_y.labels.font.style.clone(),
@@ -1557,7 +1533,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
             }),
             axis: x_axis,
             top_axis_overhang,
-            value_title_w: if paint_value_axis && y_title_extra > 0.0 { crate::common::widest_title_line(val_title_style, &y_title_paint, fonts)? } else { 0.0 },
+            value_title_w: if paint_value_axis && y_title_extra > 0.0 { ::layout::chrome::axis_style::widest_title_line(val_title_style, &y_title_paint, fonts)? } else { 0.0 },
             legend: facet_legend,
             value_axis: paint_value_axis
                 .then(|| cuts.value_axis((group_x, group_y))),

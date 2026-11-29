@@ -12,16 +12,30 @@
 //! ladder from the label grain.
 
 use bind::temporal::TimeUnit;
-use d3rs::calendar::weekday;
+use bind::time_format::AuthoredTimeFormat;
+use board_model::style::font::LetterCase;
 use diagnostic::{diag, Diagnostic};
+use crate::plot::tilt::{fits_flat, pick_tilt};
+use crate::time_labels::{
+    self, visibility_fits,
+    generic_layout, is_opener, openers_at, pair_reach,
+    submonth_candidate_indices, walk_label_cadence_ladder, YEAR_STEPS,
+};
 use measure::shaped::{Font, FontBook};
 
 /// Production's `LABEL_GAP_SPACES` (`constants/axis.py`): the spaces a clipped edge period's label
 /// needs beyond its text, and a context row's between neighbors.
 pub(crate) const LABEL_GAP_SPACES: f64 = 1.0;
 
+/// Production's `TEMPORAL_LABEL_GAP_PX` (`constants/axis.py`): the pixels a ladder rung's neighboring
+/// labels (and their year rows) keep clear of each other, on top of their half widths.
+pub(crate) const TEMPORAL_LABEL_GAP_PX: f64 = 8.0;
+
+/// Production's `SPARSE_CEILING_PX` (`constants/axis.py`): the label spacing past which a rung that fits is only a fallback.
+pub(crate) const SPARSE_CEILING_PX: f64 = 90.0;
+
 /// Production's `LABEL_GAP_SPACES_NUMERIC`: the spaces a day number needs beside its neighbor.
-const LABEL_GAP_SPACES_NUMERIC: f64 = 2.0;
+pub(crate) const LABEL_GAP_SPACES_NUMERIC: f64 = 2.0;
 
 /// The width production's cadence and tilt verdicts read for `text` (`ax_x.labels.measure`): raw
 /// advances at the painted weight, unkerned, in the family production maps the painted one to
@@ -36,9 +50,6 @@ pub fn decision_width(book: &FontBook, text: &str, font: &Font) -> Result<f64, D
     book.weighted_advance(text, &stand_in)
         .map_err(diag::err_internal)
 }
-
-/// Years a dense year axis labels in turn, the round steps readers group on, before any tilt.
-const YEAR_STEPS: [i32; 5] = [5, 10, 25, 50, 100];
 
 pub(crate) type Date = (i32, u8, u8);
 
@@ -87,6 +98,15 @@ pub struct Crowding<'a> {
     pub bucket_aligned: bool,
 }
 
+/// What prints a label's text: the board language's quarter words, `labels.font.case` and the
+/// author's own time format, which replaces every row with one of its own (`label_rows`,
+/// `temporal.rs`).
+#[derive(Clone, Copy)]
+pub struct Words<'a> {
+    pub case: LetterCase,
+    pub format: Option<AuthoredTimeFormat<'a>>,
+}
+
 type Measure<'a> = &'a mut dyn FnMut(&str) -> Result<f64, Diagnostic>;
 
 /// The cadence of labels written in `format` over `span`, every bucket of a `data` grain from the
@@ -101,7 +121,7 @@ pub fn resolve(
     label_auto: bool,
     fiscal_start: u8,
     crowding: &Crowding,
-    quarters: &[String; 4],
+    words: &Words,
     measure: Measure,
 ) -> Result<Cadence, Diagnostic> {
     let ladder = Ladder {
@@ -109,11 +129,14 @@ pub fn resolve(
         data,
         fiscal_start,
         crowding,
-        quarters,
+        words,
     };
     if span.len() < 2 {
         return Ok(ladder.plain(format));
     }
+    // An authored time format skips the native day and week rungs (`resolve_label_visibility`:
+    // `authored.is_none()`): its text enters the bucketed ladder at the data's own grain.
+    let label_auto = label_auto && words.format.is_none();
     match data {
         TimeUnit::YearMonthDate if label_auto => ladder.submonth(measure),
         TimeUnit::YearWeek if label_auto && crowding.bucket_aligned => ladder.submonth(measure),
@@ -131,14 +154,14 @@ pub fn labeled(
     cadence: &Cadence,
     fiscal_start: u8,
     crowding: &Crowding,
-    quarters: &[String; 4],
+    words: &Words,
 ) -> Result<Vec<(usize, Rows)>, Diagnostic> {
     let ladder = Ladder {
         dates: span,
         data,
         fiscal_start,
         crowding,
-        quarters,
+        words,
     };
     ladder
         .openers(cadence.visibility, cadence.year_step)
@@ -153,7 +176,7 @@ struct Ladder<'a> {
     data: TimeUnit,
     fiscal_start: u8,
     crowding: &'a Crowding<'a>,
-    quarters: &'a [String; 4],
+    words: &'a Words<'a>,
 }
 
 impl Ladder<'_> {
@@ -183,16 +206,6 @@ impl Ladder<'_> {
         }
     }
 
-    /// The dates a `candidate` rung labels (`submonth_candidate_indices`): the Mondays of daily data
-    /// for the week rung, every bucket otherwise (a weekly axis labels each week).
-    fn candidate_indices(&self, candidate: TimeUnit) -> Vec<usize> {
-        if self.data == TimeUnit::YearMonthDate && candidate == TimeUnit::YearWeek {
-            self.mondays()
-        } else {
-            (0..self.dates.len()).collect()
-        }
-    }
-
     /// Daily data, or weekly data over bucket-aligned marks, labels unset (`resolve_vega_label_layout`'s
     /// first native branch): the day numbers (daily only), then the weeks' (the Mondays' over daily
     /// data), when each clears; else the month ladder when two month starts are there to promote to;
@@ -206,7 +219,7 @@ impl Ladder<'_> {
         if self.openers(TimeUnit::YearMonth, 1).len() >= 2 {
             return self.resolve(TimeUnit::YearMonth, measure);
         }
-        let mondays = self.candidate_indices(TimeUnit::YearWeek);
+        let mondays = submonth_candidate_indices(self.dates, self.data, TimeUnit::YearWeek);
         if mondays.is_empty() {
             return Err(Diagnostic::refused(
                 "a continuous daily axis spanning no Monday has no weekly rung",
@@ -231,20 +244,11 @@ impl Ladder<'_> {
         })
     }
 
-    fn mondays(&self) -> Vec<usize> {
-        (0..self.dates.len())
-            .filter(|&i| {
-                let (y, m, d) = self.dates[i];
-                weekday(y, m, d) == 0
-            })
-            .collect()
-    }
-
     /// Whether `candidate`'s labels over daily dates clear each other (`submonth_candidate_fits`):
     /// the day-number row and the context row (month, year) are each their own clearance, a pair's
-    /// [`Self::reach`] plus one gap against the calendar distance between them.
+    /// [`pair_reach`] plus one gap against the calendar distance between them.
     fn candidate_fits(&self, candidate: TimeUnit, measure: Measure) -> Result<bool, Diagnostic> {
-        let indices = self.candidate_indices(candidate);
+        let indices = submonth_candidate_indices(self.dates, self.data, candidate);
         if indices.is_empty() {
             return Ok(false);
         }
@@ -256,7 +260,7 @@ impl Ladder<'_> {
                 candidate,
                 position == 0,
                 self.fiscal_start,
-                self.quarters,
+                self.words,
             )?;
             day_row.push((index, day));
             if !context.is_empty() {
@@ -271,7 +275,7 @@ impl Ladder<'_> {
             for pair in row.windows(2) {
                 let (&(i, ref left), &(j, ref right)) = (&pair[0], &pair[1]);
                 let (wi, wj) = (measure(left)?, measure(right)?);
-                if self.reach((i, wi), (j, wj), candidate) + gap > (j - i) as f64 * band {
+                if self.reach(i, j, wi, wj, candidate) + gap > (j - i) as f64 * band {
                     return Ok(false);
                 }
             }
@@ -295,43 +299,15 @@ impl Ladder<'_> {
         self.generic(format, &widths)
     }
 
-    /// `generic_layout`: flat if the widths clear, else (`overlap.skip`) every other label, else a
-    /// tilt of whatever is left; what still collides is counted.
     fn generic(&self, format: TimeUnit, widths: &[f64]) -> Result<Cadence, Diagnostic> {
-        let Crowding {
-            skip,
-            tilt,
-            usable_width,
-            font_size,
-            ..
-        } = *self.crowding;
-        let flat = self.plain(format);
-        if fits_flat(widths, usable_width / widths.len() as f64) {
-            return Ok(flat);
-        }
-        let mut considered = widths.to_vec();
-        if skip {
-            considered = widths.iter().step_by(2).copied().collect();
-            if fits_flat(&considered, usable_width / considered.len() as f64) {
-                return Ok(Cadence {
-                    parity: true,
-                    ..flat
-                });
-            }
-        }
-        let band = usable_width / considered.len() as f64;
-        let (angle, fits) = match tilt {
-            Some(angles) => {
-                let pick = pick_tilt(&considered, band, angles, font_size);
-                (pick.angle, pick.fits)
-            }
-            None => (0.0, false),
-        };
+        let Crowding { skip, tilt, usable_width, font_size, .. } = *self.crowding;
+        let layout = generic_layout(widths, usable_width, skip, tilt.is_some(), tilt, font_size)
+            .map_err(diag::err_internal)?;
         Ok(Cadence {
-            parity: skip,
-            angle,
-            collision: (!fits).then_some(considered.len()),
-            ..flat
+            parity: layout.parity,
+            angle: layout.angle,
+            collision: layout.collision,
+            ..self.plain(format)
         })
     }
 
@@ -411,78 +387,31 @@ impl Ladder<'_> {
         })
     }
 
-    /// `walk_label_cadence_ladder`: from `format` coarser until the labels clear, the finest rung that
-    /// does. At year cadence the clearance is measured in the bare-year vocabulary. Production
-    /// prefers a rung no sparser than a ceiling but accepts a sparser clearing rung over none; the
-    /// finest clearing rung is the first of either, since the spacing of a coarser rung's openers
-    /// (whole months, quarters, years of a bucket sequence) only grows.
+    /// The finest rung from `format` coarser whose openers clear, at year cadence measured in the
+    /// bare-year vocabulary.
     fn walk(
         &self,
         format: TimeUnit,
         measure: Measure,
     ) -> Result<(TimeUnit, i32, bool), Diagnostic> {
-        let mut unit = format;
-        loop {
-            let vocabulary = if unit == TimeUnit::Year {
-                TimeUnit::Year
-            } else {
-                format
-            };
-            if self.clears(&self.openers(unit, 1), vocabulary, measure)? {
-                return Ok((unit, 1, true));
-            }
-            let next = self
-                .crowding
-                .skip
-                .then(|| coarser(unit))
-                .flatten()
-                .filter(|&next| self.openers(next, 1).len() >= 2);
-            let Some(next) = next else {
-                return self.year_steps(unit, measure);
-            };
-            unit = next;
-        }
-    }
-
-    /// The rung past the last grain: at year cadence, only the years divisible by each round step.
-    fn year_steps(
-        &self,
-        unit: TimeUnit,
-        measure: Measure,
-    ) -> Result<(TimeUnit, i32, bool), Diagnostic> {
-        if self.crowding.skip && unit == TimeUnit::Year {
-            for step in YEAR_STEPS {
-                let labeled = self.openers(unit, step);
-                if labeled.len() >= 2 && self.clears(&labeled, unit, measure)? {
-                    return Ok((unit, step, true));
-                }
-            }
-        }
-        Ok((unit, 1, false))
+        walk_label_cadence_ladder(
+            self.dates,
+            self.data,
+            format,
+            self.band(),
+            self.fiscal_start,
+            self.crowding.skip,
+            &mut |labeled, vocabulary| self.clears(labeled, vocabulary, measure),
+        )
     }
 
     fn opens(&self, at: usize, label: TimeUnit) -> bool {
-        opens_label(self.dates[at], self.data, label, self.fiscal_start)
+        let (y, m, d) = self.dates[at];
+        is_opener(y, m, d, self.data, label, self.fiscal_start)
     }
 
-    /// The indices of the dates that open a `label` period and whose year is a multiple of
-    /// `year_step`, the first of each period (`openers_at`). Only a year can open on several dates
-    /// of a bucket sequence (a daily row's first seven days); no other grain repeats.
     fn openers(&self, label: TimeUnit, year_step: i32) -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        let mut last_year = None;
-        for at in 0..self.dates.len() {
-            let year = self.dates[at].0;
-            if !self.opens(at, label) || year % year_step != 0 {
-                continue;
-            }
-            if label == TimeUnit::Year && last_year == Some(year) {
-                continue;
-            }
-            last_year = Some(year);
-            out.push(at);
-        }
-        out
+        openers_at(self.dates, self.data, label, year_step, self.fiscal_start)
     }
 
     /// The rows one label paints at `dates[at]`, the first label of the axis carrying the year.
@@ -497,7 +426,7 @@ impl Ladder<'_> {
             vocabulary,
             first,
             self.fiscal_start,
-            self.quarters,
+            self.words,
         )
     }
 
@@ -530,216 +459,63 @@ impl Ladder<'_> {
             .collect()
     }
 
-    /// Whether `dates[at]` stands on a native tick of `vocabulary`'s grain (`_is_calendar_tick`).
-    fn on_tick(&self, at: usize, vocabulary: TimeUnit) -> bool {
-        let (y, m, d) = self.dates[at];
-        match vocabulary {
-            TimeUnit::Year => d == 1 && opens_period(m, 12, self.fiscal_start),
-            TimeUnit::YearQuarter => d == 1 && opens_period(m, 3, self.fiscal_start),
-            TimeUnit::YearMonth => d == 1,
-            TimeUnit::YearWeek => weekday(y, m, d) == 0,
-            TimeUnit::YearMonthDate => vocabulary == self.data,
-        }
+    fn reach(&self, i: usize, j: usize, wi: f64, wj: f64, vocabulary: TimeUnit) -> f64 {
+        pair_reach(
+            i,
+            j,
+            wi,
+            wj,
+            self.dates,
+            self.data,
+            vocabulary,
+            self.crowding.flush.is_some(),
+            self.fiscal_start,
+        )
     }
 
-    /// How far labels `wi` and `wj` wide at dates `i < j` reach toward each other, as painted: half
-    /// of each, a flushed first date its full width and a flushed last date, when it stands on a
-    /// native tick of `vocabulary`, likewise.
-    fn reach(&self, (i, wi): (usize, f64), (j, wj): (usize, f64), vocabulary: TimeUnit) -> f64 {
-        let flushed = self.crowding.flush.is_some();
-        let left_flush = flushed && i == 0;
-        let right_flush =
-            flushed && j == self.dates.len() - 1 && self.on_tick(j, vocabulary);
-        let half = |width: f64, flush: bool| if flush { width } else { width / 2.0 };
-        half(wi, left_flush) + half(wj, right_flush)
-    }
-
-    /// Every neighboring pair of `labeled` clears by its [`Self::reach`]; a month or quarter's year
-    /// row clears the neighbor's year row on its own
-    /// (`temporal_visibility_fits`, `_pair_clears`). A day or week's second row is inside its
-    /// token width already, so production's year-row test for the other grains never binds.
+    /// Every neighboring pair of `labeled` clears by its reach (`temporal_visibility_fits`).
     fn clears(
         &self,
         labeled: &[usize],
         vocabulary: TimeUnit,
         measure: Measure,
     ) -> Result<bool, Diagnostic> {
-        let band = self.band();
-        for (k, pair) in labeled.windows(2).enumerate() {
-            let (i, j) = (pair[0], pair[1]);
-            let clearance = (j - i) as f64 * band;
-            let (row_i, row_j) = (
-                self.rows(i, vocabulary, k == 0)?,
-                self.rows(j, vocabulary, false)?,
-            );
-            let (wi, wj) = (
-                Self::token_width(&row_i, vocabulary, measure)?,
-                Self::token_width(&row_j, vocabulary, measure)?,
-            );
-            if self.reach((i, wi), (j, wj), vocabulary) > clearance {
-                return Ok(false);
-            }
-            if !row_i.1.is_empty() && !row_j.1.is_empty() {
-                let (yi, yj) = (measure(&row_i.1)?, measure(&row_j.1)?);
-                if self.reach((i, yi), (j, yj), vocabulary) > clearance {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+        let mut text_width = |text: &str| measure(text).map_err(|error| error.to_string());
+        visibility_fits(
+            labeled,
+            self.dates,
+            self.data,
+            vocabulary,
+            self.band(),
+            self.crowding.flush.is_some(),
+            self.fiscal_start,
+            self.words.format,
+            &mut text_width,
+        )
+        .map_err(diag::err_internal)
     }
-}
-
-/// `date` of a `data` grain's bucket sequence opens a `label` period (`is_label_opener`). A row of
-/// a year, quarter or month grain is the first of its bucket; a week opens a month within its first
-/// seven days, and a year or quarter too; a day only a year within the first seven (production's
-/// rule) and a quarter on the first.
-pub(crate) fn opens_label(
-    (y, m, d): Date,
-    data: TimeUnit,
-    label: TimeUnit,
-    fiscal_start: u8,
-) -> bool {
-    match label {
-        TimeUnit::Year => opens_period(m, 12, fiscal_start) && d <= 7,
-        TimeUnit::YearQuarter => {
-            opens_period(m, 3, fiscal_start) && (d == 1 || data == TimeUnit::YearWeek && d <= 7)
-        }
-        TimeUnit::YearMonth => match data {
-            TimeUnit::YearWeek => d <= 7,
-            TimeUnit::YearMonthDate => d == 1,
-            _ => true,
-        },
-        TimeUnit::YearWeek => data != TimeUnit::YearMonthDate || weekday(y, m, d) == 0,
-        TimeUnit::YearMonthDate => true,
-    }
-}
-
-/// Whether a Vega tick on `(y, m, d)` of a `data` axis opens a `label` period (`opens_label_period`).
-/// Unlike [`opens_label`], the per-row predicate, it keeps the gate's own clauses: a monthly axis
-/// carries no day clause (every tick inside an opening month passes) and a pair with no clause
-/// has no gate at all.
-pub(crate) fn tick_opens_label(
-    (y, m, d): Date,
-    data: TimeUnit,
-    label: TimeUnit,
-    fiscal_start: u8,
-) -> bool {
-    use TimeUnit::{Year, YearMonth, YearMonthDate, YearQuarter, YearWeek};
-    let day_clause = || match data {
-        YearWeek => d <= 7,
-        YearMonthDate => d == 1,
-        _ => true,
-    };
-    match (label, data) {
-        (YearQuarter, YearMonth | YearWeek | YearMonthDate) => {
-            opens_period(m, 3, fiscal_start) && day_clause()
-        }
-        (YearMonth, YearWeek) => d <= 7,
-        (YearMonth, YearMonthDate) => d == 1,
-        (YearWeek, YearMonthDate) => weekday(y, m, d) == 0,
-        (Year, grain) if grain != Year => opens_period(m, 12, fiscal_start) && day_clause(),
-        _ => true,
-    }
-}
-
-/// The next coarser grain (`next_coarser`).
-fn coarser(unit: TimeUnit) -> Option<TimeUnit> {
-    match unit {
-        TimeUnit::YearMonthDate | TimeUnit::YearWeek => Some(TimeUnit::YearMonth),
-        TimeUnit::YearMonth => Some(TimeUnit::YearQuarter),
-        TimeUnit::YearQuarter => Some(TimeUnit::Year),
-        TimeUnit::Year => None,
-    }
-}
-
-/// `month` opens a fiscal period of `length` months under a fiscal year starting in `fiscal_start`.
-fn opens_period(month: u8, length: i32, fiscal_start: u8) -> bool {
-    (i32::from(month) - i32::from(fiscal_start)).rem_euclid(length) == 0
 }
 
 /// The two rows a tick of `grain` paints (`format_label`): the grain's own text and its context,
 /// the year for a month or quarter that opens a fiscal year or is the axis's first, the month for
 /// a day or week that opens one (with the year when it opens a fiscal year too).
 pub fn label_rows(
-    (year, month, day): Date,
+    date: Date,
     grain: TimeUnit,
     first: bool,
     fiscal_start: u8,
-    quarters: &[String; 4],
+    words: &Words,
 ) -> Result<Rows, Diagnostic> {
-    let opens_year = opens_period(month, 12, fiscal_start);
-    let months = || -> Result<_, Diagnostic> {
-        let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
-        Ok(locale.short_months[usize::from(month) - 1].clone())
-    };
-    let context = if first || opens_year {
-        format!("{year:04}")
-    } else {
-        String::new()
-    };
-    match grain {
-        TimeUnit::Year => Ok((format!("{year:04}"), String::new())),
-        TimeUnit::YearQuarter => {
-            let fiscal_month =
-                (i32::from(month) - 1 - (i32::from(fiscal_start) - 1)).rem_euclid(12);
-            let quarter = (fiscal_month / 3) as usize;
-            Ok((quarters[quarter].clone(), context))
-        }
-        TimeUnit::YearMonth => Ok((months()?, context)),
-        TimeUnit::YearWeek | TimeUnit::YearMonthDate => {
-            let opens_month = if grain == TimeUnit::YearWeek {
-                day <= 7
-            } else {
-                day == 1
-            };
-            let row2 = if first || opens_month && opens_year {
-                format!("{}'{:02}", months()?, year % 100)
-            } else if opens_month {
-                months()?
-            } else {
-                String::new()
-            };
-            Ok((day.to_string(), row2))
-        }
-    }
+    let (row_one, row_two) = time_labels::label_rows(date.0, date.1, date.2, grain, first, fiscal_start, words.format).map_err(diag::err_internal)?;
+    Ok((cased(words.case, &row_one)?, cased(words.case, &row_two)?))
 }
 
-struct Tilt {
-    angle: f64,
-    fits: bool,
-}
-
-/// Every neighboring pair's mean width fits a band (`_fits_flat`); a lone label by its own width.
-fn fits_flat(widths: &[f64], band: f64) -> bool {
-    match widths {
-        [] => true,
-        [only] => *only <= band,
-        _ => widths
-            .windows(2)
-            .all(|pair| (pair[0] + pair[1]) / 2.0 <= band),
-    }
-}
-
-/// The shallowest angle whose rotated footprint `w·cos + font_size·sin` of the widest label fits
-/// `band` (`_pick_tilt_for_widths`), else the last angle, colliding; flat when there are none.
-fn pick_tilt(widths: &[f64], band: f64, angles: &[f64], font_size: f64) -> Tilt {
-    if angles.is_empty() || widths.is_empty() {
-        return Tilt {
-            angle: 0.0,
-            fits: true,
-        };
-    }
-    let widest = widths.iter().copied().fold(0.0, f64::max);
-    let footprint = |angle: f64| {
-        let (sin, cos) = angle.abs().to_radians().sin_cos();
-        widest * cos + font_size * sin
-    };
-    match angles.iter().find(|&&angle| footprint(angle) <= band) {
-        Some(&angle) => Tilt { angle, fits: true },
-        None => Tilt {
-            angle: angles[angles.len() - 1],
-            fits: false,
-        },
+/// `labels.font.case` over axis text: only `upper` and `lower` change what production paints and
+/// measures (`label_case`).
+pub(crate) fn cased(case: LetterCase, text: &str) -> Result<String, Diagnostic> {
+    match case {
+        LetterCase::Upper => display_text::case::apply_case(text, "upper").map_err(diag::err_internal),
+        LetterCase::Lower => display_text::case::apply_case(text, "lower").map_err(diag::err_internal),
+        _ => Ok(text.to_string()),
     }
 }

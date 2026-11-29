@@ -144,6 +144,14 @@ string_newtype!(
     }
 );
 
+impl BoardId {
+    /// The id of tab `tab`'s pane of the tabs layout this board or pane arranges: `{id}_tab{tab}`, the one law
+    /// normalize's facts, the resolved styles and a drawn set's open tabs all key a pane by.
+    pub fn pane(&self, tab: usize) -> BoardId {
+        BoardId(format!("{}_tab{tab}", self.0))
+    }
+}
+
 string_newtype!(
     /// A chart in `Board.charts`: the key it is authored under, or the position of
     /// an inline chart.

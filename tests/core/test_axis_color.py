@@ -8,6 +8,7 @@ carries the keyword. A more specific key (`grid.color`, `labels.font.color`,
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -256,7 +257,12 @@ def test_engine_payload_carries_colors_never_auto_and_dash_renders(
     assert seen
     for payload in seen:
         assert not _auto_colors(json.loads(payload))
-    assert 'stroke-dasharray="6,3"' in svg
+    # The fit scales the authored 6,3 dash a hair with the card's width: the 2:1 pattern is what renders.
+    dashes = [
+        tuple(float(n) for n in found.split(","))
+        for found in re.findall(r'stroke-dasharray="([\d.]+,[\d.]+)"', svg)
+    ]
+    assert any(abs(on / off - 2.0) < 1e-6 and abs(on - 6.0) < 0.2 for on, off in dashes)
 
 
 def test_base_axis_color_auto_follows_an_authored_line_stroke() -> None:

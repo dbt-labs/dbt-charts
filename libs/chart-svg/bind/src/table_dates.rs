@@ -398,6 +398,8 @@ fn padded_numeric(m: Moment, letter: char) -> Option<String> {
         'M' => format!("{:02}", m.minute),
         'q' => ((m.month - 1) / 3 + 1).to_string(),
         'Q' => m.epoch_millis().to_string(),
+        // glibc's `%s` reads the wall fields as the process zone's local time, which production pins to UTC.
+        's' => m.epoch_millis().div_euclid(1000).to_string(),
         'S' => format!("{:02}", m.second),
         'u' => (m.weekday() + 1).to_string(),
         'U' => format!("{:02}", m.week_sunday_first()),
@@ -477,13 +479,22 @@ fn locale_word(m: Moment, letter: char) -> Result<String, String> {
     })
 }
 
+/// The naive wall-clock moment of an instant in fractional days, to the second.
+pub fn clock_moment(at: f64) -> Result<Moment, String> {
+    let total = (at * d3rs::calendar::MS_PER_DAY).round() as i64;
+    let (y, m, d) = civil_from_days(total.div_euclid(86_400_000));
+    let year = u32::try_from(y).map_err(|_| format!("year {y} out of range"))?;
+    let ms = total.rem_euclid(86_400_000);
+    Ok(Moment::at_clock(year, m.into(), d.into(), (ms / 3_600_000) as u32, (ms / 60_000 % 60) as u32, (ms / 1000 % 60) as u32))
+}
+
 /// `portable_strftime(d, spec)` (`text/format_d3.py`): the `-`/`_`/`0` padding
 /// modifiers on `_PADDED_NUMERIC_DIRECTIVES` (`lstrip("0") or "0"`, then
 /// `rjust`), the CRT-unsupported directives computed in Python, the rest by
 /// glibc `strftime` in the C locale; the name directives and `%c %x %X` read
 /// the active time locale. An aware moment prints its wall clock in the board
 /// zone, with `%z`/`%Z` naming that zone; a naive one prints as written.
-/// Refused by name: a modifier on any other directive, `%s` (host time zone),
+/// Refused by name: a modifier on any other directive,
 /// a directive `PYTHON_STRFTIME_DIRECTIVES` rejects, and a trailing `%`.
 pub fn strftime(m: Moment, spec: &str) -> Result<String, String> {
     if !m.utc {
@@ -822,10 +833,8 @@ mod tests {
     }
 
     #[test]
-    fn directives_that_depend_on_the_time_zone_refuse_by_name() {
+    fn a_trailing_percent_is_refused() {
         let m = moment("2024-03-05T14:30:00");
-        let err = en_strftime(m, "%s").unwrap_err();
-        assert!(err.contains("%s"), "{err}");
         assert!(en_strftime(m, "100%").unwrap_err().contains("trailing"));
     }
 

@@ -8,13 +8,12 @@
 //! gaps kept; its color is the row's own ink, else the tone's (a delta format colors by sign), else
 //! the board's secondary ink (`resolve_support_row`).
 //!
-//! The headline cell is cut into its lanes by `formats/lanes.rs` (`ResolvedFormat::paint_lanes`)
+//! The headline cell is cut into its lanes by `formats/lanes.rs` (`format_kpi_parts`)
 //! under the KPI's compaction policy. A row count, value column or cell type production fails on
 //! is the chart's error card.
 
-use crate::board::ChartStyles;
+use crate::board::{declared_query, ChartStyles};
 use board_model::board::Board;
-use board_model::chart::query::ChartQuery;
 use board_model::chart::kpi::{KpiBackground, KpiSupportConfig};
 use board_model::chart::KpiChart;
 use board_model::primitives::ScaleDomainAuthored;
@@ -28,22 +27,21 @@ use board_model::style::font::LetterCase;
 use board_model::style::kpi::{KpiChartStyle, KpiChartStyleConditional};
 use board_model::style::style::Style;
 use column_types::{CellTag, ColumnType, Dataset};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{codes, diag, refuse, Diagnostic};
 use indexmap::IndexMap;
 use model_core::{first_set, Engine, Tri};
 use serde_json::{json, Value};
 
 use crate::color_scale;
 use crate::column_refs;
-use crate::table::sanitized_color;
 use crate::conditional::{self, card_patch, good_overrides, CardPatch, Signed};
-use crate::formats::locale::active_number_locale;
-use crate::formats::{column_format, is_time_format, resolve_format, tier_fields, Alias, AuthoredFormat, Formats, Kind, Notation, Tiers, TEXT_NAMES};
+use crate::formats::{board_sub_unit_specs, format_kpi_parts, PartsOptions, column_format, is_time_format, resolve_format, tier_fields, AuthoredFormat, Formats, Kind, Notation, Tiers, TEXT_NAMES};
 use crate::bound::{Family, Failure, Href, Kpi, KpiSupport};
 use crate::derived::Placed;
 use crate::links;
 use crate::run::RunResult;
 use crate::table_dates;
+use crate::table_text_format;
 
 /// Binds `chart` to its query's one row, with the total `style` of the placement it is bound at and
 /// the chart's `own` style alone and the placing `scope`'s (the board tier of the headline's format,
@@ -55,10 +53,8 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     // The board's `style.formats`: the names a KPI's format may take beyond the engine's own.
     let aliases = crate::formats::aliases(&scope.formats);
     let formats = Formats::new(Some(&aliases));
-    let Some(ChartQuery::Hoisted(query)) = &chart.base.query else {
-        return Err(diag::err_internal(format!("chart {id} has no hoisted query")));
-    };
-    let dataset: &Dataset = run.dataset(query, id)?;
+    let query = crate::hoisted(chart.base.query.as_ref())?;
+    let dataset: &Dataset = run.rows_of(query, id)?;
     let failure = |diagnostic: Diagnostic| {
         Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))) }))
     };
@@ -83,18 +79,31 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         }
         _ => false,
     };
+    // Production reports a color it rejects (`InvalidColorError`) as `ERR-INTERNAL` on this chart.
+    let internal_error = |error: Diagnostic| if error.code == codes::ERR_INTERNAL.id { failure(error.with_sink_param("chart_id", json!(id.as_str()))) } else { Err(error) };
     if empty {
-        let (painted, patch) = match dataset.rows.first() {
-            Some(row) => match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), board.body.queries.get(query.name().as_str())) {
-                Ok(channels) => (gradient_fill(kpi, channels.background.as_deref(), row, "")?, card_patch(&channels.conditional, row, &style.fonts)?),
+        let (painted, patch) = match (dataset.rows.first(), query) {
+            (Some(row), Some(query)) => match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), declared_query(board, query)) {
+                Ok(channels) => match (gradient_fill(kpi, channels.background.as_deref(), row, ""), card_patch(&channels.conditional, row, &style.fonts)) {
+                    (Ok(painted), Ok(patch)) => (painted, patch),
+                    (Err(error), _) | (_, Err(error)) => return internal_error(error),
+                },
                 Err(error) => return failure(error),
             },
-            None => (Painted::default(), CardPatch::default()),
+            _ => match validate_palette_type(kpi) {
+                Ok(()) => (Painted::default(), CardPatch::default()),
+                Err(error) => return internal_error(error),
+            },
         };
-        let title = filled_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
-        return Ok(Ok(empty_card(chart, placed, painted, patch, title, board, run)?));
+        let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
+        return match empty_card(chart, placed, painted, patch, title, board, run) {
+            Ok(card) => Ok(Ok(card)),
+            Err(error) => internal_error(error),
+        };
     }
-    let channels = match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), board.body.queries.get(query.name().as_str())) {
+    // Only a query yields a row, and a chart with no row drew its empty card above.
+    let query = query.ok_or_else(|| diag::err_internal(format!("chart {id} bound a row with no query")))?;
+    let channels = match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), declared_query(board, query)) {
         Ok(channels) => channels,
         Err(error) => return failure(error),
     };
@@ -140,7 +149,21 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             _ => false,
         };
         if reads_as_number {
-            return data_error(diag::err_table_format_kind_mismatch(name.as_str(), format!("`{name}` formats text, but this column holds numbers.")));
+            return data_error(table_text_format::numbers_under_text_name(name));
+        }
+    }
+    let good_needs_number = |key: &str, column: &str, got: String| {
+        let error = diag::err_internal(format!("ValueError: KPI '{id}': `{key}` needs a numeric `{column}` column to read a sign from, got {got}."));
+        Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", json!(id.as_str())) }))
+    };
+    // `_good_rules` over the support: a NaN or infinity the wire tagged is no number, though its null reads as absent.
+    if let (Some(support), Some(column)) = (chart.support.as_ref().filter(|support| support.good.is_some()), support_column) {
+        let declared = dataset.schema.get(column).map_err(Diagnostic::from)?;
+        if support.value.is_some() {
+            let cell = row.get(column).ok_or_else(|| diag::err_internal(format!("the support column {column} is not in the row")))?;
+            if let Some(got) = rejected_by_good(cell, declared, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
+                return good_needs_number("support.good", column, got);
+            }
         }
     }
     let (prefix, number, suffix) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
@@ -152,16 +175,11 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             // `coerce_numeric_cell`), so it draws with no glyph or tone. A null here is a NaN or infinity
             // the wire tagged (an untagged null is the empty card), named as Python's `repr` names it.
             if chart.good.is_some() {
-                let non_finite = crate::rows::tag_at(&dataset.cell_text, 0, column).filter(|tag| tag.non_finite.is_some());
-                let got = match (cell, non_finite) {
-                    (Value::String(text), _) if crate::display_text::python_float(text)?.is_some_and(f64::is_finite) => None,
-                    (Value::Null, Some(tag)) if *dataset.schema.get(column).map_err(Diagnostic::from)? == ColumnType::Decimal => Some(format!("Decimal('{}')", tag.text)),
-                    (Value::Null, Some(tag)) => Some(tag.text.clone()),
-                    _ => Some(diagnostic::py_repr(cell)),
-                };
+                let declared = dataset.schema.get(column).map_err(Diagnostic::from)?;
+                let got = rejected_by_good(cell, declared, crate::rows::tag_at(&dataset.cell_text, 0, column))?;
+                let got = if cell.is_null() { got.or_else(|| Some(diagnostic::py_repr(cell))) } else { got };
                 if let Some(got) = got {
-                    let error = diag::err_internal(format!("ValueError: KPI '{id}': `good` needs a numeric `{column}` column to read a sign from, got {got}."));
-                    return Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", json!(id.as_str())) }));
+                    return good_needs_number("good", column, got);
                 }
             }
             (String::new(), text, String::new())
@@ -169,7 +187,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         // `kpi_value_text`: a date or timestamp prints through the time format its tiers name.
         Headline::Moment(text) => {
             if chart.good.is_some() {
-                return Err(Diagnostic::refused(refuse!("a KPI `good` on a date value is not supported")));
+                return good_needs_number("good", column, cell_repr(cell, dataset.schema.get(column).map_err(Diagnostic::from)?)?);
             }
             let parsed = table_dates::parse_temporal(text.trim(), dataset.schema.get(column).map_err(Diagnostic::from)?);
             let painted = match paint_date(id, parsed, &text, tiers, formats, true) {
@@ -189,18 +207,26 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             // an affix names a spec and resolves to none, and a time format on a number is no tier at all.
             let wrote_spec = tier_fields(Kind::Number, tiers, formats)?.iter().any(|tier| !tier.spec.is_empty());
             let native = wrote_spec && unnotated.notation.is_none() && !unnotated.is_house_si();
-            let lanes = match format.paint_lanes(&active_number_locale(), value, native, false, false, true) {
+            let sub_unit_specs = board_sub_unit_specs(formats)?;
+            let options = PartsOptions { native, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
+            let lanes = match format_kpi_parts(value, &format.parts(), &options) {
                 Ok(lanes) => lanes,
                 Err(error) => return data_error(error),
             };
             (lanes.prefix, lanes.number, lanes.suffix)
         }
     };
-    let title = filled_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
-    let painted = gradient_fill(kpi, channels.background.as_deref(), row, &value_spec)?;
-    let patch = card_patch(&channels.conditional, row, &style.fonts)?;
+    let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
+    let painted = match gradient_fill(kpi, channels.background.as_deref(), row, &value_spec) {
+        Ok(painted) => painted,
+        Err(error) => return internal_error(error),
+    };
+    let patch = match card_patch(&channels.conditional, row, &style.fonts) {
+        Ok(patch) => patch,
+        Err(error) => return internal_error(error),
+    };
     let support = match &chart.support {
-        Some(support) => match bind_support(id, support, &patch, style, row, dataset, (support_column, support_tier.as_ref(), formats, filled_text(id, support.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?.unwrap_or_default())) {
+        Some(support) => match bind_support(id, support, &patch, style, row, dataset, (support_column, support_tier.as_ref(), formats, crate::display_text::filled_chart_text(id, support.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?.unwrap_or_default())) {
             Ok(support) => support,
             Err(error) => return data_error(error),
         },
@@ -220,7 +246,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     let number = cased(&number, kpi.value.font.case)?;
     let (link, link_open) = match (link(chart, placed.public_id, board, run, Some(row))?, &text_format) {
         (Some((href, open)), _) => (Some(href), open),
-        (None, Some(name)) => match text_format_link(name, cell, &format!("KPI '{id}'")) {
+        (None, Some(name)) => match kpi_text(cell).map_or(Ok(None), |text| table_text_format::text_format_link(name, &text, &format!("KPI '{id}'"))) {
             Ok(Some(href)) => (Some(Href::new(&href)?), LinkOpen::Page),
             Ok(None) => (None, LinkOpen::Page),
             Err(error) => return data_error(error),
@@ -228,7 +254,66 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         (None, None) => (None, LinkOpen::Page),
     };
     let label = title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?;
-    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, label, title, support, fill: patch.background.clone().or(painted.fill).or(card_fill(kpi, scope)?), link, link_open, hinge_mismatch: painted.hinge_mismatch }))))
+    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch }))))
+}
+
+/// A KPI headline cell as the text its `email` / `url` format links (`text_format_link`'s `str(value)`), `None`
+/// for a null cell.
+fn kpi_text(cell: &Value) -> Option<String> {
+    (!cell.is_null()).then(|| diagnostic::py_str(cell))
+}
+
+/// `cell_to_display` (chart-renderer): a cell that reads as no number prints as plain text, a list or an
+/// object as the compact JSON the host serialized it to.
+pub fn cell_to_display(cell: &Value) -> String {
+    match cell {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// What production's `{cell!r}` prints in `_good_rules`' error when `coerce_numeric_cell` reads no finite
+/// number from the cell: numeric text, a number and an untagged null (absent) pass. A cell the query hands
+/// production as a date or timestamp is a `datetime` object there, though the wire carries its ISO text.
+fn rejected_by_good(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Result<Option<String>, Diagnostic> {
+    Ok(match cell {
+        Value::Number(_) => None,
+        Value::Null => non_finite_repr(tag, declared),
+        Value::String(text) if crate::display_text::python_float(text)?.is_some_and(f64::is_finite) => None,
+        _ => Some(cell_repr(cell, declared)?),
+    })
+}
+
+fn cell_repr(cell: &Value, declared: &ColumnType) -> Result<String, Diagnostic> {
+    let Value::String(text) = cell else { return Ok(diagnostic::py_repr(cell)) };
+    let bad = |what: &str| diag::err_internal(format!("the {what} cell {text:?} is not ISO text"));
+    let moment = match declared {
+        ColumnType::Date => text.parse::<jiff::civil::Date>().map_err(|_| bad("date"))?.to_datetime(jiff::civil::Time::midnight()),
+        ColumnType::Datetime => text.parse::<jiff::civil::DateTime>().map_err(|_| bad("datetime"))?,
+        ColumnType::DatetimeTz => text.parse::<jiff::Timestamp>().map_err(|_| bad("datetime"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime(),
+        _ => return Ok(diagnostic::py_repr(cell)),
+    };
+    let (year, month, day) = (moment.year(), moment.month(), moment.day());
+    if *declared == ColumnType::Date {
+        return Ok(format!("datetime.date({year}, {month}, {day})"));
+    }
+    let (hour, minute, second, micro) = (moment.hour(), moment.minute(), moment.second(), moment.subsec_nanosecond() / 1000);
+    let tail = match (second, micro) {
+        (0, 0) => String::new(),
+        (second, 0) => format!(", {second}"),
+        (second, micro) => format!(", {second}, {micro}"),
+    };
+    let zone = if *declared == ColumnType::DatetimeTz { ", tzinfo=datetime.timezone.utc" } else { "" };
+    Ok(format!("datetime.datetime({year}, {month}, {day}, {hour}, {minute}{tail}{zone})"))
+}
+
+/// A NaN or infinity the wire tagged on a null cell, named as Python's `repr` names it (a Decimal's
+/// carries its type); none for any other null.
+fn non_finite_repr(tag: Option<&CellTag>, declared: &ColumnType) -> Option<String> {
+    let tag = tag.filter(|tag| tag.non_finite.is_some())?;
+    Some(if *declared == ColumnType::Decimal { format!("Decimal('{}')", tag.text) } else { tag.text.clone() })
 }
 
 /// `resolve_support_row` (`chart-renderer/src/families/kpi.rs`): the support value as one string
@@ -236,12 +321,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
 /// are empty.
 fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, style: &Style, row: &serde_json::Map<String, Value>, dataset: &Dataset, (column, column_tier, formats, explainer): (Option<&str>, Option<&AuthoredFormat>, Formats<'_>, String)) -> Result<Option<KpiSupport>, Diagnostic> {
     let kpi = &style.charts.kpi;
-    let secondary = style
-        .fonts
-        .get("secondary")
-        .and_then(|font| font.color.as_ref())
-        .map(|color| color.as_str().to_string())
-        .ok_or_else(|| diag::err_internal("style.fonts.secondary.color is unset after the theme cascade".to_string()))?;
+    let secondary = crate::derived::secondary_ink(style)?;
     let (cell, declared) = match column {
         Some(column) => {
             let cell = row.get(column).ok_or_else(|| diag::err_internal(format!("the support column {column} is not in the row")))?;
@@ -276,15 +356,17 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
         },
         Value::Number(n) => {
             let number = n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?;
-            let lanes = resolved.clone().unwrap_or_default().paint_lanes(&active_number_locale(), number, false, true, false, true)?;
+            let sub_unit_specs = board_sub_unit_specs(formats)?;
+            let options = PartsOptions { keep_affix_gaps: true, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
+            let lanes = format_kpi_parts(number, &resolved.clone().unwrap_or_default().parts(), &options)?;
             format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix)
         }
         // `str(value)` of a boolean; any other cell shape is not a column kind a KPI reads.
         Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
-        _ => return Err(Diagnostic::refused(refuse!("a KPI support value that is not a number, text, date or boolean is not supported"))),
+        Value::Array(_) | Value::Object(_) => cell_to_display(cell),
     };
-    // `good` sees the raw cell (a null cell is none).
-    let cell_or_null = Some(cell).filter(|cell| !cell.is_null());
+    // `good` sees a number cell alone: numeric text matches no sign rule.
+    let cell_or_null = Some(cell).filter(|cell| cell.is_number());
     let signed = match (support.good, support.value.is_some()) {
         (Some(good), true) => good_overrides(good, &kpi.support.glyph.glyphs, &style.tones, cell_or_null)?,
         _ => Signed::default(),
@@ -327,7 +409,7 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
 }
 
 /// The predefined formats that write a signed change.
-const DELTA_FORMATS: [&str; 4] = ["delta", "percent_delta", "percent_number_delta", "percentage_points_delta"];
+pub const DELTA_FORMATS: [&str; 4] = ["delta", "percent_delta", "percent_number_delta", "percentage_points_delta"];
 
 /// A KPI's column references in its result's spelling (`bind_channels`): `value` (bound by position
 /// when the chart names none), `support.value`, a `{column, scale}` background's column, the
@@ -403,17 +485,22 @@ pub(crate) fn declared_column_formats<'c, 'q>(query_name: &str, query: &'q Query
     Ok(declared)
 }
 
+/// The name the query's `formats:` declares for `column`, of whatever kind.
+pub(crate) fn declared_named_format(board: &Board, query: Option<&QueryId>, column: &str) -> Result<Option<AuthoredFormat>, Diagnostic> {
+    // A chart that names no query declares no format.
+    let Some(query) = query else { return Ok(None) };
+    let name = query.name();
+    let Some(declared) = declared_query(board, query) else {
+        return Ok(None);
+    };
+    Ok(declared_column_formats(name.as_str(), declared, &[column])?.get(column).map(|format| AuthoredFormat::named(format.as_str())))
+}
+
 /// `declared_column_format(query.formats, column, formats, time=time)`: the format the query's
 /// `formats:` declares for `column` when it is of the asked kind. A text name is no number or time
 /// format.
-pub(crate) fn declared_column_format(board: &Board, query: &QueryId, column: &str, formats: Formats, time: bool) -> Result<Option<AuthoredFormat>, Diagnostic> {
-    let name = query.name();
-    let Some(declared) = board.body.queries.get(name.as_str()) else {
-        return Ok(None);
-    };
-    let Some(format) = declared_column_formats(name.as_str(), declared, &[column])?.get(column).map(|format| AuthoredFormat::named(format.as_str())) else {
-        return Ok(None);
-    };
+pub(crate) fn declared_column_format(board: &Board, query: Option<&QueryId>, column: &str, formats: Formats, time: bool) -> Result<Option<AuthoredFormat>, Diagnostic> {
+    let Some(format) = declared_named_format(board, query, column)? else { return Ok(None) };
     let resolved = resolve_format(&format, formats)?;
     Ok((!TEXT_NAMES.contains(&resolved.as_str()) && is_time_format(&resolved) == time).then_some(format))
 }
@@ -424,36 +511,6 @@ pub(crate) fn declared_formats(query: &Query) -> &IndexMap<String, FormatName> {
         Query::Values(q) => &q.base.formats,
         Query::Schema(q) => &q.base.formats,
     }
-}
-
-/// The href an `email` / `url` cell implies, `None` for an empty or null cell.
-/// `where` names the value's place for the not-absolute error.
-pub fn text_format_link(format: &str, cell: &Value, r#where: &str) -> Result<Option<String>, Diagnostic> {
-    let text = match cell {
-        Value::Null => return Ok(None),
-        Value::String(text) => text.trim(),
-        Value::Bool(flag) => if *flag { "True" } else { "False" },
-        _ => return Err(Diagnostic::refused(refuse!("a text format over a cell that is not text is not supported"))),
-    };
-    if text.is_empty() {
-        return Ok(None);
-    }
-    if format == "email" {
-        let kept = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'~' | b'@');
-        let quoted: String = text.bytes().map(|byte| if kept(byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect();
-        return Ok(Some(format!("mailto:{quoted}")));
-    }
-    let flat: String = text.chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
-    let scheme_end = flat.find(':').filter(|end| *end > 0 && flat[..*end].starts_with(|c: char| c.is_ascii_alphabetic()) && flat[..*end].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')));
-    let absolute = scheme_end.is_some_and(|end| {
-        let (scheme, rest) = (flat[..end].to_ascii_lowercase(), &flat[end + 1..]);
-        let netloc = rest.strip_prefix("//").map(|after| &after[..after.find(['/', '?', '#']).unwrap_or(after.len())]);
-        matches!(scheme.as_str(), "http" | "https") && netloc.is_some_and(|netloc| !netloc.is_empty())
-    });
-    if !absolute {
-        return Err(diag::err_url_value_not_absolute(r#where, text));
-    }
-    Ok(Some(text.to_string()))
 }
 
 /// The card's `link`, each `{{ column }}` filled from the card's one row. With no row, a link that
@@ -482,12 +539,7 @@ fn cased(text: &str, case: LetterCase) -> Result<String, Diagnostic> {
 fn empty_card(chart: &KpiChart, placed: &Placed, painted: Painted, patch: CardPatch, title: Option<String>, board: &Board, run: &RunResult) -> Result<Family, Diagnostic> {
     let (style, scope) = (placed.style, placed.scope());
     let kpi = &style.charts.kpi;
-    let secondary = style
-        .fonts
-        .get("secondary")
-        .and_then(|font| font.color.as_ref())
-        .map(|color| color.as_str().to_string())
-        .ok_or_else(|| diag::err_internal("style.fonts.secondary.color is unset after the theme cascade".to_string()))?;
+    let secondary = crate::derived::secondary_ink(style)?;
     // The dash and the line beneath it share the support text's own ink.
     let ink = match &kpi.support.font.color {
         Engine::Value(color) if !color.as_str().is_empty() => color.as_str().to_string(),
@@ -559,9 +611,12 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
         Engine::Value(pivot) => json!(pivot),
         Engine::Rule(Auto::Auto) => json!("auto"),
     });
+    validate_palette_type(kpi)?;
     let number = row.get(column).and_then(Value::as_f64).filter(|n| n.is_finite());
-    let hinge_mismatch = hinge_mismatch(column, palette, hinge.as_ref(), (min, max), number)?;
-    let color = match number {
+    // The channel is read with no number format, so a percent column's pivot at 1 does not count here.
+    let hinge_mismatch = color_scale::hinge_problem(palette, hinge.as_ref(), (min.or(number), max.or(number))).map(|problem| (column.to_string(), problem));
+    // `scale_color` hands `null_color` back as authored and `resolve_colors` paints it unsanitized.
+    let fill = match number {
         None => first_set([scale.null_color.as_ref()]).map(|color: &Color| color.as_str().to_string()).filter(|color| !color.is_empty()),
         Some(number) => {
             let raw = color_scale::scale_domain([number], min, max);
@@ -572,47 +627,19 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
             Some(color_scale::interpolate_scale_color(number, lo, hi, &stops, hinge, scale.arm_mode.map_or("asymmetric", |mode| mode.as_str())).map_err(Diagnostic::refused)?)
         }
     };
-    let fill = match color {
-        Some(color) => match sanitized_color(&color) {
-            Some(color) if color.starts_with('#') => Some(color),
-            Some(_) => Some("transparent".to_string()),
-            None => return Err(Diagnostic::refused(refuse!("a KPI `style.background` that is not a hex color, a CSS color name, transparent or none is not supported"))),
-        },
-        None => None,
-    };
     Ok(Painted { fill, hinge_mismatch })
 }
 
-/// `gradient_hinge_mismatch._problem` over a KPI's background channel: a diverging palette with no hinge, a
-/// sequential one with a hinge, or `hinge: auto` over a domain with no neutral value to pivot on. The channel
-/// is read with no number format, so a percent column's pivot at 1 does not count here.
-fn hinge_mismatch(column: &str, palette: &ScalePalette, hinge: Option<&Value>, (min, max): (Option<f64>, Option<f64>), number: Option<f64>) -> Result<Option<(String, String)>, Diagnostic> {
-    let family = match palette {
-        ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_none() => board_model::palette::palette_family(name.as_str()).ok(),
-        _ => None,
-    };
-    let problem = match (family, hinge) {
-        (Some("diverging"), None) => Some(format!("uses the diverging palette '{}' with no hinge, so its neutral color falls at the middle of the data, not at a chosen value", palette_name(palette))),
-        (Some("sequential"), Some(_)) => Some(format!("sets a hinge on the sequential palette '{}', which has no neutral center to pivot on", palette_name(palette))),
-        (_, Some(auto)) if auto.as_str() == Some("auto") => match (min.or(number), max.or(number)) {
-            (Some(lo), Some(hi)) if lo != hi && !(lo < 0.0 && 0.0 <= hi) => Some(format!(
-                "sets hinge: auto but its domain {} to {} does not cross zero, so the pivot falls back to the midpoint {}",
-                d3rs::py_float::format_g(lo),
-                d3rs::py_float::format_g(hi),
-                d3rs::py_float::format_g((lo + hi) / 2.0)
-            )),
-            _ => None,
-        },
-        _ => None,
-    };
-    Ok(problem.map(|problem| (column.to_string(), problem)))
+/// `_validate_palette_type`: a background gradient over numeric stops raises at resolve, whatever the query returned.
+fn validate_palette_type(kpi: &KpiChartStyle) -> Result<(), Diagnostic> {
+    match &kpi.background {
+        Some(KpiBackground::Gradient(gradient)) if matches!(gradient.scale.palette, Some(ScalePalette::Stops(_))) => Err(stops_palette_error()),
+        _ => Ok(()),
+    }
 }
 
-fn palette_name(palette: &ScalePalette) -> &str {
-    match palette {
-        ScalePalette::Name(name) => name.as_str(),
-        _ => "",
-    }
+fn stops_palette_error() -> Diagnostic {
+    diag::err_internal("ValueError: Channel 'background' expects a color palette (list of strings), got numeric values. Use strings like '#ffffff'.")
 }
 
 /// `resolve_palette_stops` over what `bake_scale_target_stops` leaves: a color list passes through, a shipped
@@ -621,22 +648,16 @@ fn scale_stops(palette: &ScalePalette) -> Result<Vec<String>, Diagnostic> {
     match palette {
         ScalePalette::Colors(colors) if colors.is_empty() => Err(Diagnostic::refused("table: scale palette must not be empty")),
         ScalePalette::Colors(colors) => Ok(colors.iter().map(|color| color.as_str().to_string()).collect()),
-        ScalePalette::Stops(_) => Err(Diagnostic::refused(refuse!("a KPI scale palette of relative stops is not supported"))),
+        ScalePalette::Stops(_) => Err(stops_palette_error()),
         ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_some() => Err(Diagnostic::refused("table: scale palette without resolved stops not supported")),
-        ScalePalette::Name(name) => board_model::palette::palette_list(name.as_str()).map_err(|error| {
-            if error.is_unknown() {
-                Diagnostic::refused(refuse!("a KPI scale palette that is not a shipped palette is not supported"))
-            } else {
-                diag::err_internal(error.to_string())
-            }
-        }),
+        ScalePalette::Name(name) => board_model::palette::palette_stops(name.as_str()).map_err(|raised| diag::err_internal(raised.to_string())),
     }
 }
 
 /// The chart's own background color, else the card fill `charts.background`; either counts only when it
 /// differs from the board's, since the board's own is already painted behind the card.
-/// A color is sanitized as production does: hex stands, a CSS name is its hex, `transparent` and `none` are `transparent`,
-/// and any other is refused where production errors.
+/// A color is sanitized as production does: hex stands, a CSS name is its hex, `transparent` and `none` are
+/// `transparent`, and any other is production's invalid-color error.
 fn card_fill(kpi: &KpiChartStyle, board: &Style) -> Result<Option<String>, Diagnostic> {
     let color = match &kpi.background {
         Some(KpiBackground::Color(color)) => color.as_str(),
@@ -647,10 +668,13 @@ fn card_fill(kpi: &KpiChartStyle, board: &Style) -> Result<Option<String>, Diagn
     if color == board.background.as_str() {
         return Ok(None);
     }
-    let Some(color) = sanitized_color(color) else {
-        return Err(Diagnostic::refused(refuse!("a KPI `style.background` that is not a hex color, a CSS color name, transparent or none is not supported")));
-    };
-    Ok(Some(if color.starts_with('#') { color } else { "transparent".to_string() }))
+    sanitized_color(color).map(Some)
+}
+
+/// `sanitize_color` (`core/colors.py`): a hex color stands, `transparent` and `none` are `transparent`, and any
+/// other text raises `InvalidColorError`, reported as `ERR-INTERNAL` with its message.
+pub fn sanitized_color(color: &str) -> Result<String, Diagnostic> {
+    crate::table::sanitized_color(color).ok_or_else(|| diag::err_internal(format!("Invalid color value: {}", diagnostic::py_str_repr(color))))
 }
 
 /// The headline as the card draws it: a number prints through the format, and any other cell prints
@@ -682,6 +706,7 @@ fn headline(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Resul
         }
         (Value::String(text), ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz) => Ok(Headline::Moment(text.clone())),
         (Value::Bool(flag), ColumnType::Boolean) => Ok(Headline::Text(if *flag { "True" } else { "False" }.to_string())),
+        (Value::Array(_) | Value::Object(_), _) => Ok(Headline::Text(cell_to_display(cell))),
         _ => Err(Diagnostic::refused(refuse!("a KPI value that is not a number, text or boolean is not supported"))),
     }
 }
@@ -705,15 +730,4 @@ fn paint_date(id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_da
         Err(table_dates::TemporalError::Invalid(reason)) => Err(diag::err_kpi_temporal_format_invalid(id.as_str(), text, dated.spec.as_str(), reason)),
         Err(table_dates::TemporalError::Unported(why)) => Err(Diagnostic::refused(refuse!("a KPI timestamp or strftime directive the painter does not reach is not supported: {why}"))),
     }
-}
-
-/// A KPI text as drawn (its label or its support label); an empty one is no text. Template syntax is
-/// filled from the run's variables and the results of the queries it reads (`text_datasets`).
-fn filled_text(id: &ChartId, text: Option<&str>, styles: &ChartStyles, run: &RunResult, aliases: &IndexMap<String, Alias>) -> Result<Option<String>, Diagnostic> {
-    let Some(text) = text else { return Ok(None) };
-    if !(text.contains("{{") || text.contains("{%")) {
-        return Ok(Some(text.to_string()).filter(|text| !text.is_empty()));
-    }
-    let queries = crate::display_text::text_datasets(text, Some(id), styles, run)?;
-    crate::display_text::render_text(text, &run.variables, &queries, aliases).map(|words| Some(words).filter(|words| !words.is_empty()))
 }

@@ -5,13 +5,12 @@
 //!
 //! Derived per placement for a bar, line or scatter:
 //! - The canvas is the chart's own background, else an opaque or clear `charts.background`,
-//!   over each body's background from the root (`_canvases`, `own_canvas`). A translucent card
-//!   fill, which cannot be told from its echo, is refused.
+//!   over each body's background from the root, the root's over the theme's (`_canvases`,
+//!   `own_canvas`); the card fill counts only when some layer authored it.
 //! - The padding and aspect ratio come from the folded family style, the min and max height
 //!   from the chart's own, else the board's `charts.*` (`get_chart_content_height`).
 //! - The title and legend are the board's total with the leaves `style/title.rs` and
-//!   `style/legend.rs` walk (`walked_title`, `walked_legend`); any other leaf a chart or family
-//!   tier sets is refused by name.
+//!   `style/legend.rs` walk (`walked_title`, `walked_legend`), every leaf of each slot.
 //! - The single-series fill and the canvas read the chart's own tier alone (`own`), never the
 //!   family's, as production does: `_effective_single_series_fill` takes the primary mark's paint, then
 //!   the chart's own palette, then the board palette's first stop for a chart with layers, else
@@ -22,28 +21,72 @@
 
 use board_model::board::BoardBody;
 use board_model::chart::Chart;
-use board_model::primitives::PaletteChoice;
-use board_model::style::chart_base::PaintedChartStyleBase;
+use board_model::primitives::{CategoricalColorStyle, PaletteChoice};
+use board_model::rule::Auto;
+use board_model::style::key::{DirectPosition, KeyType};
+use board_model::style::marks::SeriesLabelFontStyle;
 use board_model::style::legend::LegendStyle;
 use board_model::style::style::Style;
 use color::Rgba;
 use diagnostic::{diag, refuse, Diagnostic};
-use board_model::facet::Color;
+use board_model::facet::{Color, DisplayText};
+use board_model::ids::ChartId;
+use crate::run::RunResult;
 use model_core::{Engine, Leaf, Patch, Resolved, SetLeaves, Tri};
+
+/// The least contrast a value label's neutral ink keeps against the canvas it sits on.
+pub const OUTSIDE_INK_CONTRAST: f64 = 4.5;
 
 /// A style as one layer authored it, leaf by leaf.
 pub type StylePatch = <Style as Leaf>::Patch;
 
 use crate::families::cartesian::unsupported;
-use crate::bound::{Frame, Sizing};
-use crate::style::legend::{walked_key_visible, walked_legend};
+use crate::bound::{CardFill, Frame, Sizing};
+use crate::style::legend::{walked_key_visible, walked_legend, walked_position};
 use crate::style::title::walked_title;
-use crate::style::Tiers;
+use crate::style::{set, Tiers};
 
 /// The board's ink: `style.roles.ink` where it is a hex, which no label or mark derivation moves
 /// (`color::is_board_ink`). A themed role (a palette token) is no board ink.
 pub fn board_ink(style: &Style) -> Option<&str> {
     style.roles.get("ink").map(String::as_str).filter(|ink| ink.starts_with('#'))
+}
+
+/// [`board_ink`] filtered as `board.py` filters it (`draws_in_ink(token_style, ink)`, `charts` included).
+pub fn scoped_ink<'a>(style: &'a Style, scope: &Resolved<Style>) -> Option<&'a str> {
+    board_ink(style).filter(|ink| draws_in_ink(scope, ink) || charts_draw_in_ink(scope, ink))
+}
+
+/// Whether a leaf the scope's layers set, outside `charts` (whose text paints on each chart's own canvas), is `ink`.
+pub fn draws_in_ink(scope: &Resolved<Style>, ink: &str) -> bool {
+    holds(&model_core::spell_leaves_where(&*scope.folded, |at| !matches!(at.split('.').next(), Some("roles" | "palettes" | "charts"))), ink)
+}
+
+/// Whether the scope's inherited `charts` leaves hold `ink`. The chart title is left out: it inherits the board title's ink
+/// whether or not a chart draws one, so a titled chart is checked on its own.
+pub fn charts_draw_in_ink(scope: &Resolved<Style>, ink: &str) -> bool {
+    holds(&model_core::spell_leaves_where(&*scope.inherited, |at| at.starts_with("charts") && !at.starts_with("charts.title")), ink)
+}
+
+fn holds(node: &serde_json::Value, ink: &str) -> bool {
+    match node {
+        serde_json::Value::String(text) => text.eq_ignore_ascii_case(ink),
+        serde_json::Value::Array(items) => items.iter().any(|item| holds(item, ink)),
+        serde_json::Value::Object(fields) => fields.values().any(|item| holds(item, ink)),
+        _ => false,
+    }
+}
+
+/// `_with_color_tokens`: a palette token (`chrome[3]`, `single_series[0]`) is its hex against the scope's total style; any other
+/// value stands. `bare_role` also resolves a bare theme role (`ink`), which an axis `color` reads and a basemap slot does not.
+/// A token no palette resolves is `ERR-COLOR-TOKEN` at `scope`.
+pub fn resolve_color_token(style: &Style, value: &str, scope: &str, bare_role: bool) -> Result<String, Diagnostic> {
+    if !color::is_color_token(value) && !(bare_role && style.roles.contains_key(value)) {
+        return Ok(value.to_string());
+    }
+    let palettes = style.palettes.iter().map(|(role, name)| (role.clone(), name.as_str().to_string())).collect();
+    let theme = board_model::palette::ThemeColors { palettes: &palettes, roles: &style.roles, single_series: Some(&crate::single_series_colors(style)?), category: Some(&crate::palette_of(style)?) };
+    board_model::palette::resolve_token(value, &theme).map_err(|why| diag::err_color_token(scope, why.0))
 }
 
 /// One placement of a cartesian chart: the chart, the bodies from the root to the one that places
@@ -59,6 +102,29 @@ pub struct Placed<'a> {
     /// The chart's `Chart.id`: the name production writes in its errors, which for an inline
     /// chart is not its position.
     pub public_id: &'a str,
+    /// The board's chart styles: the queries a chart's text reads.
+    pub styles: &'a crate::board::ChartStyles,
+}
+
+/// The leaves of a chart's direct key: the endpoint rail's gap to the plot, its strip height and its label font.
+#[derive(Debug, Clone)]
+pub struct DirectKey {
+    pub offset: f64,
+    pub height: f64,
+    pub font: SeriesLabelFontStyle,
+    /// Where a line or area names its series: beside the lines' end, over the plot, or `auto` to pick. A bar has none.
+    pub position: Engine<DirectPosition, Auto>,
+    /// Whether the chart's own tier sets `overlay_x`, where each series prefers its name inside the plot.
+    pub overlay_x_set: bool,
+}
+
+/// What one tier authors of the direct key.
+struct DirectTier<'a> {
+    offset: Option<f64>,
+    height: Option<f64>,
+    font: &'a Patch<SeriesLabelFontStyle>,
+    position: Option<Engine<DirectPosition, Auto>>,
+    overlay_x_set: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -67,13 +133,34 @@ pub struct DerivedChart {
     pub legend: LegendStyle,
     /// `key.visible`: false hides the legend however it is styled.
     pub key_visible: bool,
+    /// Whether production paints a box behind the legend: it has a border, or a background other than the chart's canvas.
+    pub legend_boxed: bool,
+    /// The author's `key.type` is `direct` on a family that can draw it, hidden key or not (`Placed::typed_asks`).
+    pub asked_endpoints: bool,
 }
 
-/// The leaves of a tier's legend and title patch the walks read; any other set leaf is refused.
-pub(crate) const KEY_WALKED: [&str; 5] = ["visible", "type", "legend.limit", "legend.direction", "legend.title.visible"];
-/// A line, area or bar's theme states the label offset (and a bar its strip height) the bind never draws.
-const DIRECT_KEY_WALKED: [&str; 7] = ["visible", "type", "legend.limit", "legend.direction", "legend.title.visible", "direct.offset", "direct.height"];
-const TITLE_WALKED: [&str; 2] = ["min_height", "subtitle.max_lines"];
+/// The leaves of a tier's `key.legend` patch the walks read; any other set leaf is refused.
+pub(crate) const LEGEND_WALKED: [&str; 11] = ["limit", "direction", "title.visible", "background", "padding", "border.width", "border.color", "border.radius", "border.dash_array", "border.line_cap", "border.dash_offset"];
+/// The font leaves of a family tier's legend `title` and `label` that `walked_legend` reads: a block the family
+/// sets arrives with each of them filled.
+pub(crate) const LEGEND_FONTS: [&str; 16] = [
+    "label.font.family",
+    "label.font.color",
+    "label.font.size",
+    "label.font.weight",
+    "label.font.style",
+    "label.font.decoration",
+    "label.font.case",
+    "label.font.line_height",
+    "title.font.family",
+    "title.font.color",
+    "title.font.size",
+    "title.font.weight",
+    "title.font.style",
+    "title.font.decoration",
+    "title.font.case",
+    "title.font.line_height",
+];
 
 pub(crate) fn refuse_unwalked(slot: &str, patch: &impl SetLeaves, walked: &[&str]) -> Result<(), Diagnostic> {
     let mut unwalked = None;
@@ -88,86 +175,206 @@ pub(crate) fn refuse_unwalked(slot: &str, patch: &impl SetLeaves, walked: &[&str
     }
 }
 
-fn refuse_unwalked_tri(slot: &str, patch: &Tri<impl SetLeaves>, walked: &[&str]) -> Result<(), Diagnostic> {
-    match patch {
-        Tri::Unset => Ok(()),
-        Tri::Null => Err(unsupported(refuse!("a chart that sets `{slot}` to null is not supported"))),
-        Tri::Value(patch) => refuse_unwalked(slot, patch, walked),
-    }
+/// The legend and title walks of a family whose `charts.<slot>` carries an edge legend, and the painted
+/// base, the own painted base and the authored height they leave to the frame.
+macro_rules! walked_family {
+    ($placed:ident, $scope:ident, $slot:ident, $chart:ident) => {{
+        let o = &*$placed.own.charts.$slot;
+        (&$placed.style.charts.$slot.cartesian.painted, &o.cartesian.painted, $chart.cartesian.height)
+    }};
 }
 
-impl Placed<'_> {
+/// `secondary_ink`: the secondary-text color, `style.fonts.secondary.color`.
+pub(crate) fn secondary_ink(style: &Style) -> Result<String, Diagnostic> {
+    style
+        .fonts
+        .get("secondary")
+        .and_then(|font| font.color.as_ref())
+        .map(|color| color.as_str().to_string())
+        .ok_or_else(|| diag::err_internal("style.fonts.secondary.color is unset after the theme cascade".to_string()))
+}
+
+impl<'a> Placed<'a> {
+    /// A title or subtitle as drawn (`filled_chart_text`): its template filled from the run's
+    /// variables and the queries it reads, in the scope's formats; none when it is empty.
+    pub fn chart_text(&self, id: &ChartId, text: Option<&DisplayText>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+        let aliases = crate::formats::aliases(&self.scope().formats);
+        crate::display_text::filled_chart_text(id, text.map(DisplayText::as_str), self.styles, run, &aliases)
+    }
+
+    /// A layer's `label:` as drawn (`resolve_layer_labels`): its template filled like the chart's title; none when there is no label or
+    /// it renders empty, which leaves the layer named by its y column's title.
+    pub fn layer_label(&self, id: &ChartId, label: Option<&str>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+        let aliases = crate::formats::aliases(&self.scope().formats);
+        crate::display_text::filled_chart_text(id, label, self.styles, run, &aliases)
+    }
+
     /// The body that places the chart, whose style it draws with.
     pub fn body(&self) -> Result<&BoardBody, Diagnostic> {
         self.chain.last().copied().ok_or_else(|| diag::err_internal("a placement has a placing body"))
+    }
+
+    /// A layer's family marks (`_resolve_one_layer`): the chart's own, with the layer's own `style.marks` laid over
+    /// them in the chart's scope (its color tokens resolve there, and its `theme.background` is the chart's canvas, as
+    /// `with_canvas_tokens` substitutes a layer's style) where it authors one. `lay` puts the layer's marks at its
+    /// family's slot of a style patch, `read` takes them back out of the resolved style.
+    pub fn layer_marks<P, M: Clone>(&self, own: Option<&P>, lay: impl FnOnce(&mut StylePatch, &P), read: impl Fn(&Style) -> &M) -> Result<M, Diagnostic> {
+        let Some(own) = own else { return Ok(read(self.style).clone()) };
+        let mut upper = StylePatch::default();
+        lay(&mut upper, own);
+        let canvas = crate::families::cartesian::hex(self.derive()?.frame.canvas);
+        let scope = self
+            .scope
+            .apply(self.own)
+            .and_then(|chart| chart.apply_on(&upper, Some(&canvas)))
+            .map_err(|e| diag::err_internal(format!("a layer's style failed to lay over its scope: {e:?}")))?;
+        Ok(read(&scope.total).clone())
+    }
+
+    /// The legend as this chart draws it: each leaf from the chart's own tier, its
+    /// family's, then the board's.
+    pub fn legend(&self) -> Result<LegendStyle, Diagnostic> {
+        let tiers = Tiers::of(self.chart, self.own, &self.scope().charts)?;
+        let (own_at, family_at) = self.slot_paths("key.legend");
+        let own_as_written = matches!(self.chart, Chart::PointMap(_) | Chart::Geoshape(_)).then(|| board_model::style::font::hook::emoji_family(&self.scope().font.emoji)).flatten();
+        let base = walked_legend(&tiers, &self.scope().fonts, (&own_at, &family_at), own_as_written)?.ok_or_else(|| diag::err_internal("the total style ends every title and legend walk"))?;
+        Ok(LegendStyle { base, position: walked_position(&tiers) })
+    }
+
+    /// `key.visible` as this chart draws it: its own tier, its family's, then the board's.
+    pub fn key_visible(&self) -> Result<bool, Diagnostic> {
+        Ok(walked_key_visible(&Tiers::of(self.chart, self.own, &self.scope().charts)?))
+    }
+
+    /// The author named the series on the chart itself: a visible key of `type: direct`.
+    pub fn asks_endpoints(&self) -> Result<bool, Diagnostic> {
+        Ok(self.key_asks()? == Some(true))
+    }
+
+    /// Whether the endpoint rail names a colored line's or stack's series (`endpoint_rail_request`): a hidden key names
+    /// nothing and `type: legend` rules the rail out, `direct` asks for it, and under `auto` a placed edge, align or
+    /// overlay is a legend that was placed, so only an unplaced one leaves the rail to the chart's shape.
+    pub fn rail_wanted(&self) -> Result<bool, Diagnostic> {
+        Ok(match self.key_asks()? {
+            Some(asked) => asked,
+            None => {
+                let position = self.legend()?.position;
+                matches!(position.edge, Engine::Rule(_)) && matches!(position.leaves.align, Engine::Rule(_)) && matches!(position.leaves.overlay, Engine::Rule(_))
+            }
+        })
+    }
+
+    /// What the visible key's `type` asks of the rail: `Some(true)` for `direct`, `Some(false)` for a hidden key or `legend`, none for `auto`.
+    fn key_asks(&self) -> Result<Option<bool>, Diagnostic> {
+        if !self.key_visible()? {
+            return Ok(Some(false));
+        }
+        self.typed_asks()
+    }
+
+    /// What the cascaded `key.type` says, visible or not. Only a bar (a funnel is one), line or area can name its series
+    /// on the chart, so for any other family `direct` reads as `auto` (`cascaded_key(direct=False)`).
+    pub fn typed_asks(&self) -> Result<Option<bool>, Diagnostic> {
+        let tiers = Tiers::of(self.chart, self.own, &self.scope().charts)?;
+        Ok(match tiers.own.key_type.or(tiers.family.key_type).unwrap_or(&tiers.charts.key.r#type) {
+            Engine::Value(KeyType::Direct) => matches!(self.chart, Chart::Bar(_) | Chart::Funnel(_) | Chart::Line(_) | Chart::Area(_)).then_some(true),
+            Engine::Value(KeyType::Legend) => Some(false),
+            Engine::Rule(_) => None,
+        })
+    }
+
+    /// The direct key as this chart draws it: `offset` and `height` from the chart's own tier, its family's, then the
+    /// board's `charts.key.direct`. A tier that authors the font is refused by name: only the board's font is walked.
+    pub fn direct_key(&self) -> Result<DirectKey, Diagnostic> {
+        let total = &self.scope().charts.key.direct;
+        let style = self.scope();
+        let own = &self.own.charts;
+        let tiers = match self.chart {
+            Chart::Bar(_) | Chart::Funnel(_) => [
+                set(&own.bar.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x_set: false }),
+                style.charts.bar.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x_set: false }),
+            ],
+            Chart::Line(_) => [
+                set(&own.line.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: k.direct.overlay_x.values().any(Option::is_some) }),
+                style.charts.line.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: false }),
+            ],
+            Chart::Area(_) => [
+                set(&own.area.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: k.direct.overlay_x.values().any(Option::is_some) }),
+                style.charts.area.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: false }),
+            ],
+            _ => return Err(diag::err_internal("the direct key is asked of a bar, line or area chart")),
+        };
+        for tier in tiers.iter().flatten() {
+            refuse_unwalked("key.direct.font", tier.font, &[])?;
+        }
+        Ok(DirectKey {
+            offset: tiers.iter().flatten().find_map(|t| t.offset).unwrap_or(total.base.base.offset),
+            height: tiers.iter().flatten().find_map(|t| t.height).unwrap_or(total.height),
+            font: total.base.base.font.clone(),
+            position: tiers.iter().flatten().find_map(|t| t.position.clone()).unwrap_or_else(|| total.base.position.clone()),
+            overlay_x_set: tiers.iter().flatten().any(|t| t.overlay_x_set),
+        })
+    }
+
+    /// Where the chart's own tier and its family's author `slot`, as production names them when a named font in it is unknown.
+    fn slot_paths(&self, slot: &str) -> (String, String) {
+        (format!("charts.{}.style.{slot}", self.public_id), format!("style.charts.{}.{slot}", crate::board::family(self.chart)))
     }
 
     pub fn scope(&self) -> &Style {
         &self.scope.total
     }
 
+    /// The board ink production's `board.py` keeps: a hex `roles.ink` only where a leaf outside `roles` and
+    /// `palettes` (the `charts` leaves included) holds it, so a hex that only a palette carries is derived
+    /// like any other color. Every `ensure_readable_ink`, `label_ink` and `mark_ink` exemption reads this.
+    pub fn ink(&self) -> Option<&'a str> {
+        scoped_ink(self.style, self.scope)
+    }
+
+    /// An unauthored value label's ink (main's 68f51c7f8e): the board's text color, lifted until it keeps
+    /// [`OUTSIDE_INK_CONTRAST`] against the chart's canvas it would vanish into.
+    pub fn label_ink(&self) -> Result<String, Diagnostic> {
+        let canvas = self.derive()?.frame.canvas;
+        let canvas = color::rgb01_to_hex(canvas.0, canvas.1, canvas.2);
+        color::ensure_readable_ink(self.scope().font.color.as_str(), &canvas, OUTSIDE_INK_CONTRAST, self.ink()).map_err(diag::err_internal)
+    }
+
     pub fn derive(&self) -> Result<DerivedChart, Diagnostic> {
         let scope = self.scope();
         let (painted, own_painted, height) = match self.chart {
-            Chart::Bar(c) => {
-                let (o, f) = (&*self.own.charts.bar, &*scope.charts.bar);
-                refuse_unwalked_tri("key", &o.keyed.key, &DIRECT_KEY_WALKED)?;
-                refuse_unwalked_tri("title", &o.cartesian.titled.title, &TITLE_WALKED)?;
-                if let Some(key) = &f.keyed.key {
-                    refuse_unwalked("key", key, &DIRECT_KEY_WALKED)?;
-                }
-                if let Some(title) = &f.cartesian.titled.title {
-                    refuse_unwalked("title", title, &TITLE_WALKED)?;
-                }
-                (&self.style.charts.bar.cartesian.painted, &o.cartesian.painted, c.cartesian.height)
-            }
-            Chart::Line(c) => {
-                let (o, f) = (&*self.own.charts.line, &*scope.charts.line);
-                refuse_unwalked_tri("key", &o.keyed.key, &DIRECT_KEY_WALKED)?;
-                refuse_unwalked_tri("title", &o.cartesian.titled.title, &TITLE_WALKED)?;
-                if let Some(key) = &f.keyed.key {
-                    refuse_unwalked("key", key, &DIRECT_KEY_WALKED)?;
-                }
-                if let Some(title) = &f.cartesian.titled.title {
-                    refuse_unwalked("title", title, &TITLE_WALKED)?;
-                }
-                (&self.style.charts.line.cartesian.painted, &o.cartesian.painted, c.cartesian.height)
-            }
+            Chart::Bar(c) | Chart::Funnel(c) => walked_family!(self, scope, bar, c),
+            Chart::Line(c) => walked_family!(self, scope, line, c),
+            Chart::Area(c) => walked_family!(self, scope, area, c),
             Chart::Scatter(c) => {
-                let (o, f) = (&*self.own.charts.scatter, &*scope.charts.scatter);
-                refuse_unwalked_tri("key", &o.keyed.key, &KEY_WALKED)?;
-                refuse_unwalked_tri("title", &o.cartesian.titled.title, &TITLE_WALKED)?;
-                refuse_unwalked("key", &f.keyed.key, &KEY_WALKED)?;
-                if let Some(title) = &f.cartesian.titled.title {
-                    refuse_unwalked("title", title, &TITLE_WALKED)?;
-                }
+                let o = &*self.own.charts.scatter;
                 (&self.style.charts.scatter.cartesian.painted, &o.cartesian.painted, c.cartesian.height)
             }
             // `family_slots!` folds a histogram's own style into `charts.bar`.
             Chart::Histogram(c) => {
-                let (o, f) = (&*self.own.charts.bar, &*scope.charts.histogram);
-                refuse_unwalked_tri("key", &o.keyed.key, &KEY_WALKED)?;
-                refuse_unwalked_tri("title", &o.cartesian.titled.title, &TITLE_WALKED)?;
-                refuse_unwalked("key", &f.keyed.key, &KEY_WALKED)?;
-                if let Some(title) = &f.cartesian.titled.title {
-                    refuse_unwalked("title", title, &TITLE_WALKED)?;
-                }
+                let o = &*self.own.charts.bar;
                 (&self.style.charts.histogram.cartesian.painted, &o.cartesian.painted, c.cartesian.height)
+            }
+            Chart::Heatmap(c) => {
+                let o = &*self.own.charts.heatmap;
+                (&self.style.charts.heatmap.cartesian.painted, &o.cartesian.painted, c.cartesian.height)
             }
             other => {
                 return Err(diag::err_internal(format!(
-                    "style is derived for bar, histogram, line and scatter, asked of a {} chart",
+                    "style is derived for bar, heatmap, histogram, line, area and scatter, asked of a {} chart",
                     crate::board::family(other)
                 )))
             }
         };
         let tiers = Tiers::of(self.chart, self.own, &scope.charts)?;
         let ended = || diag::err_internal("the total style ends every title and legend walk");
-        let title = walked_title(&tiers).ok_or_else(ended)?;
+        let (own_at, family_at) = self.slot_paths("title");
+        let title = walked_title(&tiers, &scope.fonts, (&own_at, &family_at))?.ok_or_else(ended)?;
+        let legend = self.legend()?;
         let key_visible = walked_key_visible(&tiers);
-        let legend = LegendStyle { base: walked_legend(&tiers).ok_or_else(ended)?, position: scope.charts.key.legend.position.clone() };
+        let canvas = self.canvas(&own_painted.base.background, scope)?;
         let frame = Frame {
-            canvas: color::parse_css_color(&self.canvas(&own_painted.base.background, scope)?).map_err(diag::err_internal)?,
+            canvas: color::parse_css_color(&canvas).map_err(diag::err_internal)?,
             card: self.card(&own_painted.base.background, scope)?,
             padding: painted.base.padding.clone(),
             title,
@@ -176,46 +383,49 @@ impl Placed<'_> {
                 aspect_ratio: painted.aspect_ratio,
                 min_height: own_painted.min_height.as_ref().map_or(scope.charts.min_height, |own| *own),
                 max_height: own_painted.max_height.as_ref().map_or(scope.charts.max_height, |own| *own),
+                own_max_height: own_painted.max_height.as_ref().copied(),
             },
         };
-        Ok(DerivedChart { frame, legend, key_visible })
+        let background = legend.base.background.as_str();
+        let legend_boxed = legend.base.border.width > 0.0 || !(background == "theme.background" || background.eq_ignore_ascii_case(&canvas));
+        Ok(DerivedChart { frame, legend, key_visible, legend_boxed, asked_endpoints: self.typed_asks()? == Some(true) })
     }
 
-    /// The chart's canvas (`_canvases`, `merge_chart_style`'s `own_canvas`): its own background
-    /// over the board canvas, else the card fill over it. The board canvas is each body's
-    /// background over its parent's. `charts.background` is the board's background echoed unless
-    /// authored, and the two differ only for a translucent fill, so it is read where that cannot
-    /// matter (opaque or clear) and refused otherwise.
+    /// The chart's canvas (`_canvases`, `merge_chart_style`'s `own_canvas`): its own background, else
+    /// the card fill `charts.background` when some layer of the lineage authored one, over the
+    /// board canvas. The board canvas is each body's background over its parent's, the root's over
+    /// the theme's. An unauthored `charts.background` is only the board background echoed, which
+    /// the board canvas already holds, so it is not composited again.
     pub fn canvas(&self, own: &Tri<Color>, scope: &Style) -> Result<String, Diagnostic> {
-        let mut layers: Vec<&str> = Vec::new();
-        match own {
-            Tri::Value(own) => layers.push(own.as_str()),
-            Tri::Unset | Tri::Null => {
-                let card = scope.charts.background.as_str();
-                let alpha = color::parse_css_color(card).map_err(diag::err_internal)?.3;
-                if alpha > 0.0 && alpha < 1.0 {
-                    return Err(unsupported(refuse!("a translucent `charts.background` is not supported")));
-                }
-                layers.push(card);
-            }
-        }
-        for body in self.chain.iter().rev() {
-            let style = body.style.as_deref().ok_or_else(|| diag::err_internal("a normalized board carries its total style"))?;
-            layers.push(style.background.as_str());
-        }
-        color::ink_canvas(&layers).map_err(|_| unsupported(refuse!("a translucent board background over the theme's is not supported")))
+        let chain = self
+            .chain
+            .iter()
+            .map(|body| body.style.as_deref().map(|style| style.background.as_str()).ok_or_else(|| diag::err_internal("a normalized board carries its total style")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let own = match own {
+            Tri::Value(own) => Some(own.as_str()),
+            Tri::Unset | Tri::Null => None,
+        };
+        board_model::palette::canvas_over(own, self.card_authored().then_some(scope.charts.background.as_str()), &chain, &self.styles.theme_background).map_err(diag::err_internal)
+    }
+
+    /// `card_authored` (`board.py:_build_chart_style_context`): some layer of this lineage wrote `charts.background`.
+    fn card_authored(&self) -> bool {
+        self.scope.authored(|patch| &patch.charts.background)
     }
 
     /// The card fill the chart's marks root paints (`chart_context.py`'s `card_fill`): the chart's own
     /// background, else the card fill `charts.background`, which is clear where the chart sits in a
-    /// scope that paints none (a `cols` row). A translucent fill is layout's to refuse: production
-    /// resolves it to `transparent` unless some scope authored it.
-    pub fn card(&self, own: &Tri<Color>, scope: &Style) -> Result<Rgba, Diagnostic> {
+    /// scope that paints none (a `cols` row). A translucent fill nobody authored is the board
+    /// background's echo, which the board already paints: `transparent`.
+    pub fn card(&self, own: &Tri<Color>, scope: &Style) -> Result<CardFill, Diagnostic> {
         let card = match own {
             Tri::Value(own) => own.as_str(),
             Tri::Unset | Tri::Null => scope.charts.background.as_str(),
         };
-        color::parse_css_color(card).map_err(diag::err_internal)
+        let rgba = color::parse_css_color(card).map_err(diag::err_internal)?;
+        let echo = matches!(own, Tri::Unset | Tri::Null) && !self.card_authored() && rgba.3 > 0.0 && rgba.3 < 1.0;
+        Ok(if echo { CardFill { rgba: (0.0, 0.0, 0.0, 0.0), text: "transparent".to_string() } } else { CardFill { rgba, text: card.to_string() } })
     }
 
     /// `_effective_single_series_fill`. It reads the chart's own tier alone: its primary mark's paint,
@@ -224,29 +434,53 @@ impl Placed<'_> {
     /// or the board's at the chart's rhythm slot. A family's or the board's `color` is not
     /// consulted for the first two.
     pub fn single_series_fill(&self) -> Result<Rgba, Diagnostic> {
-        let (own, paint) = match self.chart {
-            Chart::Bar(_) | Chart::Histogram(_) => {
+        color::parse_css_color(&self.single_series_ink()?).map_err(diag::err_internal)
+    }
+
+    /// [`Self::single_series_fill`] as authored: the text production's `series_fill` carries.
+    pub fn single_series_ink(&self) -> Result<String, Diagnostic> {
+        self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))
+    }
+
+    /// [`Self::single_series_ink`] for a chart that may split its series (a `color:` or a `pattern:` naming them), which
+    /// holds the field's default slot, 0, where normalize gave it none.
+    pub fn pattern_ink(&self) -> Result<String, Diagnostic> {
+        self.single_ink(|| Ok(self.rhythm_slot.unwrap_or(0)))
+    }
+
+    fn single_ink(&self, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<String, Diagnostic> {
+        let (own, paint, family) = match self.chart {
+            Chart::Bar(_) | Chart::Histogram(_) | Chart::Funnel(_) => {
                 let own = &self.own.charts.bar;
-                (&own.cartesian.painted, own.marks.bar.color.as_ref())
+                (&own.cartesian.painted, own.marks.bar.color.as_ref(), &self.style.charts.bar.cartesian.painted)
             }
             Chart::Line(_) => {
                 let own = &self.own.charts.line;
-                (&own.cartesian.painted, own.marks.line.stroke.color.as_ref())
+                (&own.cartesian.painted, own.marks.line.stroke.color.as_ref(), &self.style.charts.line.cartesian.painted)
+            }
+            Chart::Area(_) => {
+                let own = &self.own.charts.area;
+                (&own.cartesian.painted, own.marks.area.color.as_ref(), &self.style.charts.area.cartesian.painted)
             }
             Chart::Scatter(_) => {
                 let own = &self.own.charts.scatter;
-                (&own.cartesian.painted, own.marks.point.point.color.as_ref())
+                (&own.cartesian.painted, own.marks.point.point.color.as_ref(), &self.style.charts.scatter.cartesian.painted)
+            }
+            Chart::Heatmap(_) => {
+                let own = &self.own.charts.heatmap;
+                (&own.cartesian.painted, own.marks.rect.color.as_ref(), &self.style.charts.heatmap.cartesian.painted)
             }
             other => {
                 return Err(diag::err_internal(format!(
-                    "style is derived for bar, histogram, line and scatter, asked of a {} chart",
+                    "style is derived for bar, histogram, line, area, scatter and heatmap, asked of a {} chart",
                     crate::board::family(other)
                 )))
             }
         };
         let has_layers = match self.chart {
-            Chart::Bar(c) | Chart::Histogram(c) => !c.layers.is_empty(),
+            Chart::Bar(c) | Chart::Histogram(c) | Chart::Funnel(c) => !c.layers.is_empty(),
             Chart::Line(c) => !c.layers.is_empty(),
+            Chart::Area(c) => !c.layers.is_empty(),
             Chart::Scatter(c) => !c.layers.is_empty(),
             _ => false,
         };
@@ -255,11 +489,22 @@ impl Placed<'_> {
             Some(Engine::Value(color)) => Some(color),
             Some(Engine::Rule(_)) | None => None,
         };
-        self.fill(own, paint, self.scope(), has_layers)
+        self.fill(&own.color.categorical, family.color.categorical.as_ref(), paint, self.scope(), has_layers, rhythm_slot)
     }
 
-    fn fill(&self, own: &Patch<PaintedChartStyleBase>, paint: Option<&Color>, scope: &Style, has_layers: bool) -> Result<Rgba, Diagnostic> {
-        let parse = |c: &str| color::parse_css_color(c).map_err(diag::err_internal);
+    /// [`Self::single_series_ink`] of a pie or donut, whose primary mark is the slice.
+    pub fn pie_single_series_ink(&self) -> Result<String, Diagnostic> {
+        let own = &self.own.charts.pie;
+        let paint = match &own.marks.slice.color {
+            Some(Engine::Value(color)) => Some(color),
+            Some(Engine::Rule(_)) | None => None,
+        };
+        // A pie is no single-ink family, so it holds the field's default slot, 0.
+        self.fill(&own.color.categorical, self.style.charts.pie.color.categorical.as_ref(), paint, self.scope(), false, || Ok(self.rhythm_slot.unwrap_or(0)))
+    }
+
+    fn fill(&self, categorical: &Tri<Patch<CategoricalColorStyle>>, family: Option<&CategoricalColorStyle>, paint: Option<&Color>, scope: &Style, has_layers: bool, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<String, Diagnostic> {
+        let parse = |c: &str| Ok(c.to_string());
         if let Some(fixed) = paint {
             return parse(fixed.as_str());
         }
@@ -273,7 +518,6 @@ impl Placed<'_> {
             PaletteChoice::Colors(colors) => Ok(colors.iter().map(|c| c.as_str().to_string()).collect::<Vec<_>>()),
             PaletteChoice::Name(name) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
         };
-        let categorical = &own.color.categorical;
         if let Tri::Value(own) = categorical {
             if let Some(palette) = &own.palette {
                 // An empty authored palette names no stop, as in production's `if chart_palette:`.
@@ -293,10 +537,7 @@ impl Placed<'_> {
             Tri::Value(own) => own.single_series_palette.as_ref(),
             Tri::Unset | Tri::Null => None,
         };
-        let ink = colors(&own_ink.unwrap_or(&board.single_series_palette).0)?;
-        let slot = self
-            .rhythm_slot
-            .ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot"))?;
-        parse(&ink[slot as usize % ink.len()])
+        let ink = colors(&own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette).0)?;
+        parse(&ink[rhythm_slot()? as usize % ink.len()])
     }
 }

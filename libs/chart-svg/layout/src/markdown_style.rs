@@ -9,14 +9,13 @@
 //! [`readable_measure`] carry `markdown_style.py`'s laws. A word the theme sets that mdsvg paints differently from production (a code or
 //! blockquote font beyond its family and color, an upper or lower case) is refused by name.
 
-use bind::font_stack::with_emoji;
-use board_model::style::board::{EmojiMode, TextAlign};
+use board_model::style::board::TextAlign;
 use board_model::style::font::LetterCase;
 use board_model::style::style::Style;
 use diagnostic::{diag, refuse, Diagnostic};
 use mdsvg::style::{Style as MdsvgStyle, TextAlign as MdAlign};
 use mdsvg::types::{AnyBlock, Heading, OrderedList, Paragraph, Span, SpanType, UnorderedList};
-use measure::font_files::{font_file, italic_font_file, MONO_FILE};
+use measure::font_files::{font_file, registry_face, MONO_FILE};
 use measure::fonts::{css_weight_axis, FontSlot, FontSlots};
 use measure::shaped::FontBook;
 use model_core::Engine;
@@ -108,6 +107,49 @@ pub fn case_blocks(blocks: &mut [AnyBlock], case: &LetterCase) -> Result<(), Dia
     Ok(())
 }
 
+/// `image_assets.rewrite_markdown_images` over parsed blocks: each image span or standalone image block (at any depth) goes
+/// through `resolve`. A destination it gives back replaces the image's; an error marker replaces the image with plain
+/// text where it stood (an image block becomes a paragraph of it), which is how a bad image degrades. An `Err` from
+/// `resolve` itself ends the rewrite.
+pub fn rewrite_images(blocks: &mut [AnyBlock], resolve: &mut dyn FnMut(&str) -> Result<Result<String, String>, Diagnostic>) -> Result<(), Diagnostic> {
+    fn spans(spans: &mut [Span], resolve: &mut dyn FnMut(&str) -> Result<Result<String, String>, Diagnostic>) -> Result<(), Diagnostic> {
+        for span in spans {
+            let Some(url) = span.url.as_deref().filter(|_| span.span_type == SpanType::Image) else { continue };
+            match resolve(url)? {
+                Ok(resolved) => span.url = Some(resolved),
+                Err(marker) => *span = Span::new(marker, SpanType::Text, None, None),
+            }
+        }
+        Ok(())
+    }
+    for block in blocks {
+        match block {
+            AnyBlock::ImageBlock(image) => {
+                if let Err(marker) = resolve(&image.url)?.map(|resolved| image.url = resolved) {
+                    *block = AnyBlock::Paragraph(Paragraph { spans: vec![Span::new(marker, SpanType::Text, None, None)] });
+                }
+            }
+            AnyBlock::Paragraph(Paragraph { spans: run }) | AnyBlock::Heading(Heading { spans: run, .. }) => spans(run, resolve)?,
+            AnyBlock::Blockquote(quote) => rewrite_images(&mut quote.blocks, resolve)?,
+            AnyBlock::UnorderedList(UnorderedList { items }) | AnyBlock::OrderedList(OrderedList { items, .. }) => {
+                for item in items {
+                    spans(&mut item.spans, resolve)?;
+                    rewrite_images(&mut item.children, resolve)?;
+                }
+            }
+            AnyBlock::Table(table) => {
+                for row in std::iter::once(&mut table.header).chain(&mut table.rows) {
+                    for cell in &mut row.cells {
+                        spans(&mut cell.spans, resolve)?;
+                    }
+                }
+            }
+            AnyBlock::CodeBlock(_) | AnyBlock::HorizontalRule(_) | AnyBlock::RawHtmlBlock(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// `_case_words`: one run of spans cased as one string, its code and image spans left as written.
 pub fn case_words(spans: &mut [Span], case: &LetterCase) -> Result<(), Diagnostic> {
     if *case == LetterCase::None {
@@ -137,12 +179,10 @@ struct Axes {
 }
 
 impl Axes {
-    /// `emoji` puts the board's emoji family in a family the theme sets; the code family is the
-    /// caller's (`code_family`), so its own axis is not read.
+    /// The code family is the caller's (`code_family`), so its own axis is not read.
     fn of(
         font: &Option<model_core::Patch<board_model::style::font::FontStyle>>,
         scope: &str,
-        emoji: Option<&EmojiMode>,
     ) -> Result<Self, Diagnostic> {
         let Some(font) = font else {
             return Ok(Axes {
@@ -166,10 +206,10 @@ impl Axes {
             }
         };
         Ok(Axes {
-            family: match (&font.family, emoji) {
-                (Some(family), Some(emoji)) => with_emoji(family.as_str(), emoji),
-                _ => String::new(),
-            },
+            family: font
+                .family
+                .as_ref()
+                .map_or(String::new(), |family| family.as_str().to_string()),
             weight: font
                 .weight
                 .as_ref()
@@ -196,7 +236,6 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
     // board chrome's for a section title.
     let chrome = overrides.margin_scale == MarginScale::Chrome;
     let margin_unit = if chrome { style.font.size * style.font.line_height } else { body_size * body_line };
-    let emoji = &style.font.emoji;
     let heading_sizes = heading_ramp(style, "heading")?;
     if heading_sizes.len() != 6 {
         return Err(diag::err_internal(format!(
@@ -237,8 +276,8 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
             |c| c.as_str().to_string(),
         )
     };
-    let code_axes = Axes::of(&code.font, "code", None)?;
-    let quote_axes = Axes::of(&quote.font, "blockquote", Some(emoji))?;
+    let code_axes = Axes::of(&code.font, "code")?;
+    let quote_axes = Axes::of(&quote.font, "blockquote")?;
     let divider = &text.divider;
     let table_header = style
         .charts
@@ -248,14 +287,11 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
         .as_ref()
         .unwrap_or(&style.background);
     Ok(MdsvgStyle {
-        font_family: with_emoji(
-            overrides
-                .font_family
-                .as_deref()
-                .unwrap_or(text.font.family.as_str()),
-            emoji,
-        ),
-        heading_font_family: with_emoji(style.title.font.family.as_str(), emoji),
+        font_family: overrides
+            .font_family
+            .clone()
+            .unwrap_or_else(|| text.font.family.as_str().to_string()),
+        heading_font_family: style.title.font.family.as_str().to_string(),
         base_font_size: body_size,
         font_weight,
         line_height: body_line,
@@ -327,56 +363,45 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
     })
 }
 
-/// `markdown_font_faces`: the files each run of `style` is measured against, instanced at the weight
-/// it paints at. A family with no vendored italic file has no italic slot ([`has_italic`]).
+/// `markdown_font_faces`: the files each run of `style` is measured against, instanced at the weight it paints at
+/// (`_face_for`: a registry row's file, at the weight only a variable font takes). A family the registry has no row for
+/// in a style has no such slot, and mdsvg estimates that run from the regular face; a family outside the registry
+/// measures its regular and heading runs from the stand-in file `get_font_path` names, at no weight.
 pub fn font_slots(book: &FontBook, style: &MdsvgStyle) -> Result<FontSlots, Diagnostic> {
-    let slot = |family: &str, weight: &str| {
-        Ok::<_, Diagnostic>(FontSlot {
-            weight: css_weight_axis(weight).map_err(diag::err_internal)?,
-            ..FontSlot::of(book.file(font_file(family)).map_err(diag::err_internal)?)
-        })
+    let face = |family: &str, italic: bool, weight: &str| -> Result<Option<FontSlot>, Diagnostic> {
+        let Some(row) = registry_face(family, italic) else { return Ok(None) };
+        let weight = if row.variable { css_weight_axis(weight).map_err(diag::err_internal)? } else { None };
+        Ok(Some(FontSlot { weight, ..FontSlot::of(book.file(row.file).map_err(diag::err_internal)?) }))
     };
-    let regular = slot(
-        &style.font_family,
-        style.font_weight.as_deref().unwrap_or("400"),
-    )?;
-    let heading_family = if style.heading_font_family.is_empty() {
-        &style.font_family
-    } else {
-        &style.heading_font_family
+    let stand_in = |family: &str| Ok::<_, Diagnostic>(FontSlot::of(book.file(font_file(family)).map_err(diag::err_internal)?));
+    let text_weight = style.font_weight.as_deref().unwrap_or("400");
+    let regular = match face(&style.font_family, false, text_weight)? {
+        Some(regular) => regular,
+        None => stand_in(&style.font_family)?,
     };
-    // `_face_for(primary, "italic", text_axis)` and, at the bold axis, the bold italic.
-    let italic = |weight: &str| -> Result<Option<FontSlot>, Diagnostic> {
-        let Some(name) = italic_font_file(&style.font_family) else { return Ok(None) };
-        let file = book.file(name).map_err(diag::err_internal)?;
-        Ok(Some(FontSlot { weight: css_weight_axis(weight).map_err(diag::err_internal)?, ..FontSlot::of(file) }))
+    let heading_family = if style.heading_font_family.is_empty() { &style.font_family } else { &style.heading_font_family };
+    let heading = match face(heading_family, false, &style.heading_font_weight)? {
+        Some(heading) => heading,
+        None => stand_in(heading_family)?,
     };
     Ok(FontSlots {
-        italic: italic(style.font_weight.as_deref().unwrap_or("400"))?,
-        bold_italic: italic(&style.bold_font_weight)?,
-        bold: Some(slot(&style.font_family, &style.bold_font_weight)?),
-        heading: Some(slot(heading_family, &style.heading_font_weight)?),
+        italic: face(&style.font_family, true, text_weight)?,
+        bold_italic: face(&style.font_family, true, &style.bold_font_weight)?,
+        bold: face(&style.font_family, false, &style.bold_font_weight)?,
+        heading: Some(heading),
         mono: Some(FontSlot::of(book.file(MONO_FILE).map_err(diag::err_internal)?)),
         ..FontSlots::new(regular)
     })
 }
 
-/// Whether runs of `style` can be italic: the family ships an italic file to measure them against.
-pub fn has_italic(style: &MdsvgStyle) -> bool {
-    italic_font_file(&style.font_family).is_some()
-}
-
 /// `board_title_spec` and `title_renderer`: a board title's size by its semantic `level` (the count of
-/// titled boards from the root down to it) and its weight, in the title family. Level 1 and an
-/// authored level read the heading ramp; a deeper title reads the section ramp, H2 first. The root's
-/// title is spaced on the body's line grid, a nested one in the chrome's.
+/// titled boards from the root down to it, or its authored `style.title.level`) and its weight, in the
+/// title family. Level 1 and an authored level read the heading ramp; a deeper title reads the
+/// section ramp, H2 first. The root's title is spaced on the body's line grid, a nested one in the
+/// chrome's.
 pub fn title_overrides(style: &Style, level: u32, root: bool) -> Result<Overrides, Diagnostic> {
-    if let Engine::Value(_) = style.title.base.level {
-        return Err(Diagnostic::refused(refuse!(
-            "a board title with an authored `style.title.level` is not supported"
-        )));
-    }
-    let size = if level >= 2 {
+    let authored = authored_title_level(style).is_some();
+    let size = if level >= 2 && !authored {
         let sections = heading_ramp(style, "section")?;
         let at = (level as usize).min(sections.len() + 1).saturating_sub(2);
         *sections.get(at).ok_or_else(|| diag::err_internal("style.fonts.section.sizes is empty"))?
@@ -392,6 +417,14 @@ pub fn title_overrides(style: &Style, level: u32, root: bool) -> Result<Override
         font_family: Some(style.title.font.family.as_str().to_string()),
         margin_scale: if root { MarginScale::Prose } else { MarginScale::Chrome },
     })
+}
+
+/// The integer `style.title.level` a board authors over its counted level (`'auto'` counts).
+pub fn authored_title_level(style: &Style) -> Option<u32> {
+    match style.title.base.level {
+        Engine::Value(level) => Some(level),
+        Engine::Rule(_) => None,
+    }
 }
 
 /// `_prose_char_ratio`: the mean width of real prose in the body face, as a fraction of its size.

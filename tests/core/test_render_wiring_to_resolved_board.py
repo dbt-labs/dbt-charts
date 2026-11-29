@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from .._lookup import render_via
 from ._svg_render import PINNED_RENDER_TIME
 
@@ -80,6 +82,9 @@ class TestRendererWiring:
 
         assert callable(build_resolved_board_static)
 
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_render_produces_svg(self):
         """End-to-end smoke: render() produces valid SVG after wiring."""
 
@@ -88,6 +93,9 @@ class TestRendererWiring:
         result = render_via(executor, board, format="svg", variables={}).output
         assert isinstance(result, str) and "<svg" in result
 
+    @pytest.mark.legacy_render(
+        "draws against a MagicMock executor whose rows are not a real run's results"
+    )
     def test_render_produces_html(self):
         """End-to-end: html format still works."""
 

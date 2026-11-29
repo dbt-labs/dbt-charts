@@ -311,7 +311,7 @@ pub(crate) fn vega_title_block(chart: &Value) -> Result<(f64, f64), String> {
             .ok_or_else(|| {
                 format!("chart {chart_id}: a subtitle needs title_style.subtitle.font.size")
             })?;
-        subtitle_size + crate::constants::layout::VEGA_SUBTITLE_PADDING
+        subtitle_size + ::layout::facet::constants::VEGA_SUBTITLE_PADDING
     } else {
         0.0
     };

@@ -5,15 +5,16 @@
 
 use board_model::chart::Chart;
 use board_model::facet::DisplayText;
-use board_model::style::charts::ChartsStyle;
+use board_model::style::board::ChartTitleStyle;
 use board_model::style::style::Style;
-use board_model::variable_value::VariableValue;
 use model_core::{Patch, Tri};
-use diagnostic::{codes, refuse, Code, Diagnostic, Level};
+use diagnostic::{codes, diag, refuse, Code, Diagnostic, Level};
 use indexmap::IndexMap;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::bound::Failure;
+use crate::style::title::walked_title;
+use crate::style::{set, Tier, Tiers};
 
 /// The site production links error codes to when the host sets none (`_docs_site.py::DEFAULT_DOCS_SITE_URL`).
 pub const DEFAULT_DOCS_SITE: &str = "https://docs.dbtcharts.com";
@@ -50,7 +51,7 @@ impl FailedText {
         }
         let message = diagnostic.message().map_err(|e| Diagnostic::from(e.to_string()))?;
         let href = doc_url(code, docs_site);
-        checked_href(&href)?;
+        crate::links::checked_href(&href)?;
         Ok(FailedText {
             code: code.id.to_string(),
             href,
@@ -95,89 +96,62 @@ pub fn display_message(message: String, query: Option<&str>) -> String {
     }
 }
 
-/// `svg_utils.checked_href` (svg_utils.py:80-95): `href` has no scheme or an `http`, `https` or
-/// `mailto` one. A browser reads the scheme after dropping leading C0 controls and spaces and every
-/// tab, LF and CR, case-folded (`links.py:34`, `[a-z][a-z0-9+.\-]*` before a `:`).
-pub fn checked_href(href: &str) -> Result<(), Diagnostic> {
-    let normalized: String = href
-        .trim_start_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .to_lowercase();
-    let mut chars = normalized.char_indices();
-    if !chars.next().is_some_and(|(_, c)| c.is_ascii_lowercase()) {
-        return Ok(());
-    }
-    let end = chars
-        .find(|&(_, c)| !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-')))
-        .map_or(normalized.len(), |(i, _)| i);
-    let scheme = &normalized[..end];
-    if !normalized[end..].starts_with(':') || matches!(scheme, "http" | "https" | "mailto") {
-        return Ok(());
-    }
-    Err(Diagnostic::new(
-        &codes::ERR_LINK_SCHEME_UNSAFE_AT_RENDER,
-        [("href", json!(href)), ("scheme", json!(scheme))],
-    ))
-}
-
 /// A failed chart's authored title (a KPI's label, a callout's title), filled from the board's
 /// variables alone as production fills it (`title_band.py::failed_title_text`): none when it has
 /// none, and none when filling it fails (it reads a query result), because the card reports the
 /// failure and raw template text is never drawn. A construct the engine does not fill stays the
 /// chart's refusal, as a healthy chart's title does.
-pub fn title(chart: &Chart, variables: &IndexMap<String, VariableValue>) -> Result<Option<String>, Diagnostic> {
+pub fn title(chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String>, Diagnostic> {
     let authored = match chart {
         Chart::Kpi(kpi) => kpi.label.as_ref().map(DisplayText::as_str),
         Chart::Callout(callout) => callout.title.as_ref().map(DisplayText::as_str),
         Chart::Table(table) => table.shared.title.as_ref().map(DisplayText::as_str),
         Chart::Pie(pie) | Chart::Donut(pie) => pie.radial.shared.title.as_ref().map(DisplayText::as_str),
         Chart::Scatter(scatter) => scatter.cartesian.shared.title.as_ref().map(DisplayText::as_str),
-        Chart::Bar(bar) | Chart::Histogram(bar) => bar.cartesian.shared.title.as_ref().map(DisplayText::as_str),
+        Chart::Bar(bar) | Chart::Histogram(bar) | Chart::Funnel(bar) => bar.cartesian.shared.title.as_ref().map(DisplayText::as_str),
         Chart::Line(line) => line.cartesian.shared.title.as_ref().map(DisplayText::as_str),
+        Chart::Heatmap(heatmap) => heatmap.cartesian.shared.title.as_ref().map(DisplayText::as_str),
         Chart::SparkBar(spark) => spark.shared.title.as_ref().map(DisplayText::as_str),
         _ => None,
     };
     let Some(text) = authored.filter(|text| !text.is_empty()) else { return Ok(None) };
-    match crate::display_text::render_text(text, variables, &IndexMap::new(), &IndexMap::new()) {
-        Ok(filled) => Ok(Some(filled).filter(|filled| !filled.is_empty())),
+    match crate::display_text::render_text_in(text, &run.variables, &run.builtins, &IndexMap::new(), &IndexMap::new()) {
+        Ok(filled) => {
+            run.env.charge_text(text, &filled)?;
+            Ok(Some(filled).filter(|filled| !filled.is_empty()))
+        }
         Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id => Err(refusal),
         Err(_) => Ok(None),
     }
 }
 
-/// A failed chart draws its title in the board's tier font, which is what production draws unless its family
-/// sets a title leaf (`own_title_fonts`); that face is not walked here, so a title leaf set at the family, in
-/// the chart's own `style:` or the scope, is refused by name.
-pub fn refuse_title_style(chart: &Chart, own: &Patch<Style>, charts: &ChartsStyle) -> Result<(), Diagnostic> {
-    let family = match chart {
-        Chart::Table(_) => {
-            !matches!(own.charts.table.titled.title, Tri::Unset) || charts.table.titled.title.is_some()
-        }
-        Chart::Pie(_) => !matches!(own.charts.pie.titled.title, Tri::Unset) || charts.pie.titled.title.is_some(),
+/// The title face a failed chart draws in over `scope` (`own_title_fonts`): the scope's `charts.title`
+/// with each leaf taken from the chart's own tier, then its family's, their named fonts expanded. A
+/// donut's title (which tier a donut's own or family title merges from is not walked) is refused by name.
+pub fn title_style(chart: &Chart, own: &Patch<Style>, scope: &Style, public_id: &str) -> Result<ChartTitleStyle, Diagnostic> {
+    let charts = &scope.charts;
+    let (own_title, family_title) = match chart {
+        Chart::Table(_) => (set(&own.charts.table.titled.title), charts.table.titled.title.as_ref()),
+        Chart::Pie(_) => (set(&own.charts.pie.titled.title), charts.pie.titled.title.as_ref()),
+        Chart::Bar(_) | Chart::Funnel(_) => (set(&own.charts.bar.cartesian.titled.title), charts.bar.cartesian.titled.title.as_ref()),
+        // `family_slots!` folds a histogram's own style into `charts.bar`.
+        Chart::Histogram(_) => (set(&own.charts.bar.cartesian.titled.title), charts.histogram.cartesian.titled.title.as_ref()),
+        Chart::Line(_) => (set(&own.charts.line.cartesian.titled.title), charts.line.cartesian.titled.title.as_ref()),
+        Chart::Scatter(_) => (set(&own.charts.scatter.cartesian.titled.title), charts.scatter.cartesian.titled.title.as_ref()),
+        Chart::Heatmap(_) => (set(&own.charts.heatmap.cartesian.titled.title), charts.heatmap.cartesian.titled.title.as_ref()),
         Chart::Donut(_) => {
-            !matches!(own.charts.pie.titled.title, Tri::Unset)
+            let sets = !matches!(own.charts.pie.titled.title, Tri::Unset)
                 || charts.pie.titled.title.is_some()
                 || matches!(own.charts.donut.as_ref(), Tri::Value(d) if !matches!(d.titled.title, Tri::Unset))
-                || charts.donut.as_ref().is_some_and(|d| !matches!(d.titled.title, Tri::Unset))
+                || charts.donut.as_ref().is_some_and(|d| !matches!(d.titled.title, Tri::Unset));
+            if sets {
+                return Err(Diagnostic::refused(refuse!("a failed chart whose own or family style sets its title is not supported")));
+            }
+            (None, None)
         }
-        Chart::Bar(_) => {
-            !matches!(own.charts.bar.cartesian.titled.title, Tri::Unset) || charts.bar.cartesian.titled.title.is_some()
-        }
-        Chart::Histogram(_) => {
-            !matches!(own.charts.bar.cartesian.titled.title, Tri::Unset) || charts.histogram.cartesian.titled.title.is_some()
-        }
-        Chart::Line(_) => {
-            !matches!(own.charts.line.cartesian.titled.title, Tri::Unset) || charts.line.cartesian.titled.title.is_some()
-        }
-        Chart::Scatter(_) => {
-            !matches!(own.charts.scatter.cartesian.titled.title, Tri::Unset) || charts.scatter.cartesian.titled.title.is_some()
-        }
-        _ => false,
+        _ => (None, None),
     };
-    if family {
-        return Err(Diagnostic::refused(refuse!("a failed chart whose own or family style sets its title is not supported")));
-    }
-    Ok(())
+    let tiers = Tiers { own: Tier { title: own_title, ..Tier::default() }, family: Tier { title: family_title, ..Tier::default() }, charts };
+    let (own_at, family_at) = (format!("charts.{public_id}.style.title"), format!("style.charts.{}.title", crate::board::family(chart)));
+    walked_title(&tiers, &scope.fonts, (&own_at, &family_at))?.ok_or_else(|| diag::err_internal("the total style ends every title walk"))
 }

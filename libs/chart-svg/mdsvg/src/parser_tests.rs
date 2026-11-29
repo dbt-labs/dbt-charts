@@ -304,7 +304,7 @@ fn test_ordered_list() {
         panic!("expected list")
     };
     assert_eq!(ol.items.len(), 3);
-    assert_eq!(ol.start, Start::Number(1));
+    assert_eq!(ol.start, Start::Number("1".to_string()));
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn test_ordered_list_custom_start() {
     let AnyBlock::OrderedList(ol) = &doc[0] else {
         panic!("expected list")
     };
-    assert_eq!(ol.start, Start::Number(5));
+    assert_eq!(ol.start, Start::Number("5".to_string()));
 }
 
 #[test]
@@ -575,7 +575,7 @@ fn test_flat_ordered_text_and_start() {
     let AnyBlock::OrderedList(ol) = &doc[0] else {
         panic!("expected list")
     };
-    assert_eq!(ol.start, Start::Number(1));
+    assert_eq!(ol.start, Start::Number("1".to_string()));
     assert_eq!(ol.items.len(), 3);
     assert_eq!(item_text(&ol.items[0]), "one");
 }
@@ -595,7 +595,7 @@ fn test_ordered_custom_start() {
     let AnyBlock::OrderedList(ol) = &doc[0] else {
         panic!("expected list")
     };
-    assert_eq!(ol.start, Start::Number(5));
+    assert_eq!(ol.start, Start::Number("5".to_string()));
     assert_eq!(ol.items.len(), 2);
 }
 
@@ -941,21 +941,30 @@ fn ordered_start(markdown: &str) -> Start {
 
 #[test]
 fn test_ordered_start_reads_a_non_ascii_digit_like_python_int() {
-    assert_eq!(ordered_start("\u{661}. item"), Start::Number(1));
-    assert_eq!(ordered_start("\u{966}\u{967}. item"), Start::Number(1));
+    assert_eq!(ordered_start("\u{661}. item"), Start::Number("1".to_string()));
+    assert_eq!(ordered_start("\u{966}\u{967}. item"), Start::Number("1".to_string()));
 }
 
 #[test]
 fn test_ordered_start_holds_the_widest_number_it_counts() {
     assert_eq!(
         ordered_start(&format!("{}. item", u128::MAX)),
-        Start::Number(u128::MAX)
+        Start::Number(u128::MAX.to_string())
     );
 }
 
 #[test]
-fn test_ordered_start_past_u128_is_named_not_a_panic() {
+fn test_ordered_start_past_u128_is_an_unbounded_int() {
     let digits = format!("{}0", u128::MAX);
+    assert_eq!(
+        ordered_start(&format!("00{digits}. item")),
+        Start::Number(digits)
+    );
+}
+
+#[test]
+fn test_ordered_start_past_pythons_int_limit_is_named_not_a_panic() {
+    let digits = "9".repeat(4301);
     assert_eq!(
         ordered_start(&format!("{digits}. item")),
         Start::TooLarge(digits)
@@ -1016,7 +1025,7 @@ fn rewrite_text_images_leaves_image_syntax_in_a_code_span_or_fence_as_text() {
 fn rewrite_text_images_refuses_a_rewrite_that_reshapes_other_markdown() {
     // The resolved URL holds a space, so the rewritten text parses to different blocks.
     let got = rewrite_text_images("![a](/img/a.png)", |_| Ok::<_, std::convert::Infallible>("x y".to_string()));
-    assert!(matches!(got, Err(TextImageError::Reshaped)));
+    assert!(matches!(got, Err(TextImageError::Reshaped(url)) if url == "/img/a.png"));
 }
 
 #[test]

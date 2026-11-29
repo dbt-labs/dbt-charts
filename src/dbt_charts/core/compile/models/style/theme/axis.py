@@ -769,8 +769,8 @@ class ScaleContinuousStyle(ScaleDomainValidationMixin):
         description=(
             "Scale type override; pow, sqrt and symlog bend only a scatter's axes. "
             "'log' draws on a scatter's x and y and on a line or area chart's y; a bar "
-            "rejects it. On a line, area, bar or histogram, 'pow'/'sqrt'/'symlog' leave "
-            "the measure axis linear. "
+            "rejects it. A chart other than a scatter or heatmap rejects "
+            "'pow'/'sqrt'/'symlog' with an error. "
             "'temporal' is a dbt charts escape hatch for a cartesian x-axis: it "
             "forces a continuous temporal scale instead of the auto-inferred "
             "ordinal/nominal bucketed type, which is required before an "
@@ -1009,14 +1009,6 @@ class TooltipStyle(BaseModel):
             "edge-flush wedge in the box's left padding instead. Theme always "
             "provides this."
         )
-    )
-    max_rows: int = Field(
-        ge=1,
-        description=(
-            "Series rows a multi-row (x-unified) tooltip shows before folding "
-            "the rest into '+N'. One series past the cap shows as its own row "
-            "instead of '+1'. Theme always provides this."
-        ),
     )
     group_limit: int = Field(
         ge=1,

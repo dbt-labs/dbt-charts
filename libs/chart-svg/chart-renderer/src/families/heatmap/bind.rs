@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     bind_cells, CellLabeling, color_categories, date_color, date_color_extent, date_legend_ticks,
-    drop_invalid_color_rows, legend_date_label, legend_labels, tooltip_value_title, Cell, CellFill, CellMarks, CellPaint,
+    drop_invalid_color_rows, legend_labels, tooltip_value_title, Cell, CellFill, CellMarks, CellPaint,
     CategoryScale, ColorKind, GradientColors, HeaderFmt, HeatmapResolved, SYMBOL_LEGEND_TICK_COUNT, FLAT_COLOR,
 };
 use crate::common::{MirrorGhost};
@@ -98,8 +98,8 @@ impl Prelude {
             }
             _ => false,
         };
-        let (rows, x_grain) = date_dimension(&payload.schema.rows, &payload.rows, &r.x, &r.style.axis_x, true)?;
-        let (rows, y_grain) = date_dimension(&payload.schema.rows, &rows, &r.y, &r.style.axis_y, false)?;
+        let (rows, x_grain, _) = date_dimension(&payload.schema.rows, &payload.rows, &r.x, &r.style.axis_x.x_axis(), true)?;
+        let (rows, y_grain, _) = date_dimension(&payload.schema.rows, &rows, &r.y, &r.style.axis_y.x_axis(), false)?;
         let rows = r.flatten_color(rows);
         let categorical = categorical || r.is_flat();
         let types = if r.is_flat() {
@@ -118,7 +118,7 @@ impl Prelude {
             ColorKind::Gradient
         };
         if let Some(spec) = r.patterns.spec() {
-            let ramp = spec.scale != crate::pattern::Scale::Category;
+            let ramp = spec.scale != board_model::palette::PatternKind::Categorical;
             match kind {
                 ColorKind::Dates => return Err(format!("heatmap: pattern on {:?}: a date column has no pattern scale", spec.field).into()),
                 ColorKind::Categories if ramp => return Err(format!("heatmap: pattern on {:?}: a ramp scale needs a numeric color column", spec.field).into()),
@@ -193,14 +193,14 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
 
     let gradient_labels = match &coloring {
         Coloring::Gradient { ticks, scale, .. } => {
-            legend_labels(ticks, r.style.tooltip_format.as_ref().map(|f| f.spec.as_str()), scale.as_ref())?
+            legend_labels(ticks, r.style.tooltip_format.as_ref().map(|f| f.spec.as_str()), scale.as_ref().and_then(ContinuousColor::pivot_span))?
         }
         Coloring::Categories(_) | Coloring::DateGradient { .. } => Vec::new(),
     };
     let legend_title = crate::families::legend::legend_title_text(&r.color, &r.legend, &r.field_labels)?;
     // The mirror's ghost rule layer strokes the same color, which turns a numeric
     // gradient into a symbol legend too: a stroked circle per rung.
-    let ramp_legend = r.patterns.spec().is_some_and(|spec| spec.scale != crate::pattern::Scale::Category);
+    let ramp_legend = r.patterns.spec().is_some_and(|spec| spec.scale != board_model::palette::PatternKind::Categorical);
     let ladder = if ghost.is_some() || ramp_legend { symbol_ladder(&r, &coloring, &gradient_labels)? } else { Vec::new() };
 
     let (x_first_seen, y_first_seen) = (first_appearance(&rows, &r.x), first_appearance(&rows, &r.y));
@@ -266,8 +266,8 @@ fn symbol_ladder(r: &HeatmapResolved, coloring: &Coloring, labels: &[String]) ->
             .map(|(label, &tick)| {
                 let colors = GradientColors::new(&r.style.color_gradient, scale.as_ref());
                 let fill = match r.patterns.spec() {
-                    Some(spec) if spec.scale != crate::pattern::Scale::Category => {
-                        let end = if spec.scale == crate::pattern::Scale::Diverging && tick < 0.0 { min } else { max };
+                    Some(spec) if spec.scale != board_model::palette::PatternKind::Categorical => {
+                        let end = if spec.scale == board_model::palette::PatternKind::Diverging && tick < 0.0 { min } else { max };
                         r.patterns.step(r.patterns.step_of(tick, *min, *max)?, &colors.at(*min, *max, *end)?)?.swatch("none", 0.0).fill
                     }
                     _ => colors.at(*min, *max, tick)?,
@@ -278,7 +278,7 @@ fn symbol_ladder(r: &HeatmapResolved, coloring: &Coloring, labels: &[String]) ->
         Coloring::DateGradient { min, max, aware } => {
             date_legend_ticks(*min, *max, SYMBOL_LEGEND_TICK_COUNT, r.legend.values.as_deref(), *aware)?
                 .into_iter()
-                .map(|day| Ok((legend_date_label(day, *aware)?, date_color(*min, *max, day))))
+                .map(|day| Ok((::bind::temporal::date_label(day, *aware, true)?, date_color(*min, *max, day))))
                 .collect()
         }
         Coloring::Categories(_) => Ok(Vec::new()),

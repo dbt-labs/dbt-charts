@@ -6,12 +6,11 @@
 //! `footer_text_width`, `_footer_row_width`) for the width a board asks for, and `chart-renderer/src/board.rs`
 //! (`footer_attribution_svg`, `render_board_in_scope`) for the row it draws.
 //!
-//! A timestamp directive d3 and Python do not print alike (`%z`, `%T`, `%F` ...) is refused by name.
+//! The timestamp prints through `d3rs::py_strftime`, production's `portable_strftime`.
 
-use bind::font_stack::with_emoji;
 use board_model::style::page::{TimestampAlign, TimestampPosition};
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use fancy_regex::Regex;
 use measure::shaped::{Font, FontBook};
 use scene::{Attrs, Chars, Child, Element, Escape, Node};
@@ -45,9 +44,6 @@ static SAMPLE_INSTANTS: LazyLock<Vec<jiff::Timestamp>> = LazyLock::new(|| {
     out
 });
 
-/// The brand `_bake_theme_words` (`resolve/style/board.py`) fills the `auto` words with.
-const BRAND_NAME: &str = "dbt Charts";
-
 /// `body`'s own footer: at the root the footer row's minimum width. A title and text band is
 /// `prose.rs`'s, and a variables band is not modeled.
 /// A footer or timestamp left on `auto` takes the words of the active board language.
@@ -68,7 +64,7 @@ fn row_width(style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
         return Ok(0.0);
     }
     let family = style.font.family.as_str();
-    let mut width = Attribution::measure(&footer_text(style)?, footer.brand_weight, footer.font.size, family, book)?.width();
+    let mut width = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, footer.font.size, family, book)?.width();
     let stamp = &style.timestamp;
     if stamp.visible && stamp.position == TimestampPosition::Footer {
         width += stamp.gap.get();
@@ -78,32 +74,10 @@ fn row_width(style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
 }
 
 fn advance(book: &FontBook, text: &str, family: &str, size: f64, weight: f64) -> Result<f64, Diagnostic> {
-    let font = Font { family, size, weight: weight as f32, italic: false };
+    let font = Font { family, size, weight: Some(weight as f32), italic: false };
     let measured = if weight == 400.0 { book.raw_advance(text, &font) } else { book.weighted_advance(text, &font) };
     measured.map_err(diag::err_internal)
 }
-
-/// The footer's words, the active board language's when left on `auto`.
-fn footer_text(style: &Style) -> Result<String, Diagnostic> {
-    match style.footer.text.as_str() {
-        "auto" => display_text::language::tr("footer.made_with", None, &[("brand", BRAND_NAME)]).map_err(diag::err_internal),
-        text => Ok(text.to_string()),
-    }
-}
-
-/// The timestamp's strftime format, the board language's words around the time and date when left on `auto`.
-fn stamp_format(style: &Style) -> Result<String, Diagnostic> {
-    match style.timestamp.format.as_str() {
-        "auto" => display_text::language::tr("footer.data_as_of", None, &[("time", "%H:%M %Z"), ("date", "%-d %b %Y")])
-            .map_err(diag::err_internal),
-        format => Ok(format.to_string()),
-    }
-}
-
-/// Production's `format_d3.py::VEGA_SAFE_TIME_DIRECTIVES`, the directives d3's formatter and
-/// `portable_strftime` print alike, plus a literal `%`. `%s` reads the host's zone and `%f`/`%g`
-/// print their modifier forms differently, so they are not in it.
-const SHARED_DIRECTIVES: &str = "aAbBcdeGHIjLmMpqQSuUVwWxXyY%";
 
 /// The widest the timestamp prints over [`SAMPLE_INSTANTS`] in the active board zone, each digit
 /// swapped for the face's widest one: digits are proportional, so no one instant is the widest.
@@ -127,42 +101,14 @@ fn widest_stamp(style: &Style, book: &FontBook, family: &str, size: f64) -> Resu
 /// The timestamp row's text for the render at `rendered_at`, printed in the active board zone
 /// (`portable_strftime(data_as_of.astimezone(zone), format)`).
 pub fn stamp_text(style: &Style, rendered_at: jiff::Timestamp) -> Result<String, Diagnostic> {
-    let utc_ms = rendered_at.as_millisecond();
-    let wall = bind::time_zone::wall_ms(utc_ms).map_err(diag::err_internal)?;
-    let (_, abbreviation) = bind::time_zone::zone_names(utc_ms).map_err(diag::err_internal)?;
-    strftime(style, wall as f64, &abbreviation)
+    strftime(style, &bind::time_zone::py_instant(rendered_at).map_err(diag::err_internal)?)
 }
 
-/// The timestamp format printed at the wall clock `wall_ms` (a zone's clock read as UTC milliseconds) in the
-/// active time locale: `%Z` is the zone's abbreviation (d3's `%Z` is the offset). A directive the two
-/// formatters do not share is refused by name.
-fn strftime(style: &Style, wall_ms: f64, zone_abbreviation: &str) -> Result<String, Diagnostic> {
-    let format = stamp_format(style)?;
-    let mut spec = String::new();
-    let mut chars = format.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            spec.push(c);
-            continue;
-        }
-        // `-`, `_` and `0` are padding modifiers of the directive after them.
-        let modifier = chars.next_if(|m| "-_0".contains(*m));
-        let Some(directive) = chars.next() else {
-            spec.push('%');
-            continue;
-        };
-        if directive == 'Z' && modifier.is_none() {
-            spec.push_str(zone_abbreviation);
-        } else if SHARED_DIRECTIVES.contains(directive) {
-            spec.push('%');
-            spec.extend(modifier);
-            spec.push(directive);
-        } else {
-            return Err(Diagnostic::refused(refuse!("a timestamp format with the directive %{directive} is not supported")));
-        }
-    }
+/// The timestamp format printed at `instant` in the active time locale.
+fn strftime(style: &Style, instant: &d3rs::py_strftime::Instant) -> Result<String, Diagnostic> {
+    let format = bind::theme_words::stamp_format(style)?;
     let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
-    d3rs::time_format::format(&spec, wall_ms, 0.0, &locale).map_err(diag::err_internal)
+    d3rs::py_strftime::portable_strftime(&format, instant, &locale).map_err(diag::err_internal)
 }
 
 /// The footer's text split around the brand phrase, each run measured (`footer_text_width`,
@@ -267,7 +213,7 @@ fn wrap_step(style: &Style, book: &FontBook, page_width: f64, stamp: &str) -> Re
     if !(footer.visible && stamp_style.visible && stamp_style.position == TimestampPosition::Footer) {
         return Ok(0.0);
     }
-    let credit = Attribution::measure(&footer_text(style)?, footer.brand_weight, footer.font.size, footer.font.family.as_str(), book)?;
+    let credit = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, footer.font.size, footer.font.family.as_str(), book)?;
     let row = advance(book, stamp, stamp_style.font.family.as_str(), stamp_style.font.size, 400.0)? + stamp_style.gap.get() + credit.width();
     Ok(if row > page_width - 2.0 * style.frame.margin { stamp_style.font.size * stamp_style.font.line_height } else { 0.0 })
 }
@@ -292,8 +238,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
     let padding = style.frame.margin;
     let footer_x = page.width - padding;
     let footer_y = page.height - footer.y_offset;
-    let emoji = &style.font.emoji;
-    let family = &with_emoji(footer.font.family.as_str(), emoji);
+    let family = footer.font.family.as_str();
     let mut nodes = Vec::new();
     let mut footer_width = 0.0;
     let wrap = wrap_step(style, book, page.width, stamp)?;
@@ -313,7 +258,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
             nodes.push(Node::element(element("line", line, vec![])));
             nodes.push(Node::chars(Chars::new("\n", Escape::Attr)));
         }
-        let attribution = Attribution::measure(&footer_text(style)?, footer.brand_weight, size, family, book)?;
+        let attribution = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, size, family, book)?;
         let (runs, width) = attribution.place(footer_x);
         footer_width = width;
         for (run, brand, end) in runs {
@@ -356,7 +301,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
             .set("text-anchor", anchor)
             .num("font-size", stamp_style.font.size)
             .set("fill", stamp_style.font.color.as_str())
-            .set("font-family", with_emoji(stamp_style.font.family.as_str(), emoji))
+            .set("font-family", stamp_style.font.family.as_str())
             .set("style", "font-variant-numeric: tabular-nums lining-nums;");
         Node::element(element("text", attrs, text(stamp)))
     });

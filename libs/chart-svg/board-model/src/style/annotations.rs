@@ -8,8 +8,11 @@
 //!
 //! A Python subclass that overrides a field cannot be `#[flatten]` composition
 //! (the key would repeat), so those subclasses are models of their own and share
-//! the unchanged fields through [`FontSlot`] and [`TextMarkRest`], which have no
-//! Python counterpart.
+//! the unchanged fields through [`FontSlot`], [`TextMarkLook`] and [`TextMarkNudge`], which have
+//! no Python counterpart. The text mark's two are split where production's field order puts a
+//! subclass's own `position` between them. `FontSlot` stays whole: it is the unit a named font
+//! expands into, so an annotation font's `color` comes after its other fields, where production's
+//! comes second.
 
 use crate::facet::{Color, Facet, FontFamily};
 use crate::rule::Auto;
@@ -133,6 +136,13 @@ impl Dasharray {
     }
 }
 
+/// The text the color pass reads, as it reads every string leaf of a style.
+impl AsRef<str> for Dasharray {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 fn is_number(t: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     match t.split_once('.') {
@@ -160,6 +170,8 @@ impl TryFrom<&str> for Dasharray {
         ))
     }
 }
+
+model_core::resolved_from_str!(Dasharray);
 
 impl TryFrom<String> for Dasharray {
     type Error = String;
@@ -252,7 +264,7 @@ pub struct FontSlot {
 
 /// The font of an annotation's text: the fields the engine sets type with.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(shorthand = "extends")]
+#[model(shorthand = "extends", font_slot = "slot")]
 pub struct AnnotationFontStyle {
     #[flatten]
     pub slot: FontSlot,
@@ -262,7 +274,7 @@ pub struct AnnotationFontStyle {
 
 /// A rule's label font, whose color may follow the rule's line.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(shorthand = "extends")]
+#[model(shorthand = "extends", font_slot = "slot")]
 pub struct RuleFontStyle {
     #[flatten]
     pub slot: FontSlot,
@@ -333,10 +345,10 @@ pub struct AnnotationTextBoxStyle {
     pub stroke: Option<AnnotationBoxStrokeStyle>,
 }
 
-/// The text-mark fields every annotation text slot shares. The global text mark
-/// has none of them to fall back to, so each is `local`.
+/// The text-mark fields every annotation text slot shares between its font and its position. The
+/// global text mark has none of them to fall back to, so each is `local`.
 #[derive(Debug, Clone, PartialEq, Model)]
-pub struct TextMarkRest {
+pub struct TextMarkLook {
     /// Width of the canvas-colored outline behind the text, in pixels; 0 draws
     /// none. `auto` draws a 3px outline only on text that overlaps a bar, point
     /// or area fill.
@@ -348,6 +360,11 @@ pub struct TextMarkRest {
     /// Box drawn behind the text.
     #[model(local)]
     pub r#box: AnnotationTextBoxStyle,
+}
+
+/// The text-mark fields every annotation text slot shares after its position.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct TextMarkNudge {
     /// Horizontal nudge after placement, in pixels.
     #[model(local)]
     pub dx: f64,
@@ -359,28 +376,32 @@ pub struct TextMarkRest {
 /// Annotation text: its font, halo, box, placement and nudge.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct AnnotationTextMarkStyle {
-    #[flatten]
-    pub rest: TextMarkRest,
     /// Text font style.
     #[model(inherit_slot = "Style.charts.font")]
     pub font: AnnotationFontStyle,
+    #[flatten]
+    pub look: TextMarkLook,
     /// Which side of the annotation the text sits on, and where along it.
     #[model(local)]
     pub position: AnnotationPositionStyle,
+    #[flatten]
+    pub nudge: TextMarkNudge,
 }
 
 /// A band's text, whose position may follow the band's direction.
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(constraint(range(max_width, gt = 0)))]
 pub struct BandTextMarkStyle {
-    #[flatten]
-    pub rest: TextMarkRest,
     /// Text font style.
     #[model(inherit_slot = "Style.charts.font")]
     pub font: AnnotationFontStyle,
+    #[flatten]
+    pub look: TextMarkLook,
     /// Which side of the band the text sits on, and where along it.
     #[model(local)]
     pub position: BandPositionStyle,
+    #[flatten]
+    pub nudge: TextMarkNudge,
     /// Width in pixels a band's text wraps to, in place of the band's own
     /// width; `auto` is a readable measure of about 28 characters, kept inside
     /// the plot.
@@ -391,28 +412,32 @@ pub struct BandTextMarkStyle {
 /// A rule's text.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct RuleTextMarkStyle {
-    #[flatten]
-    pub rest: TextMarkRest,
     /// Text font style.
     #[model(inherit_slot = "Style.charts.font")]
     pub font: RuleFontStyle,
+    #[flatten]
+    pub look: TextMarkLook,
     /// Which side of the rule the text sits on, and where along it.
     #[model(local)]
     pub position: RulePositionStyle,
+    #[flatten]
+    pub nudge: TextMarkNudge,
 }
 
 /// A note's text, plus the measure a note with no anchor wraps to.
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(constraint(range(max_width, gt = 0)))]
 pub struct NoteTextMarkStyle {
-    #[flatten]
-    pub rest: TextMarkRest,
     /// Text font style.
     #[model(inherit_slot = "Style.charts.font")]
     pub font: AnnotationFontStyle,
+    #[flatten]
+    pub look: TextMarkLook,
     /// Which side of the anchor the text sits on, and where along it.
     #[model(local)]
     pub position: NotePositionStyle,
+    #[flatten]
+    pub nudge: TextMarkNudge,
     /// Width in pixels a note with no anchor wraps its text to; `auto` is a
     /// readable measure of about 28 characters, kept inside the plot. A note
     /// anchored at a point does not wrap.

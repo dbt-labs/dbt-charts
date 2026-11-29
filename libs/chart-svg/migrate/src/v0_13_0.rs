@@ -71,7 +71,6 @@ use serde_json::Value as Json;
 use crate::decl::{
     bool_key, path, Declarations, Deletion, Grammars, Mapped, Move, Rewrote, ValueMap,
 };
-use crate::fields::Fields;
 use crate::pyrepr::repr_json;
 use crate::v0_12_0::{holder, value_at};
 
@@ -391,11 +390,9 @@ fn reveal_none(_doc: &Json, _source: &[String], value: &Json) -> Result<Rewrote,
 
 /// One identity move per place the grammar holds `outliers.reveal`.
 fn reveal_none_moves(g: &Grammars) -> Vec<Move> {
-    let mut fields = Fields::new(g.target_schema);
     let nesting = g.nesting_prefixes();
     let tail = path(&["outliers", "reveal"]);
-    fields
-        .paths(&BTreeSet::from([tail.clone()]))
+    g.paths_ending(&BTreeSet::from([tail.clone()]))
         .into_iter()
         .filter(|p| p.ends_with(&tail))
         .filter(|p| g.source_schema.path_exists(p, false))
@@ -427,8 +424,7 @@ fn range_input(_doc: &Json, _source: &[String], value: &Json) -> Result<Rewrote,
 fn range_input_moves(g: &Grammars) -> Vec<Move> {
     let tail = path(&["variables", "*", "input"]);
     let nesting = g.nesting_prefixes();
-    Fields::new(g.target_schema)
-        .paths(&BTreeSet::from([tail.clone()]))
+    g.paths_ending(&BTreeSet::from([tail.clone()]))
         .into_iter()
         .filter(|p| p.ends_with(&tail))
         .filter(|p| g.source_schema.path_exists(p, false))
@@ -469,11 +465,10 @@ fn data_domain(doc: &Json, source: &[String], value: &Json) -> Result<Rewrote, S
 
 /// One live identity move per place a scale target (the model with `hinge` beside
 /// `domain`) holds `domain`.
-fn data_domain_moves(g: &Grammars) -> Vec<Move> {
+pub(crate) fn data_domain_moves(g: &Grammars) -> Vec<Move> {
     let tail = path(&["domain"]);
     let nesting = g.nesting_prefixes();
-    Fields::new(g.source_schema)
-        .paths(&BTreeSet::from([tail.clone()]))
+    g.paths_ending(&BTreeSet::from([tail.clone()]))
         .into_iter()
         .filter(|p| p.ends_with(&tail) && g.target_schema.path_exists(p, false))
         .filter(|p| {

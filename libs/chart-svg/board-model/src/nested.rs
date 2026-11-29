@@ -73,6 +73,19 @@ pub fn with_nested_layout_gap(mut patch: StylePatch, kind: Option<GapLayout>) ->
     patch
 }
 
+/// `_with_compact_variable_controls`: every control of a nested board's variable band, the input and
+/// the row alike, at `style.variables.compact_height` (the theme's, `theme_compact`, unless a layer
+/// authors one). A nested band sits inside a card, where a control the size of the board's own reads
+/// as a second header; a height authored on this board or an ancestor wins.
+pub fn with_compact_variable_controls(patch: StylePatch, theme_compact: f64) -> StylePatch {
+    let compact = patch.variables.compact_height.unwrap_or(theme_compact);
+    let mut heights = StylePatch::default();
+    heights.variables.container_height = Some(compact);
+    heights.variables.input.height = Some(compact);
+    heights.merge(patch);
+    heights
+}
+
 /// What `compile_board_resolved_style` resolves for a nested board and what it hands its own
 /// children: the patch to resolve over the theme (scoped, background pinned, layout gap applied)
 /// and the patch the children inherit from (the same before the gap; a board that authored no style

@@ -8,21 +8,21 @@
 //! records no truncation warning, having no authored YAML line to point at.
 //!
 //! The constants and rules below are production's, each cited at its source
-//! (`chart-renderer/src/families/callout/placard.rs`, `callout.rs`): the card is pinned byte for byte
+//! (the placard and callout of `chart-renderer`'s retired `families/callout`, still cited as `placard.rs:N` and `callout.rs:N` below): the card is pinned byte for byte
 //! to recorded production output (`tests/it/placard_production.json`).
 //!
 //! `plan` is the lines at a width and the natural height; `draw` the nodes. [`ErrorTile::of`] reads the
-//! theme's `panel` and `stripe` roles, the chart title's ink and the board's emoji family;
+//! theme's `panel` and `stripe` roles and the chart title's ink;
 //! `tests/it/error_tile.rs` pins each law on edited styles, and `tests/it/failed_card.rs` replays
 //! `placard_production.json`, recorded by `record_placard.py`.
 
 use bind::failed::FailedText;
-use bind::font_stack::with_emoji;
 use board_model::facet::FontWeightValue;
 use board_model::palette::{self, ThemeColors};
-use board_model::style::board::EmojiMode;
+use board_model::style::board::ChartTitleStyle;
 use board_model::style::callout::CalloutElementStyle;
 use board_model::style::style::Style;
+use crate::family::{Constraints, Family, Layout};
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use measure::font_files::{font_file, MONO_FILE};
@@ -148,11 +148,10 @@ pub struct ErrorTile {
 }
 
 impl Face {
-    /// A resolved font as a face: its stack drawn under the board's emoji mode, its weight in the
-    /// form it was authored in.
-    pub fn of(family: &str, size: f64, weight: &FontWeightValue, color: &str, emoji: &EmojiMode) -> Self {
+    /// A resolved font as a face: its stack, its weight in the form it was authored in.
+    pub fn of(family: &str, size: f64, weight: &FontWeightValue, color: &str) -> Self {
         Self {
-            family: with_emoji(family, emoji),
+            family: family.to_string(),
             size,
             weight: Weight::of(weight),
             color: color.to_string(),
@@ -168,17 +167,17 @@ pub(super) fn bound_palettes(style: &Style) -> IndexMap<String, String> {
 }
 
 /// The theme's code font as markdown code and a placard's code line paint it (`code_family` of the
-/// chart style context), under the board's emoji mode.
+/// chart style context).
 pub(crate) fn code_family(style: &Style) -> Result<String, Diagnostic> {
     let family = style.text.code.boxed.font.as_ref().and_then(|font| font.family.as_ref()).ok_or_else(|| diag::err_internal("the theme's `text.code.font.family` is unset"))?;
-    Ok(with_emoji(family.as_str(), &style.font.emoji))
+    Ok(family.as_str().to_string())
 }
 
 impl ErrorTile {
     /// The tile a failed chart draws on `style`, the board scope's total style
     /// (`_build_resolved_error_tile`): the callout's structure on the theme's `panel` fill with
     /// `stripe` hairlines, no border width, all text in the chart title's ink. No tone color: a
-    /// failed chart is unavailable, not an alarm. Every font stack carries the board's emoji family.
+    /// failed chart is unavailable, not an alarm.
     pub fn of(style: &Style) -> Result<Self, Diagnostic> {
         let palettes = bound_palettes(style);
         let theme = ThemeColors { palettes: &palettes, roles: &style.roles, single_series: None, category: None };
@@ -188,7 +187,7 @@ impl ErrorTile {
         let ink = style.charts.title.font.color.as_str();
         let face = |element: &CalloutElementStyle| {
             let font = &element.font;
-            Face::of(font.family.as_str(), font.size, &font.weight, ink, &style.font.emoji)
+            Face::of(font.family.as_str(), font.size, &font.weight, ink)
         };
         let code = code_family(style)?;
         let (border, pad) = (&callout.border, &callout.padding);
@@ -228,21 +227,21 @@ const VEGA_TITLE_OFFSET: f64 = 4.0;
 
 impl ChartTitle {
     /// A failed chart's title band (`title_band.py::failed_title_metrics`): the first baseline under
-    /// the card's padding and the tile's top under the baseline, in the face a card of `width` gives
-    /// a title, with Vega's title offset.
-    pub fn metrics(style: &Style, width: f64, card_padding: f64) -> Result<TitleMetrics, Diagnostic> {
-        let (size, ..) = chart_title_spec(style, width)?;
+    /// the card's padding and the tile's top under the baseline, in the `title` face a card of `width` gives
+    /// it, with Vega's title offset.
+    pub fn metrics(style: &Style, title: &ChartTitleStyle, width: f64, card_padding: f64) -> Result<TitleMetrics, Diagnostic> {
+        let (size, ..) = chart_title_spec(style, title, width)?;
         let ascent = (size * TITLE_ASCENT_RATIO).round_ties_even();
         Ok(TitleMetrics { ascent: card_padding + ascent, tail: size + VEGA_TITLE_OFFSET - ascent })
     }
 
     /// The title `text` on the band `metrics` gives it, moved by the row's `shift` (`_failed_title`).
-    pub fn of(text: &str, style: &Style, width: f64, metrics: TitleMetrics, shift: TitleShift) -> Result<Self, Diagnostic> {
-        let (size, weight, family) = chart_title_spec(style, width)?;
-        let font = &style.charts.title.font;
+    pub fn of(text: &str, style: &Style, title: &ChartTitleStyle, width: f64, metrics: TitleMetrics, shift: TitleShift) -> Result<Self, Diagnostic> {
+        let (size, weight, family) = chart_title_spec(style, title, width)?;
+        let font = &title.font;
         Ok(Self {
             text: display_text::case::apply_case(text, font.case.as_str()).map_err(diag::err_internal)?,
-            face: Face::of(&family, size, &weight, font.color.as_str(), &style.font.emoji),
+            face: Face::of(&family, size, &weight, font.color.as_str()),
             baseline: metrics.ascent + shift.title_dy,
             tile_top: metrics.ascent + metrics.tail + shift.body_dy,
         })
@@ -251,6 +250,8 @@ impl ChartTitle {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrorCard {
+    /// The failed chart's public id, which an error names.
+    pub id: String,
     pub text: FailedText,
     pub tile: ErrorTile,
     /// The left edge of the title, shared with a healthy chart's title.
@@ -441,7 +442,7 @@ pub(super) fn card_rect(background: &str, border: &Border, w: f64, top: f64, h: 
 /// than the plan's natural height).
 pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
     let tile = &card.tile;
-    let (w, h) = (plan.width, height.max(plan.natural_height));
+    let (w, h) = (plan.width, height);
     let ink = tile.message.color.as_str();
     let body = &tile.message;
     let line_height = body.size * LINE_HEIGHT_RATIO;
@@ -526,14 +527,13 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64) -> Vec<Node> {
     vec![Node::new(Role::Chrome, svg, Shape::Svg { extent: Extent { width: w, height: h }, children })]
 }
 
-impl crate::family::Family for ErrorCard {
-    type Plan = Plan;
+impl Family for ErrorCard {
+    type Decisions = Plan;
 
-    fn plan(&self, env: &crate::family::Env, width: f64) -> Result<Plan, Diagnostic> {
-        plan(self, env.book, width)
-    }
-
-    fn draw(&self, plan: Plan, height: f64) -> Result<Vec<Node>, Diagnostic> {
-        Ok(draw(self, &plan, height))
+    fn layout(&self, c: &Constraints<Plan>, book: &FontBook) -> Result<Layout<Plan>, Diagnostic> {
+        c.refuse_unhonored("the error card")?;
+        let (plan, diagnostics) = c.decided(|| Ok((plan(self, book, c.width)?, Vec::new())))?;
+        let nodes = draw(self, &plan, c.height.resolve(&self.id, plan.natural_height, plan.natural_height)?);
+        Layout::card(nodes, plan.natural_height, None, plan, diagnostics)
     }
 }

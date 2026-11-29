@@ -25,6 +25,9 @@
 //!   axis left to fit against)
 //! - a non-numeric `sort.by`
 
+use ::bind::formats::locale::active_number_locale;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use diagnostic::Diagnostic;
 use ::bind::time_axis::{Grain as AxisGrain, TimeAxis};
 use std::collections::HashMap;
@@ -34,7 +37,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use ::bind::rows::color_domain_of;
-use crate::common::{format_y_label, symbol_radius, AxisStyle, Font, FormatSlot, Labeling, StyleChannel, TitleStyle};
+use crate::common::{format_y_label, symbol_radius, AxisStyle, ResolvedFormat, Labeling, StyleChannel};
 use ::bind::rows::{row_num, row_str, ChartSort};
 use crate::families::axis_caption::{vega_axis_format, AxisCaption, CaptionScale, NumericScale};
 use crate::families::layers::{
@@ -47,11 +50,11 @@ use ::bind::temporal::{infer_vega_type, VegaType};
 use crate::families::color_scale::{ContinuousColor, GradientAt};
 use crate::families::legend;
 use crate::families::facet_title::{layout_title, TitleLayout, TitleSource};
-use crate::families::multiples;
+use ::layout::facet::budget;
 use print::print;
 use measure::{FontBook, Measure};
 use crate::vega_fit;
-use crate::families::cartesian::band_edge;
+use ::layout::plot::annotation::axis_map::band_edge;
 use d3rs::scale::{Band, Continuous};
 use diagnostic::warn;
 use crate::layout::Rect;
@@ -113,7 +116,7 @@ pub(crate) struct LinearX {
     /// The axis's `tickMinStep`, capping `tick_count` at the domain's span.
     min_step: Option<f64>,
     /// The authored label format; unset, d3's default tick format.
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     /// The authored `labels.expr`, spoken over each tick's digits.
     expr: Option<String>,
     case: Option<String>,
@@ -131,7 +134,7 @@ impl LinearX {
     pub(crate) fn torn_by(mut self, ax_x: &AxisStyle) -> Self {
         if let Some(tear) = ax_x.grid.torn_baseline.as_ref().filter(|t| t.enabled) {
             self.torn = true;
-            self.tear_pad = if ax_x.coerced_continuous_domain().is_some() { 0.0 } else { tear.pad() };
+            self.tear_pad = if ax_x.coerced_continuous_domain().is_some() { 0.0 } else { crate::torn::pad(tear.amplitude) };
         }
         self
     }
@@ -150,19 +153,13 @@ impl LinearX {
     }
 
     fn fitted_domain_at(&self, pw: f64) -> (f64, f64) {
-        let (lo, hi) = self.raw;
-        let (lo, hi) = if self.zero { (lo.min(0.0), hi.max(0.0)) } else { (lo, hi) };
-        let (lo, hi) = vega_fit::pad_domain((lo, hi), pw, self.pad, self.transform);
-        if !self.nice || lo.is_nan() || hi.is_nan() {
-            (lo, hi)
-        } else if lo > hi {
-            let (nice_hi, nice_lo) = d3rs::ticks::d3_nice(hi, lo, 10);
-            (nice_lo, nice_hi)
-        } else if self.fit {
-            ::bind::plot::domain::nice_clear_of_data(lo, hi, self.raw, self.tick_count, self.min_step)
-        } else {
-            d3rs::ticks::d3_nice(lo, hi, 10)
-        }
+        ::bind::plot::domain::continuous_x(
+            self.raw,
+            self.zero,
+            self.nice,
+            self.fit.then_some((self.tick_count, self.min_step)),
+            |pair| vega_fit::pad_domain(pair, pw, self.pad, self.transform),
+        )
     }
 
     /// A position as a fraction of the plot. d3 puts every value of a
@@ -268,12 +265,12 @@ struct ScatterResolved {
     /// The format a quantitative x's tooltip row names for itself; absent, x
     /// keeps the measure format's digits without its affix.
     #[serde(default)]
-    x_tooltip_format: Option<FormatSlot>,
+    x_tooltip_format: Option<ResolvedFormat>,
     color: Option<String>,
     /// The color column's own format: unmodeled on a quantitative color, whose
     /// legend labels take Vega's default.
     #[serde(default)]
-    color_format: Option<FormatSlot>,
+    color_format: Option<ResolvedFormat>,
     palette: Vec<String>,
     /// The palette a series color reads: the chart's own, else the board's, else Vega's default.
     #[serde(skip)]
@@ -292,7 +289,7 @@ struct ScatterResolved {
     #[serde(default)]
     layers: Vec<Value>,
     #[serde(default)]
-    annotations: Vec<crate::annotation::Annotation>,
+    annotations: Vec<::layout::plot::annotation::Annotation>,
     /// The query the chart reads; a layer reading another one draws its own rows.
     query_name: Option<String>,
     /// The field name a size channel binds — a quantitative-only encoding
@@ -313,7 +310,7 @@ struct ScatterResolved {
     link_open: crate::href::LinkOpen,
     /// The host's board URL scheme, from the payload; rewrites each datum href.
     #[serde(skip)]
-    link_context: Option<crate::href::LinkContext>,
+    link_context: Option<::bind::links::LinkContext>,
     /// The column a link's `{{ color }}` reads: the authored color, or on a
     /// wide chart its authored dimension, else the fold's raw measure name.
     /// Set before the fold overwrites `color`.
@@ -365,7 +362,7 @@ struct ScatterStyle {
     /// means no tooltip aria-labels for this chart (`tooltip_labels` gate,
     /// same law as bar/pie/heatmap).
     #[serde(default)]
-    tooltip_format: FormatSlot,
+    tooltip_format: ResolvedFormat,
     /// Theme constant behind `vega_fit::category_label_layout`'s crowding
     /// test (bar's own `r.style.label_usable_ratio`, shared across
     /// cartesian families) — feeds the nominal-x tilt ladder below.
@@ -421,10 +418,10 @@ impl ScatterResolved {
     /// The format a quantitative x row paints: its own `x_tooltip_format` when
     /// the resolve bakes one, else the measure's digits bare (the affix is y's
     /// own unit label and never paints x's unrelated measure).
-    fn x_tooltip_row_format(&self) -> FormatSlot {
+    fn x_tooltip_row_format(&self) -> ResolvedFormat {
         self.x_tooltip_format
             .clone()
-            .unwrap_or_else(|| FormatSlot { spec: self.style.tooltip_format.spec.clone(), ..FormatSlot::default() })
+            .unwrap_or_else(|| ResolvedFormat { spec: self.style.tooltip_format.spec.clone(), ..ResolvedFormat::default() })
     }
 }
 
@@ -600,7 +597,7 @@ fn rule_point(
     (shape_field, aria, layer): (&str, Option<&String>, usize),
     (color, width): (&str, f64),
 ) -> Result<Vec<Node>, String> {
-    let rr = crate::common::symbol_radius(RULE_POINT_SIZE);
+    let rr = crate::common::symbol_radius(RULE_POINT_AREA);
     let point_aria = aria.map(|a| format!("{a}; {shape_field}: undefined"));
     let point = Node::path(
         Role::Chrome,
@@ -852,13 +849,13 @@ impl BarX<'_> {
                     .day_domain(pw)
                     .ok_or("scatter: a bar layer on a date x needs a bucketed or continuous date axis")?;
                 let days = |row: &serde_json::Map<String, Value>| axis.date_day(&row_str(row, x_field));
-                let step_days = crate::families::bar::min_gap(rows.iter().filter_map(days).collect());
-                let width = crate::families::bar::ContinuousWidth::of(&bl.bar_mark)?.at(step_days * pw / (hi - lo));
+                let step_days = ::bind::plot::bar_width::min_gap(rows.iter().filter_map(days));
+                let width = ::layout::plot::continuous_bars::continuous_width(&bl.bar_mark.sizing())?.at(step_days * pw / (hi - lo));
                 // An authored x seats the bar mid-bucket on a bucketed axis (`bandPosition` 0.5).
                 let center = span.map_or(center, |(start, end)| (start + end) / 2.0 * pw);
                 return Ok((center - width / 2.0, width, center));
             };
-            let (left, width) = crate::families::bar::bucket_bar_extent(start * pw, end * pw, crate::families::bar::DEFAULT_BAND_WIDTH);
+            let (left, width) = ::layout::plot::bins::bucket_bar_extent(start * pw, end * pw, crate::families::bar::DEFAULT_BAND_WIDTH);
             return Ok((left, width, start * pw));
         }
         // The ladder reads the pixel gap between the layer's closest x values; a
@@ -867,14 +864,14 @@ impl BarX<'_> {
             (Some(lin), _) => {
                 let (lo, hi) = lin.domain_at(pw);
                 let step = crate::families::bar::min_adjacent_step(rows, x_field);
-                crate::families::bar::ContinuousWidth::of(&bl.bar_mark)?.at(step * pw / (hi - lo))
+                ::layout::plot::continuous_bars::continuous_width(&bl.bar_mark.sizing())?.at(step * pw / (hi - lo))
             }
             (None, Some(log)) => {
                 let ladder = log.ladder(pw)?;
-                let gap_px = crate::families::bar::min_gap(
-                    rows.iter().filter_map(|row| row_num(row, x_field)).map(|v| ladder.frac_from_left(v) * pw).collect(),
+                let gap_px = ::bind::plot::bar_width::min_gap(
+                    rows.iter().filter_map(|row| row_num(row, x_field)).map(|v| ladder.frac_from_left(v) * pw),
                 );
-                crate::families::bar::ContinuousWidth::of(&bl.bar_mark)?.at(gap_px)
+                ::layout::plot::continuous_bars::continuous_width(&bl.bar_mark.sizing())?.at(gap_px)
             }
             (None, None) => unreachable!("a bar layer's x is quantitative, log, band or a date"),
         };
@@ -1096,7 +1093,7 @@ fn log_x_axis(ax_x: &AxisStyle, x_min: f64, x_max: f64, pw: f64) -> Result<(LogA
                 // Vega labels an unformatted log axis with d3's bare `,` specifier.
                 let label = match slot {
                     Some(slot) if ax_x.labels.expr.is_some() => ::bind::formats::locale::d3_format(&slot.spec, tv),
-                    Some(slot) => slot.paint_tick(tv),
+                    Some(slot) => slot.paint_tick(&active_number_locale(), tv).map_err(|e| e.to_string()),
                     None => ::bind::formats::locale::d3_format(",", tv),
                 }
                 .map_err(|e| format!("scatter x label format: {e}"))?;
@@ -1444,7 +1441,7 @@ impl PlainXAxis {
             .map(|&(rows, field)| column_extent(rows, field))
             .fold(column_extent(drawn.iter().copied(), &r.x), |(lo, hi), (l, h)| (lo.min(l), hi.max(h)));
         // Annotation numbers join the extent as data does.
-        let (x_min, x_max) = crate::annotation::widen_numbers((x_min, x_max), &r.annotations);
+        let (x_min, x_max) = ::layout::plot::annotation::widen_numbers((x_min, x_max), &r.annotations);
         axis.scale = if ax_x.is_quantitative && ax_x.is_log_scale() {
             PlainXScale::Log { ax: Box::new(ax_x.clone()), extent: (x_min, x_max) }
         } else {
@@ -1847,7 +1844,7 @@ fn date_axis(
     // dates join the ladder; the extent takes the days themselves.
     let mut extra_days: Vec<i64> = Vec::new();
     if !matches!(law.grain, ::bind::x_type::Grain::Part(_)) {
-        extra_days.extend(crate::annotation::x_day_bounds(&r.annotations));
+        extra_days.extend(::layout::plot::annotation::x_day_bounds(&r.annotations));
         for &days in &extra_days {
             let (y, m, d) = d3rs::calendar::civil_from_days(days);
             ladder.push(format!("{y:04}-{m:02}-{d:02}"));
@@ -1925,9 +1922,7 @@ fn column_extent<'a>(
     (lo, hi)
 }
 
-/// Vega-Lite's default point size, the mark a shaped scatter's zero rule
-/// layer carries.
-const RULE_POINT_SIZE: f64 = 30.0;
+use ::layout::contract::RULE_POINT_AREA;
 
 /// A baseline rule's description: Vega's default `title: value` pair, no role
 /// marker, at the tooltip format.
@@ -2162,7 +2157,7 @@ impl LayeredLegend {
             color_domain
                 .iter()
                 .map(|label| {
-                    let fill = crate::common::series_color(label, color_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default())?.into_color();
+                    let fill = crate::common::series_color(label, color_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default())?.into_color();
                     Ok((label.clone(), fill))
                 })
                 .collect::<Result<_, String>>()?
@@ -2265,7 +2260,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     let legend_edge = if (r.color.is_some() || r.size.is_some() || !overlays.is_empty()) && r.legend.visible {
         facet_compose::facet_legend_edge(&r.legend.position)
     } else {
-        facet_compose::LegendEdge::Top
+        facet_compose::LegendOrient::Top
     };
     let independent = mc.scale == "independent";
     // Production's own compile fails on a layer that owns a value scale inside small
@@ -2277,7 +2272,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     let ax_y = &r.style.axis_y;
     let has_mirror = ax_y.mirror_requested("scatter")?;
     if independent && has_mirror {
-        return Err(multiples::independent_mirror_error(payload.chart_id()?));
+        return Err(budget::independent_mirror_error(payload.chart_id()?));
     }
     if r.panel_axes.is_empty() {
         return Err("scatter: multiples with no baked panel_axes — resolve() should always supply at least one".into());
@@ -2293,7 +2288,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     // emitter's own crowding pass measured (`RenderBox.width`), and shared by
     // every panel and by the composite's footer.
     let drawn = rows_at(&payload.rows, &bound.drawn);
-    let naive_panel_w = multiples::facet_panel_width(payload.width, panel_cols_n, has_mirror, 0.0);
+    let naive_panel_w = budget::facet_panel_width(payload.width, panel_cols_n, has_mirror, 0.0);
     // A categorical y narrows to each panel's own categories once some panel
     // holds a proper subset of them (`_domain_subset_narrowing_candidates`),
     // never beside a mirror and, beside columns, only while the extra axis
@@ -2308,11 +2303,11 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     let y_narrowed = shape.y_nominal
         && !has_mirror
         && crate::families::heatmap_facet::panel_domain_is_proper_subset(&panels, axes, &r.y)
-        && multiples::extra_axis_is_affordable(naive_panel_w, y_extra_axis_px);
+        && budget::extra_axis_is_affordable(naive_panel_w, y_extra_axis_px);
     let extra_axis_px = if y_narrowed { y_extra_axis_px } else { 0.0 };
-    let naive_panel_w = multiples::facet_panel_width(payload.width, panel_cols_n, has_mirror, extra_axis_px);
+    let naive_panel_w = budget::facet_panel_width(payload.width, panel_cols_n, has_mirror, extra_axis_px);
     let embedded_y = independent || y_narrowed;
-    let title_boxes = multiples::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), has_mirror, extra_axis_px);
+    let title_boxes = budget::facet_title_boxes((payload.width, payload.height), (panel_cols_n, panel_rows_n), has_mirror, extra_axis_px);
     let x_box = title_boxes.0;
     let x_title = crate::common::wrapped_axis_title(
         &r.id,
@@ -2431,7 +2426,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     let category_scale = r.color.as_deref().and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
     let legend_fills: Vec<String> = color_domain
         .iter()
-        .map(|label| crate::common::series_color(label, &color_domain, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default()).map(crate::pattern::Paint::into_color))
+        .map(|label| crate::common::series_color(label, &color_domain, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default()).map(::layout::pattern::Paint::into_color))
         .collect::<Result<_, _>>()?;
     // A shape channel draws its own unconfigured legend on the right, except on
     // the color field, where it merges into the color legend with varying
@@ -2529,13 +2524,13 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     let shape_opacity = r.style.point_mark.opacity.unwrap_or(1.0);
     let default_symbol = if has_mirror { legend::LegendSymbol::Circle } else { legend::LegendSymbol::FilledCircle };
     let shape_chrome = shape_legend.as_ref().map(|sl| facet_compose::LegendChrome {
-        edge: facet_compose::LegendEdge::Right,
+        edge: facet_compose::LegendOrient::Right,
         width: Box::new(|_, _| sl.w),
         height: Box::new(|_| sl.h),
         paint: Box::new(|x, y, _, _| sl.nodes(&r.legend, x, y, shape_fill, shape_opacity, r.canvas.as_str())),
     });
     // A rule layer's shape legend registers ahead of the others on the right edge.
-    let shape_leads = rule_shape && legend_edge == facet_compose::LegendEdge::Right;
+    let shape_leads = rule_shape && legend_edge == facet_compose::LegendOrient::Right;
     let (shape_lead, shape_trail) = if shape_leads { (shape_chrome, None) } else { (None, shape_chrome) };
     let chrome = facet_compose::FacetChrome {
         title: title_plan.as_ref().map(|plan| facet_compose::TitleChrome {
@@ -2608,11 +2603,11 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
         y_axes_in_cells: embedded_y,
         extra_axis_px,
         cell_x_axis: false,
-        axis_x: &r.style.axis_x,
-        axis_y: &r.style.axis_y,
+        x_style: &r.style.axis_x,
+        axis_facts: facet_compose::FacetAxes::of(&r.style.axis_x, &r.style.axis_y),
         header_font_family: &header_font_family,
         background: r.background.as_str(),
-        x_scale: if shape.x_nominal { crate::ViewScale::Discrete } else { crate::ViewScale::Continuous },
+        panel_w_guess: crate::families::multiples::panel_width(payload, panel_cols_n, has_mirror, extra_axis_px, if shape.x_nominal { crate::ViewScale::Discrete } else { crate::ViewScale::Continuous })?,
     };
     // A shared left value axis is the composite's `row_header`: the first panel's ladder, once per row.
     let y_title_paint = crate::common::wrapped_axis_title(
@@ -3208,7 +3203,7 @@ mod tests {
         assert!(with_sub.contains(">Q3 pipeline<"), "the subtitle paints: {with_sub}");
 
         let delta = fit_plot_top(&with_sub) - fit_plot_top(&without);
-        let want = 13.0 + crate::constants::layout::VEGA_SUBTITLE_PADDING;
+        let want = 13.0 + ::layout::facet::constants::VEGA_SUBTITLE_PADDING;
         assert_eq!(delta, want, "the subtitle band is reserved: plot moved {delta}, expected {want}");
     }
 
@@ -3925,18 +3920,23 @@ mod tests {
         assert_eq!(symbol_centers(&svg).len(), 3, "{svg}");
     }
 
-    /// A datum outside the authored pair is drawn past the plot edge, unclipped.
     #[test]
-    fn a_value_outside_an_authored_y_domain_is_drawn_past_the_plot_edge() {
-        let mut json = make_scatter_payload(false);
-        let ay = &mut json["resolved"]["style"]["axis_y"];
-        ay["scale"] = serde_json::json!({"continuous": {"domain": [0.0, 200.0]}});
-        ay["tick_values"] = serde_json::json!([0.0, 100.0, 200.0]);
-        ay["domain_min"] = serde_json::Value::Null;
-        ay["domain_max"] = serde_json::Value::Null;
-        let payload: Payload = serde_json::from_value(json).unwrap();
-        let svg = render(&payload, &test_fonts()).expect("250 lies outside [0, 200] and renders");
-        assert!(svg.contains(">200</text>") && !svg.contains(">250</text>"), "{svg}");
+    fn a_value_outside_an_authored_y_domain_is_not_drawn_and_is_warned() {
+        let drawn = |hi: f64| {
+            let mut json = make_scatter_payload(false);
+            let ay = &mut json["resolved"]["style"]["axis_y"];
+            ay["scale"] = serde_json::json!({"continuous": {"domain": [0.0, hi]}});
+            ay["tick_values"] = serde_json::json!([0.0, 100.0, 200.0]);
+            ay["domain_min"] = serde_json::Value::Null;
+            ay["domain_max"] = serde_json::Value::Null;
+            let payload: Payload = serde_json::from_value(json).unwrap();
+            let (svg, warnings) = diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"));
+            (symbol_centers(&svg).len(), warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count())
+        };
+        let (all, none) = drawn(1000.0);
+        let (some, warned) = drawn(200.0);
+        assert!(some < all, "250 lies outside [0, 200]: {some} of {all} drawn");
+        assert_eq!((none, warned), (0, 1));
     }
 
     /// `scale.nice: true` beside an authored pair re-rounds it outward at
@@ -4823,6 +4823,26 @@ mod tests {
         let (_, plot_h) = plot_size(&svg);
         let rungs = svg.matches("text-anchor=\"end\"").count();
         assert_eq!(rungs as f64, d3rs::ticks::d3_ticks(0.0, 3.0, (plot_h / 40.0).ceil() as usize).len() as f64, "{svg}");
+    }
+
+    #[test]
+    fn a_category_entirely_past_a_pinned_y_keeps_its_x_slot() {
+        let label_xs = |hi: f64| -> Vec<f64> {
+            let mut json = make_dot_plot_payload(dot_rows("Charlie"));
+            json["resolved"]["x"] = serde_json::json!("team");
+            json["resolved"]["y"] = serde_json::json!("median_response_hours");
+            let ay = &mut json["resolved"]["style"]["axis_y"];
+            ay["scale"] = serde_json::json!({"continuous": {"domain": [0.0, hi]}});
+            ay["tick_values"] = serde_json::json!([0.0, 1.0, 2.0]);
+            ay["domain_min"] = serde_json::Value::Null;
+            ay["domain_max"] = serde_json::Value::Null;
+            let svg = render_json(json);
+            ["Alpha", "Bravo", "Charlie"]
+                .iter()
+                .map(|team| attr(svg.split("<text ").find(|t| t.contains(&format!(">{team}</text>"))).unwrap_or_else(|| panic!("{team} is on the axis: {svg}")), "x"))
+                .collect()
+        };
+        assert_eq!(label_xs(2.5), label_xs(3.5), "Bravo (3.0) is past 2.5 and still takes its slot");
     }
 
     /// A nominal x together with a nominal y draws on two point scales
@@ -5862,7 +5882,7 @@ mod tests {
             json["resolved"]["style"][axis]["grid"]["dash"] = serde_json::json!([6.0, 3.0]);
         }
         let svg = render_json(json);
-        let dashed = crate::dash_probe::dashed_strokes(&svg);
+        let dashed = ::layout::dash_probe::dashed_strokes(&svg);
         assert!(dashed.len() >= 2, "{svg}");
         for rule in &dashed {
             rule.assert_fits();
@@ -6695,6 +6715,34 @@ mod tests {
         }
     }
 
+    /// An x fitted clear of its data at a `ticks.count` below 1 nices and steps past the data at d3's
+    /// default count of 10, as the unfitted x nices, and draws no tick: at the axis's own count of 0
+    /// the step past the data is infinite.
+    #[test]
+    fn a_fitted_x_with_no_ticks_fits_at_the_default_count_and_draws_none() {
+        let lin = |tick_count| LinearX {
+            raw: (3.0, 18.0),
+            zero: false,
+            nice: true,
+            fit: true,
+            pad: 0.0,
+            transform: d3rs::scale::Transform::Identity,
+            tick_count,
+            min_step: None,
+            format: None,
+            expr: None,
+            case: None,
+            rule_datums: [None, None],
+            torn: false,
+            tear_pad: 0.0,
+        };
+        let at = |tick_count| lin(tick_count).at(400.0, |_| Ok(crate::common::Labeling::default())).unwrap();
+        let (ticks, labels, _, domain) = at(0);
+        assert!(domain.0.is_finite() && domain.1.is_finite(), "{domain:?}");
+        assert_eq!(domain, at(10).3, "the default count's fit");
+        assert!(ticks.is_empty() && labels.is_empty(), "{ticks:?} {labels:?}");
+    }
+
     /// A bare `ticks.step` is the axis's `tickMinStep` (`apply_x_tick_cadence`):
     /// the count is capped at `floor(span / step) + 1`.
     #[test]
@@ -6949,6 +6997,41 @@ mod tests {
         p["resolved"]["style"]["axis_y"]["domain_max"] = serde_json::Value::Null;
         p["resolved"]["layers"] = serde_json::json!([layer]);
         p
+    }
+
+    #[test]
+    fn a_line_layer_over_a_scatter_is_cut_at_a_pinned_domain() {
+        let render_to = |hi: f64| {
+            let mut p = layered_payload(line_layer("trend", "Trend"));
+            let ay = &mut p["resolved"]["style"]["axis_y"];
+            ay["scale"] = serde_json::json!({"continuous": {"domain": [0.0, hi]}});
+            ay["tick_values"] = serde_json::json!([0.0, hi]);
+            let payload: Payload = serde_json::from_value(p).unwrap();
+            diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"))
+        };
+        let (svg, warnings) = render_to(350.0);
+        let (whole, none) = render_to(500.0);
+        let line = svg.split("<path ").find(|p| p.contains("stroke=\"#608470\"") && p.contains("fill=\"none\"")).expect("the layer's line");
+        let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
+        assert!(d.split(['M', 'L']).filter(|v| !v.is_empty()).any(|v| v.split(',').nth(1).unwrap().parse::<f64>().unwrap() < -1.0), "{d}");
+        assert_eq!(svg.matches("<circle").count() + 1, whole.matches("<circle").count(), "the past-domain point is not drawn");
+        let layer_cuts = |w: &[diagnostic::Diagnostic]| w.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN" && w.params["layer_col"] == "trend").count();
+        assert_eq!((layer_cuts(&warnings), layer_cuts(&none)), (1, 0));
+    }
+
+    #[test]
+    fn a_value_inside_the_niced_domain_is_drawn_and_unwarned() {
+        let mut json = with_authored_y_domain(make_scatter_payload(false), 0.0, 487.0);
+        let ay = &mut json["resolved"]["style"]["axis_y"];
+        ay["tick_values"] = serde_json::json!([0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
+        ay["domain_min"] = serde_json::Value::Null;
+        ay["domain_max"] = serde_json::Value::Null;
+        ay["scale"]["nice"] = serde_json::json!(true);
+        json["rows"][0]["pipeline"] = serde_json::json!(495.0);
+        let payload: Payload = serde_json::from_value(json).unwrap();
+        let (svg, warnings) = diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"));
+        assert_eq!(symbol_centers(&svg).len(), 3, "{svg}");
+        assert!(warnings.iter().all(|w| w.code != "WARN-LAYER-DATA-OUTSIDE-DOMAIN"), "{warnings:?}");
     }
 
     /// Marks sharing the value scale share its axis title: one title joining

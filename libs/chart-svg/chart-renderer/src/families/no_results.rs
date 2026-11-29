@@ -4,12 +4,15 @@
 //! the board filters that reach the chart, in the subtitle's face. No axes, ticks, gridlines or
 //! legends: without a domain they say nothing. `docs/laws-empty.md`.
 
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::common::{de_nonempty_string, Font, TitleStyle};
+use crate::common::de_nonempty_string;
 use crate::contract::stamp_view_root;
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::Payload;
 use diagnostic::Diagnostic;
 use measure::FontBook;

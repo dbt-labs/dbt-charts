@@ -1,6 +1,9 @@
-//! Calendar grains and the date arithmetic that reads only a date: no label, tick or width.
+//! Calendar grains and the date arithmetic that reads only a date, and the day text a hover card or date legend prints.
+
+use std::sync::LazyLock;
 
 use column_types::ColumnTypes;
+use regex::Regex;
 use d3rs::calendar::{civil_from_days, days_from_civil, days_in_month, weekday, MS_PER_DAY};
 
 use crate::time_axis::Dates;
@@ -141,11 +144,12 @@ pub fn extent_of(days: &[f64]) -> Option<(f64, f64)> {
 }
 
 
-/// [`time_unit_floor`] on a day number: the day the enclosing bucket of `tu` starts.
+/// [`time_unit_floor`] on a day number: the day the enclosing bucket of `tu` starts, a week's the active week start's.
 pub fn floor_day(day: i64, tu: TimeUnit) -> i64 {
     let (y, m, d) = civil_from_days(day);
     if tu == TimeUnit::YearWeek {
-        return day - (i64::from(weekday(y, m, d)) + 1) % 7;
+        let from_sunday = (i64::from(weekday(y, m, d)) + 1) % 7;
+        return day - (from_sunday - i64::from(crate::time_locale::active_week_start())).rem_euclid(7);
     }
     let (fy, fm, fd) = floor_to_bucket_start((y, m, d), tu, 1);
     days_from_civil(fy, fm, fd)
@@ -168,6 +172,51 @@ pub fn instant_iso(at: f64) -> String {
         return format!("{y:04}-{m:02}-{d:02}");
     }
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60)
+}
+
+/// A date cell's day number as Vega reads it: a text through `Date.parse`, a number as epoch milliseconds. `None` for a
+/// null, an invalid date and any other cell. Chart-renderer's heatmap, histogram and point map read it from here.
+pub fn date_cell_day(cell: &serde_json::Value) -> Option<f64> {
+    match cell {
+        serde_json::Value::String(text) => d3rs::js_date::parse_days(text),
+        serde_json::Value::Number(ms) => ms.as_f64().filter(|ms| ms.abs() <= 8.64e15).map(|ms| ms / MS_PER_DAY),
+        _ => None,
+    }
+}
+
+/// Whether a date column holds instants: a declared `datetime_tz` does, a declared `date` or `datetime` never. A column
+/// of any other type is [`all_aware`](crate::time_zone::all_aware) over its text cells.
+pub fn date_column_aware<R: std::borrow::Borrow<serde_json::Map<String, serde_json::Value>>>(types: &ColumnTypes, rows: &[R], field: &str) -> Result<bool, String> {
+    let texts = || rows.iter().filter_map(|row| row.borrow().get(field)?.as_str());
+    Ok(match types.get(field)? {
+        column_types::ColumnType::DatetimeTz => texts().next().is_some(),
+        column_types::ColumnType::Date | column_types::ColumnType::Datetime => false,
+        _ => crate::time_zone::all_aware(texts()),
+    })
+}
+
+/// A date color's time scale domain `(min, max, aware)`: the raw date extent (a time scale is never niced; a column that is
+/// all one date has a zero-width domain) and [`date_column_aware`]. (`chart-renderer`'s heatmap and its facet composite.)
+pub fn date_color_extent<R: std::borrow::Borrow<serde_json::Map<String, serde_json::Value>>>(types: &ColumnTypes, rows: &[R], field: &str) -> Result<(f64, f64, bool), String> {
+    let days = rows.iter().filter_map(|row| date_cell_day(row.borrow().get(field)?));
+    let (min, max) = days.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), day| (lo.min(day), hi.max(day)));
+    if min > max {
+        return Err(format!("heatmap: the date color {field:?} holds no date"));
+    }
+    Ok((min, max, date_column_aware(types, rows, field)?))
+}
+
+/// A date as a hover card writes it: `%b %d, %Y` in Vega-Lite's description, `%b %-d, %Y` in the card an affixed tooltip
+/// format writes (`padded` picks). An `aware` column reads the date on the board zone's wall clock; a `NaN` day prints as d3 formats an invalid one.
+/// (`geo/point_map.rs::affixed_date_label` is the affixed spelling.)
+pub fn date_label(day: f64, aware: bool, padded: bool) -> Result<String, String> {
+    if day.is_nan() {
+        return Ok("NaN, 0NaN".to_string());
+    }
+    let day = if aware { crate::time_zone::wall_day(day)? } else { day };
+    let (y, m, d) = civil_from_days(day.floor() as i64);
+    let month = &crate::time_locale::active_time_locale()?.short_months[usize::from(m) - 1];
+    Ok(if padded { format!("{month} {d:02}, {y:04}") } else { format!("{month} {d}, {y:04}") })
 }
 
 /// The date a tooltip heads its row with (production's `tooltip_header_date_expr`,
@@ -200,6 +249,32 @@ pub fn tooltip_header_date((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> 
     })
 }
 
+/// How Vega-Lite's default description prints an x value: through its `timeUnit`'s format (`%Y W%U` for a week,
+/// `%b %Y` for a month, `%Y Q%q` for a quarter, `%Y` for a year), a bare date or timestamp as `%b %d, %Y`. The
+/// text a facet panel's or a support-table cell's mark carries in place of the structured tooltip.
+pub fn default_time_unit_text((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
+    let day = days_from_civil(y, m, d);
+    let bucket = match unit {
+        Some(TimeUnit::YearWeek) => floor_day(day, TimeUnit::YearWeek),
+        _ => day,
+    };
+    let (y, m, d) = civil_from_days(bucket);
+    let year = u32::try_from(y).map_err(|_| format!("year {y} out of range"))?;
+    let moment = crate::table_dates::Moment::midnight(year, u32::from(m), u32::from(d));
+    crate::table_dates::strftime(moment, unit.map_or("%b %d, %Y", time_unit_specifier))
+}
+
+/// Vega-Lite's default format for a `utc` timeUnit (`timeUnitSpecifier` over the unit's parts).
+pub fn time_unit_specifier(unit: TimeUnit) -> &'static str {
+    match unit {
+        TimeUnit::Year => "%Y",
+        TimeUnit::YearQuarter => "%Y Q%q",
+        TimeUnit::YearMonth => "%b %Y",
+        TimeUnit::YearWeek => "%Y W%U",
+        TimeUnit::YearMonthDate => "%b %d, %Y",
+    }
+}
+
 /// Parse `axis_x.time_unit` JSON string to `TimeUnit`.
 /// Returns `None` for unrecognized values (Rust renderer will skip temporal
 /// formatting and fall back to raw string labels for unknown grains).
@@ -211,6 +286,37 @@ pub fn parse_authored_time_unit(s: &str) -> Option<TimeUnit> {
         "yearweek" => Some(TimeUnit::YearWeek),
         "yearmonthdate" => Some(TimeUnit::YearMonthDate),
         _ => None,
+    }
+}
+
+/// What an authored `labels.time_unit` names (`resolve_label_time_unit`), the one reading of its words: the data's own
+/// grain (`auto`), no calendar grain (`none` or a time part, whose vocabulary the crowding test measures instead), or a
+/// calendar grain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedLabelUnit {
+    Auto,
+    Raw(Option<TimePart>),
+    Calendar(TimeUnit),
+}
+
+impl NamedLabelUnit {
+    /// `None` for a name that is no label time unit.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "auto" => Some(Self::Auto),
+            "none" => Some(Self::Raw(None)),
+            other => TimePart::parse(other).map(|part| Self::Raw(Some(part))).or_else(|| parse_authored_time_unit(other).map(Self::Calendar)),
+        }
+    }
+
+    /// The calendar grain the labels name, which keys the board's `date_<grain>` redefinition: the authored unit's, else
+    /// the data's own `data_tu`. `none`, a time part and a name that is no unit (layout refuses it) name no grain.
+    pub fn label_grain(authored: Option<&str>, data_tu: TimeUnit) -> Option<TimeUnit> {
+        match authored.map(Self::parse) {
+            None | Some(Some(Self::Auto)) => Some(data_tu),
+            Some(Some(Self::Calendar(unit))) => Some(unit),
+            Some(Some(Self::Raw(_)) | None) => None,
+        }
     }
 }
 
@@ -598,6 +704,28 @@ pub fn is_date_like_shape(s: &str) -> bool {
     false
 }
 
+/// `_bucket_to_iso`'s error for a bucket string no anchor reads: an ISO week the regex admits but its year does not have
+/// (`_week_to_iso`) names the week, any other names the format.
+fn bucket_error(s: &str) -> String {
+    let b = s.as_bytes();
+    let week = (b.len() == 8 && b[..4].iter().all(u8::is_ascii_digit) && &b[4..6] == b"-W" && b[6..].iter().all(u8::is_ascii_digit)).then(|| s[6..].parse::<u32>().ok()).flatten().filter(|week| (1..=53).contains(week));
+    match (week, s.get(..4).and_then(|year| year.parse::<u32>().ok())) {
+        (Some(week), Some(year)) => format!("Couldn't auto-detect timeUnit: '{s}' is not a valid ISO week (week {week} does not exist in year {year}). Set style.axis_x.time_unit explicitly or fix the query."),
+        _ => format!("Couldn't auto-detect timeUnit: unrecognized bucket format '{s}'. Set style.axis_x.time_unit explicitly or fix the query."),
+    }
+}
+
+static DATE_LIKE_ISO_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$")
+        .expect("a literal pattern compiles")
+});
+
+/// `is_date_like_string`: the shapes `DATE_LIKE_PATTERNS` lists — the labeled
+/// buckets `is_date_like_shape` covers plus its three standard-date entries.
+pub fn is_date_like_string(s: &str) -> bool {
+    is_date_like_shape(s) || DATE_LIKE_ISO_SHAPES.is_match(s)
+}
+
 /// `date.fromisocalendar`'s own validity rule (Richards' algorithm): a
 /// year has 53 ISO weeks exactly when `p(year) == 4` or `p(year-1) == 3`,
 /// where `p(y) = (y + y/4 - y/100 + y/400) mod 7`. `production's
@@ -946,8 +1074,7 @@ pub fn normalize_labeled_temporal<'a>(
     }
     rewrite(&|cell| {
         let s = cell.as_str().expect("labeled cells are strings");
-        let (y, m, d) = parse_bucket_string(s)
-            .ok_or_else(|| format!("Couldn't auto-detect timeUnit: unrecognized bucket format '{s}'."))?;
+        let (y, m, d) = parse_bucket_string(s).ok_or_else(|| bucket_error(s))?;
         Ok(format!("{y:04}-{m:02}-{d:02}"))
     })
 }
@@ -963,6 +1090,29 @@ pub fn off_anchor_bucket_start(date: (i32, u8, u8), tu: TimeUnit, fiscal_start: 
     }
     let start = floor_to_bucket_start(date, tu, fiscal_start);
     (start != date).then(|| format!("{:04}-{:02}-{:02}", start.0, start.1, start.2))
+}
+
+/// `rows` with each date off its `tu` bucket's start keyed by the bucket that encloses it, the date it carried kept in
+/// `raw_into` when named. `None` when no row moves.
+pub fn rekey_rows(rows: &[serde_json::Map<String, serde_json::Value>], x_field: &str, tu: TimeUnit, fiscal_start: u8, raw_into: Option<&str>) -> Option<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let axis = crate::time_axis::TimeAxis::over(rows.iter().filter_map(|row| row.get(x_field).and_then(serde_json::Value::as_str)));
+    let mut changed = false;
+    let rekeyed = rows
+        .iter()
+        .cloned()
+        .map(|mut row| {
+            let start = row.get(x_field).and_then(serde_json::Value::as_str).and_then(|text| axis.date(text)).and_then(|date| off_anchor_bucket_start(date, tu, fiscal_start));
+            if let Some(start) = start {
+                let raw = row.insert(x_field.to_string(), serde_json::Value::String(start));
+                if let (Some(raw), Some(into)) = (raw, raw_into) {
+                    row.insert(into.to_string(), raw);
+                }
+                changed = true;
+            }
+            row
+        })
+        .collect();
+    changed.then_some(rekeyed)
 }
 
 /// Every bucket from the floored minimum to the maximum of `dates`: the
@@ -1036,7 +1186,7 @@ pub fn complete_ordinal_rows(
     tu: TimeUnit,
     fill: &str,
     fiscal_start: u8,
-) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, String> {
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, diagnostic::Diagnostic> {
     use serde_json::Value;
     type Dated<'a> = ((i32, u8, u8), &'a serde_json::Map<String, Value>);
     let dated: Vec<Dated> = rows
@@ -1070,7 +1220,7 @@ pub fn complete_ordinal_rows(
         let numbers = values.iter().all(|v| matches!(v, Value::Null | Value::Number(_) | Value::Bool(_)));
         let texts = values.iter().all(|v| v.is_null() || v.is_string());
         if !numbers && !texts {
-            return Err(format!("line: the values of the gap-filled series field {dim:?} mix numbers and text"));
+            return Err(diagnostic::diag::err_internal(format!("line: the values of the gap-filled series field {dim:?} mix numbers and text")));
         }
         values.sort_by(|a, b| match (a, b) {
             (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
@@ -1087,8 +1237,25 @@ pub fn complete_ordinal_rows(
     for (date, row) in &dated {
         let at = buckets.partition_point(|b| b <= date) - 1;
         let slot = combos.iter().position(|c| *c == combo_of(row)).expect("a row's dimension values are among the combinations");
-        if placed[at][slot].replace(row).is_some() {
-            return Err(format!("{x_field}: two rows fall in the {tu:?} bucket starting {:?}", buckets[at]));
+        if let Some(held) = placed[at][slot].replace(row) {
+            // `ERR-GAP-FILL-BUCKET-COLLISION`: the first row the bucket and series hold, then the one that collides.
+            let (y, m, d) = buckets[at];
+            let dim_desc = if dim_fields.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", dim_fields.iter().zip(&combos[slot]).map(|(dim, value)| format!("{dim}={}", diagnostic::py_repr(value))).collect::<Vec<_>>().join(", "))
+            };
+            return Err(diagnostic::Diagnostic::new(
+                &diagnostic::codes::ERR_GAP_FILL_BUCKET_COLLISION,
+                [
+                    ("bucket", Value::from(format!("{y:04}-{m:02}-{d:02}"))),
+                    ("dim_desc", Value::from(dim_desc)),
+                    ("time_unit", Value::from(crate::x_errors::tu_name(tu))),
+                    ("value_a", held.get(x_field).cloned().unwrap_or(Value::Null)),
+                    ("value_b", row.get(x_field).cloned().unwrap_or(Value::Null)),
+                    ("x_field", Value::from(x_field)),
+                ],
+            ));
         }
     }
     let first = rows.first().expect("dated rows imply a first row");
@@ -1204,9 +1371,30 @@ pub fn time_unit_floor((y, m, d): (i32, u8, u8), tu: TimeUnit) -> (String, f64) 
     (format!("{fy:04}-{fm:02}-{fd:02}"), floored as f64)
 }
 
+/// The closest pair of distinct days among `days`, each carrying its own `tag`: the pair a continuous bar's width is
+/// sized against. Equal days count once, the first one read standing for them.
+pub fn closest_pair<T: Clone>(days: &[(f64, T)]) -> Option<(T, T)> {
+    let mut days = days.to_vec();
+    days.sort_by(|a, b| a.0.total_cmp(&b.0));
+    days.dedup_by(|a, b| a.0 == b.0);
+    (1..days.len()).min_by(|&i, &j| (days[i].0 - days[i - 1].0).total_cmp(&(days[j].0 - days[j - 1].0))).map(|at| (days[at - 1].1.clone(), days[at].1.clone()))
+}
+
 #[cfg(test)]
 mod bucket_tests {
     use super::*;
+
+    /// `is_date_like_string` is `DATE_LIKE_PATTERNS`: the bucket shapes plus the ISO date,
+    /// US date and naive timestamp, but not a slash-ordered year-first date.
+    #[test]
+    fn date_like_strings_are_the_date_like_patterns_and_no_wider() {
+        for yes in ["2024-Q1", "Jan 2024", "2024-01-15", "01/15/2024", "2024-01-15 13:30", "2024-01-15T13:30:00.5"] {
+            assert!(is_date_like_string(yes), "{yes}");
+        }
+        for no in ["North", "2024/01/15", "2024-01-15T13", "15", ""] {
+            assert!(!is_date_like_string(no), "{no}");
+        }
+    }
 
     #[test]
     fn iso_week_monday_always_lands_on_a_monday() {

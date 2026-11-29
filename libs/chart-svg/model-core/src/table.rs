@@ -206,7 +206,11 @@ pub struct Attrs {
     /// `(path, value)`: a leaf below the field holds `value` where nothing set it, at this mount
     /// only.
     pub fills_at: &'static [(&'static str, Value)],
+    /// `SkipInheritSlots()`: outside the enclosing slot's mirroring, and the slots below it do not expand.
     pub local: bool,
+    /// `SkipInheritSlots(cascade=True)`: below a `local` field, the slots under this one expand again at
+    /// their own sources.
+    pub cascade: bool,
     pub nested_drop: bool,
     /// Python types the field `X | None` and a null means nothing authored: it reads as the empty mapping.
     pub nullable: bool,
@@ -224,6 +228,11 @@ pub struct Attrs {
     pub arm_pattern: bool,
     /// `min_items = N` on a list: the least it may hold, as Python's `min_length`; null is unset.
     pub min_items: Option<u64>,
+    /// `color_keywords = "path::to::fn"` on a color leaf: the `fn(&str) -> bool` naming the words
+    /// the field takes besides a color (Python's `Color(keywords=..)`), which are not unknown names.
+    pub color_keywords: Option<&'static str>,
+    /// `(leaf, fn)`: `color_keywords` for the color leaf `leaf` below the field, at this mount only.
+    pub color_keywords_at: &'static [(&'static str, &'static str)],
 }
 
 /// A field of a struct, or a variant of an enum. `name` is the authored key:

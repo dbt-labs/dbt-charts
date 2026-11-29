@@ -6,7 +6,7 @@
 
 use column_types::ColumnTypes;
 use ::bind::table_dates::{is_time_format, parse_temporal, strftime, TemporalError};
-use crate::common::{format_mark_label, is_text_format, FormatSlot};
+use crate::common::{format_mark_label, is_text_format, ResolvedFormat};
 use crate::contract::{extra_row, link_row, SEMICOLON_ESCAPE};
 use d3rs::native::NULL_DISPLAY;
 use serde::Deserialize;
@@ -19,7 +19,7 @@ pub(crate) struct TooltipField {
     label: String,
     /// `null` where the column's values print as the text they are.
     #[serde(deserialize_with = "Option::deserialize")]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
 }
 
 impl TooltipField {
@@ -27,8 +27,11 @@ impl TooltipField {
         let wrong = |e: String| format!("tooltip column {:?}: {e}", self.column);
         let cell = row.get(&self.column).ok_or_else(|| wrong("missing from the row".into()))?;
         if let Some(format) = self.format.as_ref().filter(|f| is_text_format(&f.spec)) {
-            let href = ::bind::kpi::text_format_link(&format.spec, cell, &format!("tooltip column {:?}", self.column))
-                .map_err(|e| wrong(e.to_string()))?;
+            let href = (!cell.is_null())
+                .then(|| ::bind::table_text_format::text_format_link(&format.spec, &diagnostic::py_str(cell), &format!("tooltip column {:?}", self.column)))
+                .transpose()
+                .map_err(|e| wrong(e.to_string()))?
+                .flatten();
             return match href {
                 Some(href) => Ok(link_row(&self.label, &escaped(href).map_err(wrong)?)),
                 None => Ok(extra_row(&self.label, if cell.is_null() { NULL_DISPLAY } else { "" })),
@@ -44,7 +47,7 @@ impl TooltipField {
             (Value::Number(n), Some(format)) if !is_time_format(&format.spec) => {
                 // The value-label register: a house format prints a sub-1 value in digits, never milli.
                 let value = n.as_f64().ok_or_else(|| wrong(format!("{n} is not a finite number")))?;
-                format_mark_label(Some(format), value, format.is_house()).map_err(wrong)?
+                format_mark_label(Some(format), value, format.is_house_si()).map_err(wrong)?
             }
             (Value::String(text), Some(format)) if is_time_format(&format.spec) => match parse_temporal(text.trim(), types.get(&self.column).map_err(wrong)?) {
                 Ok(Some(moment)) => strftime(moment, &format.spec).map_err(wrong)?,
@@ -94,6 +97,14 @@ mod tests {
     fn rows(fields: Value, row: Value) -> Vec<String> {
         let fields: Vec<TooltipField> = serde_json::from_value(fields).unwrap();
         rows_for(&fields, row.as_object().unwrap(), &types_of(row.as_object().unwrap())).unwrap()
+    }
+
+    /// A native format is not a house SI format, so a sub-1 value paints through the native,
+    /// not the house sub-unit band.
+    #[test]
+    fn a_bytes_row_at_zero_paints_through_the_native() {
+        let out = rows(json!([{"column": "size", "label": "Size", "format": {"spec": "bytes", "raw": "bytes"}}]), json!({"size": 0}));
+        assert_eq!(out, ["\u{200D}Size: 0 B"]);
     }
 
     #[test]

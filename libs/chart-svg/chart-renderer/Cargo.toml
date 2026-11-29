@@ -8,6 +8,7 @@ description = "Spike: render dbt charts Resolved*Chart JSON payloads straight to
 base64 = "0.22"
 d3rs = { path = "../d3rs" }
 mdsvg = { path = "../mdsvg" }
+custom = { path = "../custom" }
 display-text = { path = "../display-text" }
 diagnostic = { path = "../diagnostic" }
 bind = { path = "../bind" }
@@ -19,7 +20,6 @@ measure = { path = "../measure" }
 print = { path = "../print" }
 scene = { path = "../scene" }
 md-5 = "0.11.0"
-minijinja = { version = "=2.24.0", features = ["fuel"] }
 # Real (non-dev) dependency as of HIGH 3: `embed_fonts.rs`'s italic
 # detection ports `font_selection.py::italic_families_in`, five
 # non-trivial regexes read off the composed board's own painted markup —
@@ -40,6 +40,8 @@ usvg = { version = "0.45", default-features = false, features = ["text"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [dev-dependencies]
+layout = { path = "../layout", features = ["test-support"] }
 libm = "0.2.16"
+indexmap = "2"
 bind = { path = "../bind", features = ["test-support"] }
 diagnostic = { path = "../diagnostic", features = ["test-support"] }

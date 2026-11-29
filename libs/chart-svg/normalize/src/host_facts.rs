@@ -16,6 +16,7 @@ use board_model::query::QueryAuthored;
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use model_core::{Spell, Tri};
+use project::ProjectPath;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -25,7 +26,7 @@ const VERSION: u32 = 1;
 
 /// A field always on the wire, null when absent.
 #[cfg(feature = "schema")]
-fn nullable_text(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn nullable_text(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["string", "null"]})
 }
 
@@ -49,6 +50,9 @@ pub type ColumnRef = (String, String, String);
 pub struct HostQuery {
     /// How a diagnostic names the query ([`QueryId::label`]).
     pub label: String,
+    /// The name the query keeps in stored and `--json` output (`dct exposures`' `meta`, `dct
+    /// impact`): the one Python's registry gave it, so committed files stay stable.
+    pub name: String,
     pub authored: bool,
     #[serde(rename = "type")]
     pub kind: QueryKind,
@@ -56,6 +60,18 @@ pub struct HostQuery {
     pub source: Option<String>,
     #[serde(flatten)]
     pub sql: Option<SqlFields>,
+    #[serde(flatten)]
+    pub schema: Option<SchemaFields>,
+}
+
+/// The relation a `schema` query inspects, as authored; both absent for a listing.
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SchemaFields {
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
+    pub schema: Option<String>,
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
+    pub table: Option<String>,
 }
 
 /// What a SQL query carries beyond the common fields, as authored.
@@ -366,40 +382,56 @@ pub(crate) fn link_slots(patch: &Patch, public: &dyn Fn(&str) -> String) -> Vec<
     out
 }
 
+/// A query's stored name (see [`HostQuery::name`]): a hoisted chart or layer query by its chart's
+/// public id, a hoisted variable query by its variable, one from another file as the chart wrote
+/// its reference (`<file>#<name>`; by its path from this board's directory when an import
+/// brought it in), and an authored one as it is keyed.
+fn stored_name(
+    key: &str,
+    hoisted: &BTreeMap<String, String>,
+    refs: &BTreeMap<String, String>,
+    board: &ProjectPath,
+) -> String {
+    if let Some(name) = hoisted.get(key).or_else(|| refs.get(key)) {
+        return name.clone();
+    }
+    if let Some(var) = key.strip_prefix("@variables.") {
+        if let Some(var) = var.strip_suffix(".options.query") {
+            return format!("_var_options_{var}");
+        }
+        if let Some(var) = var.strip_suffix(".query") {
+            return format!("_var_query_{var}");
+        }
+    }
+    match key.split_once('#') {
+        Some((file, name)) => format!("{}#{name}", relative_to(board, file)),
+        None => key.to_string(),
+    }
+}
+
+/// *file* as a path from the directory of *board* (both project-relative).
+fn relative_to(board: &ProjectPath, file: &str) -> String {
+    let mut dir: Vec<&str> = board.as_str().split('/').collect();
+    dir.pop();
+    let target: Vec<&str> = file.split('/').collect();
+    let shared = dir.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    let ups = dir.len() - shared;
+    let mut parts = vec![".."; ups];
+    parts.extend(target.iter().skip(shared));
+    parts.join("/")
+}
+
 impl Structure {
     /// The host facts; serialized, the wire JSON the Python reader parses.
     pub fn host_facts(&self) -> Result<HostFacts, Diagnostic> {
+        self.facts_and_chart_queries().map(|(facts, _)| facts)
+    }
+
+    /// The host facts, and the stored name of each chart's own query by the chart's public id.
+    pub(crate) fn facts_and_chart_queries(
+        &self,
+    ) -> Result<(HostFacts, BTreeMap<String, String>), Diagnostic> {
         let body = &self.patch.body;
-        let mut queries = IndexMap::new();
-        for (key, query) in &body.queries {
-            let Some(query) = query else { continue };
-            let spelled = query.spell();
-            let kind = match query {
-                QueryAuthored::Sql(_) => QueryKind::Sql,
-                QueryAuthored::Values(_) => QueryKind::Values,
-                QueryAuthored::Schema(_) => QueryKind::Schema,
-            };
-            let text = |name: &str| spelled.get(name).and_then(Value::as_str).map(String::from);
-            let label = crate::sql::query_id(key, &self.file)
-                .map(|id| id.label(&self.file))
-                .map_err(|e| {
-                    diag::err_internal(format!("query key {key:?} is no query id: {e:?}"))
-                })?;
-            queries.insert(
-                key.clone(),
-                HostQuery {
-                    label,
-                    authored: !key.starts_with('@'),
-                    kind,
-                    source: text("source"),
-                    sql: matches!(kind, QueryKind::Sql).then(|| SqlFields {
-                        sql: text("sql").unwrap_or_default(),
-                        setup_sql: text("setup_sql"),
-                        dialect: text("dialect"),
-                    }),
-                },
-            );
-        }
         let key_of = |id: &QueryId| {
             let printed = id.to_string();
             match body.queries.contains_key(&printed) {
@@ -415,6 +447,8 @@ impl Structure {
             .map(|(id, public)| (id.as_ref(), public.as_str()))
             .collect();
         let (mut refs, mut unbound, mut ignored) = (IndexMap::new(), Vec::new(), IndexMap::new());
+        let mut stored: BTreeMap<String, String> = BTreeMap::new();
+        let mut chart_queries = BTreeMap::new();
         for (name, chart) in &body.charts {
             let Some(chart) = chart else { continue };
             let public = public_ids
@@ -436,6 +470,18 @@ impl Structure {
                     _ => None,
                 })
                 .collect();
+            if let Some(own) = own.as_ref().filter(|k| k.starts_with('@')) {
+                stored.insert(own.clone(), format!("_inline_query_{public}"));
+            }
+            for (i, layer) in layers.iter().enumerate() {
+                if let Some(layer) = layer.as_ref().filter(|k| k.starts_with('@')) {
+                    stored.insert(layer.clone(), format!("_inline_query_layer_{public}_{i}"));
+                }
+            }
+            if let Some(own) = &own {
+                let name = stored_name(own, &stored, &self.index.query_refs, &self.file);
+                chart_queries.insert(public.to_string(), name);
+            }
             let found = column_refs(family, &spelled, own.as_deref(), &layers);
             if !found.is_empty() {
                 refs.insert(public.to_string(), found);
@@ -458,7 +504,42 @@ impl Structure {
                 ignored.insert(public.to_string(), strings(Some(codes)));
             }
         }
-        Ok(HostFacts {
+        let mut queries = IndexMap::new();
+        for (key, query) in &body.queries {
+            let Some(query) = query else { continue };
+            let spelled = query.spell();
+            let kind = match query {
+                QueryAuthored::Sql(_) => QueryKind::Sql,
+                QueryAuthored::Values(_) => QueryKind::Values,
+                QueryAuthored::Schema(_) => QueryKind::Schema,
+            };
+            let text = |name: &str| spelled.get(name).and_then(Value::as_str).map(String::from);
+            let label = crate::sql::query_id(key, &self.file)
+                .map(|id| id.label(&self.file))
+                .map_err(|e| {
+                    diag::err_internal(format!("query key {key:?} is no query id: {e:?}"))
+                })?;
+            queries.insert(
+                key.clone(),
+                HostQuery {
+                    label,
+                    name: stored_name(key, &stored, &self.index.query_refs, &self.file),
+                    authored: !key.starts_with('@'),
+                    kind,
+                    source: text("source"),
+                    sql: matches!(kind, QueryKind::Sql).then(|| SqlFields {
+                        sql: text("sql").unwrap_or_default(),
+                        setup_sql: text("setup_sql"),
+                        dialect: text("dialect"),
+                    }),
+                    schema: matches!(kind, QueryKind::Schema).then(|| SchemaFields {
+                        schema: text("schema"),
+                        table: text("table"),
+                    }),
+                },
+            );
+        }
+        let facts = HostFacts {
             version: VERSION,
             queries,
             column_refs: refs,
@@ -467,6 +548,7 @@ impl Structure {
                 public_ids.get(name).copied().unwrap_or(name).to_string()
             }),
             warnings_ignore: ignored,
-        })
+        };
+        Ok((facts, chart_queries))
     }
 }

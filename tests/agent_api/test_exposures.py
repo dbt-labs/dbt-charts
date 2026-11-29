@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -293,3 +294,21 @@ def test_untitled_board_omits_label(tmp_path: Path) -> None:
     emit_exposures(project, check=False)
 
     assert "label" not in _emitted(tmp_path)[0]
+
+
+def test_hoisted_queries_keep_their_stored_names(tmp_path: Path) -> None:
+    board = (
+        "title: Sales\nsource: db\n"
+        "charts:\n  c:\n    type: table\n"
+        "    query: SELECT * FROM {{ ref('fct_orders') }}\n"
+        "rows:\n  - c\n"
+    )
+    project = _project(tmp_path, {"inline.yml": board})
+
+    emit_exposures(project, check=False)
+
+    (exposure,) = _emitted(tmp_path)
+    config: Any = exposure["config"]
+    assert config["meta"]["dbt_charts"]["queries"] == {
+        "_inline_query_c": ["ref('fct_orders')"]
+    }

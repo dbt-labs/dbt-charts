@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,20 @@ from dbt_charts.cli._project import with_project
 
 if TYPE_CHECKING:
     from dbt_charts.cli.filesystem_project import FilesystemProject
+
+
+def _log_engine_warnings() -> None:
+    """Print the engine router's warnings (a refusal, a user error) in the server's output.
+
+    The CLI installs no log handler unless `--verbose` does, so without this they are
+    dropped and an operator cannot see how many boards the current renderer draws.
+    """
+    if logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(name)s - %(levelname)s - %(message)s"))
+    # By name: importing the router here would load the engine for `--help`.
+    logging.getLogger("dbt_charts.core.render.engine_router").addHandler(handler)
 
 
 def _count_noun(n: int, noun: str) -> str:
@@ -150,6 +165,7 @@ def serve_command(
     # Narrows the root callback's "cli": a served dashboard's queries are a
     # different cost story from a one-shot `dct render`.
     set_surface("serve")
+    _log_engine_warnings()
 
     # Validate DCT_DEFAULT_THEME/dbt_charts.yml, resolve port/dialect, and build the
     # ASGI app — a dbt_charts.yml validation failure raises pydantic's ValidationError

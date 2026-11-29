@@ -6,26 +6,25 @@
 //! these laws are `chart-renderer/src/prose.rs` and `title.rs`; the cutover deletes them.
 //!
 //! A board's title and text arrive filled (the engine fills every drawn board's words first, and the
-//! filled words are literal). What this stage does not model is refused by name: images, emphasis in
-//! a family with no italic file to measure it against, raw HTML, and a line an inline image makes
-//! taller than the rest. The title's and the text's letter cases
+//! filled words are literal). The title's and the text's letter cases
 //! apply to their words as `title_blocks`, `prose_blocks` and `style_prose_headings` apply them.
 //!
-//! [`title`] is the root's one heading through `mdsvg`, filled with the theme's title ink, with its
+//! [`title`] is a board's title through `mdsvg`, its heading and any blocks below it, filled with the theme's title ink, with its
 //! measured height, the text's line box, its first baseline and its one-line width. [`text`] is a text
 //! at the columns its plan gives it, aligned in its spans. [`content_box`] is `compute_board_content_box`,
 //! with the band's height, the inline band's in place of the title's and the controls'.
 
-use board_model::board::BoardBody;
+use board_model::board::{BoardBody, HtmlPolicy};
 use board_model::primitives::DividerStyle;
 use board_model::style::board::TextAlign;
 use board_model::style::font::LetterCase;
 use board_model::style::style::Style;
+use d3rs::invariant::broken;
 use d3rs::py_float::py_fsum;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
 use measure::shaped::FontBook;
-use mdsvg::types::{AnyBlock, Document, Heading, Span, SpanType};
+use mdsvg::types::{AnyBlock, Document, Heading, SpanType};
 use regex::Regex;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role};
 use std::sync::LazyLock;
@@ -35,7 +34,7 @@ use crate::board::prose_plan::Plan;
 use crate::board::width::IntrinsicWidth;
 
 use crate::markdown_style::{
-    case_blocks, case_words, char_ratio, compact_style, font_slots, has_italic, mdsvg_error, readable_measure,
+    case_blocks, case_words, char_ratio, compact_style, font_slots, mdsvg_error, readable_measure, rewrite_images,
     title_overrides, Overrides,
 };
 
@@ -55,6 +54,8 @@ pub struct TitleBlock {
     pub baseline: f64,
     /// `title_max_content_width`: the width the title needs to draw on one line.
     pub one_line_width: f64,
+    /// What resolving its images reported, to the render's report (`rewrite_board_markdown_images`' `error_collector`).
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// A text band as drawn: the nodes that sit inside its authoring block and the height they reserve.
@@ -62,6 +63,8 @@ pub struct TitleBlock {
 pub struct TextBlock {
     pub nodes: Vec<Node>,
     pub height: f64,
+    /// What resolving its images reported (see [`TitleBlock::diagnostics`]).
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Where a board's text sits: the width it wraps in and the plan of the run of prose it belongs to.
@@ -78,12 +81,27 @@ pub fn slot_width(content_width: f64, card_padding: f64) -> f64 {
     (content_width - 2.0 * card_padding).max(1.0)
 }
 
+/// The width a board's stacked title wraps in (`title_text_width or layout_content_width`): the content
+/// width less the card padding on both sides, or the whole content width once the padding leaves none.
+pub fn title_width(content_width: f64, card_padding: f64) -> f64 {
+    let inner = (content_width - 2.0 * card_padding).max(0.0);
+    if inner > 0.0 { inner } else { content_width }
+}
+
 /// A board's text with the style and fonts it is measured in.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
     pub style: &'a Style,
     pub text: &'a str,
     pub book: &'a FontBook,
+    pub pictures: Pictures<'a>,
+    /// Whether the board draws its raw HTML blocks (`trusts_raw_html`).
+    pub trusted_raw: bool,
+}
+
+/// `board.html_policy == "trusted-raw"`, which every board's text renderer is built from (`boards.py`'s `allow_raw_html`).
+pub fn trusts_raw_html(body: &BoardBody) -> bool {
+    body.html_policy == HtmlPolicy::TrustedRaw
 }
 
 /// Whether `text` writes Jinja, which layout reads only once it is filled.
@@ -91,71 +109,80 @@ pub fn has_template_syntax(text: &str) -> bool {
     ["{{", "{%", "{#"].iter().any(|syntax| text.contains(syntax))
 }
 
-/// An image drawn from the markup alone is a data URI; any other source is a file or a link the host
-/// would have to resolve against the board's directory.
-fn refuse_image(url: &str, what: &str) -> Result<(), Diagnostic> {
-    if url.get(..11).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:image/")) {
-        return Ok(());
-    }
-    Err(Diagnostic::refused(refuse!("a board's {what} with an image that is not a data URI is not supported")))
+/// The project images a board's text writes, as the host read them (`RunResult::images`, `RunResult::image_failures`):
+/// `image_assets.resolve_image_ref` reads files, which the engine does not.
+#[derive(Debug, Clone, Copy)]
+pub struct Pictures<'a> {
+    pub uris: &'a std::collections::BTreeMap<String, String>,
+    pub failures: &'a std::collections::BTreeMap<String, String>,
+    /// The filled words of each title or text whose template builds a project image path, to the first
+    /// such path ([`templated_image`]): production draws that title or text as the image's error alone.
+    pub templated: &'a std::collections::BTreeMap<String, String>,
 }
 
-/// `italic` says whether the family ships an italic file to measure emphasis against ([`has_italic`]).
-fn refuse_spans(spans: &[Span], what: &str, italic: bool) -> Result<(), Diagnostic> {
-    for span in spans {
-        if span.span_type == SpanType::Image {
-            refuse_image(span.url.as_deref().unwrap_or_default(), what)?;
-        }
-        if !italic && (matches!(span.span_type, SpanType::Italic | SpanType::BoldItalic) || span.italic) {
-            return Err(Diagnostic::refused(refuse!(
-                "a board's {what} with emphasis in a family with no italic file is not supported"
-            )));
-        }
-    }
-    Ok(())
+/// `file_refs._TEMPLATED_IMAGE`: why a project image a template builds is not embedded.
+const TEMPLATED_IMAGE: &str = "a project image path must be written out, not built by a template; to switch images, put {% if %} around whole images";
+
+/// `image_assets._unresolved`: the error for an image that cannot be embedded; a `data:` reference is named by its header and
+/// size, since echoing the payload turns a one-line error into pages of base64.
+fn unresolved(url: &str, reason: &str) -> Diagnostic {
+    let named = if url.to_lowercase().starts_with("data:") {
+        let header = url.split_once(',').map_or(url, |(header, _)| header);
+        format!("{header},\u{2026} ({} KB)", (url.chars().count() as f64 / 1024.0).round_ties_even().max(1.0))
+    } else {
+        url.to_string()
+    };
+    diag::err_image_ref_unresolved(named, reason)
 }
 
-fn refuse_blocks(blocks: &Document, what: &str, italic: bool) -> Result<(), Diagnostic> {
-    for block in blocks {
-        match block {
-            AnyBlock::Paragraph(p) => refuse_spans(&p.spans, what, italic)?,
-            AnyBlock::Heading(h) => refuse_spans(&h.spans, what, italic)?,
-            AnyBlock::CodeBlock(_) | AnyBlock::HorizontalRule(_) => {}
-            AnyBlock::UnorderedList(list) => refuse_items(&list.items, what, italic)?,
-            AnyBlock::OrderedList(list) => refuse_items(&list.items, what, italic)?,
-            AnyBlock::ImageBlock(image) => refuse_image(&image.url, what)?,
-            AnyBlock::Table(table) => {
-                for row in std::iter::once(&table.header).chain(&table.rows) {
-                    for cell in &row.cells {
-                        refuse_spans(&cell.spans, what, italic)?;
-                    }
-                }
-            }
-            // Every theme paints a quote italic, so a family with no italic file would draw it in a width it cannot measure.
-            AnyBlock::Blockquote(quote) => {
-                refuse_blocks(&quote.blocks, what, italic)?;
-                if !italic {
-                    return Err(Diagnostic::refused(refuse!(
-                        "a board's {what} with a blockquote in a family with no italic file is not supported"
-                    )));
-                }
-            }
-            AnyBlock::RawHtmlBlock(_) => {
-                return Err(Diagnostic::refused(refuse!(
-                    "a board's {what} with raw HTML is not supported"
-                )))
-            }
+/// `image_assets.resolve_image_ref` for one image destination: a remote one passes untouched (nothing here fetches); an
+/// authored `data:` one must hold a measurable payload; a project one is the `data:` URI its host read, or the reason it
+/// could not. The error is reported in `diagnostics` and degraded to the text that stands where the image was
+/// (`rewrite_board_markdown_images`'s `report`).
+fn resolve_image(pictures: &Pictures, url: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<Result<String, String>, Diagnostic> {
+    let reason = if mdsvg::types::is_local_image(url) {
+        match pictures.uris.get(url) {
+            Some(uri) => return Ok(Ok(uri.clone())),
+            None => pictures.failures.get(url).cloned().ok_or_else(|| Diagnostic::refused(diagnostic::refuse!("a board text image {url:?} that the host neither read nor reported unreadable is not supported")))?,
         }
-    }
-    Ok(())
+    } else if mdsvg::images::is_data_uri(url) {
+        match mdsvg::images::data_uri_image_size(url) {
+            Ok(_) => return Ok(Ok(url.to_string())),
+            Err(gap) if gap.starts_with("mdsvg-rs: ") => return Err(mdsvg_error(gap)),
+            Err(message) => format!("malformed image data: {message}"),
+        }
+    } else {
+        return Ok(Ok(url.to_string()));
+    };
+    let error = unresolved(url, &reason);
+    let message = error.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
+    diagnostics.push(error);
+    Ok(Err(display_text::language::tr("placard.image_error", None, &[("message", &message)]).map_err(diag::err_internal)?))
 }
 
-fn refuse_items(items: &[mdsvg::types::ListItem], what: &str, italic: bool) -> Result<(), Diagnostic> {
-    for item in items {
-        refuse_spans(&item.spans, what, italic)?;
-        refuse_blocks(&item.children, what, italic)?;
+/// `file_refs.check_images_written_out`: the first project image the `rendered` words write that the `authored`
+/// words did not write out (a path a template builds), or none.
+pub fn templated_image(authored: &str, rendered: &str) -> Option<String> {
+    if authored == rendered {
+        return None;
     }
-    Ok(())
+    let authored_blocks = mdsvg::parse(authored);
+    let written: std::collections::BTreeSet<&str> = mdsvg::types::image_urls(&authored_blocks)
+        .into_iter()
+        .filter(|url| mdsvg::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%"))
+        .collect();
+    let rendered_blocks = mdsvg::parse(rendered);
+    mdsvg::types::image_urls(&rendered_blocks).into_iter().find(|url| mdsvg::types::is_local_image(url) && !written.contains(url)).map(str::to_string)
+}
+
+/// `rewrite_board_markdown_images`' degradation of words whose template builds a project image path: the whole
+/// title or text is the image's error, reported.
+fn degraded(pictures: &Pictures, words: &str) -> Result<Option<(Document, Diagnostic)>, Diagnostic> {
+    let Some(url) = pictures.templated.get(words) else { return Ok(None) };
+    let error = unresolved(url, TEMPLATED_IMAGE);
+    let message = error.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
+    let placard = display_text::language::tr("placard.image_error", None, &[("message", &message)]).map_err(diag::err_internal)?;
+    Ok(Some((mdsvg::parse(&placard), error)))
 }
 
 fn renderer(
@@ -168,19 +195,27 @@ fn renderer(
     Ok(SVGRenderer::new(md_style, slots).map_err(mdsvg_error)?.with_dash_fit(|dashes, length| crate::dash::fit_pattern(dashes, length, false)))
 }
 
-/// The title as the heading production draws it (`board_title_markdown`: `# title`), with the
-/// document it is the only block of.
-fn title_blocks(title: &str, italic: bool, case: &LetterCase) -> Result<(Document, Heading), Diagnostic> {
+/// The title as production draws it (`title_blocks`: `# title` parsed, `case_blocks` over every
+/// block), and its heading, the first block (`title_line_box`): a title whose text runs past one
+/// line draws its later blocks below the heading as the markdown parses them. A title whose first
+/// line parses to no heading (`# ` of an empty title is the paragraph `#`; `"\nOne"`) has none.
+fn title_blocks(title: &str, case: &LetterCase, pictures: &Pictures) -> Result<(Document, Option<Heading>, Vec<Diagnostic>), Diagnostic> {
+    if let Some((blocks, error)) = degraded(pictures, title)? {
+        let heading = match blocks.first() {
+            Some(AnyBlock::Heading(heading)) => Some(heading.clone()),
+            _ => None,
+        };
+        return Ok((blocks, heading, vec![error]));
+    }
     let mut blocks = mdsvg::parse(&format!("# {title}"));
-    let [AnyBlock::Heading(heading)] = blocks.as_mut_slice() else {
-        return Err(Diagnostic::refused(refuse!(
-            "a board's title that is not one line of text is not supported"
-        )));
+    case_blocks(&mut blocks, case)?;
+    let mut diagnostics = Vec::new();
+    rewrite_images(&mut blocks, &mut |url| resolve_image(pictures, url, &mut diagnostics))?;
+    let heading = match blocks.first() {
+        Some(AnyBlock::Heading(heading)) => Some(heading.clone()),
+        _ => None,
     };
-    case_words(&mut heading.spans, case)?;
-    let heading = heading.clone();
-    refuse_blocks(&blocks, "title", italic)?;
-    Ok((blocks, heading))
+    Ok((blocks, heading, diagnostics))
 }
 
 /// A board's title or text as sizing reads it. One that reads query data is not resolved before the
@@ -198,7 +233,7 @@ pub enum Reading<'a> {
 /// renderer (`title_min_content_width`, `title_max_content_width`) and the text in the body's
 /// (`prose_content_widths`), both over the blocks the paint pass draws. A title that reads query data
 /// asks for the readable line length as both; a text that does keeps its literal words' floor.
-pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, text: Option<Reading<'_>>, book: &FontBook) -> Result<IntrinsicWidth, Diagnostic> {
+pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, text: Option<Reading<'_>>, book: &FontBook, pictures: Pictures<'_>, trusted_raw: bool) -> Result<IntrinsicWidth, Diagnostic> {
     let body = compact_style(style, &Overrides::PROSE)?;
     let measure = readable_measure(char_ratio(book, &body)? * body.base_font_size, style.text.column.max_chars);
     let inset = 2.0 * style.frame.card_padding;
@@ -210,7 +245,7 @@ pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, tex
     let mut width = IntrinsicWidth::NONE;
     match title {
         Some(Reading::Words(title)) => {
-            let (blocks, _, renderer) = title_setup(style, title, book, kind)?;
+            let (blocks, _, renderer, _) = title_setup(style, title, book, kind, pictures)?;
             width = width.combine_max(ask(&renderer, &blocks, false)?);
         }
         Some(Reading::Template(_)) => width = width.combine_max(IntrinsicWidth { min: Some(measure), preferred: Some(measure) }.inset(inset)),
@@ -218,7 +253,7 @@ pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, tex
     }
     if let Some(Reading::Words(source) | Reading::Template(source)) = text {
         let reads_data = matches!(text, Some(Reading::Template(_)));
-        let text = text_setup(style, source, book)?;
+        let text = text_setup(style, source, book, pictures, trusted_raw)?;
         width = width.combine_max(ask(&text.renderer, &text.blocks, reads_data)?);
     }
     Ok(width)
@@ -226,36 +261,40 @@ pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, tex
 
 /// What sizing, planning and painting a board's title all read it through (`title_blocks` and
 /// `title_renderer`): its heading, and the renderer of the root title's typography.
-fn title_setup(style: &Style, title: &str, book: &FontBook, kind: TitleKind) -> Result<(Document, Heading, SVGRenderer), Diagnostic> {
+fn title_setup(style: &Style, title: &str, book: &FontBook, kind: TitleKind, pictures: Pictures<'_>) -> Result<(Document, Option<Heading>, SVGRenderer, Vec<Diagnostic>), Diagnostic> {
     let overrides = title_overrides(style, kind.level, kind.root)?;
-    let italic = has_italic(&compact_style(style, &overrides)?);
-    let (blocks, heading) = title_blocks(title, italic, &style.title.font.case)?;
+    let (blocks, heading, diagnostics) = title_blocks(title, &style.title.font.case, &pictures)?;
     let renderer = renderer(book, style, &overrides)?;
-    Ok((blocks, heading, renderer))
+    Ok((blocks, heading, renderer, diagnostics))
 }
 
 /// What sizing, planning and painting a board's text all read it through (`prose_blocks`, the body
 /// renderer and `_prose_typography`): the blocks with their small headings bolded, the body's renderer
 /// and the card padding, character width and column limits the flow measures with.
-pub fn text_setup(style: &Style, source: &str, book: &FontBook) -> Result<Text, Diagnostic> {
+pub fn text_setup(style: &Style, source: &str, book: &FontBook, pictures: Pictures<'_>, trusted_raw: bool) -> Result<Text, Diagnostic> {
     let md_style = compact_style(style, &Overrides::PROSE)?;
-    let mut blocks = mdsvg::parse(source);
-    refuse_blocks(&blocks, "text", has_italic(&md_style))?;
+    let (mut blocks, mut diagnostics) = match degraded(&pictures, source)? {
+        Some((blocks, error)) => (blocks, vec![error]),
+        None => (mdsvg::parse(source), Vec::new()),
+    };
+    rewrite_images(&mut blocks, &mut |url| resolve_image(&pictures, url, &mut diagnostics))?;
     case_blocks(&mut blocks, &style.text.font.case)?;
     style_prose_headings(&mut blocks, &style.title.font.case, |level| md_style.get_heading_size(level), md_style.base_font_size)?;
     let char_px = char_ratio(book, &md_style)? * md_style.base_font_size;
-    let renderer = renderer(book, style, &Overrides::PROSE)?;
+    let renderer = renderer(book, style, &Overrides::PROSE)?.with_allow_raw_html(trusted_raw);
     let column = &style.text.column;
-    Ok(Text { blocks, renderer, pad: style.frame.card_padding, char_px, max_chars: column.max_chars, max_number: column.max_number })
+    Ok(Text { blocks, renderer, pad: style.frame.card_padding, char_px, max_chars: column.max_chars, max_number: column.max_number, diagnostics })
 }
 
-/// The board's text when it has any: production tests `if board.text:`, so `text: ""` is no text.
+/// The board's text when it has any: production tests the authored `if board.text:`, which the
+/// model settles (`drop_empty_prose` drops `text: ""`), so a text present here draws even when its
+/// template filled to nothing.
 pub fn board_text(body: &BoardBody) -> Option<&str> {
-    body.text.as_ref().map(|text| text.as_str()).filter(|text| !text.is_empty())
+    body.text.as_ref().map(|text| text.as_str())
 }
 
-/// Which board's title: its semantic level (the count of titled boards from the root down to it) and
-/// whether the root's own.
+/// Which board's title: its semantic heading level (an authored `style.title.level`, else the count
+/// of titled boards from the root down to it) and whether the root's own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TitleKind {
     pub level: u32,
@@ -263,7 +302,7 @@ pub struct TitleKind {
 }
 
 impl TitleKind {
-    /// The root board's title, a level-1 heading.
+    /// A root title at level 1: an untitled ancestry and no authored level.
     pub const ROOT: Self = Self { level: 1, root: true };
 }
 
@@ -274,14 +313,17 @@ pub fn title(
     book: &FontBook,
     width: f64,
     kind: TitleKind,
+    pictures: Pictures<'_>,
 ) -> Result<TitleBlock, Diagnostic> {
-    let (blocks, heading, renderer) = title_setup(style, title, book, kind)?;
+    let (blocks, heading, renderer, diagnostics) = title_setup(style, title, book, kind, pictures)?;
     let rendered = renderer
         .render_content(&blocks, width, 0.0)
         .map_err(mdsvg_error)?;
-    let line_box = renderer
-        .heading_text_box(&heading, width)
-        .map_err(mdsvg_error)?;
+    // `title_line_box`: a title that opens with no heading traces its whole block.
+    let line_box = match &heading {
+        Some(heading) => renderer.heading_text_box(heading, width).map_err(mdsvg_error)?,
+        None => (0.0, rendered.height),
+    };
     let baseline = renderer
         .first_baseline(&blocks, width)
         .map_err(mdsvg_error)?;
@@ -295,6 +337,7 @@ pub fn title(
         line_box,
         baseline,
         one_line_width,
+        diagnostics,
     })
 }
 
@@ -341,16 +384,18 @@ fn paint_fill(element: &mut Element, color: &str) {
 }
 
 /// `style_prose_headings`: a top-level heading takes the title's letter case, and one drawn at body
-/// size takes the bold weight.
+/// size takes the bold weight (text to bold, italic to bold italic).
 fn style_prose_headings(blocks: &mut Document, case: &LetterCase, sizes: impl Fn(u8) -> f64, body: f64) -> Result<(), Diagnostic> {
     for block in blocks {
         if let AnyBlock::Heading(heading) = block {
             case_words(&mut heading.spans, case)?;
             if sizes(heading.level) <= body {
                 for span in &mut heading.spans {
-                    if span.span_type == SpanType::Text {
-                        span.span_type = SpanType::Bold;
-                    }
+                    span.span_type = match span.span_type {
+                        SpanType::Text => SpanType::Bold,
+                        SpanType::Italic => SpanType::BoldItalic,
+                        other => other,
+                    };
                 }
             }
         }
@@ -376,8 +421,12 @@ pub(crate) fn grid_span(board_width: f64, grid: usize, gap: f64) -> f64 {
 }
 
 /// Python's `a // b` on floats (`math.floor` of the true quotient, as `float.__floordiv__` computes it
-/// from `fmod`); `chart-renderer/src/prose.rs` holds the old composer's copy.
+/// from `fmod`); `chart-renderer/src/prose.rs` holds the old composer's copy. A zero divisor is Python's
+/// `ZeroDivisionError`, which `span_boxes`'s `span + gap` (a positive board width over a non-negative gap) never is.
 fn py_floor_div(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        broken("float floor division by zero: production's ZeroDivisionError, which a positive board width and a non-negative gap rule out");
+    }
     let rem = a % b;
     let mut div = (a - rem) / b;
     if rem != 0.0 && ((b < 0.0) != (rem < 0.0)) {
@@ -576,8 +625,8 @@ fn flowed(text: &Text, flow: &Flow, stretch: &Stretch, insets: &[f64], plan: Pla
 }
 
 /// `render_prose_svg`: the text flowed across the spans its plan gives it, aligned in each.
-pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, scope: &mut mdsvg::StyleScope) -> Result<TextBlock, Diagnostic> {
-    let text = text_setup(style, source, book)?;
+pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, pictures: Pictures<'_>, trusted_raw: bool, scope: &mut mdsvg::StyleScope) -> Result<TextBlock, Diagnostic> {
+    let text = text_setup(style, source, book, pictures, trusted_raw)?;
     let flow = flow(&text, slot)?;
     let (pad, align) = (text.pad, style.text.align);
     let insets: Vec<f64> = flow.boxes.iter().map(|&(x, width)| x + measure_offset(align, width - 2.0 * pad, flow.measure)).collect();
@@ -589,7 +638,7 @@ pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, scope: &mu
             mdsvg::indented_nodes(&rendered.elements),
         ]
         .concat();
-        return Ok(TextBlock { nodes: translate_group(px(insets[0]), 0.0, content), height: rendered.height });
+        return Ok(TextBlock { nodes: translate_group(px(insets[0]), 0.0, content), height: rendered.height, diagnostics: text.diagnostics });
     }
     let mut windows = Windows { renderer: &text.renderer, rules: None };
     let table_x = flow.table_measure.map_or(0.0, |measure| flow.table_box.0 + measure_offset(align, flow.table_box.1 - 2.0 * pad, measure));
@@ -620,15 +669,15 @@ pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, scope: &mu
     }
     let rules = windows.rules.ok_or_else(|| diag::err_internal("a flowed text paints a window"))?;
     let nodes = [mdsvg::indented_nodes(scope.style(&rules).as_slice()), painted].concat();
-    Ok(TextBlock { nodes, height: y })
+    Ok(TextBlock { nodes, height: y, diagnostics: text.diagnostics })
 }
 
 /// `prose_first_baseline`: how far below a text block's top edge its first baseline sits, when the text
 /// opens with a heading; `None` when it opens with anything else. A heading that opens a text card is
 /// that card's title, which a `cols` row puts on the baseline its neighbors' titles share. Asked of the
 /// flow that draws it, at the measure it is drawn at, since the baseline depends on how the heading wraps.
-pub fn first_baseline(style: &Style, source: &str, book: &FontBook, slot: Slot) -> Result<Option<f64>, Diagnostic> {
-    let text = text_setup(style, source, book)?;
+pub fn first_baseline(style: &Style, source: &str, book: &FontBook, slot: Slot, pictures: Pictures<'_>, trusted_raw: bool) -> Result<Option<f64>, Diagnostic> {
+    let text = text_setup(style, source, book, pictures, trusted_raw)?;
     if !matches!(text.blocks.first(), Some(AnyBlock::Heading(_))) {
         return Ok(None);
     }
@@ -663,6 +712,7 @@ pub fn content_box(
     text_height: f64,
     variables_height: f64,
     gap: f64,
+    variables_gap: f64,
     has_layout_items: bool,
     opens_with_text: bool,
     card_padding: f64,
@@ -682,7 +732,7 @@ pub fn content_box(
     }
     if variables_height > 0.0 {
         if has_prev {
-            height += gap;
+            height += variables_gap;
         }
         height += variables_height;
         (has_prev, prev_is_title) = (true, false);
@@ -712,5 +762,13 @@ mod tests {
             assert_eq!(span_boxes(1128.0 * fraction, 1128.0, 3, 20.0), vec![(0.0, span)]);
         }
         assert_eq!(span_boxes(1128.0 * 0.25, 1128.0, 3, 20.0), vec![(0.0, 1128.0 * 0.25)]);
+    }
+
+    /// `column_packer.span_boxes(10.0, 0.0, 3, 0.0)` raises `ZeroDivisionError` in production, where this port used to draw
+    /// three columns of a NaN count.
+    #[test]
+    #[should_panic(expected = "ZeroDivisionError")]
+    fn a_zero_span_over_a_zero_gap_is_production_s_zero_division() {
+        span_boxes(10.0, 0.0, 3, 0.0);
     }
 }

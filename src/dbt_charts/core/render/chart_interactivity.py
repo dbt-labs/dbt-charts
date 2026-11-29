@@ -52,7 +52,6 @@ def _build_tooltip_style_dict(
         "shadow": {"visible": t.shadow.visible},
         "swatch": {"size": t.swatch.size, "radius": t.swatch.radius},
         "activeMarker": t.active_marker,
-        "maxRows": t.max_rows,
         "groupLimit": t.group_limit,
     }
 

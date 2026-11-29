@@ -13,18 +13,19 @@
 //! refused by name.
 //!
 //! [`KpiFaces::of`] reads each slot's face off the chart's own total `KpiChartStyle` (a chart-local
-//! font differs from its neighbor's) under the board's emoji mode; a weight outside the valid set is
+//! font differs from its neighbor's); a weight outside the valid set is
 //! painted as 500; the vertical rhythm is production's, ported as cited constants.
 
 use bind::bound::{Kpi, KpiSupport};
 use crate::families::failed::Weight;
-use board_model::style::board::EmojiMode;
 use board_model::style::font::{FontSlant, SingleLineFontStyle, TextDecoration};
 use board_model::style::kpi::{KpiAlign, KpiChartStyle, KpiSupportFontStyle, KpiVariant};
+use crate::family::{Constraints, Family, Layout};
+use crate::geom::Insets;
 use diagnostic::{diag, Diagnostic};
-use measure::font_files::font_file as family_file;
-use measure::fonts::css_weight_axis;
-use measure::shaped::FontBook;
+use std::sync::Arc;
+use measure::fonts::{css_weight_axis, FontMeasurer};
+use measure::shaped::{painted_file, FontBook};
 use measure::weighted::font_file;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run, Shape};
 
@@ -46,15 +47,13 @@ const SUFFIX_KERN: f64 = 2.0;
 /// kpi.rs:`vertical`. A label line is its size and this much.
 const LABEL_LEADING: f64 = 4.0;
 
-/// kpi.rs:`FALLBACK_SLOT_WEIGHT` and table.rs:`VALID_FONT_WEIGHTS` (board.py:36-38). A weight outside
-/// the set is painted, and measured, as 500.
-const VALID_FONT_WEIGHTS: [&str; 11] = ["normal", "bold", "100", "200", "300", "400", "500", "600", "700", "800", "900"];
+/// kpi.rs:`FALLBACK_SLOT_WEIGHT`: a weight outside `VALID_FONT_WEIGHTS` is painted, and measured, as 500.
 const FALLBACK_SLOT_WEIGHT: &str = "500";
 
 /// kpi.rs:`SlotFont::resolve`: the `font-weight` a slot paints.
 fn slot_weight(face: &Face) -> String {
     let css = face.weight.attr();
-    if VALID_FONT_WEIGHTS.contains(&css.as_str()) {
+    if bind::table::VALID_FONT_WEIGHTS.contains(&css.as_str()) {
         css
     } else {
         FALLBACK_SLOT_WEIGHT.to_string()
@@ -96,15 +95,15 @@ impl KpiFaces {
         self
     }
 
-    /// The faces `style` paints its three slots in, each stack drawn under the board's emoji mode.
-    pub fn of(style: &KpiChartStyle, emoji: &EmojiMode) -> Self {
+    /// The faces `style` paints its three slots in.
+    pub fn of(style: &KpiChartStyle) -> Self {
         let slant = |face: Face, style: FontSlant, decoration: TextDecoration| Face {
             italic: style == FontSlant::Italic,
             decoration: (decoration != TextDecoration::None).then(|| decoration.as_str().to_string()),
             ..face
         };
-        let face = |font: &SingleLineFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str(), emoji), font.style, font.decoration);
-        let support = |font: &KpiSupportFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, "", emoji), font.style, font.decoration);
+        let face = |font: &SingleLineFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, font.color.as_str()), font.style, font.decoration);
+        let support = |font: &KpiSupportFontStyle| slant(Face::of(font.family.as_str(), font.size, &font.weight, ""), font.style, font.decoration);
         Self {
             value: face(&style.value.font),
             affix: face(&style.value.affix.font),
@@ -119,9 +118,13 @@ impl KpiFaces {
 
 #[derive(Debug, Clone, Copy)]
 pub struct KpiCard<'a> {
+    /// The chart's public id, which a warning names.
+    pub id: &'a str,
     pub kpi: &'a Kpi,
     pub style: &'a KpiChartStyle,
     pub faces: &'a KpiFaces,
+    /// The padding the host shrank the card by: a card with its own fill paints it back out over it.
+    pub pad: Insets,
 }
 
 /// The face the headline glyph is drawn in: the arrow's when a `good` sign drew it.
@@ -188,18 +191,10 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     // unless it is a bare value that stacking would overflow the same.
     let mut variant = style.variant;
     let mut inline_fell_back = false;
-    let mut inline_row = value_run_width;
-    if variant == KpiVariant::Inline && (card.kpi.label.is_some() || card.kpi.support.is_some()) {
-        if let Some(label) = &card.kpi.label {
-            inline_row += INLINE_GAP + measure_text(book, &faces.label, label, false)?;
-        }
-        if let Some(support) = &card.kpi.support {
-            inline_row += INLINE_GAP + runs_width(book, &support_runs(faces, support))?;
-        }
-        if inline_row > width - pad.left - pad.right {
-            variant = KpiVariant::Stacked;
-            inline_fell_back = true;
-        }
+    let inline_row = if variant == KpiVariant::Inline { inline_row_width(card, book, value_run_width)? } else { value_run_width };
+    if variant == KpiVariant::Inline && (card.kpi.label.is_some() || card.kpi.support.is_some()) && inline_row > width - pad.left - pad.right {
+        variant = KpiVariant::Stacked;
+        inline_fell_back = true;
     }
     let aligned = matches!(style.align, Some(KpiAlign::Center | KpiAlign::Right));
     // kpi.rs:`wrap_label_lines`, which `layout` runs for every arrangement and warns from:
@@ -210,7 +205,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     let (mut label_lines, mut label_truncated) = (Vec::new(), false);
     if let (Some(text), true) = (&card.kpi.label, limit > 0) {
         // `wrap_label` measures at the label's weight in the upright face, whether or not it paints italic.
-        let measurer = book.file(family_file(&label.family)).map_err(diag::err_internal)?.measurer(0, css_weight_axis(&slot_weight(label))?);
+        let measurer = face_measurer(book, label, false, false)?;
         let fitted = measure::fit::fit_with(text, limit as f64, label.size, &measurer, style.label.max_lines.max_lines());
         label_lines = fitted.lines;
         label_truncated = fitted.cut;
@@ -285,9 +280,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
                 }
             }
             KpiVariant::Compact => {
-                let (top, bottom, ..) = compact_column(card);
-                let column = runs_width(book, &top)?.max(runs_width(book, &bottom)?);
-                let block = if top.is_empty() && bottom.is_empty() { value_run_width } else { value_run_width + INLINE_GAP + column };
+                let block = compact_block_width(card, book, value_run_width)?;
                 if block > available {
                     align_overflowed = true;
                 } else {
@@ -311,22 +304,42 @@ fn fitted_support_runs<'a>(faces: &'a KpiFaces, support: &'a KpiSupport, cut: &O
     runs
 }
 
+/// The measurer of `face` at its painted weight, in the file `weighted::font_file` names for it
+/// (`numeric` a tabular-figure run, `italic` the cut it paints in).
+fn face_measurer(book: &FontBook, face: &Face, italic: bool, numeric: bool) -> Result<Arc<FontMeasurer>, Diagnostic> {
+    let file = painted_file(font_file(&face.family, italic, numeric)).map_err(diag::err_internal)?;
+    Ok(book.file(file).map_err(diag::err_internal)?.measurer(0, css_weight_axis(&slot_weight(face))?))
+}
+
 /// kpi.rs:`SlotFont::measure`: `text` in `face` at its painted weight.
 fn measure_text(book: &FontBook, face: &Face, text: &str, numeric: bool) -> Result<f64, Diagnostic> {
-    // `weighted_width`'s file for the face (`font_file`): the five an upright or italic run measures in.
-    let file = match font_file(&face.family, face.italic, numeric) {
-        "dbt Sans Tabular" => "DBTSansTabular-Regular.ttf",
-        "Source Serif 4" => "SourceSerif4Variable.ttf",
-        "Source Serif 4 Italic" => "SourceSerif4-Italic.ttf",
-        "Inter Variable Italic" => "InterVariable-Italic.ttf",
-        _ => "InterVariable.ttf",
-    };
-    let measurer = book.file(file).map_err(diag::err_internal)?.measurer(0, css_weight_axis(&slot_weight(face))?);
-    Ok(measurer.measure(text, face.size))
+    Ok(face_measurer(book, face, face.italic, numeric)?.measure(text, face.size))
 }
 
 fn runs_width(book: &FontBook, runs: &[(&Face, &str, String)]) -> Result<f64, Diagnostic> {
     runs.iter().map(|(face, _, text)| measure_text(book, face, text, false)).sum()
+}
+
+/// kpi.rs:`inline_run_width`: the value and one `INLINE_GAP` before each of the label and the support
+/// row, whose runs read as one string with no gap inside.
+fn inline_row_width(card: &KpiCard, book: &FontBook, value_run_width: f64) -> Result<f64, Diagnostic> {
+    let mut row = value_run_width;
+    if let Some(label) = &card.kpi.label {
+        row += INLINE_GAP + measure_text(book, &card.faces.label, label, false)?;
+    }
+    if let Some(support) = &card.kpi.support {
+        row += INLINE_GAP + runs_width(book, &support_runs(card.faces, support))?;
+    }
+    Ok(row)
+}
+
+/// kpi.rs:`compact_block_width`: the value and the right column beside it are one rigid block.
+fn compact_block_width(card: &KpiCard, book: &FontBook, value_run_width: f64) -> Result<f64, Diagnostic> {
+    let (top, bottom, ..) = compact_column(card);
+    if top.is_empty() && bottom.is_empty() {
+        return Ok(value_run_width);
+    }
+    Ok(value_run_width + INLINE_GAP + runs_width(book, &top)?.max(runs_width(book, &bottom)?))
 }
 
 /// kpi.rs:`measure_value_run`: each part in its own face, the number as tabular figures, and the
@@ -426,7 +439,7 @@ fn line_tspans(runs: Vec<(&Face, &str, String)>, label: bool) -> Vec<Run> {
 /// than the plan's natural height).
 pub fn draw(card: &KpiCard, plan: &Plan, height: f64) -> Vec<Node> {
     let (faces, kpi) = (card.faces, card.kpi);
-    let extent = Extent { width: plan.width, height: height.max(plan.natural_height) };
+    let extent = Extent { width: plan.width, height };
     let parts = match plan.variant {
         KpiVariant::Stacked => stacked(card, plan),
         KpiVariant::Inline | KpiVariant::Compact => {
@@ -529,14 +542,49 @@ fn stacked(card: &KpiCard, plan: &Plan) -> Vec<Node> {
     parts
 }
 
-impl crate::family::Family for KpiCard<'_> {
-    type Plan = Plan;
+impl Family for KpiCard<'_> {
+    type Decisions = Plan;
 
-    fn plan(&self, env: &crate::family::Env, width: f64) -> Result<Plan, Diagnostic> {
-        plan(self, env.book, width)
+    fn layout(&self, c: &Constraints<Plan>, book: &FontBook) -> Result<Layout<Plan>, Diagnostic> {
+        c.refuse_unhonored("a kpi")?;
+        let (plan, diagnostics) = c.decided(|| {
+            let plan = plan(self, book, c.width)?;
+            let diagnostics = self.warnings(&plan);
+            Ok((plan, diagnostics))
+        })?;
+        // kpi.rs:`height_for_width`: a card with no cell of its own draws at the theme's `default_height`,
+        // and a stacked card grows past it to its least.
+        let natural = self.style.default_height.max(plan.natural_height);
+        let height = c.height.resolve(self.id, natural, plan.natural_height)?;
+        let nodes = [self.chrome(plan.width, height), draw(self, &plan, height)].concat();
+        Layout::card(nodes, plan.natural_height, None, plan, diagnostics)
+    }
+}
+
+impl KpiCard<'_> {
+    /// The card's own fill, a rounded rect reaching back out over the padding the card was shrunk by
+    /// (`_emit_card_chrome`); beside the card's `<svg>`, which would clip it.
+    fn chrome(&self, width: f64, height: f64) -> Vec<Node> {
+        let pad = &self.pad;
+        self.kpi.fill.iter().map(|fill| Node::new(Role::Chrome, Attrs::new().set("fill", fill.as_str()), Shape::Rect { x: -pad.left, y: -pad.top, w: width + pad.left + pad.right, h: height + pad.top + pad.bottom, rx: self.style.border.radius })).collect()
     }
 
-    fn draw(&self, plan: Plan, height: f64) -> Result<Vec<Node>, Diagnostic> {
-        Ok(draw(self, &plan, height))
+    /// What the plan cut or fell back from, as production warns it.
+    fn warnings(&self, plan: &Plan) -> Vec<Diagnostic> {
+        let (id, kpi) = (self.id, self.kpi);
+        let mut warnings = Vec::new();
+        if let (true, Some(label)) = (plan.label_truncated, &kpi.label) {
+            warnings.push(diag::warn_kpi_label_truncated(id, label.as_str()));
+        }
+        if plan.inline_fell_back {
+            warnings.push(diag::warn_kpi_inline_variant_fallback_to_stacked(id, "inline"));
+        }
+        if let (true, Some(support)) = (plan.support_truncated(), &kpi.support) {
+            warnings.push(diag::warn_kpi_support_truncated(id, support.explainer.as_str()));
+        }
+        if plan.align_overflowed {
+            warnings.push(diag::warn_kpi_align_overflow(id));
+        }
+        warnings
     }
 }

@@ -2,26 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from dbt_charts import _engine
 from dbt_charts.agent_api.project_sources import DeclaredSource, read_project_sources
+from dbt_charts.core.compile.document import (
+    DocumentChart,
+    DocumentLayout,
+    DocumentQuery,
+    parse_document,
+)
+from dbt_charts.core.compile.engine import engine_compile
 from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.board.normalized import Layout
-from dbt_charts.core.compile.models.chart.normalized import (
-    Chart,
-)
-from dbt_charts.core.compile.models.query.normalized import (
-    AnyQuery,
-    SqlQuery,
-    ValuesQuery,
-)
 from dbt_charts.core.compile.models.variable.authored import Variable
 from dbt_charts.core.compile.template.custom_template import (
-    INLINE_TEMPLATE_NAME,
     TEMPLATE_FILE_SUFFIX,
     TEMPLATES_DIR,
     CustomTemplateError,
@@ -31,28 +30,13 @@ from dbt_charts.core.compile.template.custom_template import (
 )
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
-    ERR_INTERNAL,
     ERR_NO_BOARD_FILES,
-    ERR_UNKNOWN_QUERY,
     Diagnostic,
 )
 from dbt_charts.core.diagnostics.codes_compile import ERR_CUSTOM_TEMPLATE
+from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 from dbt_charts.core.inspect.relations import Relation
 from dbt_charts.core.project import PROJECT_CONFIG_NAME, Project, ProjectPath
-
-# Chart-encoding fields surfaced to agents. Covers the stable channel fields
-# across chart families. `label` is excluded — it's a KPI-specific render hint,
-# not an encoding channel that binds a column.
-_ENCODING_FIELDS: tuple[str, ...] = (
-    "x",
-    "y",
-    "color",
-    "size",
-    "shape",
-    "theta",
-    "value",
-)
-
 
 # ---------------------------------------------------------------------------
 # Sub-models
@@ -219,56 +203,6 @@ class DescribeBoardResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _build_query_description(name: str, query: AnyQuery) -> QueryDescription:
-    """Map an AnyQuery union variant onto a typed description."""
-    match query:
-        case SqlQuery():
-            sql = query.sql or None
-            summary = f"SQL query against `{query.source}`"
-            return QueryDescription(
-                name=name, type="sql", summary=summary, source=query.source, sql=sql
-            )
-        case ValuesQuery():
-            return QueryDescription(name=name, type="values", summary="Inline values")
-        case _:
-            return QueryDescription(
-                name=name, type=query.query_type, summary=f"{query.query_type} query"
-            )
-
-
-def _collect_layout_items(layout: Layout, prefix: str = "") -> list[str]:
-    """Walk a Layout, returning chart names in display order.
-
-    Nested boards recurse with a prefix so the caller can tell layers apart.
-    """
-    out: list[str] = []
-    for item in layout.items:
-        if item.type == "chart" and item.chart is not None:
-            out.append(f"{prefix}{item.chart.id}" if prefix else item.chart.id)
-        elif item.type == "board" and item.board is not None:
-            sub_prefix = f"{item.board.id or '<nested>'}."
-            out.extend(_collect_layout_items(item.board.layout, sub_prefix))
-    return out
-
-
-def _encoding_for_chart(chart: Chart) -> dict[str, Any]:
-    """Surface chart encoding bindings (column names) as JSON-friendly values.
-
-    `y` is `str | list[str]` (multi-series), and `color` accepts
-    dicts. Pass scalars and lists through unchanged so multi-series boards
-    don't get their `y: [revenue, profit]` flattened into Python repr. The
-    `value` is always a column reference string; pass through unchanged.
-    """
-    enc: dict[str, Any] = {}
-    for field in _ENCODING_FIELDS:
-        # Chart families only expose the fields relevant to their type.
-        v = getattr(chart, field, None)
-        if v is None or v == "":
-            continue
-        enc[field] = v
-    return enc
-
-
 def _template_name(relpath: str) -> str | None:
     """The `template:` name a file answers to, or None outside `templates/`."""
     prefix = TEMPLATES_DIR + "/"
@@ -368,15 +302,79 @@ def describe_board(
     return _describe_resolved(resolved, chart)
 
 
+def _query_description(query: DocumentQuery) -> QueryDescription:
+    """Map a document query onto a typed description."""
+    match query["type"]:
+        case "sql":
+            return QueryDescription(
+                name=query["name"],
+                type="sql",
+                summary=f"SQL query against `{query['source']}`",
+                source=query["source"],
+                sql=query["sql"] or None,
+            )
+        case "values":
+            return QueryDescription(
+                name=query["name"], type="values", summary="Inline values"
+            )
+        case kind:
+            return QueryDescription(
+                name=query["name"], type=kind, summary=f"{kind} query"
+            )
+
+
+def _layout_items(layout: DocumentLayout, prefix: str = "") -> list[str]:
+    """Walk a layout, returning chart ids in display order.
+
+    Nested boards recurse with a prefix so the caller can tell layers apart.
+    """
+    out: list[str] = []
+    for item in layout["items"]:
+        if item["kind"] == "chart":
+            out.append(f"{prefix}{item['id']}" if prefix else item["id"])
+        else:
+            out.extend(_layout_items(item["layout"], f"{item['id']}."))
+    return out
+
+
+def _chart_description(chart: DocumentChart) -> ChartDescription:
+    template = chart["template"]
+    named = template is not None and template["name"] is not None
+    return ChartDescription(
+        name=chart["id"],
+        # The Python board normalizes a donut to a pie, and describe has always said so.
+        type="pie" if chart["type"] == "donut" else chart["type"],
+        query=chart["query"] or chart["id"],
+        title=chart["title"],
+        encoding=chart["encoding"],
+        template=template["name"] if template is not None else None,
+        template_description=(
+            template["description"] if template is not None and named else None
+        ),
+        inline_template=template is not None and not named,
+    )
+
+
+def _compile_scoped(resolved: ProjectPath, chart: str | None) -> _engine.CompiledBoard:
+    """*resolved* compiled narrowed to *chart*; the whole board when the engine cannot narrow
+    to it (a chart a nested board declares), which the plan then scopes."""
+    try:
+        return engine_compile(resolved, True, chart_focus=chart)
+    except _engine.CompileError as refusal:
+        if chart is None or any(
+            d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics
+        ):
+            raise
+        return engine_compile(resolved, True)
+
+
 def _describe_resolved(
     resolved: ProjectPath, chart: str | None = None
 ) -> DescribeBoardResult:
     """Describe an already-resolved board or template path — no re-resolution."""
-    from dbt_charts.core.compile.compiler import compile_file
-    from dbt_charts.core.compile.normalize.chart_focus import focus_on_chart
-    from dbt_charts.core.compile.template.jinja import detect_query_dependencies
+    from dbt_charts.core.compile.engine import refusal_diagnostics
     from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.execute.collect import collect_all_query_names
+    from dbt_charts.core.execute.planned import plan_board
 
     if not resolved.exists():
         return DescribeBoardResult(
@@ -394,16 +392,12 @@ def _describe_resolved(
         return _describe_template(resolved)
 
     try:
-        result = compile_file(resolved.read_board(named=True), declared_sources=True)
-    except OSError as exc:
+        compiled = _compile_scoped(resolved, chart)
+    except _engine.CompileError as refusal:
         return DescribeBoardResult(
             success=False,
             path=resolved.relpath,
-            errors=[
-                DbtChartsError.from_code(ERR_INTERNAL, message=str(exc)).to_diagnostic(
-                    file=resolved.relpath
-                )
-            ],
+            errors=refusal_diagnostics(refusal),
         )
     except CompilationError as exc:
         return DescribeBoardResult(
@@ -412,108 +406,47 @@ def _describe_resolved(
             errors=[exc.to_diagnostic(file=PROJECT_CONFIG_NAME)],
         )
 
-    if result.errors:
-        return DescribeBoardResult(
-            success=False,
-            path=resolved.relpath,
-            errors=list(result.errors),
-        )
-
-    board = result.board
-    if board is None:
-        return DescribeBoardResult(
-            success=False,
-            path=resolved.relpath,
-            errors=[
-                DbtChartsError.from_code(
-                    ERR_INTERNAL, message="Compilation produced no board"
-                ).to_diagnostic(file=resolved.relpath)
-            ],
-        )
-
-    charts = board.charts
-    queries = board.queries
-    variables = board.variables
+    document = parse_document(compiled.document_json())
+    charts = document["charts"]
+    queries = document["queries"]
+    variables = document["variables"]
     layout_desc: LayoutDescription | None = None
     if chart is None:
-        layout_type = board.layout.type
+        queries = [q for q in queries if q["origin"] == "board"]
         layout_desc = LayoutDescription(
-            primitive=(
-                layout_type.value if hasattr(layout_type, "value") else str(layout_type)
-            ),
-            items=_collect_layout_items(board.layout),
+            primitive=document["layout"]["primitive"],
+            items=_layout_items(document["layout"]),
         )
     else:
-        try:
-            focused = focus_on_chart(board, chart)
-        except DbtChartsError as exc:
-            return DescribeBoardResult(
-                success=False,
-                path=resolved.relpath,
-                errors=[exc.to_diagnostic(file=resolved.relpath)],
-            )
-        charts = {chart: board.charts[chart]}
-        all_queries = {**board.queries, **result.query_registry}
-        deps = detect_query_dependencies(all_queries)
-        reached: set[str] = set()
-        pending = list(collect_all_query_names(focused))
-        while pending:
-            name = pending.pop()
-            if name in reached:
-                continue
-            if name not in deps:
-                return DescribeBoardResult(
-                    success=False,
-                    path=resolved.relpath,
-                    errors=[
-                        DbtChartsError.from_code(
-                            ERR_UNKNOWN_QUERY,
-                            chart_name=chart,
-                            query_name=name,
-                            available=sorted(all_queries),
-                        ).to_diagnostic(file=resolved.relpath)
-                    ],
-                )
-            reached.add(name)
-            pending.extend(deps[name])
-        queries = {k: q for k, q in all_queries.items() if k in reached}
-        variables = focused.variables
-
-    query_descs = [
-        _build_query_description(name, query) for name, query in queries.items()
-    ]
-
-    chart_descs = [
-        ChartDescription(
-            name=name,
-            type=c.type,
-            query=c.query_name or name,
-            title=getattr(c, "title", None) or getattr(c, "label", None) or None,
-            encoding=_encoding_for_chart(c),
-            template=(
-                c.template_name
-                if c.type == "custom" and c.template_name != INLINE_TEMPLATE_NAME
-                else None
-            ),
-            template_description=(
-                c.template_header.description or None
-                if c.type == "custom" and c.template_name != INLINE_TEMPLATE_NAME
-                else None
-            ),
-            inline_template=c.type == "custom"
-            and c.template_name == INLINE_TEMPLATE_NAME,
+        charts = [c for c in charts if c["id"] == chart]
+        scoped = plan_board(
+            compiled,
+            None,
+            builtins=None,
+            now=datetime.now(UTC),
+            strict=False,
+            active_tab_only=False,
+            only_charts=[chart],
         )
-        for name, c in charts.items()
-    ]
+        queries = [q for q in queries if q["key"] in scoped["queries"]]
+        variables = [v for v in variables if v["name"] in scoped["variables"]["render"]]
 
     return DescribeBoardResult(
         success=True,
         path=resolved.relpath,
-        title=board.title or None,
-        notes=board.notes or None,
-        queries=query_descs,
-        charts=chart_descs,
-        variables=describe_variables(variables),
+        title=document["title"],
+        notes=document["notes"],
+        queries=[_query_description(q) for q in queries],
+        charts=[_chart_description(c) for c in charts],
+        variables=[
+            VariableDescription(
+                name=v["name"],
+                type=v["input"],
+                default=v["default"],
+                options=[str(o) for o in v["options"]] or None,
+            )
+            for v in variables
+        ],
         layout=layout_desc,
     )
 
@@ -752,18 +685,23 @@ def _relation_label(relation: Relation) -> str:
     )
 
 
+def _is_inline(chart: DocumentChart, origins: dict[str, str]) -> bool:
+    return chart["query"] is not None and origins[chart["query"]] == "chart"
+
+
 def describe_project(
     project: Project, *, include_charts: bool = False
 ) -> ProjectOverview:
     """One-call orientation: config, sources, boards, and the tables they read.
 
     Compiles every board but executes nothing and opens no connection. Table
-    reads come from ``relations_read_by``; a board that does not compile, or
+    reads come from ``relations_read_by_facts``; a board that does not compile, or
     whose SQL it cannot read, is named in ``incomplete`` rather than dropped.
     """
     from dbt_charts.agent_api._paths import iter_expanded_board_files
-    from dbt_charts.core.compile.compiler import compile_file
-    from dbt_charts.core.inspect.relations import relations_read_by
+    from dbt_charts.core.compile.engine import refusal_diagnostics
+    from dbt_charts.core.compile.host_facts import parse_host_facts
+    from dbt_charts.core.inspect.relations import relations_read_by_facts
     from dbt_charts.core.project_data_files import data_file_refs, database_entries
     from dbt_charts.core.serve.alias_index import url_for_file
 
@@ -776,42 +714,53 @@ def describe_project(
     for board_path in iter_expanded_board_files(project, None, include_markdown=True):
         url = url_for_file(board_path.relpath)
         try:
-            result = compile_file(board_path.read_board(), declared_sources=True)
+            compiled = engine_compile(board_path)
+        except _engine.CompileError as refusal:
+            boards.append(BoardOverview(path=board_path.relpath, url=url))
+            incomplete.append(
+                IncompleteBoard(
+                    board=board_path.relpath,
+                    reason="; ".join(d.message for d in refusal_diagnostics(refusal)),
+                )
+            )
+            continue
         except CompilationError as exc:
             boards.append(BoardOverview(path=board_path.relpath, url=url))
             incomplete.append(
                 IncompleteBoard(board=board_path.relpath, reason=str(exc))
             )
             continue
-        board = result.board
-        if not result.success or board is None:
-            boards.append(BoardOverview(path=board_path.relpath, url=url))
-            incomplete.append(
-                IncompleteBoard(board=board_path.relpath, reason="does not compile")
-            )
-            continue
+        document = parse_document(compiled.document_json())
+        origins = {q["name"]: q["origin"] for q in document["queries"]}
         boards.append(
             BoardOverview(
                 path=board_path.relpath,
                 url=url,
-                title=board.title or None,
+                title=document["title"] or None,
                 charts=(
                     [
                         ChartOverview(
-                            name=n,
-                            type=c.type,
-                            title=getattr(c, "title", None) or None,
-                            query=None if c.query_is_inline else c.query_name,
-                            inline=c.query_is_inline,
+                            name=c["id"],
+                            type=c["type"],
+                            title=c["title"] or None,
+                            query=None if _is_inline(c, origins) else c["query"],
+                            inline=_is_inline(c, origins),
                         )
-                        for n, c in board.charts.items()
+                        for c in document["charts"]
                     ]
                     if include_charts
                     else []
                 ),
             )
         )
-        read = relations_read_by(result.query_registry)
+        read = relations_read_by_facts(
+            {
+                q["name"]: q
+                for q in parse_host_facts(compiled.host_facts_json())[
+                    "queries"
+                ].values()
+            }
+        )
         if read.undetermined:
             incomplete.append(
                 IncompleteBoard(

@@ -5,6 +5,7 @@
 
 use crate::compile::CompileError;
 use crate::label_anchors::label_anchor_error;
+use board_model::chart::support_table::SupportTableEntry;
 use board_model::chart::ChartAuthored;
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
@@ -150,45 +151,19 @@ fn row(chart: &ChartAuthored) -> Option<Row> {
     Some(row)
 }
 
-/// ``_names``: backticked, joined with commas and a last `and`.
-fn quoted(names: &[&str]) -> String {
-    let q: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-    match q.as_slice() {
-        [one] => one.clone(),
-        [init @ .., last] => format!("{} and {last}", init.join(", ")),
-        [] => String::new(),
-    }
-}
-
 /// `channel_error(chart, ())`: why the chart's named channels cannot bind, whatever its query
 /// returns. An unnamed chart with a query binds by position, which needs the columns.
 fn channel_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     let row = row(chart)?;
-    let named: Vec<&str> = row.channels.iter().filter(|c| c.1).map(|c| c.0).collect();
-    let pinned: Vec<&str> = row.pinned.iter().filter(|c| c.1).map(|c| c.0).collect();
+    let present = |fields: &[(&'static str, bool)]| fields.iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>();
+    let (named, pinned) = (present(&row.channels), present(&row.pinned));
     if !named.is_empty() || !pinned.is_empty() {
-        let missing: Vec<&str> = row
-            .required
-            .iter()
-            .copied()
-            .filter(|r| !named.contains(r))
-            .collect();
-        if missing.is_empty() {
-            return None;
-        }
-        let all: Vec<&str> = named.iter().chain(&pinned).copied().collect();
-        return Some(diag::err_chart_channels_incomplete(
-            id,
-            row.kind,
-            quoted(&all),
-            quoted(&missing),
-            quoted(row.required),
-        ));
+        return diagnostic::channels::incomplete(id, row.kind, &named, &pinned, row.required);
     }
     let has_query = chart
         .base()
         .is_some_and(|b| matches!(b.query, Tri::Value(_)));
-    (!has_query).then(|| diag::err_chart_channels_no_query(id, row.kind, quoted(row.required)))
+    (!has_query).then(|| diag::err_chart_channels_no_query(id, row.kind, diagnostic::channels::names(row.required, "and")))
 }
 
 /// The path `axis_y.scale.continuous.zero` names, `false` when the chart's own style authors it so.
@@ -220,7 +195,7 @@ fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
         ChartAuthored::Area(c) if zero_false!(&c.style.cartesian.axis_y) => {
             Some(diag::warn_area_zero_baseline_cropped(id).at_path(at()))
         }
-        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c)
+        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c) | ChartAuthored::Funnel(c)
             if zero_false!(&c.style.cartesian.axis_y) && !matches!(c.y_start, Tri::Value(_)) =>
         {
             Some(diag::err_bar_zero_baseline_cropped(id, text).at_path(at()))
@@ -229,50 +204,33 @@ fn zero_baseline(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
     }
 }
 
-/// `validate_table_row_rule_glyphs`: a row rule's `columns.<col>` that sets `tone` or
-/// `glyph_color` needs a glyph, from the same cell or from the chart's `style.columns.<col>`.
-fn row_rule_glyph(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
-    let ChartAuthored::Table(c) = chart else {
-        return None;
+/// `normalize/charts.py`: a `percent:` support-table entry shows a stage as a share of the first, so it belongs to a funnel.
+/// Normalize raises at the first chart that has one, before any board-level check runs.
+fn percent_entry_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+    let table = match chart {
+        ChartAuthored::Bar(c) => &c.cartesian.support_table,
+        ChartAuthored::Line(c) => &c.cartesian.support_table,
+        ChartAuthored::Area(c) => &c.cartesian.support_table,
+        _ => return None,
     };
-    let style = &c.style;
-    for (tested, rules) in &style.row.conditional {
-        for rule in rules.iter().flatten() {
-            for (target, cell) in &rule.columns {
-                let ink = if matches!(cell.tone, Tri::Value(_)) {
-                    "tone"
-                } else if matches!(cell.glyph_color, Tri::Value(_)) {
-                    "glyph_color"
-                } else {
-                    continue;
-                };
-                let column_glyph = style
-                    .columns
-                    .get(target)
-                    .is_some_and(|col| matches!(col.glyph, Tri::Value(_)));
-                if !matches!(cell.glyph, Tri::Value(_)) && !column_glyph {
-                    let at = crate::board_warnings::path(&[
-                        "charts",
-                        id,
-                        "style",
-                        "row",
-                        "conditional",
-                        tested,
-                    ]);
-                    return Some(
-                        diag::err_table_glyph_ink_without_glyph(
-                            id,
-                            tested.clone(),
-                            ink,
-                            target.clone(),
-                        )
-                        .at_path(at),
-                    );
-                }
-            }
-        }
+    let Tri::Value(table) = table else { return None };
+    table.entries().iter().find_map(|entry| match entry {
+        SupportTableEntry::Percent(entry) => entry.percent.clone().map(|column| diag::err_percent_entry_not_funnel(id, column)),
+        _ => None,
+    })
+}
+
+/// `normalize/charts.py`: a funnel draws one measure, and a funnel with no `color:` places its labels on their marks:
+/// its own authored label position must be `middle`.
+fn funnel_error(id: &str, chart: &ChartAuthored) -> Option<Diagnostic> {
+    let ChartAuthored::Funnel(c) = chart else { return None };
+    if matches!(c.cartesian.y, Tri::Value(board_model::chart::columns::Columns::Many(_))) {
+        return Some(diag::err_funnel_multiple_measures(id));
     }
-    None
+    match (&c.cartesian.color, &c.style.marks.bar.labels.position) {
+        (Tri::Unset | Tri::Null, Some(position)) if position.as_str() != "middle" => Some(diag::err_funnel_label_position(id, position.as_str())),
+        _ => None,
+    }
 }
 
 /// Every finding, each list in Python's order. `public` names a chart as users see it.
@@ -281,6 +239,14 @@ pub fn chart_checks(
     public: &dyn Fn(&str) -> Result<String, CompileError>,
 ) -> Result<ChartFindings, CompileError> {
     let mut out = ChartFindings::default();
+    for (key, chart) in &patch.body.charts {
+        let Some(chart) = chart else { continue };
+        let id = public(key)?;
+        if let Some(error) = funnel_error(&id, chart).or_else(|| percent_entry_error(&id, chart)) {
+            out.errors.push(error);
+            return Ok(out);
+        }
+    }
     // Python checks the inline literals, then links, and raises at the first bad one.
     out.errors
         .extend(crate::values_kinds::values_kind_error(patch));
@@ -303,6 +269,15 @@ pub fn chart_checks(
             (None, _) => {}
         }
     }
+    if out.errors.is_empty() {
+        for (key, chart) in &patch.body.charts {
+            let Some(chart) = chart else { continue };
+            if let Some(d) = crate::layer_axes::layer_axis_error(&public(key)?, chart) {
+                out.errors.push(d);
+                break;
+            }
+        }
+    }
     // Python raises at the first anchored label, after the baselines.
     if out.errors.is_empty() {
         for (key, chart) in &patch.body.charts {
@@ -316,17 +291,7 @@ pub fn chart_checks(
     if out.errors.is_empty() {
         for (key, chart) in &patch.body.charts {
             let Some(chart) = chart else { continue };
-            if let Some(d) = crate::layer_axes::layer_axis_error(&public(key)?, chart) {
-                out.errors.push(d);
-                break;
-            }
-        }
-    }
-    // Python raises at the first row rule glyph ink without a glyph, after the labels.
-    if out.errors.is_empty() {
-        for (key, chart) in &patch.body.charts {
-            let Some(chart) = chart else { continue };
-            if let Some(d) = row_rule_glyph(&public(key)?, chart) {
+            if let Some(d) = crate::table_glyphs::row_rule_glyph_error(&public(key)?, chart) {
                 out.errors.push(d);
                 break;
             }

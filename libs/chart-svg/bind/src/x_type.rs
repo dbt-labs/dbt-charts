@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use column_types::ColumnTypes;
+use diagnostic::py_str_repr;
 use serde_json::{Map, Value};
 
 use crate::rows::{py_scalar_key, PyKey};
@@ -206,21 +207,24 @@ fn iso_clock(text: &str) -> Option<bool> {
     Some(hour != 0 || minute != 0 || second != 0)
 }
 
-/// `detect_time_unit`: raises at 10% or more unparseable distinct values.
-fn detect(cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
+/// `detect_time_unit` over the distinct non-null cells: raises at 10% or more unparseable ones, naming up to five.
+pub fn detect(cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
     let mut seen = HashSet::new();
     let distinct: Vec<&str> = cells.iter().filter_map(|c| c.as_str()).filter(|cell| seen.insert(*cell)).collect();
-    let non_string = cells.iter().filter(|c| !c.is_null() && !c.is_string()).map(|c| py_scalar_key(c)).collect::<HashSet<_>>().len();
-    let total = distinct.len() + non_string;
+    let mut seen_other = HashSet::new();
+    let others: Vec<&Value> = cells.iter().copied().filter(|c| !c.is_null() && !c.is_string()).filter(|c| seen_other.insert(py_scalar_key(c))).collect();
+    let total = distinct.len() + others.len();
     if total < 2 {
         return Ok(None);
     }
-    let bad = distinct.iter().filter(|s| parse_date(s).is_none()).count() + non_string;
-    if bad > 0 && bad * 10 >= total {
-        return Err("Couldn't auto-detect timeUnit: 10% or more unparseable date values".into());
+    let parsed: Vec<_> = distinct.iter().map(|s| parse_date(s)).collect();
+    let bad: Vec<String> = distinct.iter().zip(&parsed).filter(|(_, p)| p.is_none()).map(|(s, _)| py_str_repr(s)).chain(others.iter().map(|c| c.to_string())).collect();
+    if !bad.is_empty() && bad.len() * 10 >= total {
+        let examples = bad.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        return Err(format!("Couldn't auto-detect timeUnit: \u{2265}10% unparseable date values: [{examples}]. Set style.axis_x.time_unit explicitly or fix the query."));
     }
-    let parsed: Vec<((i32, u8, u8), bool)> = distinct.iter().filter_map(|s| parse_date(s)).collect();
-    if parsed.iter().any(|(_, sub_daily)| *sub_daily) {
+    let parsed: Vec<((i32, u8, u8), bool)> = parsed.into_iter().flatten().collect();
+    if parsed.len() < 2 || parsed.iter().any(|(_, sub_daily)| *sub_daily) {
         return Ok(None);
     }
     let dates = Dates {

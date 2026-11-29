@@ -116,12 +116,8 @@ pub(crate) fn retired_scaffold_token_map() -> ValueMap {
     map
 }
 
-const VARIANT_SUCCESSORS: &[(&str, &str)] = &[
-    ("dark", "dark"),
-    ("light", "light"),
-    ("ghost", "pale"),
-    ("ink", "deep"),
-];
+/// The 0.9.0 companion-token suffixes and the variant spelling that replaced each.
+const VARIANT_SUCCESSORS: &[(&str, &str)] = &[("dark", "dark"), ("light", "light"), ("ghost", "pale"), ("ink", "deep")];
 const RETIRED_FAMILIES: &[&str] = &["vivid-10", "editorial-10"];
 
 fn is_digits(s: &str) -> bool {
@@ -130,18 +126,12 @@ fn is_digits(s: &str) -> bool {
 
 fn is_alias(s: &str) -> bool {
     let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The 0.9.0 third-segment spelling that replaced a retired companion token,
-/// or `None` for anything outside that closed set of shapes.
-pub fn respell_retired_variant(token: &str) -> Option<String> {
-    let split = |rest: &'_ str| {
-        VARIANT_SUCCESSORS.iter().find_map(|(suffix, variant)| {
-            rest.strip_prefix(suffix).map(|r| (r.to_string(), *variant))
-        })
-    };
+/// The 0.9.0 third-segment spelling that replaced a retired companion token, or `None` for anything outside that closed set of shapes.
+fn respell_retired_variant(token: &str) -> Option<String> {
+    let split = |rest: &str| VARIANT_SUCCESSORS.iter().find_map(|(suffix, variant)| rest.strip_prefix(suffix).map(|r| (r.to_string(), *variant)));
     if let Some((tail, v)) = token.strip_prefix("category_").and_then(split) {
         return if tail.is_empty() {
             Some(format!("category.{v}"))
@@ -153,11 +143,7 @@ pub fn respell_retired_variant(token: &str) -> Option<String> {
         };
     }
     for family in RETIRED_FAMILIES {
-        let Some((tail, v)) = token
-            .strip_prefix(family)
-            .and_then(|r| r.strip_prefix('-'))
-            .and_then(split)
-        else {
+        let Some((tail, v)) = token.strip_prefix(family).and_then(|r| r.strip_prefix('-')).and_then(split) else {
             continue;
         };
         if tail.is_empty() {
@@ -166,9 +152,7 @@ pub fn respell_retired_variant(token: &str) -> Option<String> {
         if let Some(slot) = tail.strip_prefix('.') {
             return is_digits(slot).then(|| format!("{family}.{slot}.{v}"));
         }
-        let shorthand = tail
-            .strip_prefix(':')
-            .map(|t| t.strip_suffix("_r").unwrap_or(t));
+        let shorthand = tail.strip_prefix(':').map(|t| t.strip_suffix("_r").unwrap_or(t));
         return match shorthand {
             Some(slot) if is_digits(slot) => Some(format!("{family}{tail}.{v}")),
             _ => (tail == "_r").then(|| format!("{family}_r.{v}")),
@@ -290,24 +274,5 @@ pub fn declarations(g: &Grammars) -> Declarations {
         deletions: deletions(g),
         retired_tokens: vec![value_map],
         ..Declarations::default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::respell_retired_variant;
-
-    #[test]
-    fn retired_variant_shapes_respell_and_nothing_else_does() {
-        for (old, new) in [
-            ("category_ink[3]", Some("category[3].deep")),
-            ("editorial-10-ghost:4_r", Some("editorial-10:4_r.pale")),
-            ("category_light", Some("category.light")),
-            ("vivid-10-ghost.3", Some("vivid-10.3.pale")),
-            ("vivid-10-ink", Some("vivid-10.deep")),
-            ("category_dark.blue.dark", None),
-        ] {
-            assert_eq!(respell_retired_variant(old).as_deref(), new, "{old}");
-        }
     }
 }

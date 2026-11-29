@@ -8,13 +8,13 @@
 //! `bind` reads the payload, `layout` makes every pixel decision and returns
 //! nodes, `render` prints them.
 
+use ::layout::chrome::font::Font;
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use diagnostic::codes;
-use crate::common::{Font};
 use ::bind::rows::tag_at;
 use ::column_types::{CellRow, CellTag};
 use diagnostic::{py_repr, warn, Diagnostic};
@@ -146,19 +146,13 @@ fn numeric_cell(v: &Value, tag: Option<&CellTag>) -> Option<f64> {
     }
 }
 
-/// The value's magnitude as a fraction of `max_value`, and
-/// whether it falls left of the midline. A non-finite value is the null rule:
-/// no bar. Unsigned layouts clamp negatives to zero.
+/// The value's magnitude as a fraction of `max_value`, and whether it falls left of the midline. A
+/// non-finite value is the null rule: no bar.
 fn signed_fraction(value: f64, max_value: f64, signed: bool) -> (f64, bool) {
     if !value.is_finite() {
         return (0.0, false);
     }
-    if !signed {
-        let clamped = value.min(max_value).max(0.0);
-        return (if max_value > 0.0 { clamped / max_value } else { 0.0 }, false);
-    }
-    let clamped = value.min(max_value).max(-max_value);
-    (if max_value > 0.0 { clamped.abs() / max_value } else { 0.0 }, clamped < 0.0)
+    ::bind::table_spark::signed_fraction(value, max_value, signed)
 }
 
 /// Fail closed on a missing
@@ -215,28 +209,16 @@ fn validate_value_field(
     Ok(())
 }
 
-/// Production's count formatting keys on the PYTHON
-/// type, which the JSON numeric type preserves: an integral FLOAT prints
-/// `str(int(v))`, plain and ungrouped; any other float (fractional or
-/// non-finite) prints `d3_format(",.1f")`; an int prints `d3_format(",d")`.
+/// A missing or NULL magnitude renders as production's `count_value = 0` (an int) does; a tagged
+/// non-finite one is that float, `,.1f`. Any number is `bind`'s count.
 fn format_count(v: &Value, tag: Option<&CellTag>) -> Result<String, String> {
-    let float = match v {
-        Value::Number(n) if n.is_i64() || n.is_u64() => {
-            return ::bind::formats::locale::d3_format(",d", n.as_f64().unwrap_or(0.0));
-        }
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        // A missing/NULL magnitude renders as production's `count_value = 0`
-        // (an int) does.
+    match v {
+        Value::Number(n) => ::bind::families::spark_bar::count_text(n).map_err(|d| d.to_string()),
         Value::Null => match tag.and_then(|tag| tag.non_finite) {
-            Some(non_finite) => non_finite,
-            None => return Ok("0".to_string()),
+            Some(non_finite) => ::bind::formats::locale::d3_format(",.1f", non_finite),
+            None => Ok("0".to_string()),
         },
-        _ => 0.0,
-    };
-    if float.is_finite() && float.fract() == 0.0 {
-        Ok(format!("{}", float as i64))
-    } else {
-        ::bind::formats::locale::d3_format(",.1f", float)
+        _ => Ok("0".to_string()),
     }
 }
 
@@ -799,17 +781,7 @@ pub fn layout(bound: &Bound, cell: Rect, _measure: &Measure) -> Result<Layout, D
             text,
             weight,
         }) => {
-            let overlay = style.overlay_node(
-                chart_width,
-                chart_height,
-                &bound.body_family,
-                text.clone(),
-                weight.clone(),
-            );
-            vec![
-                Node::group(Role::Chrome, Attrs::new().num("opacity", style.opacity), content),
-                overlay,
-            ]
+            style.faded(content, (chart_width, chart_height), &bound.body_family, text.clone(), weight.clone())
         }
         None => content,
     };
@@ -1198,27 +1170,13 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_title_font_size_refuses_by_name() {
-        refused_by(
-            |p| { p.resolved["style"]["title_font"].as_object_mut().unwrap().remove("size"); },
-            "style.title_font.size",
-        );
-    }
-
-    #[test]
-    fn an_absent_title_font_weight_refuses_by_name() {
-        refused_by(
-            |p| { p.resolved["style"]["title_font"].as_object_mut().unwrap().remove("weight"); },
-            "style.title_font.weight",
-        );
-    }
-
-    #[test]
-    fn an_absent_title_font_family_refuses_by_name() {
-        refused_by(
-            |p| { p.resolved["style"]["title_font"].as_object_mut().unwrap().remove("family"); },
-            "style.title_font.family",
-        );
+    fn an_absent_title_font_slot_refuses_by_name() {
+        for slot in ["size", "weight", "family"] {
+            refused_by(
+                |p| { p.resolved["style"]["title_font"].as_object_mut().unwrap().remove(slot); },
+                &format!("style.title_font.{slot}"),
+            );
+        }
     }
 
     #[test]

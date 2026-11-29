@@ -3,13 +3,14 @@
 //! columns puts on its value axis (`measure_type: temporal`, a gantt).
 //! `docs/laws-bar.md#ranged-bars-y_start` carries the evidence.
 
+use ::bind::formats::locale::active_number_locale;
 use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::common::FormatSlot;
+use crate::common::ResolvedFormat;
 use crate::contract::{self, SpanRow};
-use crate::families::temporal::{month_abbr, AuthoredTimeFormat};
+use ::bind::time_format::AuthoredTimeFormat;
 use ::layout::time_ladder::zone_instants;
 use ::bind::temporal::{TimeUnit};
 use d3rs::calendar::civil_from_days;
@@ -17,82 +18,6 @@ use ::bind::time_axis::TimeAxis;
 use crate::Payload;
 
 type Row = serde_json::Map<String, Value>;
-
-/// A duration reads in the coarsest unit that keeps it a readable number
-/// (`_tooltip.py::_DURATION_UNITS`): days up to three weeks, weeks up to
-/// eight, months beyond.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DurationUnit {
-    Day,
-    Week,
-    Month,
-}
-
-impl DurationUnit {
-    const ALL: [DurationUnit; 3] = [Self::Day, Self::Week, Self::Month];
-
-    fn message_id(self) -> &'static str {
-        match self {
-            Self::Day => "duration.day",
-            Self::Week => "duration.week",
-            Self::Month => "duration.month",
-        }
-    }
-
-    fn days(self) -> f64 {
-        match self {
-            Self::Day => 1.0,
-            Self::Week => 7.0,
-            Self::Month => 30.4375,
-        }
-    }
-
-    /// The longest length, in days, still read in this unit.
-    fn limit(self) -> f64 {
-        match self {
-            Self::Day => 21.0,
-            Self::Week => 56.0,
-            Self::Month => f64::INFINITY,
-        }
-    }
-
-    fn format(self) -> &'static str {
-        match self {
-            Self::Day => ".0f",
-            Self::Week | Self::Month => ".1~f",
-        }
-    }
-
-    /// `_unit_text_expr`: the length in this unit, its word in the board
-    /// language chosen by the PRINTED number (1.04 weeks prints "1 week").
-    fn text(self, days: f64) -> Result<String, String> {
-        let scaled = days / self.days();
-        let number = ::bind::formats::locale::d3_format(self.format(), scaled)
-            .map_err(|e| format!("bar: duration format {:?}: {e}", self.format()))?;
-        // The word follows the number as printed (0.95 prints "0.9").
-        let printed = ::bind::formats::locale::parse_printed(&number)?;
-        display_text::language::tr_value(self.message_id(), printed, &[("n", &number)])
-    }
-
-    /// One unit for every duration on a chart, picked from the median length
-    /// (`span_duration_unit`), so rows compare at a glance.
-    fn of_median(mut lengths: Vec<f64>) -> Self {
-        lengths.sort_by(f64::total_cmp);
-        let median = lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
-        Self::ALL.into_iter().find(|u| median <= u.limit()).expect("the month limit is infinite")
-    }
-
-    /// The row's own natural unit, when it differs from the chart's: shown
-    /// muted beneath the duration (`span_tooltip_rows`' native-duration row).
-    fn native_text(self, days: f64) -> Result<String, String> {
-        let natural = Self::ALL.into_iter().find(|u| days <= u.limit()).expect("the month limit is infinite");
-        if natural == self {
-            Ok(String::new())
-        } else {
-            natural.text(days)
-        }
-    }
-}
 
 /// A ranged bar's start values and the tooltip law that reads them
 /// (single-series, or a vertical color split 1:1 with the category).
@@ -106,7 +31,7 @@ pub(crate) struct RangedBars {
     rises_only: bool,
     /// Set for a date measure: bars carry day numbers (`with_day_numbers`)
     /// and read as durations in this unit.
-    duration: Option<DurationUnit>,
+    duration: Option<::bind::duration::DurationUnit>,
 }
 
 impl RangedBars {
@@ -117,9 +42,9 @@ impl RangedBars {
         ends: &HashMap<(String, String), f64>,
         temporal: bool,
     ) -> Result<Self, String> {
-        let rises_only = span_rises_only(ends.iter().map(|(key, end)| (Some(*end), starts.get(key).copied())));
+        let rises_only = ::bind::value_labels::span_rises_only(ends.iter().map(|(key, end)| (Some(*end), starts.get(key).copied())));
         let duration = temporal.then(|| {
-            DurationUnit::of_median(ends.iter().filter_map(|(key, end)| starts.get(key).map(|s| end - s)).collect())
+            ::bind::duration::DurationUnit::of_median(ends.iter().filter_map(|(key, end)| starts.get(key).map(|s| end - s)).collect())
         });
         Ok(Self {
             start_title: display_text::field_title(start_field, field_labels)?,
@@ -144,7 +69,7 @@ impl RangedBars {
         grain_format: Option<AuthoredTimeFormat>,
         series: Option<&str>,
         order: Option<i64>,
-        (value_title, value_format): (&str, &FormatSlot),
+        (value_title, value_format): (&str, &ResolvedFormat),
         (start, end): (f64, f64),
         plain: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Option<String>, String> {
@@ -157,18 +82,18 @@ impl RangedBars {
             Some(unit) => {
                 let days = end - start;
                 vec![
-                    row(&self.start_title, tooltip_date(start)?, false),
-                    row(value_title, tooltip_date(end)?, false),
+                    row(&self.start_title, ::bind::duration::tooltip_date(start)?, false),
+                    row(value_title, ::bind::duration::tooltip_date(end)?, false),
                     row(&display_text::language::tr("tooltip.duration", None, &[])?, unit.text(days)?, false),
                     row("", unit.native_text(days)?, true),
                 ]
             }
             None => {
-                let fmt = |v: f64| value_format.paint(v).map_err(|e| format!("bar: tooltip value {e}"));
+                let fmt = |v: f64| value_format.paint(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
                 vec![
                     row(&self.start_title, fmt(start)?, false),
                     row(value_title, fmt(end)?, false),
-                    row("Δ", difference_text(value_format, self.rises_only, start, end)?, false),
+                    row("Δ", value_format.span_difference(&active_number_locale(), self.rises_only, start, end).map_err(|e| format!("bar: tooltip value {e}"))?, false),
                 ]
             }
         };
@@ -187,24 +112,6 @@ impl RangedBars {
             .expect("only a date measure prints a duration label")
             .text(end - start)
     }
-}
-
-/// True when no row runs backwards, so the difference is an extent, not a move.
-/// A row missing either end counts as rising (`_tooltip.py::span_rises_only`).
-fn span_rises_only(pairs: impl Iterator<Item = (Option<f64>, Option<f64>)>) -> bool {
-    pairs.into_iter().all(|(end, start)| !matches!((end, start), (Some(e), Some(s)) if e < s))
-}
-
-/// A numeric span's `Δ` row: the unsigned extent when no bar runs backwards,
-/// else the signed move.
-fn difference_text(format: &FormatSlot, rises_only: bool, start: f64, end: f64) -> Result<String, String> {
-    let magnitude = (end - start).abs();
-    let err = |e| format!("bar: tooltip value {e}");
-    if rises_only {
-        return format.paint(magnitude).map_err(err);
-    }
-    let sign = if end >= start { '+' } else { '\u{2212}' };
-    format.paint_signed(sign, magnitude).map_err(err)
 }
 
 /// Where a bar's two ends live and what the tooltip calls them.
@@ -234,7 +141,7 @@ pub(crate) struct SpanBlock {
     rises_only: bool,
     /// Set for a date measure: values print as dates and the change as a
     /// duration in the unit of the change ends' median length.
-    duration: Option<DurationUnit>,
+    duration: Option<::bind::duration::DurationUnit>,
 }
 
 impl SpanBlock {
@@ -274,9 +181,9 @@ impl SpanBlock {
         };
         let numeric = |row: &Row, field: &str| row.get(field).and_then(Value::as_f64);
         let rises_only =
-            span_rises_only(data.iter().map(|row| (numeric(row, &change.end), numeric(row, &change.start))));
+            ::bind::value_labels::span_rises_only(data.iter().map(|row| (numeric(row, &change.end), numeric(row, &change.start))));
         let duration = date.then(|| {
-            DurationUnit::of_median(
+            ::bind::duration::DurationUnit::of_median(
                 data.iter()
                     .filter_map(|row| Some(numeric(row, &change.end)? - numeric(row, &change.start)?))
                     .collect(),
@@ -298,7 +205,7 @@ impl SpanBlock {
         header: &str,
         series: Option<&str>,
         datum: &Row,
-        format: &FormatSlot,
+        format: &ResolvedFormat,
     ) -> Result<String, String> {
         self.label_of(header, series, datum, format, false)
     }
@@ -310,7 +217,7 @@ impl SpanBlock {
         header: &str,
         series: Option<&str>,
         datum: &Row,
-        format: &FormatSlot,
+        format: &ResolvedFormat,
     ) -> Result<String, String> {
         self.label_of(header, series, datum, format, true)
     }
@@ -320,7 +227,7 @@ impl SpanBlock {
         header: &str,
         series: Option<&str>,
         datum: &Row,
-        format: &FormatSlot,
+        format: &ResolvedFormat,
         layer_bar: bool,
     ) -> Result<String, String> {
         let number = |field: &str| {
@@ -335,11 +242,11 @@ impl SpanBlock {
             muted,
             swatch: block.swatch.clone(),
         };
-        let paint = |v: f64| format.paint(v).map_err(|e| format!("bar: tooltip value {e}"));
+        let paint = |v: f64| format.paint(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
         let mut rows = Vec::with_capacity(self.rows.len() + 2);
         for block in &self.rows {
             let value = number(&block.field)?;
-            rows.push(row(block, if self.duration.is_some() { tooltip_date(value)? } else { paint(value)? }, false));
+            rows.push(row(block, if self.duration.is_some() { ::bind::duration::tooltip_date(value)? } else { paint(value)? }, false));
         }
         let (end, start) = (number(&self.change_ends.0)?, number(&self.change_ends.1)?);
         match self.duration {
@@ -351,32 +258,12 @@ impl SpanBlock {
                 rows.push(duration(display_text::language::tr("tooltip.duration", None, &[])?, length, false));
                 rows.push(duration(String::new(), unit.native_text(days)?, true));
             }
-            None => rows.push(row(&self.change, difference_text(format, self.rises_only, start, end)?, false)),
+            None => rows.push(row(&self.change, format.span_difference(&active_number_locale(), self.rises_only, start, end).map_err(|e| format!("bar: tooltip value {e}"))?, false)),
         }
         Ok(contract::span_aria_label(header, series, None, &rows))
     }
 }
 
-/// `5 Jan 2026` (`PredefinedTimeFormat.date_short`, `%-d %b %Y`): the house
-/// date every span tooltip prints.
-fn tooltip_date(day: f64) -> Result<String, String> {
-    let (y, m, d) = civil_from_days(day.floor() as i64);
-    Ok(format!("{d} {} {y}", month_abbr(m)?))
-}
-
-/// The tick label of a date measure (`_DATE_TICK_LABEL_EXPR`): the coarsest
-/// boundary the tick sits on — `2026` on a January 1, `Feb` on any other
-/// month start, `Feb 9` mid-month.
-fn date_tick_label(day: i64) -> Result<String, String> {
-    let (y, m, d) = civil_from_days(day);
-    Ok(if d != 1 {
-        format!("{} {d}", month_abbr(m)?)
-    } else if m != 1 {
-        month_abbr(m)?
-    } else {
-        y.to_string()
-    })
-}
 
 /// A date measure's scale and ticks, in day numbers.
 pub(crate) struct DateAxis {
@@ -401,7 +288,7 @@ pub(crate) fn date_axis(rows: &[Row], fields: [&str; 2], extra: &[f64], tick_cou
         return Ok(None);
     }
     let ticks = zone_instants(lo, hi, tick_count, None)?;
-    let labels = ticks.iter().map(|&t| date_tick_label(t.floor() as i64)).collect::<Result<Vec<_>, _>>()?;
+    let labels = ticks.iter().map(|&t| ::layout::time_labels::date_tick_label(t.floor() as i64)).collect::<Result<Vec<_>, _>>()?;
     Ok(Some(DateAxis { domain: (lo, hi), labels, ticks }))
 }
 
@@ -486,76 +373,6 @@ mod tests {
     use d3rs::calendar::days_from_civil;
 
     #[test]
-    fn the_median_length_picks_the_charts_one_unit() {
-        // `composed-chart-shapes`' gantt: 18, 32, 60, 32, 11 days -> median 32.
-        assert_eq!(DurationUnit::of_median(vec![18.0, 32.0, 60.0, 32.0, 11.0]), DurationUnit::Week);
-        assert_eq!(DurationUnit::of_median(vec![3.0, 9.0, 21.0]), DurationUnit::Day);
-        assert_eq!(DurationUnit::of_median(vec![90.0, 120.0, 400.0]), DurationUnit::Month);
-        // The limits are inclusive: 21 days is still days, 56 still weeks.
-        assert_eq!(DurationUnit::of_median(vec![21.0]), DurationUnit::Day);
-        assert_eq!(DurationUnit::of_median(vec![56.0]), DurationUnit::Week);
-    }
-
-    #[test]
-    fn a_duration_reads_arabic_digits_back_to_pick_its_word() {
-        let mut wire = ::bind::formats::locale::en_us_wire();
-        wire["decimal"] = serde_json::json!("\u{66b}");
-        wire["numerals"] = serde_json::json!(
-            ["\u{660}", "\u{661}", "\u{662}", "\u{663}", "\u{664}", "\u{665}", "\u{666}", "\u{667}", "\u{668}", "\u{669}"]
-        );
-        let arabic: ::bind::formats::locale::NumberLocale = serde_json::from_value(wire).unwrap();
-        ::bind::formats::locale::with_number_locale(&arabic, || {
-            {
-                assert_eq!(DurationUnit::Week.text(18.0).unwrap(), "\u{662}\u{66b}\u{666} weeks");
-                assert_eq!(DurationUnit::Week.text(7.3).unwrap(), "\u{661} week");
-            }
-        });
-    }
-
-    #[test]
-    fn a_duration_is_singular_by_its_printed_number() {
-        assert_eq!(DurationUnit::Week.text(18.0).unwrap(), "2.6 weeks");
-        // The word follows the board language and the PRINTED number's CLDR
-        // plural category: Russian "5 недель" / "2 недели" / "1 неделя".
-        let ru = |days: f64| {
-            display_text::language::with_language(display_text::language::Language::new("ru").unwrap(), || {
-                DurationUnit::Week.text(days)
-            })
-            .unwrap()
-        };
-        assert_eq!(ru(35.0), "5 недель");
-        assert_eq!(ru(14.0), "2 недели");
-        assert_eq!(ru(7.0), "1 неделя");
-        // 7.3 days is 1.04 weeks, which prints "1".
-        assert_eq!(DurationUnit::Week.text(7.3).unwrap(), "1 week");
-        // 0.25 weeks prints "0.3": the word reads the printed number.
-        assert_eq!(DurationUnit::Week.text(1.75).unwrap(), "0.3 weeks");
-        assert_eq!(DurationUnit::Week.text(7.04).unwrap(), "1 week");
-        // A span ending before it starts counts by magnitude.
-        assert_eq!(DurationUnit::Week.text(-7.0).unwrap(), "−1 week");
-        assert_eq!(DurationUnit::Day.text(1.0).unwrap(), "1 day");
-        assert_eq!(DurationUnit::Month.text(60.0).unwrap(), "2 months");
-    }
-
-    #[test]
-    fn a_rows_native_unit_shows_only_when_it_differs_from_the_charts() {
-        // Reference tooltips: 18 days reads "18 days" beneath "2.6 weeks", 32
-        // days adds nothing, 60 days reads "2 months".
-        assert_eq!(DurationUnit::Week.native_text(18.0).unwrap(), "18 days");
-        assert_eq!(DurationUnit::Week.native_text(32.0).unwrap(), "");
-        assert_eq!(DurationUnit::Week.native_text(60.0).unwrap(), "2 months");
-    }
-
-    #[test]
-    fn tick_labels_name_the_coarsest_boundary() {
-        let _locale = ::bind::time_locale::en_us_scope();
-        let day = |y, m, d| days_from_civil(y, m, d);
-        assert_eq!(date_tick_label(day(2026, 1, 1)).unwrap(), "2026");
-        assert_eq!(date_tick_label(day(2026, 2, 1)).unwrap(), "Feb");
-        assert_eq!(date_tick_label(day(2026, 2, 9)).unwrap(), "Feb 9");
-    }
-
-    #[test]
     fn a_date_axis_spans_the_exact_extent_and_ticks_at_the_authored_count() {
         let rows: Vec<Row> = [("2026-01-05", "2026-01-23"), ("2026-04-20", "2026-05-01")]
             .iter()
@@ -594,7 +411,7 @@ mod tests {
 
     fn label(rb: &RangedBars, start: f64, end: f64) -> String {
         let plain = || Ok(Some("plain".to_string()));
-        rb.aria(true, "Region A", &::bind::time_axis::testing::axis(&["Region A"]), None, false, None, None, None, ("End", &FormatSlot::from(",.2~f")), (start, end), plain).unwrap().unwrap()
+        rb.aria(true, "Region A", &::bind::time_axis::testing::axis(&["Region A"]), None, false, None, None, None, ("End", &ResolvedFormat::from(",.2~f")), (start, end), plain).unwrap().unwrap()
     }
 
     /// `floating_bar`'s reference tooltip: every bar rises, so an unsigned
@@ -614,12 +431,6 @@ mod tests {
         let rb = RangedBars::new("start", &labels, starts, &ends, false).unwrap();
         assert!(label(&rb, 71.6, 90.8).contains("Opened on: 71.6"));
         assert!(label(&bars(&[(71.6, 90.8)], false), 71.6, 90.8).contains("Start: 71.6"));
-    }
-
-    #[test]
-    fn a_row_missing_an_end_does_not_make_a_span_run_backwards() {
-        assert!(span_rises_only([(Some(5.0), None), (None, Some(9.0)), (Some(3.0), Some(1.0))].into_iter()));
-        assert!(!span_rises_only([(Some(1.0), Some(3.0))].into_iter()));
     }
 
     /// Bars running both ways read as a signed `Δ` (`\u2212` for a fall,
@@ -645,12 +456,12 @@ mod tests {
     /// affix whole.
     #[test]
     fn the_difference_rows_wear_the_tooltip_affix() {
-        let slot = |placement: Option<crate::common::SignPlacement>| FormatSlot {
+        let slot = |placement: Option<crate::common::SignPlacement>| ResolvedFormat {
             prefix: "US$".into(),
             sign_placement: placement,
-            ..FormatSlot::from(",.0f")
+            ..ResolvedFormat::from(",.0f")
         };
-        let aria = |rb: &RangedBars, fmt: &FormatSlot, start, end| {
+        let aria = |rb: &RangedBars, fmt: &ResolvedFormat, start, end| {
             let plain = || Ok(Some("plain".to_string()));
             rb.aria(true, "Region A", &::bind::time_axis::testing::axis(&["Region A"]), None, false, None, None, None, ("End", fmt), (start, end), plain).unwrap().unwrap()
         };

@@ -3,9 +3,9 @@
 //! settles the chart's layout one autosize-fit padding pass at a time for an expression that reads the view.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
-use ::layout::labels_expr::{describe, view, EvalEnv, EvalError, Expr, COMPILER_MARK, THROWS_MARK};
+use ::layout::labels_expr::{view, Expr};
+pub(crate) use ::layout::labels_expr::{env, fresh_env};
 
 use crate::common::AxisLabels;
 use crate::vega_fit::FitMargins;
@@ -17,69 +17,25 @@ pub fn band_texts(
     domain: &[String],
     labels: &AxisLabels,
 ) -> Result<Vec<String>, String> {
-    let Some(src) = labels.expr.as_deref() else {
-        return domain.iter().map(|band| labels.cased(band)).collect();
+    let spoken = match labels.expr.as_deref() {
+        Some(src) => ::layout::labels_expr::band_texts(&::layout::labels_expr::parse_on(src, axis)?, domain)?,
+        None => domain.to_vec(),
     };
-    let expr = Expr::parse(src)
-        .map(|e| e.on(axis))
-        .map_err(|e| describe(&e, "the axis"))?;
-    domain
-        .iter()
-        .enumerate()
-        .map(|(i, band)| labels.cased(&expr.rewrite_band(band, i, domain.len(), &crate::labels_expr::env())?))
-        .collect()
+    spoken.iter().map(|text| labels.cased(text)).collect()
 }
 
-/// vl-convert's failure to convert: `what` is the message of a plain `Error`, or of the named class (`RangeError: ...`).
-fn conversion_failed(what: &str) -> diagnostic::Diagnostic {
-    let named = what.split_once(": ").is_some_and(|(class, _)| {
-        class.ends_with("Error") && class.chars().all(|c| c.is_ascii_alphabetic())
-    });
-    let error = if named {
-        what.to_string()
-    } else {
-        format!("Error: {what}")
-    };
-    diagnostic::Diagnostic::new(
-        &diagnostic::codes::ERR_INTERNAL,
-        [(
-            "message",
-            serde_json::Value::String(format!("SVG conversion failed: {error}")),
-        )],
-    )
-}
-
-/// What a chart becomes when its label expression throws: a bar paints no marks (`ERR-CHART-PAINTED-NO-MARKS`),
-/// while Vega draws a line, area or scatter chart half-built (or fails inside its scenegraph), which is not drawn here.
+/// What a chart becomes when its label expression throws ([`::layout::labels_expr::throw_diagnostic`]).
 pub(crate) fn throw_diagnostic(payload: &crate::Payload) -> diagnostic::Diagnostic {
-    match payload
-        .resolved
-        .get("chart_type")
-        .and_then(serde_json::Value::as_str)
-    {
-        Some(family @ ("line" | "area" | "scatter")) => {
-            diagnostic::Diagnostic::refused(diagnostic::refuse!(
-                "{family}: a labels.expr that throws on an axis label is not supported"
-            ))
-        }
-        _ => payload.painted_no_marks(),
-    }
+    let family = payload.resolved.get("chart_type").and_then(serde_json::Value::as_str).unwrap_or_default();
+    ::layout::labels_expr::throw_diagnostic(family, || payload.painted_no_marks())
 }
 
-/// The diagnostic production raises for a refusal that carries a [`describe`]d failure: a throw while painting
-/// leaves the chart with no marks, a rejected expression fails vl-convert's conversion.
+/// [`::layout::labels_expr::recode`] for this payload's chart.
 pub(crate) fn recode(
     d: diagnostic::Diagnostic,
     payload: &crate::Payload,
 ) -> diagnostic::Diagnostic {
-    let text = d.to_string();
-    if text.contains(THROWS_MARK) {
-        throw_diagnostic(payload)
-    } else if let Some(at) = text.find(COMPILER_MARK) {
-        conversion_failed(&text[at + COMPILER_MARK.len()..])
-    } else {
-        d
-    }
+    ::layout::labels_expr::recode(d, || throw_diagnostic(payload))
 }
 
 /// Every axis `labels.expr` the chart authors.
@@ -107,12 +63,10 @@ fn axis_exprs(resolved: &serde_json::Value) -> Vec<String> {
 }
 
 /// Compiles every axis `labels.expr` the chart authors, the way Vega's compiler does before it draws anything: an
-/// expression it rejects fails the conversion whether or not this engine would have evaluated it.
+/// expression it rejects fails the render whether or not this engine would have evaluated it.
 pub(crate) fn validate(resolved: &serde_json::Value) -> Result<(), diagnostic::Diagnostic> {
     for src in axis_exprs(resolved) {
-        if let Err(EvalError::Unknown(what)) = Expr::parse(&src) {
-            return Err(conversion_failed(&what));
-        }
+        ::layout::labels_expr::compile(&src)?;
     }
     Ok(())
 }
@@ -183,27 +137,6 @@ struct Passes {
 
 thread_local! {
     static PASSES: RefCell<Passes> = RefCell::new(Passes::default());
-    static ENV: RefCell<Rc<EvalEnv>> = RefCell::new(Rc::new(wall_clock_env()));
-}
-
-// legacy: production's payload carries no render instant for a chart (the board's `render_time_iso` is a
-// string stamped by the Python reference render), so a render's `now()` and `random()` read the wall clock, as
-// Vega's do. Deleted at cutover: the engine passes `rendered_at`.
-fn wall_clock_env() -> EvalEnv {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64);
-    EvalEnv::new(now_ms)
-}
-
-/// The env the render's label expressions evaluate in; [`fresh_env`] starts a fresh one for every render, as a new Vega view has its own clock and stream.
-pub(crate) fn env() -> Rc<EvalEnv> {
-    ENV.with(|env| env.borrow().clone())
-}
-
-/// Starts the clock and random stream of the render about to run, whatever its expressions read.
-pub(crate) fn fresh_env() {
-    ENV.with(|env| *env.borrow_mut() = Rc::new(wall_clock_env()));
 }
 
 /// Holds the layout view open for one render; closing it drops every registration and pass.
@@ -326,10 +259,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chart_with_a_rejected_expression_fails_the_conversion() {
+    fn a_chart_with_a_rejected_expression_is_a_named_error_quoting_it() {
         let resolved = serde_json::json!({"style": {"axis_x": {"labels": {"expr": "nope(1)"}}}});
         let err = validate(&resolved).unwrap_err();
-        assert!(err.to_string().contains("ERR-INTERNAL"), "{err}");
+        assert!(err.to_string().contains("ERR-AXIS-LABELS-EXPR-REJECTED"), "{err}");
+        assert!(err.to_string().contains("nope(1)"), "{err}");
         let fine = serde_json::json!({"style": {"axis_x": {"labels": {"expr": "upper(datum.label)"}}, "legend": {"labels": {"expr": "nope(1)"}}}});
         assert!(validate(&fine).is_ok());
     }

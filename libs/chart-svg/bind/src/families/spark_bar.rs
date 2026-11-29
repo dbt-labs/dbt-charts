@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use board_model::chart::query::ChartQuery;
 use board_model::chart::SparkBarChart;
 use board_model::ids::ChartId;
 use board_model::style::spark_bar::SparkBarChartStyle;
@@ -22,10 +21,8 @@ const COUNT_NAMES: [&str; 5] = ["frequency", "count", "freq", "n", "total"];
 pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
     // A spark_bar draws no link, authored or automatic: production hands its renderer none
     // (engine.py:`build_chart_layout`), so its `link:` is never read here.
-    let Some(ChartQuery::Hoisted(query)) = &chart.shared.base.query else {
-        return Err(diag::err_internal(format!("chart {id} has no hoisted query")));
-    };
-    let dataset = run.dataset(query, id)?;
+    let spec = crate::placeholder::Spec { chart_type: "spark_bar", x: chart.x.as_ref().map(|x| x.as_str()), y: chart.y.as_ref().map(|y| y.0.as_str()), multiples: None };
+    let dataset = run.rows_or_placeholder(crate::hoisted(chart.shared.base.query.as_ref())?, id, &spec)?;
     let failure = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))) }));
     if let Err(mismatch) = dataset.schema.check_rows(&dataset.rows) {
         return failure(mismatch.into_diagnostic().with_sink_param("chart_id", json!(id.as_str())));
@@ -35,7 +32,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     let (title, subtitle) = (authored(&chart.shared.title), authored(&chart.shared.subtitle));
     // Production validates no field of an empty result and draws no row.
     let Some(first) = rows.first() else {
-        return Ok(Ok(Family::SparkBar(SparkBar { rows: Vec::new(), max_value: 1.0, signed: false, more: 0, title, subtitle })));
+        return Ok(Ok(Family::SparkBar(SparkBar { rows: Vec::new(), max_value: 1.0, signed: false, more: 0, title, subtitle, faded: run.env.is_placeholder })));
     };
     let numeric = |column: &str| matches!(dataset.schema.0.get(column), Some(ColumnType::Integer | ColumnType::Float));
     let named = |names: &[&str]| first.keys().find(|k| names.contains(&k.to_lowercase().as_str())).cloned();
@@ -85,7 +82,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     }
     let signed = bound.iter().any(|row| row.value < 0.0);
     let max = bound.iter().fold(0.0_f64, |m, row| m.max(row.value.abs()));
-    Ok(Ok(Family::SparkBar(SparkBar { rows: bound, max_value: if max == 0.0 { 1.0 } else { max }, signed, more: rows.len() - visible.len(), title, subtitle })))
+    Ok(Ok(Family::SparkBar(SparkBar { rows: bound, max_value: if max == 0.0 { 1.0 } else { max }, signed, more: rows.len() - visible.len(), title, subtitle, faded: run.env.is_placeholder })))
 }
 
 /// The row's label, as production's `str(row.get(y_field, ""))` prints it (spark_bar.rs:`bind`): a
@@ -113,7 +110,7 @@ fn label(row: &Map<String, Value>, y: Option<&str>, datetime: bool, n: usize) ->
 
 /// Production keys on the Python type, which the JSON number keeps: an integral float prints
 /// `str(int(v))`, any other float `,.1f`, an int `,d`, each `d3_format` in the board's number locale.
-fn count_text(n: &serde_json::Number) -> Result<String, Diagnostic> {
+pub fn count_text(n: &serde_json::Number) -> Result<String, Diagnostic> {
     let text = if n.is_i64() || n.is_u64() {
         d3_format(",d", n.as_f64().unwrap_or(0.0))
     } else {

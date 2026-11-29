@@ -22,6 +22,9 @@ pub struct FieldAttrs {
     /// nothing set it, at this mount only.
     pub fills_at: Vec<(String, TokenStream)>,
     pub local: bool,
+    /// `SkipInheritSlots(cascade=True)` on a field reached below a `local` one: the slots inside it
+    /// expand again, at their own sources.
+    pub cascade: bool,
     pub nested_drop: bool,
     pub nullable: bool,
     pub fill: Option<String>,
@@ -34,6 +37,12 @@ pub struct FieldAttrs {
     pub role: Option<String>,
     pub arm_pattern: bool,
     pub min_items: Option<u64>,
+    /// `color_keywords = "path::to::fn"` on a color leaf: the `fn(&str) -> bool` naming the words
+    /// the field takes besides a color, which are not unknown color names.
+    pub color_keywords: Option<String>,
+    /// `color_keywords_at(to = "color", with = "path::to::fn")`: as `color_keywords`, for the color
+    /// leaf `to` below this field, at this mount only (a model shared by mounts that differ in keywords).
+    pub color_keywords_at: Vec<(String, String)>,
 }
 
 pub fn doc(attrs: &[Attribute]) -> String {
@@ -76,6 +85,7 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                 match id.as_str() {
                     "absent" => a.absent = Some(string(&m)?),
                     "omit" => a.omit = Some(string(&m)?),
+                    "color_keywords" => a.color_keywords = Some(string(&m)?),
                     "default_empty" => a.default_empty = true,
                     "inherit" => a.inherit = Some(string(&m)?),
                     "inherit_slot" => a.inherit_slot = Some(string(&m)?),
@@ -126,6 +136,23 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                         a.links.push((leaf, string(&l)?));
                         Ok(())
                     })?,
+                    "color_keywords_at" => {
+                        let (mut to, mut with) = (None, None);
+                        m.parse_nested_meta(|l| {
+                            if l.path.is_ident("to") {
+                                to = Some(string(&l)?);
+                            } else if l.path.is_ident("with") {
+                                with = Some(string(&l)?);
+                            } else {
+                                return Err(l.error("`color_keywords_at(to = \"..\", with = \"..\")`"));
+                            }
+                            Ok(())
+                        })?;
+                        match (to, with) {
+                            (Some(t), Some(w)) => a.color_keywords_at.push((t, w)),
+                            _ => return Err(m.error("`color_keywords_at(to = \"..\", with = \"..\")`")),
+                        }
+                    }
                     "link_at" => {
                         let (mut to, mut from) = (None, None);
                         m.parse_nested_meta(|l| {
@@ -172,6 +199,7 @@ pub fn field(attrs: &[Attribute]) -> Result<FieldAttrs> {
                         }
                     }
                     "local" => a.local = true,
+                    "cascade" => a.cascade = true,
                     "nullable" => a.nullable = true,
                     "directive" => a.directive = true,
                     "keys" => a.keys = true,
@@ -214,6 +242,9 @@ pub struct Container {
     pub shorthand_with: Option<String>,
     /// `string_pattern = PATH`: the pattern the schema states for that string arm.
     pub string_pattern: Option<String>,
+    /// `font_slot = "field"`: the named `#[flatten]` field holds the `extends` and the font fields, and this struct adds font fields
+    /// of its own (a `color`) that an upper layer's `extends` replaces too.
+    pub font_slot: Option<String>,
     /// `shorthand_items = PATH`: the `TypeExpr` of the fixed-length list `shorthand_with` widens.
     pub shorthand_items: Option<String>,
     /// `complete`: every key is required even under an inherit slot.
@@ -509,6 +540,10 @@ pub fn container(attrs: &[Attribute]) -> Result<Container> {
             }
             if m.path.is_ident("complete") {
                 out.complete = true;
+                return Ok(());
+            }
+            if m.path.is_ident("font_slot") {
+                out.font_slot = Some(string(&m)?);
                 return Ok(());
             }
             if m.path.is_ident("shorthand") {

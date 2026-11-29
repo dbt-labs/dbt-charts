@@ -31,7 +31,7 @@ pub fn layer_parent<'a>(
 ) -> Parent<'a> {
     match layer {
         CartesianLayer::Bar(_) => Parent::Bar(match chart {
-            Chart::Bar(c) => &c.style.marks,
+            Chart::Bar(c) | Chart::Funnel(c) => &c.style.marks,
             _ => &charts.bar.marks,
         }),
         CartesianLayer::Line(_) => Parent::Line(match chart {

@@ -95,6 +95,11 @@ pub struct Grain {
 }
 
 impl Instant {
+    /// The instant is its bucket's own start: a calendar date on the bucket's key, with no clock time.
+    pub fn starts_its_bucket(&self) -> bool {
+        !self.timed && format!("{:04}-{:02}-{:02}", self.date.0, self.date.1, self.date.2) == self.key
+    }
+
     fn read(text: &str, grain: Grain) -> Result<Self, Unreadable> {
         let (at, timed, written) = read_clock(text).ok_or_else(|| Unreadable::NotADate(text.to_string()))?;
         let absolute = text.len() <= 10 || crate::time_zone::is_aware(text);
@@ -351,6 +356,70 @@ impl TimeColumns {
         }
         dates
     }
+}
+
+/// Entries a numeric point scale gains for annotations past its ends: stepping
+/// from each end by the data's median gap, then the anchor itself, so spacing
+/// stays proportional. Ascending, unique, as the text a domain entry carries.
+/// Numbers inside the span interpolate and add none; more than `MAX_STEPS` in
+/// one direction is an error.
+pub fn x_numbers_outside(domain: &[String], anchors: impl IntoIterator<Item = f64>) -> Result<Vec<String>, String> {
+    const MAX_STEPS: usize = 500;
+    let mut numbers: Vec<f64> = domain.iter().filter_map(|v| v.parse().ok()).collect();
+    numbers.sort_by(f64::total_cmp);
+    numbers.dedup();
+    let (Some(&lo), Some(&hi)) = (numbers.first(), numbers.last()) else { return Ok(Vec::new()) };
+    let mut gaps: Vec<f64> = numbers.windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    let step = gaps.get(gaps.len() / 2).copied();
+    let anchors: Vec<f64> = anchors.into_iter().collect();
+    let reach = |edge: f64, far: f64, sign: f64| -> Result<Vec<f64>, String> {
+        let Some(step) = step else { return Ok(vec![far]) };
+        let count = ((far - edge).abs() / step).ceil() as usize;
+        if count > MAX_STEPS {
+            return Err(format!("an annotation at x {far} is {count} steps past the data; at most {MAX_STEPS}"));
+        }
+        let at = |k: usize| ((edge + sign * step * k as f64) * 1e9).round() / 1e9;
+        Ok((1..count).map(at).chain([far]).collect())
+    };
+    let mut out = Vec::new();
+    if let Some(far) = anchors.iter().copied().filter(|&n| n < lo).reduce(f64::min) {
+        out.extend(reach(lo, far, -1.0)?);
+    }
+    if let Some(far) = anchors.iter().copied().filter(|&n| n > hi).reduce(f64::max) {
+        out.extend(reach(hi, far, 1.0)?);
+    }
+    out.sort_by(f64::total_cmp);
+    Ok(out.into_iter().map(number_text).collect())
+}
+
+/// A number as the text a domain entry or an aria label carries: an integer without its point.
+pub fn number_text(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { n.to_string() }
+}
+
+/// The earliest and latest of `days` (the dates annotations place on x), as ISO dates, that fall before or after
+/// every day in `data` (the days of the axis's dates): they extend a bucket scaffold as data does. A day inside the
+/// data maps onto its existing bucket and adds none.
+pub fn dates_outside(data: &[f64], days: impl IntoIterator<Item = f64>) -> Dates {
+    let mut out = Dates::default();
+    let (Some(lo), Some(hi)) = (data.iter().copied().reduce(f64::min), data.iter().copied().reduce(f64::max)) else {
+        return out;
+    };
+    let days: Vec<i64> = days.into_iter().flat_map(|d| [d.floor() as i64, d.ceil() as i64]).collect();
+    let before = days.iter().copied().filter(|&d| (d as f64) < lo.floor()).min();
+    let after = days.iter().copied().filter(|&d| d as f64 > hi).max();
+    for day in [before, after].into_iter().flatten() {
+        let (y, m, d) = civil_from_days(day);
+        out.push(format!("{y:04}-{m:02}-{d:02}"), Some(day as f64));
+    }
+    out
+}
+
+/// A temporal x extent in whole days, widened to every one of `days`: point anchors join the axis domain as data
+/// does.
+pub fn widen_extent(extent: (f64, f64), days: impl IntoIterator<Item = f64>) -> (f64, f64) {
+    days.into_iter().flat_map(|d| [d.floor(), d.ceil()]).fold(extent, |(lo, hi), d| (lo.min(d), hi.max(d)))
 }
 
 /// Texts of an x domain beside the UTC instant (in days) each names and its date ([`Instant::date`]), index-aligned.
@@ -637,6 +706,28 @@ mod tests {
         // or " " (time_unit_detect.py); grain detection uses the date part.
         assert_eq!(parse_iso_date("2025-01-06 00:00:00"), Some((2025, 1, 6)));
         assert_eq!(parse_iso_date("2025-01-06T12:30:00"), Some((2025, 1, 6)));
+    }
+}
+
+#[cfg(test)]
+mod widening_tests {
+    use super::testing::day;
+    use super::{dates_outside, widen_extent};
+
+    #[test]
+    fn only_dates_past_the_data_extend_it() {
+        let data = ["2024-01-01", "2024-06-01", "2025-12-01"].map(day);
+        assert!(dates_outside(&data, ["2024-06-01", "2025-12-01"].map(day)).is_empty());
+        assert_eq!(dates_outside(&data, ["2030-01-01", "2020-03-05", "2024-01-01"].map(day)).text, ["2020-03-05", "2030-01-01"]);
+        assert!(dates_outside(&data, []).is_empty());
+    }
+
+    #[test]
+    fn the_extent_takes_the_whole_days_around_each_date() {
+        let extent = (day("2026-05-01"), day("2026-10-01"));
+        assert_eq!(widen_extent(extent, [day("2026-06-01")]), extent);
+        assert_eq!(widen_extent(extent, [day("2026-12-01"), day("2026-10-01") + 0.5]), (extent.0, day("2026-12-01")));
+        assert_eq!(widen_extent(extent, [day("2026-10-01") + 0.5]), (extent.0, day("2026-10-02")));
     }
 }
 

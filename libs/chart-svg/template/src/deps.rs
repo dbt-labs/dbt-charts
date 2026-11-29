@@ -42,21 +42,26 @@ pub struct Deps {
     pub format: bool,
     /// Some expression adds, subtracts, multiplies, divides or raises.
     pub arithmetic: bool,
-    /// Some expression joins values into text with `~`.
-    pub concat: bool,
-    /// Every comparison of one ordering operator between two operands, in walk order.
-    pub orderings: Vec<OrderingSite>,
-    /// An ordering chained with another comparison (`a < b < c`), which no site covers.
-    pub ordering_chained: bool,
+    /// Every `~` join, one site per run of `~` (`a ~ b ~ c` is one), in walk order.
+    pub concats: Vec<OperatorSite>,
+    /// Every comparison with an ordering operator, a chain (`a < b == c`) as one site, in walk order.
+    pub orderings: Vec<OperatorSite>,
+    /// Every `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one site).
+    pub equalities: Vec<OperatorSite>,
+    /// The name of every test (`is <name>`) and filter (`| <name>`) applied.
+    pub tests: BTreeSet<String>,
+    pub filters: BTreeSet<String>,
+    pub emitted: usize,
+    pub format_specs: Vec<String>,
 }
 
-/// One `left <op> right` comparison: each operand's byte range in the source, so a
-/// caller can rewrite the comparison around its operands.
+/// One operator expression: each operand's byte range in the source and the operators
+/// between them (`ops.len() + 1 == operands.len()`), so a caller can rewrite the
+/// expression around its operands.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct OrderingSite {
-    pub left: (u32, u32),
-    pub op: &'static str,
-    pub right: (u32, u32),
+pub struct OperatorSite {
+    pub operands: Vec<(u32, u32)>,
+    pub ops: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -84,9 +89,13 @@ struct Walk<'a> {
     unanalyzed: Option<&'static str>,
     format: bool,
     arithmetic: bool,
-    concat: bool,
-    orderings: Vec<OrderingSite>,
-    ordering_chained: bool,
+    concats: Vec<OperatorSite>,
+    orderings: Vec<OperatorSite>,
+    equalities: Vec<OperatorSite>,
+    tests: BTreeSet<String>,
+    filters: BTreeSet<String>,
+    emitted: usize,
+    format_specs: Vec<String>,
 }
 
 pub fn analyze(root: &ast::Stmt<'_>) -> Deps {
@@ -140,9 +149,13 @@ impl<'a> Walk<'a> {
             unanalyzed: self.unanalyzed,
             format: self.format,
             arithmetic: self.arithmetic,
-            concat: self.concat,
+            concats: self.concats,
             orderings: self.orderings,
-            ordering_chained: self.ordering_chained,
+            equalities: self.equalities,
+            tests: self.tests,
+            filters: self.filters,
+            emitted: self.emitted,
+            format_specs: self.format_specs,
         }
     }
 
@@ -247,7 +260,10 @@ impl<'a> Walk<'a> {
     fn stmt(&mut self, stmt: &ast::Stmt<'a>) {
         match stmt {
             ast::Stmt::Template(t) => self.stmts(&t.children),
-            ast::Stmt::EmitExpr(e) => self.expr(&e.expr),
+            ast::Stmt::EmitExpr(e) => {
+                self.emitted += 1;
+                self.expr(&e.expr)
+            }
             ast::Stmt::EmitRaw(_) => {}
             ast::Stmt::ForLoop(f) => {
                 self.expr(&f.iter);
@@ -442,10 +458,37 @@ impl<'a> Walk<'a> {
                             K::Gt => ">",
                             _ => ">=",
                         };
-                        self.orderings.push(OrderingSite { left: extent(&o.left), op, right: extent(&o.right) });
+                        self.orderings.push(OperatorSite { operands: vec![extent(&o.left), extent(&o.right)], ops: vec![op] });
                     }
-                    K::Concat => self.concat = true,
-                    K::Eq | K::Ne | K::ScAnd | K::ScOr | K::In => {}
+                    K::Concat => {
+                        // The parser nests a run of `~` to the left; the run is one site.
+                        let mut operands = vec![&o.right];
+                        let mut head = &o.left;
+                        while let ast::Expr::BinOp(inner) = head {
+                            if !matches!(inner.op, K::Concat) {
+                                break;
+                            }
+                            operands.push(&inner.right);
+                            head = &inner.left;
+                        }
+                        operands.push(head);
+                        operands.reverse();
+                        self.concats.push(OperatorSite {
+                            operands: operands.iter().map(|e| extent(e)).collect(),
+                            ops: vec!["~"; operands.len() - 1],
+                        });
+                        operands.into_iter().for_each(|e| self.expr(e));
+                        return;
+                    }
+                    K::Eq | K::Ne | K::In => {
+                        let op = match o.op {
+                            K::Eq => "==",
+                            K::Ne => "!=",
+                            _ => "in",
+                        };
+                        self.equalities.push(OperatorSite { operands: vec![extent(&o.left), extent(&o.right)], ops: vec![op] });
+                    }
+                    K::ScAnd | K::ScOr => {}
                 }
                 self.expr(&o.left);
                 self.expr(&o.right);
@@ -453,8 +496,25 @@ impl<'a> Walk<'a> {
             ast::Expr::Compare(c) => {
                 use ast::CompareOpKind as K;
                 // A single comparison parses as a `BinOp`; `Compare` is a chain.
+                let op = |kind: &K| match kind {
+                    K::Eq => "==",
+                    K::Ne => "!=",
+                    K::Lt => "<",
+                    K::Lte => "<=",
+                    K::Gt => ">",
+                    K::Gte => ">=",
+                    K::In => "in",
+                    K::NotIn => "not in",
+                };
+                let site = || OperatorSite {
+                    operands: std::iter::once(extent(&c.expr)).chain(c.ops.iter().map(|o| extent(&o.expr))).collect(),
+                    ops: c.ops.iter().map(|o| op(&o.op)).collect(),
+                };
                 if c.ops.iter().any(|o| matches!(o.op, K::Lt | K::Lte | K::Gt | K::Gte)) {
-                    self.ordering_chained = true;
+                    self.orderings.push(site());
+                } else {
+                    // Equality or membership only: each link still runs Python's own `==` or `in`.
+                    self.equalities.push(site());
                 }
                 self.expr(&c.expr);
                 c.ops.iter().for_each(|o| self.expr(&o.expr));
@@ -466,10 +526,17 @@ impl<'a> Walk<'a> {
             }
             ast::Expr::Filter(f) => {
                 self.format |= f.name == "format";
+                self.filters.insert(f.name.to_string());
+                if f.name == "format" {
+                    if let Some(ast::CallArg::Pos(ast::Expr::Const(spec))) = f.args.first() {
+                        self.format_specs.extend(spec.value.as_str().map(str::to_string));
+                    }
+                }
                 self.opt(&f.expr);
                 f.args.iter().for_each(|a| self.arg(a));
             }
             ast::Expr::Test(t) => {
+                self.tests.insert(t.name.to_string());
                 self.expr(&t.expr);
                 t.args.iter().for_each(|a| self.arg(a));
             }

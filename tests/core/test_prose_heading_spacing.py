@@ -30,8 +30,8 @@ from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.resolve.style.board import resolve_style
 from dbt_charts.core.compile.resolve.style.markdown_style import get_compact_style
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.render import render
 from dbt_charts.core.render.board_resolve import build_resolved_board
-from dbt_charts.core.render.boards import render_board_svg
 from dbt_charts.core.render.prose import render_prose_svg
 
 from .._run import Run
@@ -200,18 +200,11 @@ def _render_board(yaml_text: str) -> tuple[str, float]:
             result.board,
             build_exec_env(FilesystemProject(Path(tmp))),
         )
-        variables: dict[str, object] = {}
-        resolved, render_cache = build_resolved_board(result.board, executor, variables)
-        background = resolved.style.background
-        svg = render_board_svg(
-            resolved,
-            executor,
-            variables,
-            background=None if background == "transparent" else background,
-            render_cache=render_cache,
-        )
+        resolved, _cache = build_resolved_board(result.board, executor, {})
+        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+        assert isinstance(rendered.output, str), rendered.board_error
         assert resolved.card_padding is not None
-        return svg, resolved.card_padding
+        return rendered.output, resolved.card_padding
 
 
 _CHART_TITLE_RE = re.compile(
@@ -222,8 +215,8 @@ _CHART_TITLE_RE = re.compile(
 # itself renders at its own origin, so its ink's distance from the column top is
 # this translate plus whatever the block puts above its first line.
 _TEXT_BLOCK_RE = re.compile(
-    r'<g transform="translate\(([\d.]+), ([\d.]+)\)">\s*'
-    r'<g transform="translate\(0, 0\)" data-authored-kind="text"'
+    r'<g transform="translate\(([\d.]+),\s*([\d.]+)\)">\s*'
+    r'<g transform="translate\(0,\s*0\)" data-authored-kind="text"'
 )
 
 _BOARD_YAML = """

@@ -733,3 +733,43 @@ def test_a_ramp_font_inheriting_a_size_is_an_error(name: str, levels: str) -> No
         f"The '{name}' font takes sizes ({levels}), not size, but inherits size 14"
         in str(err.value)
     )
+
+
+_TITLED_BOARD = """
+queries:
+  q1:
+    type: values
+    rows:
+      - {{month: Jan, revenue: 100}}
+charts:
+  c1:
+    query: q1
+    type: bar
+    title: Revenue
+    x: month
+    y: revenue
+    style:
+      title:
+        font:
+          extends: {font}
+rows:
+  - c1
+"""
+
+
+def test_a_charts_own_title_font_extending_a_named_font_renders() -> None:
+    from .._svg_render import render_board_svg_result
+
+    result = render_board_svg_result(_TITLED_BOARD.format(font="secondary"))
+    assert result.board_error is None
+    assert not result.chart_errors
+
+
+def test_a_charts_own_title_font_naming_an_unknown_font_fails_that_chart() -> None:
+    from .._svg_render import render_board_svg_result
+
+    result = render_board_svg_result(_TITLED_BOARD.format(font="nope"))
+    assert result.board_error is None
+    [error] = result.chart_errors
+    assert error.code == "ERR-FONT-UNKNOWN"
+    assert "Unknown font 'nope' at charts.c1.style.title.font" in error.message

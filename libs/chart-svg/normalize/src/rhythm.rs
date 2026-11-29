@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 /// The channel fields of the families that draw marks of one ink.
 pub fn cartesian(chart: &ChartAuthored) -> Option<&CartesianChartFieldsAuthored> {
     match chart {
-        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c) => Some(&c.cartesian),
+        ChartAuthored::Bar(c) | ChartAuthored::Histogram(c) | ChartAuthored::Funnel(c) => Some(&c.cartesian),
         ChartAuthored::Line(c) => Some(&c.cartesian),
         ChartAuthored::Area(c) => Some(&c.cartesian),
         ChartAuthored::Scatter(c) => Some(&c.cartesian),

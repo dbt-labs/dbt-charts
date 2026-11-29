@@ -9,18 +9,19 @@
 
 use bind::temporal::TimeUnit;
 use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use scene::{Bounds, Transform};
 
 use super::{gutter_of, Grained, PlacedLabel, Placement};
 use crate::geom::Size;
 use crate::plot::label::{
-    parity_advance, parity_visible, tilted_anchor, vega_space, Align, Baseline,
+    flush_align, parity_advance, parity_visible, tilted_anchor, vega_space, Align, Baseline,
 };
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::time_cadence::{
-    decision_width, label_rows, labeled, opens_label, tick_opens_label, Date, Rows,
+    cased, decision_width, label_rows, labeled, Date, Rows,
 };
+use crate::time_labels::{is_opener, none_label_text, opens_label_period};
 use crate::time_ladder::{interval_instants, native_tick_interval};
 
 /// The share of the tick spacing an end-point label leaves empty beside its neighbor
@@ -41,9 +42,12 @@ pub(super) fn edge_clear(plot_w: f64, w: f64, beside: Option<(f64, f64)>, pitch:
 }
 
 /// A label before it is measured: the day it stands on and what it says.
-struct Slot {
-    day: f64,
-    rows: Rows,
+pub(super) struct Slot {
+    pub(super) day: f64,
+    pub(super) rows: Rows,
+    /// A label the fit adds at the data's first or last point (`with_end_points`): it names no period, so a support table's
+    /// buckets take no label from it.
+    pub(super) edge: bool,
 }
 
 impl TimeAxis<'_> {
@@ -54,8 +58,8 @@ impl TimeAxis<'_> {
         plot: Size,
     ) -> Result<Placement, Diagnostic> {
         let (ticks, slots) = self.tick_slots(grained)?;
-        // An authored cadence pins its labels: no end point is named (`labels_unpinned`).
-        let slots = if self.cadence.is_some() {
+        // An authored cadence or `labels.values` pins its labels: no end point is named (`labels_unpinned`).
+        let slots = if self.pinned() {
             slots
         } else {
             self.with_end_points(grained, slots, &ticks, plot.width)?
@@ -67,11 +71,27 @@ impl TimeAxis<'_> {
             labels,
             gutter,
             interval: false,
+            title: None,
         })
     }
 
+    /// Whether the ladder lands on the data's own grain, which ticks every bucket. One bucket has no extent to tick or
+    /// measure against: production (`label_extent` is `None`) labels the openers it holds and d3 centers them, so no
+    /// native tick, no clip.
+    fn native(&self, grained: &Grained) -> bool {
+        let Grained { data, cadence, raw, .. } = grained;
+        let one = self.extent.1 <= self.extent.0;
+        *raw || !one && cadence.visibility == *data && cadence.year_step == 1 && cadence.format == *data
+    }
+
+    /// Whether a bar's thinned axis draws its tick marks under the labels it paints alone, whatever the theme says
+    /// of ticks (`TemporalXAxis::tick_under_labels`): bars sized by a calendar grain, no authored count, and a ladder thinner than it.
+    pub(crate) fn ticks_under_labels(&self) -> bool {
+        self.labels.spans_buckets && self.labels.tick_count.is_none() && self.grained.as_ref().is_some_and(|grained| !self.native(grained))
+    }
+
     /// The ticks and the labels on them, before the end points. The native cadence ticks every
-    /// bucket of the data's grain, a week's tick being its Sunday and its label the Monday; any
+    /// bucket of the data's grain, a week's tick and its label standing on the week's first day; any
     /// other cadence ticks its openers, a week's raw date when the labels name a coarser period.
     /// An opener the data's span does not hold has no tick (`drop_off_domain_openers`).
     fn tick_slots(&self, grained: &Grained) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
@@ -79,40 +99,40 @@ impl TimeAxis<'_> {
             data,
             fiscal_start,
             span,
-            filled,
             cadence,
+            raw,
         } = grained;
         let (lo, hi) = self.extent;
-        let quarters = self.labels.quarters;
-        if let Some(cadence) = self.cadence {
+        let words = self.labels.words();
+        let one = hi <= lo;
+        let native = self.native(grained);
+        // A bar's or scatter's authored cadence ticks only where the ladder lands on the data's own grain; a thinner
+        // ladder labels its own openers whatever the cadence (`TemporalXAxis::resolve`'s `native` arm). A line's axis
+        // ticks the cadence either way.
+        if let Some(cadence) = self.cadence.filter(|_| native || self.is_line()) {
+            // Production ticks a bar's authored cadence over the rows' own dates, so no tick stands past
+            // the last bucket's start though the marks span to its end.
+            let last = span.last().map_or(hi, |&(y, m, d)| days_from_civil(y, m, d) as f64);
             let ticks = cadence
-                .bucketed_ticks(*data, self.extent)
+                .bucketed_ticks(*data, (lo, if self.labels.spans_buckets { hi.min(last) } else { hi }))
                 .map_err(Diagnostic::refused)?;
             let slots = self.authored_slots(grained, &ticks)?;
             return Ok((ticks, slots));
         }
-        // One bucket has no extent to tick or measure against: production (`label_extent` is
-        // `None`) labels the openers it holds and d3 centers them, so no native tick, no clip.
-        let one = hi <= lo;
-        if !one && cadence.visibility == *data && cadence.year_step == 1 && cadence.format == *data
-        {
+        if native {
             let ticks = interval_instants(native_tick_interval(*data), lo, hi, None)
                 .map_err(Diagnostic::refused)?;
-            // The rail arm paints no tick no row sits on, so it keeps the rows' axis only where the two
-            // agree (`line/layout.rs:2594`, compared as whole days).
-            if self.labels.rail && ticks.iter().map(|t| t.floor()).ne(filled.iter().map(|d| d.floor())) {
-                return Err(Diagnostic::refused(refuse!(
-                    "a bucketed temporal x axis with a bucket no row fills is not supported on the endpoint-rail arm, whose x ink is closed form over the rows: Vega ticks the empty bucket"
-                )));
-            }
-            let monday = i64::from(*data == TimeUnit::YearWeek);
             let slots = ticks
                 .iter()
                 .enumerate()
                 .map(|(k, &day)| {
-                    let date = civil_from_days(day as i64 + monday);
-                    let rows = label_rows(date, cadence.format, k == 0, *fiscal_start, quarters)?;
-                    Ok(Slot { day, rows })
+                    let rows = if *raw {
+                        self.raw_rows(day, *data)?
+                    } else {
+                        let date = civil_from_days(day as i64);
+                        label_rows(date, cadence.format, k == 0, *fiscal_start, &words)?
+                    };
+                    Ok(Slot { day, rows, edge: false })
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
             return Ok((ticks, slots));
@@ -124,7 +144,7 @@ impl TimeAxis<'_> {
             cadence,
             *fiscal_start,
             &self.labels.crowding,
-            quarters,
+            &words,
         )? {
             let (y, m, d) = span[at];
             // The span's date is its bucket's start, except a week's, which keeps the weekday the
@@ -132,7 +152,7 @@ impl TimeAxis<'_> {
             // the native one above (`label_raw_openers`, `line/layout.rs:2804`).
             let day = days_from_civil(y, m, d) as f64;
             if one || (lo..=hi).contains(&day) {
-                slots.push(Slot { day, rows });
+                slots.push(Slot { day, rows, edge: false });
             }
         }
         Ok((slots.iter().map(|s| s.day).collect(), slots))
@@ -141,17 +161,22 @@ impl TimeAxis<'_> {
     /// The labels on an authored cadence's ticks (`interval_tick_labels`): a tick speaks because its own
     /// date opens a label period, never because a row sits on it. The anchor, which carries the year
     /// context, is the tick on the first opener of the data's span when the labels name a coarser
-    /// period than the data (the first tick otherwise). A week labeled in the week vocabulary reads
-    /// each Sunday tick as its Monday. Only the years divisible by the cadence's year step speak.
+    /// period than the data (the first tick otherwise). Only the years divisible by the cadence's year step speak.
     fn authored_slots(&self, grained: &Grained, ticks: &[f64]) -> Result<Vec<Slot>, Diagnostic> {
         let Grained {
             data,
             fiscal_start,
             span,
             cadence,
+            raw,
             ..
         } = grained;
-        let monday = i64::from(*data == TimeUnit::YearWeek && cadence.format == TimeUnit::YearWeek);
+        if *raw {
+            return ticks
+                .iter()
+                .map(|&day| Ok(Slot { day, rows: self.raw_rows(day, *data)?, edge: false }))
+                .collect();
+        }
         // `anchor_formats`: the data grain's own `utcFormat` pattern, a week comparing as `%Y-%U`.
         let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
         let spec = match data {
@@ -169,13 +194,13 @@ impl TimeAxis<'_> {
         } else {
             let first = span
                 .iter()
-                .find(|&&date| opens_label(date, *data, cadence.visibility, *fiscal_start))
+                .find(|&&(y, m, d)| is_opener(y, m, d, *data, cadence.visibility, *fiscal_start))
                 .unwrap_or(&span[0]);
             Some(key(*first)?)
         };
         let mut slots = Vec::new();
         for (k, &day) in ticks.iter().enumerate() {
-            let date = civil_from_days(day.floor() as i64 + monday);
+            let date = civil_from_days(day.floor() as i64);
             if date.0 % cadence.year_step != 0 {
                 continue;
             }
@@ -183,18 +208,27 @@ impl TimeAxis<'_> {
                 Some(anchor) => key(date)? == *anchor,
                 None => k == 0,
             };
-            if anchored || tick_opens_label(date, *data, cadence.visibility, *fiscal_start) {
+            if anchored || opens_label_period(date.0, date.1, date.2, *data, cadence.visibility, *fiscal_start) {
                 let rows = label_rows(
                     date,
                     cadence.format,
                     anchored,
                     *fiscal_start,
-                    self.labels.quarters,
+                    &self.labels.words(),
                 )?;
-                slots.push(Slot { day, rows });
+                slots.push(Slot { day, rows, edge: false });
             }
         }
         Ok(slots)
+    }
+
+    /// What Vega paints at a tick of a `labels.time_unit: none` axis: one row, the author's format
+    /// or the grain's own default text (`none_tick_labels`).
+    fn raw_rows(&self, day: f64, data: TimeUnit) -> Result<Rows, Diagnostic> {
+        let (y, m, d) = civil_from_days(day.floor() as i64);
+        let words = self.labels.words();
+        let text = none_label_text(y, m, d, data, words.format).map_err(diag::err_internal)?;
+        Ok((cased(words.case, &text)?, String::new()))
     }
 
     /// The width a text advances, uncut, as painted: ink and positions.
@@ -216,7 +250,7 @@ impl TimeAxis<'_> {
     /// of the tick spacing (row one against the nearest label, the context row against the
     /// nearest label that has one). The first takes the context row the first tick's label would
     /// have carried; a month or coarser that repeats its outermost tick's name is not repeated.
-    fn with_end_points(
+    pub(super) fn with_end_points(
         &self,
         grained: &Grained,
         mut slots: Vec<Slot>,
@@ -238,7 +272,7 @@ impl TimeAxis<'_> {
                 cadence.format,
                 first,
                 *fiscal_start,
-                self.labels.quarters,
+                &self.labels.words(),
             )
         };
         let (first, last) = (point(lo, true)?, point(hi, false)?);
@@ -302,6 +336,7 @@ impl TimeAxis<'_> {
                 Slot {
                     day: lo,
                     rows: first,
+                    edge: true,
                 },
             );
         } else if handed_over {
@@ -311,6 +346,7 @@ impl TimeAxis<'_> {
             slots.push(Slot {
                 day: hi,
                 rows: last,
+                edge: true,
             });
         }
         Ok(slots)
@@ -320,7 +356,7 @@ impl TimeAxis<'_> {
     /// by the cadence's tilt it takes Vega-Lite's anchor for that angle, a steep one (90 degrees or
     /// more) printing its context inline. Vega's parity pass runs over the boxes production
     /// measures (`text_ink`), the drawn ink being the face's own lines (quirk class Q2d).
-    fn on_tick_labels(
+    pub(super) fn on_tick_labels(
         &self,
         grained: &Grained,
         slots: &[Slot],
@@ -364,9 +400,16 @@ impl TimeAxis<'_> {
             };
             let x = self.x_of(slot.day, width);
             let (align, baseline) = if angle == 0.0 {
-                (self.range_align(frac, width), Baseline::Top)
+                // A dropped grain's axis is a bare one: it flushes on the fraction of the whole plot
+                // (`bare_label_anchor`).
+                let align = if self.dropped.is_some() {
+                    flush_align(frac * width, width, self.labels.crowding.flush)
+                } else {
+                    self.range_align(frac, width)
+                };
+                (align, Baseline::Top)
             } else {
-                tilted_anchor(angle)
+                tilted_anchor(angle.rem_euclid(360.0), true)
             };
             let cut = |text: &str| -> Result<String, Diagnostic> {
                 self.book.truncate(text, &font, limit).map_err(diag::err_internal)
@@ -392,7 +435,7 @@ impl TimeAxis<'_> {
             let (x1, x2) = across(ink_width);
             let (v1, v2) = across(verdict_width);
             // Production's box sits in the plot's frame, the row `offset` below its bottom edge, and
-            // turns about that anchor with `vega_fit::Bounds::rotate`'s arithmetic; a gap that
+            // turns about that anchor with `vega_bounds::Bounds::rotate`'s arithmetic; a gap that
             // ties the separation is decided by its rounding.
             let row = plot.height + offset;
             vega.push(vega_space(
@@ -419,6 +462,7 @@ impl TimeAxis<'_> {
                 baseline,
                 angle,
                 visible: true,
+                span: (slot.day, if slot.edge { slot.day } else { f64::INFINITY }),
                 ink: turn(Bounds {
                     x1,
                     y1: top,
@@ -428,10 +472,19 @@ impl TimeAxis<'_> {
                 space: vega_space((x1, x2), (x, offset), baseline, font.size, rows, angle),
             });
         }
-        if cadence.parity {
+        // A bare axis also thins what still collides once the ladder has tried every strategy
+        // (`bare_label_layout`).
+        let thin = cadence.parity
+            || self.dropped.is_some()
+                && cadence.collision.is_some()
+                && self.labels.crowding.skip;
+        if thin {
             for (label, keep) in placed.iter_mut().zip(parity_visible(&vega, min_gap)) {
                 label.visible = keep;
             }
+        }
+        for label in &mut placed {
+            label.visible &= self.is_listed(label.day);
         }
         Ok(placed)
     }

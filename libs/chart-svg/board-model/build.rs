@@ -41,8 +41,9 @@ const PATTERN_ROLES: &[&str] = &[
 ];
 /// `palette.HARD_FAIL_PALETTE_NAMES`.
 const HARD_FAIL_PALETTE_NAMES: &[&str] = &["hsv", "jet", "rainbow"];
-/// The keys of `palette.PALETTE_WARN_RECOMMENDATIONS`.
-const PALETTE_WARN_RECOMMENDATIONS: &[&str] = &["RdYlGn", "parula"];
+/// `palette.PALETTE_WARN_RECOMMENDATIONS`: the discouraged ramps that draw as written, and the house palette the
+/// dark-canvas table error recommends instead.
+const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &[("RdYlGn", "dbt-div-crimson-green"), ("parula", "dbt-seq-blue")];
 /// `codes_retired.RETIRED_WARNING_CODES`.
 const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-FANOUT-RISK",
@@ -184,7 +185,7 @@ fn main() {
         .chain(VEGA_SCHEME_NAMES.iter().map(|s| s.to_string()))
         .filter(|n| {
             !HARD_FAIL_PALETTE_NAMES.contains(&n.as_str())
-                && !PALETTE_WARN_RECOMMENDATIONS.contains(&n.as_str())
+                && !WARNED_RECOMMENDATIONS.iter().any(|(warned, _)| warned == n)
         })
         .collect();
     let slots = category_slots(&defaults, &themes);
@@ -215,12 +216,14 @@ fn main() {
         ("VARIANT_WORDS", VARIANT_WORDS),
         ("PATTERN_ROLES", PATTERN_ROLES),
         ("HARD_FAIL_PALETTE_NAMES", HARD_FAIL_PALETTE_NAMES),
-        ("PALETTE_WARN_RECOMMENDATIONS", PALETTE_WARN_RECOMMENDATIONS),
         ("VEGA_SCHEME_NAMES", VEGA_SCHEME_NAMES),
         ("RETIRED_WARNING_CODES", RETIRED_WARNING_CODES),
     ] {
         let _ = writeln!(out, "/// The Python constant `{name}` the lists are derived with.\npub const {name}: &[&str] = &{values:?};");
     }
+    let warned: Vec<&str> = WARNED_RECOMMENDATIONS.iter().map(|(name, _)| *name).collect();
+    let _ = writeln!(out, "/// The keys of the Python constant `PALETTE_WARN_RECOMMENDATIONS`.\npub const PALETTE_WARN_RECOMMENDATIONS: &[&str] = &{warned:?};");
+    let _ = writeln!(out, "/// `PALETTE_WARN_RECOMMENDATIONS`: each warned ramp and the house palette recommended instead.\npub const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &{WARNED_RECOMMENDATIONS:?};");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out_dir.join("names.rs"), out).expect("write names.rs");
 

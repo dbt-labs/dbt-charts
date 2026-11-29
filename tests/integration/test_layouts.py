@@ -401,17 +401,15 @@ rows:
         ns = {"svg": "http://www.w3.org/2000/svg"}
         nested_widths: list[float] = []
 
-        # After integer pixel-snap, the margin translate emits as an integer
-        # ("translate(24, ") even when the margin value is a float (24.0).
-        # Accept both forms so this test isn't fragile to formatting.
-        margin_int = int(round(get_theme_style().frame.margin))
-        margin_prefixes = {
-            f"translate({get_theme_style().frame.margin}, ",
-            f"translate({margin_int}, ",
-        }
+        # The margin translate emits as an integer ("translate(24,") even when the
+        # margin value is a float (24.0), with or without a space after the comma.
+        margin_prefixes = (
+            rf"translate\({re.escape(str(get_theme_style().frame.margin))},",
+            rf"translate\({int(round(get_theme_style().frame.margin))},",
+        )
         for group in root.findall(".//svg:g", ns):
             transform = group.attrib.get("transform", "")
-            if not any(transform.startswith(p) for p in margin_prefixes):
+            if not any(re.match(p, transform) for p in margin_prefixes):
                 continue
             # Any depth, not just one <g> down: a no-op layout-content translate
             # (x_offset=0, y_layout=0) is no longer wrapped in its own <g> (see

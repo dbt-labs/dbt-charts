@@ -1,8 +1,11 @@
-//! The `pattern:` channel's data half (bar, area, pie, heatmap): which field splits the
-//! series, which scale the pattern draws on, and which ink paints it. Palettes are resolved
-//! by the caller; this module only checks that the palette suits the field.
+//! The `pattern:` channel's data half (bar, area, pie, heatmap), `resolve_pattern`: which field splits the series, which
+//! scale the pattern draws on, which palette supplies the motifs or ramp, and which ink and ground paint it.
 
-use diagnostic::{py_str_repr as r, Diagnostic};
+use board_model::palette::{self, PatternKind};
+use board_model::primitives::PatternStyle;
+use board_model::style::style::Style;
+use diagnostic::{diag, py_str_repr as r, Diagnostic};
+use indexmap::IndexMap;
 
 use crate::column_kind::{channel_type, ChannelType, ColumnKind, Role};
 use crate::wide::WIDE_LABEL_FIELD;
@@ -16,26 +19,87 @@ pub enum PatternScale {
     Ramp,
 }
 
-/// A pattern palette's own kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaletteKind {
-    Categorical,
-    Sequential,
-    Diverging,
-}
-
-/// The authored channels and style a pattern is checked against.
+/// The authored channels and the merged `style.pattern` a pattern is resolved against.
 pub struct PatternInput<'a> {
     pub field: &'a str,
     /// The authored `color:` column.
     pub color: Option<&'a str>,
     /// `style.pattern.palette`, or `None` when unset.
     pub palette: Option<&'a str>,
-    pub steps: bool,
-    /// `style.pattern.color` in the chart's own style.
+    pub steps: Option<usize>,
+    /// `style.pattern.color` in the merged style.
+    pub style_ink: Option<&'a str>,
+    /// `style.pattern.color` in the chart's own style, the only ink that conflicts with `color:`.
     pub local_ink: Option<&'a str>,
-    /// `style.pattern.ground` names a color palette.
-    pub ground_is_palette: bool,
+    /// `style.pattern.ground`: `background`, `tint`, a color, or the name of a categorical palette.
+    pub ground: &'a str,
+    pub inverse: bool,
+    /// The pattern color of a chart without a `color:` channel.
+    pub single_color: &'a str,
+    /// The board's hex `style.roles.ink`, which no motif ink is moved from.
+    pub board_ink: Option<&'a str>,
+    /// A theme binding `palettes.fill_category` patterns the chart by its series (`identity_series`): that role is the default palette.
+    pub by_series: bool,
+}
+
+impl<'a> PatternInput<'a> {
+    /// The input of `field` over a chart's merged `style.pattern`: `color` is the authored `color:` channel, `local_ink` the chart's
+    /// own `style.pattern.color` and `single_color` the pattern color of a chart without a `color:` channel.
+    pub fn of(field: &'a str, color: Option<&'a str>, style: &'a PatternStyle, local_ink: Option<&'a str>, single_color: &'a str) -> Self {
+        Self {
+            field,
+            color,
+            palette: style.palette.as_ref().map(|name| name.as_str()),
+            steps: style.steps.map(|steps| steps as usize),
+            style_ink: style.color.as_ref().map(|ink| ink.as_str()),
+            local_ink,
+            ground: style.ground.as_str(),
+            inverse: style.inverse,
+            single_color,
+            board_ink: None,
+            by_series: false,
+        }
+    }
+}
+
+/// The theme's `palettes:` map: the pattern palette file each `pattern_*` role names.
+pub fn roles(style: &Style) -> IndexMap<String, String> {
+    style.palettes.iter().map(|(role, palette)| (role.clone(), palette.as_str().to_string())).collect()
+}
+
+/// Whether `error` is a `ValueError` production's resolve raises for one chart, which fails that chart alone.
+pub fn is_raised(error: &Diagnostic) -> bool {
+    error.code == diagnostic::codes::ERR_INTERNAL.id && error.params.get("message").and_then(|message| message.as_str()).is_some_and(|message| message.starts_with("ValueError: "))
+}
+
+/// What a pattern is drawn on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ground {
+    /// `background`, `tint`, or one color under every series.
+    Named(String),
+    /// One color per series slot, a categorical palette's stops.
+    Slots(Vec<String>),
+}
+
+/// `ResolvedPattern`: a chart's pattern channel after its palette, ink and ground are settled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedPattern {
+    pub field: String,
+    pub scale: PatternKind,
+    /// Category only: the motif of each slot.
+    pub motifs: Vec<String>,
+    /// Category only: the ladder name, fills chosen by the chart's series count in place of `motifs`.
+    pub ladder: Option<String>,
+    /// Sequential and diverging only: the ramp's name.
+    pub ramp: Option<String>,
+    /// Sequential and diverging only: how many steps the ramp has.
+    pub steps: Option<usize>,
+    /// The one ink every pattern is drawn in; `None` when a `color:` channel gives each series its hue.
+    pub color: Option<String>,
+    pub ground: Ground,
+    pub inverse: bool,
+    /// The board's hex `style.roles.ink`: a motif in it is never moved toward its ground's contrast.
+    pub ink: Option<String>,
 }
 
 /// The series field of a chart whose `pattern:` names none of its drawn `axes` and that
@@ -80,12 +144,13 @@ pub fn default_palette(scale: PatternScale) -> &'static str {
     }
 }
 
-/// Refuses a pattern whose channels or style contradict its field's scale. `palette` is
-/// the kind of the palette `input.palette` (or the default role) resolves to.
-pub fn check_pattern(input: &PatternInput, scale: PatternScale, palette: PaletteKind) -> Result<(), Diagnostic> {
+/// `resolve_pattern`: the pattern of a field on `scale` (`pattern_scale` over its column), or the error production raises.
+/// `roles` is the theme's `palettes:` map, which binds the `pattern_*` roles to pattern palette files.
+pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<String, String>) -> Result<ResolvedPattern, Diagnostic> {
     let field = input.field;
+    let raised = |text: String| diag::err_internal(format!("ValueError: {text}"));
     if let Some(color) = input.color.filter(|color| *color != field) {
-        return Err(Diagnostic::refused(format!(
+        return Err(raised(format!(
             "chart.pattern ({}) and chart.color ({}) must name the same column: one column \
              drives both the hue and the pattern of a series.",
             r(field),
@@ -93,63 +158,73 @@ pub fn check_pattern(input: &PatternInput, scale: PatternScale, palette: Palette
         )));
     }
     let ramp = scale == PatternScale::Ramp;
-    if ramp == (palette == PaletteKind::Categorical) {
-        let name = input.palette.unwrap_or(default_palette(scale));
-        let kind = kind_name(palette);
+    let authored = input.palette.unwrap_or(if input.by_series { "fill_category" } else { default_palette(scale) });
+    let pattern = palette::pattern_palette(authored, roles).map_err(|e| diag::err_internal(e.to_string()))?;
+    let kind = pattern.kind;
+    if ramp == (kind == PatternKind::Categorical) {
         let (shape, wanted) = if ramp { ("quantitative", "sequential or diverging") } else { ("discrete", "categorical") };
-        return Err(Diagnostic::refused(format!(
-            "style.pattern.palette {} is a {kind} pattern palette, but pattern field {} is {shape}: \
+        return Err(raised(format!(
+            "style.pattern.palette {} is a {} pattern palette, but pattern field {} is {shape}: \
              use a {wanted} palette.",
-            r(name),
+            r(authored),
+            kind.as_str(),
             r(field)
         )));
     }
-    if !ramp && input.steps {
-        return Err(Diagnostic::refused(format!(
+    if !ramp && input.steps.is_some() {
+        return Err(raised(format!(
             "style.pattern.steps is for a quantitative pattern field; {} is on a category scale, which \
              has no steps.",
             r(field)
         )));
     }
     if let (Some(color), Some(ink)) = (input.color, input.local_ink) {
-        return Err(Diagnostic::refused(format!(
+        return Err(raised(format!(
             "style.pattern.color ({}) and `color: {color}` both paint the pattern: drop one. With a `color:` \
              channel each series' pattern takes its hue.",
             r(ink)
         )));
     }
-    if ramp && input.ground_is_palette {
-        return Err(Diagnostic::refused(format!(
+    let ground = if palette::palette_names_of("categorical").map_err(|e| diag::err_internal(e.to_string()))?.iter().any(|name| name == input.ground) {
+        Ground::Slots(palette::palette_list(input.ground).map_err(|e| diag::err_internal(e.to_string()))?)
+    } else {
+        Ground::Named(input.ground.to_string())
+    };
+    if ramp && matches!(ground, Ground::Slots(_)) {
+        return Err(raised(format!(
             "style.pattern.ground names a color palette, which colors the series of a category pattern; \
              {} is on a {} ramp.",
             r(field),
-            kind_name(palette)
+            kind.as_str()
         )));
     }
-    Ok(())
+    Ok(ResolvedPattern {
+        field: field.to_string(),
+        scale: kind,
+        motifs: pattern.motifs,
+        ladder: pattern.ladder,
+        ramp: pattern.ramp,
+        steps: input.steps.or(pattern.steps),
+        color: input.color.is_none().then(|| input.style_ink.unwrap_or(input.single_color).to_string()),
+        ground,
+        inverse: input.inverse,
+        ink: input.board_ink.map(str::to_string),
+    })
 }
 
-fn kind_name(palette: PaletteKind) -> &'static str {
-    match palette {
-        PaletteKind::Categorical => "categorical",
-        PaletteKind::Sequential => "sequential",
-        PaletteKind::Diverging => "diverging",
+/// `inked_palette`: `palette` with every series in the pattern's one color, for a chart whose pattern alone splits its
+/// series: series-keyed text then reads the single color, not a rainbow the marks don't carry.
+pub fn inked_palette(palette: Vec<String>, pattern: Option<&ResolvedPattern>) -> Vec<String> {
+    match pattern.and_then(|pattern| pattern.color.as_ref()) {
+        Some(color) => vec![color.clone(); palette.len()],
+        None => palette,
     }
-}
-
-/// The one ink every pattern is drawn in, or `None` when a `color:` channel gives each
-/// series its own hue: `style.pattern.color`, else the chart's single-series color.
-pub fn pattern_ink<C>(color: Option<&str>, style_ink: Option<C>, single: C) -> Option<C> {
-    color.is_none().then(|| style_ink.unwrap_or(single))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn input(color: Option<&'static str>) -> PatternInput<'static> {
-        PatternInput { field: "tier", color, palette: None, steps: false, local_ink: None, ground_is_palette: false }
-    }
+    use serde_json::Value;
 
     #[test]
     fn a_pattern_on_no_axis_and_no_color_is_the_series_field() {
@@ -178,51 +253,65 @@ mod tests {
         assert_eq!(default_palette(PatternScale::Ramp), "pattern_sequential");
     }
 
-    fn refusal(input: &PatternInput, scale: PatternScale, palette: PaletteKind) -> String {
-        check_pattern(input, scale, palette).unwrap_err().to_string()
+    #[test]
+    fn a_pattern_over_a_single_color_channel_inks_every_series_alike() {
+        let pattern = ResolvedPattern { field: "f".into(), scale: PatternKind::Categorical, motifs: vec![], ladder: None, ramp: None, steps: None, color: Some("#111".into()), ground: Ground::Named("background".into()), inverse: false, ink: None };
+        assert_eq!(inked_palette(vec!["#a".into(), "#b".into()], Some(&pattern)), ["#111", "#111"]);
+        assert_eq!(inked_palette(vec!["#a".into()], None), ["#a"]);
+        let hued = ResolvedPattern { color: None, ..pattern };
+        assert_eq!(inked_palette(vec!["#a".into()], Some(&hued)), ["#a"]);
     }
 
-    #[test]
-    fn a_channel_that_contradicts_the_pattern_is_refused_with_resolves_text() {
-        assert!(check_pattern(&input(Some("tier")), PatternScale::Category, PaletteKind::Categorical).is_ok());
-        assert_eq!(
-            refusal(&input(Some("other")), PatternScale::Category, PaletteKind::Categorical),
-            "chart.pattern ('tier') and chart.color ('other') must name the same column: one column drives both \
-             the hue and the pattern of a series."
-        );
-        let inked = PatternInput { local_ink: Some("#123456"), ..input(Some("tier")) };
-        assert_eq!(
-            refusal(&inked, PatternScale::Category, PaletteKind::Categorical),
-            "style.pattern.color ('#123456') and `color: tier` both paint the pattern: drop one. With a `color:` \
-             channel each series' pattern takes its hue."
-        );
+    fn roles(bound: &str) -> IndexMap<String, String> {
+        let rebound = bound == "rebound";
+        [("pattern_category", if rebound { "pattern-regular-8" } else { "pattern-mixed-8" }), ("pattern_sequential", if rebound { "pattern-hatch-dots" } else { "pattern-hatch" }), ("pattern_diverging", "pattern-dots")]
+            .into_iter()
+            .map(|(role, palette)| (role.to_string(), palette.to_string()))
+            .collect()
     }
 
+    /// `resolve_pattern` over `record_pattern_resolve.py`'s cases: the pattern or the exception production raises.
     #[test]
-    fn a_palette_that_contradicts_the_scale_is_refused_with_resolves_text() {
-        assert_eq!(
-            refusal(&input(None), PatternScale::Ramp, PaletteKind::Categorical),
-            "style.pattern.palette 'pattern_sequential' is a categorical pattern palette, but pattern field 'tier' \
-             is quantitative: use a sequential or diverging palette."
-        );
-        let steps = PatternInput { steps: true, ..input(None) };
-        assert_eq!(
-            refusal(&steps, PatternScale::Category, PaletteKind::Categorical),
-            "style.pattern.steps is for a quantitative pattern field; 'tier' is on a category scale, which has no \
-             steps."
-        );
-        let ground = PatternInput { ground_is_palette: true, ..input(None) };
-        assert_eq!(
-            refusal(&ground, PatternScale::Ramp, PaletteKind::Diverging),
-            "style.pattern.ground names a color palette, which colors the series of a category pattern; 'tier' is \
-             on a diverging ramp."
-        );
-    }
-
-    #[test]
-    fn the_pattern_ink_is_the_style_color_or_the_single_series_color_without_a_color_channel() {
-        assert_eq!(pattern_ink(None, None, "#111"), Some("#111"));
-        assert_eq!(pattern_ink(None, Some("#222"), "#111"), Some("#222"));
-        assert_eq!(pattern_ink(Some("tier"), Some("#222"), "#111"), None);
+    fn resolve_matches_production() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/it/pattern_production.json")).unwrap();
+        assert!(cases.len() > 100);
+        for case in cases {
+            let text = |key: &str| case[key].as_str();
+            let input = PatternInput {
+                field: "tier",
+                color: text("color"),
+                palette: text("palette"),
+                steps: case["steps"].as_u64().map(|steps| steps as usize),
+                style_ink: text("style_ink"),
+                local_ink: text("local_ink"),
+                ground: text("ground").unwrap_or("background"),
+                inverse: case["inverse"].as_bool().unwrap_or(false),
+                single_color: "#111111",
+                board_ink: None,
+                by_series: false,
+            };
+            let scale = if case["data"] == "quantitative" { PatternScale::Ramp } else { PatternScale::Category };
+            let got = resolve(&input, scale, &roles(text("roles").unwrap()));
+            let want = &case["want"];
+            match (got, want["error"].as_str()) {
+                (Err(error), Some(want)) => assert!(error.to_string().contains(want), "{case}: {error}"),
+                (Ok(got), None) => {
+                    assert_eq!(got.scale.as_str().replace("categorical", "category"), want["scale"].as_str().unwrap(), "{case}");
+                    let list = |key: &str| -> Vec<String> { want[key].as_array().map_or_else(Vec::new, |items| items.iter().map(|item| item.as_str().unwrap().to_string()).collect()) };
+                    assert_eq!(got.motifs, list("motifs"), "{case}");
+                    assert_eq!(got.ladder.as_deref(), want["ladder"].as_str(), "{case}");
+                    assert_eq!(got.ramp.as_deref(), want["ramp"].as_str(), "{case}");
+                    assert_eq!(got.steps, want["steps"].as_u64().map(|steps| steps as usize), "{case}");
+                    assert_eq!(got.color.as_deref(), want["color"].as_str(), "{case}");
+                    assert_eq!(got.inverse, want["inverse"].as_bool().unwrap(), "{case}");
+                    match (&got.ground, &want["ground"]) {
+                        (Ground::Named(name), Value::String(want)) => assert_eq!(name, want, "{case}"),
+                        (Ground::Slots(slots), Value::Array(want)) => assert_eq!(slots.iter().map(String::as_str).collect::<Vec<_>>(), want.iter().map(|w| w.as_str().unwrap()).collect::<Vec<_>>(), "{case}"),
+                        (got, want) => panic!("{case}: {got:?} vs {want}"),
+                    }
+                }
+                (got, want) => panic!("{case}: got {got:?}, production {want:?}"),
+            }
+        }
     }
 }

@@ -8,15 +8,19 @@
 //! an earlier wave: symbol radius 5px, label gap 8px, row height 16px, title
 //! band 17px.
 
+use ::layout::contract::{more_series_attrs, MoreSeries};
+use ::layout::text::text_revealing_full_name;
+use ::layout::chrome::font::Font;
 use serde::Deserialize;
 
-use diagnostic::codes;
+use ::bind::legend_position::{decide_placed, validate_cartesian_position, Placement};
+use ::board_model::style::legend::{LegendAlign, LegendEdge};
 use diagnostic::Diagnostic;
-use crate::common::{field_display_text, truncate_label, FieldLabels, Font};
-use crate::pattern::library;
+use crate::common::{field_display_text, FieldLabels};
+use ::layout::pattern::library;
 use measure::baseline_shift;
+use scene::{Attrs, Node, PathData, Role, Shape};
 use measure::fit::truncate_label_by;
-use scene::{Attrs, Chars, Escape, Node, PathData, Role, Run, Shape};
 use measure::FontBook;
 use std::cell::Cell;
 use crate::vega_fit;
@@ -113,38 +117,30 @@ impl LegendConfig {
     }
 }
 
-/// Where along its edge a reserved legend strip sits. A reserved cartesian strip
-/// refuses `End` (`refuse_unmodeled_slide`); a floating legend takes it as its corner.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LegendAlign {
-    Start,
-    Center,
-    End,
-}
-
-/// The resolved placement (`ResolvedLegendPosition`) of a legend: a strip
-/// reserved on `edge`, or (`overlay`) a box floating inside the plot at that
-/// edge's corner (`legend_overlay_origin`).
-#[derive(Debug)]
+/// A legend's placement, and the corners a floating legend takes in search order (`overlay_corner_shift`): the first is
+/// the placement itself.
+#[derive(Clone, Debug)]
 pub struct LegendPosition {
-    pub edge: String,
-    pub align: LegendAlign,
-    pub overlay: bool,
-    /// The placements a floating legend may take in search order (`choose_corner`);
-    /// the first is `(edge, align)`.
-    pub corners: Vec<(String, LegendAlign)>,
+    pub placed: Placement,
+    pub corners: Vec<(LegendEdge, LegendAlign)>,
 }
 
 impl LegendPosition {
     /// A placement with no corner search: its own `(edge, align)` is the only candidate.
-    pub fn new(edge: &str, align: LegendAlign, overlay: bool) -> Self {
-        Self { edge: edge.into(), align, overlay, corners: vec![(edge.into(), align)] }
+    pub fn new(edge: LegendEdge, align: LegendAlign, overlay: bool) -> Self {
+        Self { placed: Placement { edge, align, overlay }, corners: vec![(edge, align)] }
     }
 }
 
-/// Deserializes `ResolvedLegendPosition`. A floating legend on a side edge
-/// is centered or nothing (`validate_cartesian_position`,
-/// `compile/resolve/style/legend_position.py`).
+impl std::ops::Deref for LegendPosition {
+    type Target = Placement;
+    fn deref(&self) -> &Placement {
+        &self.placed
+    }
+}
+
+/// Deserializes `ResolvedLegendPosition` into the placement bind decides
+/// (`decide_placed`: the payload names all three leaves, so none is open).
 pub(crate) fn legend_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LegendPosition, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -169,51 +165,31 @@ pub(crate) fn legend_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<
         }
     }
     let raw = Raw::deserialize(d)?;
-    let align = parse_align(&raw.align)?;
+    let edge = LegendEdge::try_from(raw.edge.as_str()).map_err(|_| serde::de::Error::custom(format!("legend.position edge {:?} is not a legend edge", raw.edge)))?;
+    let align = LegendAlign::try_from(raw.align.as_str()).map_err(|_| serde::de::Error::custom(format!("legend.position align {:?} is not a legend align", raw.align)))?;
     let corners = raw
         .corners
         .into_iter()
-        .map(|c| Ok((c.edge, parse_align(&c.align)?)))
+        .map(|c| {
+            let edge = LegendEdge::try_from(c.edge.as_str()).map_err(|_| serde::de::Error::custom(format!("legend.position corner edge {:?} is not a legend edge", c.edge)))?;
+            let align = LegendAlign::try_from(c.align.as_str()).map_err(|_| serde::de::Error::custom(format!("legend.position corner align {:?} is not a legend align", c.align)))?;
+            Ok((edge, align))
+        })
         .collect::<Result<Vec<_>, D::Error>>()?;
-    // `LegendEdge` (`compile/models/style/theme/legend.py:21`) is the four
-    // edges; `legend_origin` relies on this check for its exhaustive match.
-    if !matches!(raw.edge.as_str(), "left" | "right" | "top" | "bottom") {
-        return Err(serde::de::Error::custom(format!("legend.position edge {:?} is not a legend edge", raw.edge)));
-    }
-    if raw.overlay && matches!(raw.edge.as_str(), "left" | "right") && align != LegendAlign::Center {
-        return Err(serde::de::Error::custom(format!(
-            "legend.position edge {:?} align {:?} overlay true: a floating side legend is centered",
-            raw.edge, raw.align
-        )));
-    }
-    Ok(LegendPosition { edge: raw.edge, align, overlay: raw.overlay, corners })
+    Ok(LegendPosition { placed: decide_placed(Some(edge), Some(align), Some(raw.overlay), false, false), corners })
 }
 
-/// A centered legend reserves the same strip as a start-aligned one and then
-/// slides along its edge (`render/converters/legend_align.py:68-103`). Small
-/// multiples have no single plot to slide it along
-/// (`ERR-LEGEND-ALIGN-UNSUPPORTED`, raised from the payload by
-/// `cartesian_errors`); line, area, bar, heatmap and scatter draw the slide on
-/// their own arms.
-///
-/// A reserved cartesian strip supports `align: start|center` only: `end` is a
-/// floating-corner placement (a floating legend takes it as its corner) and
-/// production's resolve raises `ERR-LEGEND-POSITION-UNSUPPORTED` for a strip
-/// with it (`validate_cartesian_position`,
-/// `compile/resolve/style/legend_position.py:110-128`), so the families that
-/// draw a cartesian legend refuse it. A family that draws no legend (table, kpi, pie) is
-/// `legendless` in the resolver, which leaves a board-wide `end` default
-/// unvalidated on its payload, and production renders it.
-pub fn refuse_unmodeled_slide(chart_type: &str, resolved: &serde_json::Value) -> Result<(), String> {
-    let align = &resolved["legend"]["position"]["align"];
-    let overlay = resolved["legend"]["position"]["overlay"] == true;
-    if align == "end" && !overlay && matches!(chart_type, "line" | "area" | "bar" | "histogram" | "heatmap" | "scatter") {
-        return Err(format!(
-            "ERR-LEGEND-POSITION-UNSUPPORTED: {chart_type}: legend.position align \"end\" overlay false — \
-             a reserved strip supports align \"start\" or \"center\" only"
-        ));
+/// A placement production's cartesian resolve never draws is its `ERR-LEGEND-POSITION-UNSUPPORTED`
+/// (`validate_cartesian_position`): a reserved strip with `align: end`, a floating side legend off center. A family
+/// that draws no legend (table, kpi, pie) is `legendless` in the resolver, which leaves a board-wide `end` default unvalidated
+/// on its payload, and production renders it.
+pub fn refuse_unmodeled_slide(chart_type: &str, resolved: &serde_json::Value) -> Result<(), Diagnostic> {
+    if !matches!(chart_type, "line" | "area" | "bar" | "histogram" | "heatmap" | "scatter") {
+        return Ok(());
     }
-    Ok(())
+    let chart_id = resolved["id"].as_str().ok_or("payload.resolved.id missing")?;
+    let placement = legend_position(&resolved["legend"]["position"]).map_err(|e| format!("{chart_type}: {e}"))?;
+    validate_cartesian_position(placement.placed, chart_id)
 }
 
 /// How far a legend slides along its edge: `(dx, dy)` from its start-anchored
@@ -225,78 +201,31 @@ pub fn refuse_unmodeled_slide(chart_type: &str, resolved: &serde_json::Value) ->
 /// (`legend_align.py:84-97`).
 pub fn legend_slide(
     chart_id: &str,
-    position: &LegendPosition,
+    position: &Placement,
     legend: &VegaLegend,
     plot: (f64, f64),
 ) -> Result<(f64, f64), Diagnostic> {
     slide_block(chart_id, position, (legend.box_w, legend.box_h()), plot)
 }
 
-/// A floating legend starts at its corner (`legend_overlay_origin`), and a
-/// corner is already end-aligned, so only a centered one slides
-/// (`vega_lite.py`: `needs_slide`); the slide reads the block's own start the
-/// way `legend_align.py` reads it off the scenegraph.
+/// [`::layout::plot::legend::slide_block`] for a payload's placement.
 pub fn slide_block(
     chart_id: &str,
-    position: &LegendPosition,
+    position: &Placement,
     block: (f64, f64),
     plot: (f64, f64),
 ) -> Result<(f64, f64), Diagnostic> {
-    let start = if position.overlay { legend_overlay_origin(position, plot, block) } else { (0.0, 0.0) };
-    slide_union(chart_id, position, &[(start.0, start.1, block.0, block.1)], plot)
+    ::layout::plot::legend::slide_block(chart_id, position.edge, position.align, position.overlay, block, plot)
 }
 
-/// The slide of every legend in one view as a block (`legend_shifts`,
-/// `legend_align.py:80-105`): `rects` are the legends' `(x, y, w, h)` in plot
-/// coordinates, the block runs from the first start to the last end along
-/// the edge, and one shift moves them all so stacked legends keep their
-/// order. A start-aligned legend, and a floating one in its end corner,
-/// stay put.
+/// [`::layout::plot::legend::slide_union`] for a payload's placement.
 pub fn slide_union(
     chart_id: &str,
-    position: &LegendPosition,
+    position: &Placement,
     rects: &[(f64, f64, f64, f64)],
     plot: (f64, f64),
 ) -> Result<(f64, f64), Diagnostic> {
-    let unsupported = |reason: String| {
-        Diagnostic::new(
-            &codes::ERR_LEGEND_ALIGN_UNSUPPORTED,
-            [("chart_id", serde_json::json!(chart_id)), ("reason", serde_json::json!(reason))],
-        )
-    };
-    if position.align == LegendAlign::Start
-        || (position.overlay && position.align == LegendAlign::End)
-        || rects.is_empty()
-    {
-        return Ok((0.0, 0.0));
-    }
-    let along_x = matches!(position.edge.as_str(), "top" | "bottom");
-    let span = if along_x { plot.0 } else { plot.1 };
-    let (block_start, block_end) = rects.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(x, y, w, h)| {
-        let (start, size) = if along_x { (x, w) } else { (y, h) };
-        (lo.min(start), hi.max(start + size))
-    });
-    // `legend_align.py:89-93`: an empty span refuses before the block is compared.
-    if span <= 0.0 {
-        return Err(unsupported("its plot has no size to align in".to_string()));
-    }
-    let block = block_end - block_start;
-    if block >= span {
-        // `legend_align.py:98` prints both extents through `:g`.
-        return Err(unsupported(format!(
-            "its legend ({}px) is larger than its plot ({}px)",
-            d3rs::py_float::format_g(block),
-            d3rs::py_float::format_g(span),
-        )));
-    }
-    // `legend_align.py:100-103`: center is `(span - block) / 2 - start` and
-    // end `span - end`.
-    let shift = match position.align {
-        LegendAlign::Center => (span - block) / 2.0 - block_start,
-        LegendAlign::End => span - block_end,
-        LegendAlign::Start => unreachable!("a start-aligned legend returned above"),
-    };
-    Ok(if along_x { (shift, 0.0) } else { (0.0, shift) })
+    ::layout::plot::legend::slide_union(chart_id, position.edge, position.align, position.overlay, rects, plot)
 }
 
 /// An authored `legend.values` narrows and orders a layered chart's whole
@@ -304,7 +233,7 @@ pub fn slide_union(
 /// (`apply_legend_entry_order`); `[]` draws a title-only legend.
 pub(crate) fn narrow_legend_entries<'a>(entries: Vec<LegendEntry<'a>>, legend: &LegendConfig) -> Vec<LegendEntry<'a>> {
     let labels: Vec<&str> = entries.iter().map(|e| e.label).collect();
-    ::bind::legend::legend_order(legend.values.as_deref(), &labels).into_iter().map(|i| entries[i]).collect()
+    ::bind::legend::legend_order(legend.values.as_deref(), &labels, None).into_iter().map(|i| entries[i]).collect()
 }
 
 /// A shown legend whose `values` is `[]` keeps its title and no entries.
@@ -382,13 +311,12 @@ pub struct LegendGrid {
     pub width: f64,
 }
 
+const VEGA_SYMBOL_SIZE: f64 = 100.0;
+/// The line mark's legend glyph: the fixed 20px segment `M-10,0L10,0`.
+const VEGA_STROKE_SYMBOL_SIZE: f64 = 400.0;
 /// The glyph box width the legend geometry below is written for (Vega's `symbolSize` 100); a legend's
 /// `symbol.size` scales every glyph from it.
 const BASE_SYMBOL_SIDE: f64 = 10.0;
-/// A dashed swatch shows two cycles of its pattern, and is never shorter than the solid line glyph,
-/// at the base glyph box.
-const DASH_SWATCH_CYCLES: f64 = 2.0;
-const DASH_SWATCH_MIN_LEN: f64 = 20.0;
 const VEGA_SYMBOL_STROKE_WIDTH: f64 = 1.5;
 const VEGA_ROW_PADDING: f64 = 2.0;
 const VEGA_COLUMN_PADDING: f64 = 10.0;
@@ -405,13 +333,14 @@ pub(crate) fn entry_symbol<'a>(fill: &str, symbol: Option<LegendSymbol<'a>>) -> 
     }
 }
 
-/// The length of a dash swatch at the base glyph box: two cycles of `pattern` (a list of odd
-/// length repeats to even, as SVG reads it), at least the solid line glyph's. A larger
-/// `symbol.size` scales it by `scale`.
+/// The lengths an engine dasharray string lists.
+fn pattern_lengths(pattern: &str) -> Vec<f64> {
+    pattern.split([',', ' ']).filter(|n| !n.is_empty()).map(|n| n.parse().expect("an engine dasharray is numbers")).collect()
+}
+
+/// The length of a dash swatch (`::layout::dash::swatch_len`) of `pattern`, scaled with the legend's `symbol.size` by `scale`.
 fn dash_swatch_len(pattern: &str, scale: f64) -> f64 {
-    let lengths: Vec<f64> = pattern.split([',', ' ']).filter(|n| !n.is_empty()).map(|n| n.parse().expect("an engine dasharray is numbers")).collect();
-    let cycle: f64 = lengths.iter().sum::<f64>() * if lengths.len() % 2 == 1 { 2.0 } else { 1.0 };
-    (DASH_SWATCH_CYCLES * cycle).max(DASH_SWATCH_MIN_LEN) * scale
+    ::layout::dash::swatch_len(&pattern_lengths(pattern)) * scale
 }
 
 /// Lay `label_ws` (one per entry, in legend order) out at `font_size` in
@@ -448,7 +377,7 @@ pub fn legend_grid(
     let glyph_scale = symbol_size / BASE_SYMBOL_SIDE;
     let widest_dash = symbols.iter().filter_map(|s| match s { Some(LegendSymbol::Dash(pattern)) => Some(dash_swatch_len(pattern, glyph_scale)), _ => None }).fold(None, |widest: Option<f64>, len| Some(widest.map_or(len, |w| w.max(len))));
     let size = if let Some(len) = widest_dash {
-        (len + VEGA_SYMBOL_STROKE_WIDTH).ceil().max(font_size)
+        ::layout::dash::swatch_cell(len, font_size)
     } else if mixed {
         // The cell is the font size, which a stroke glyph twice the base box overreaches: grow it by
         // twice the glyph's growth, so the glyph keeps the room to its label and the box it has at the base.
@@ -498,7 +427,7 @@ pub fn legend_grid(
     let y2 = |i: usize| (c + extent_y(i).1).max(text_y1 + font_size);
     let key_extra = if symbols.iter().any(|s| matches!(s, Some(LegendSymbol::PatternKey))) { (library::KEY_W - BASE_SYMBOL_SIDE) * glyph_scale } else { 0.0 };
     let label_x = size + key_extra + label_offset;
-    let x2 = |i: usize| if matches!(symbols.get(i), Some(Some(LegendSymbol::Overflow))) { label_ws[i] } else { label_x + label_ws[i] };
+    let x2 = |i: usize| if matches!(symbols.get(i), Some(Some(LegendSymbol::Overflow(_)))) { label_ws[i] } else { label_x + label_ws[i] };
     let neg = |v: f64| if v < 0.0 { (-v).ceil() } else { 0.0 };
     // `x1` of the column being PLACED (Vega's `gridLayout` takes it from
     // the column, not a fixed entry) — the min over that column's own
@@ -563,55 +492,7 @@ pub struct SizeLegendGrid {
     pub width: f64,
 }
 
-/// One entry of a size legend in its legend's frame: the entry cell's top
-/// `y`, the symbol center's `(symbol_x, c)` and the label's `label_x`
-/// (the label shares the symbol's vertical center `y + c`).
-pub struct SizeCell {
-    pub y: f64,
-    pub c: f64,
-    pub symbol_x: f64,
-    pub label_x: f64,
-}
-
-/// A size legend laid out as one horizontal row, one column per entry
-/// (`direction: horizontal`): each entry's cell is its own symbol size, the
-/// columns `entry_gap` (`gridLayout`'s `columnPadding`) past the last column's ceiled
-/// right bound and any negative left bound of their own, and every entry
-/// vertically centered in the row (whose height is its lowest entry bottom, ceiled) — a probe of Vega's `gridLayout` on production's size legend.
-pub fn size_legend_row(
-    sizes: &[f64],
-    label_ws: &[f64],
-    font_size: f64,
-    label_offset: f64,
-    glyph: crate::families::scatter_shape::Bounds,
-    entry_gap: f64,
-) -> (Vec<SizeCell>, f64, f64) {
-    let n = sizes.len();
-    let cell = |size: f64| (size.sqrt() + VEGA_SYMBOL_STROKE_WIDTH).ceil().max(font_size);
-    let c: Vec<f64> = sizes.iter().map(|&s| cell(s) / 2.0).collect();
-    let half_x: Vec<f64> = sizes.iter().map(|&s| s.sqrt() / 2.0 * glyph.x).collect();
-    let half_y: Vec<f64> = sizes.iter().map(|&s| s.sqrt() / 2.0 * glyph.down).collect();
-    let text_y1 = |c: f64| c + (0.3 * font_size).round() - (0.8 * font_size).round();
-    let x1: Vec<f64> = (0..n).map(|i| c[i] - half_x[i] - VEGA_SYMBOL_STROKE_WIDTH).collect();
-    let label_x: Vec<f64> = (0..n).map(|i| 2.0 * c[i] + label_offset).collect();
-    let x2: Vec<f64> = (0..n).map(|i| (c[i] + half_x[i] + VEGA_SYMBOL_STROKE_WIDTH).max(label_x[i] + label_ws[i])).collect();
-    let y2: Vec<f64> = (0..n)
-        .map(|i| (c[i] + half_y[i] + VEGA_SYMBOL_STROKE_WIDTH).max(text_y1(c[i]) + font_size))
-        .collect();
-    let neg = |v: f64| if v < 0.0 { (-v).ceil() } else { 0.0 };
-    let mut col_x = vec![0.0; n];
-    for i in 1..n {
-        col_x[i] = col_x[i - 1] + entry_gap + neg(x1[i]) + x2[i - 1].ceil();
-    }
-    // The row is as tall as its lowest entry's bottom: an entry group's top
-    // edge is its own origin, so ink above it adds no height.
-    let box_h = y2.iter().copied().fold(0.0, f64::max).ceil();
-    let cells = (0..n)
-        .map(|i| SizeCell { y: (box_h - y2[i]) / 2.0, c: c[i], symbol_x: col_x[i] + c[i], label_x: col_x[i] + label_x[i] })
-        .collect();
-    let width = (0..n).map(|i| col_x[i] + x2[i]).fold(0.0, f64::max);
-    (cells, box_h, width)
-}
+pub use ::layout::plot::legend::{size_legend_row, SizeCell};
 
 /// Lay `sizes` (Vega scale values, one per legend row, row order) out under
 /// `label_ws` (matching label widths) at `font_size`, `label_offset` apart
@@ -665,21 +546,8 @@ pub fn size_legend_grid(
 /// same `titleFontSize + titlePadding` rule.
 pub const VEGA_LEGEND_TITLE_PADDING: f64 = 5.0;
 
-/// Vega-Lite's `gradientThickness` default: the color bar's width.
-pub(crate) const VEGA_GRADIENT_THICKNESS: f64 = 16.0;
-/// Vega-Lite's `gradientLength` default is `clamp(plot_height, 64, 200)`
-/// (probed: spec heights 700 / 200 / 140 give bars of 200 / 116 / 64).
-pub(crate) const VEGA_GRADIENT_LENGTH_MIN: f64 = 64.0;
-pub(crate) const VEGA_GRADIENT_LENGTH_MAX: f64 = 200.0;
-/// A horizontal `orient: top` gradient legend is `clamp(unit width, 100, 200)`
-/// long: Vega-Lite `defaultGradientLength` (`src/compile/legend/properties.ts`,
-/// v6.4 lines 206-243) reads `model.getSizeSignalRef('width')`
-/// (`src/compile/model.ts:493`), which for a unit inside a facet is the
-/// unit's own `child_width`, and the bounds are `legendConfig.gradientHorizontal
-/// {Min,Max}Length` (`src/legend.ts:194-195`).
-const VEGA_GRADIENT_HORIZONTAL_MIN_LENGTH: f64 = 100.0;
-/// How many ticks color a continuous legend's gradient between its two ends.
-pub(crate) const GRADIENT_STOP_TICKS: usize = 15;
+/// The color bar's width, its length (`clamp(plot_height, 64, 200)`) and how many ticks color it: layout's.
+pub(crate) use ::layout::plot::gradient_legend::{gradient_length, LENGTH_MAX as VEGA_GRADIENT_LENGTH_MAX, LENGTH_MIN as VEGA_GRADIENT_LENGTH_MIN, STOP_TICKS as GRADIENT_STOP_TICKS, THICKNESS as VEGA_GRADIENT_THICKNESS};
 
 /// `value`'s place in `[min, max]` as d3's `normalize` puts it: a zero-width
 /// domain maps everything to the middle, and so does the empty domain (NaN ends) of a
@@ -691,6 +559,8 @@ pub(crate) fn unit_position(value: f64, min: f64, max: f64) -> f64 {
         (value - min) / (max - min)
     }
 }
+
+pub(crate) use ::layout::plot::gradient_legend::horizontal_gradient_length;
 
 /// How a size channel's value maps onto its mark-area range: d3's `scaleLinear`, `scaleSqrt`
 /// (`Pow(0.5)`, signed) or `scaleLog`.
@@ -750,22 +620,6 @@ impl SizeScale {
     }
 }
 
-/// A vertical gradient legend's bar length beside a plot `plot_h` tall.
-pub(crate) fn gradient_length(plot_h: f64) -> f64 {
-    plot_h.clamp(VEGA_GRADIENT_LENGTH_MIN, VEGA_GRADIENT_LENGTH_MAX)
-}
-
-/// A horizontal gradient legend's length on `edge`: the same
-/// `defaultGradientLength` gives a top or bottom strip the clamped unit width
-/// and a side strip or a floating (corner orient) one
-/// `gradientHorizontalMinLength` alone.
-pub(crate) fn horizontal_gradient_length(edge: &str, overlay: bool, plot_w: f64) -> f64 {
-    if !overlay && matches!(edge, "top" | "bottom") {
-        plot_w.clamp(VEGA_GRADIENT_HORIZONTAL_MIN_LENGTH, VEGA_GRADIENT_LENGTH_MAX)
-    } else {
-        VEGA_GRADIENT_HORIZONTAL_MIN_LENGTH
-    }
-}
 
 /// How many ticks label a gradient `length` px long.
 pub(crate) fn gradient_tick_count(length: f64) -> usize {
@@ -799,32 +653,12 @@ pub(crate) fn gradient_legend_box(
     (title_w.max(bar_w).ceil(), band + length)
 }
 
-/// Vega's default legend `offset` from the anchoring edge (a right legend's
-/// `ceil(x2) + offset`, a bottom's `ceil(y2) + offset`, a top's own
-/// `offset` above the plot below) — `vega-view-transforms/src/layout/
-/// legend.js`'s `legendParams`, `case Top`: `y: Math.floor(yb.y1) - offset`.
-/// Pinned against the compiled `bar_grouped` scenegraph (legend at
-/// y −31 = −(18 + 13), the 13 being `legend_grid`'s one-row box height).
-pub const VEGA_LEGEND_OFFSET: f64 = 18.0;
 /// The fixed gap Vega's `legend.layout` inserts between two stacked right
 /// legends (a side edge's, or a top edge's along it) — probe-confirmed constant across entry counts and label/title
 /// font sizes.
-pub const VEGA_LEGEND_GROUP_MARGIN: f64 = 8.0;
+pub const VEGA_LEGEND_GROUP_MARGIN: f64 = ::layout::plot::legend::GROUP_MARGIN;
 
-/// Legend boxes `(w, h)` in registration order, stacked `VEGA_LEGEND_GROUP_MARGIN`
-/// apart along x (`along_x`) or y: each box's offset along the stack, and the
-/// stack's `(width, height)`.
-pub(crate) fn stack_legends(blocks: &[(f64, f64)], along_x: bool) -> (Vec<f64>, (f64, f64)) {
-    let mut cursor = 0.0_f64;
-    let (mut across, mut offsets) = (0.0_f64, Vec::new());
-    for &(w, h) in blocks {
-        offsets.push(cursor);
-        cursor += if along_x { w } else { h } + VEGA_LEGEND_GROUP_MARGIN;
-        across = across.max(if along_x { h } else { w });
-    }
-    let along = (cursor - VEGA_LEGEND_GROUP_MARGIN).max(0.0);
-    (offsets, if along_x { (along, across) } else { (across, along) })
-}
+pub(crate) use ::layout::plot::legend::stack_legends;
 
 /// Vega's default `symbolLimit`: the most entries a symbol legend draws before
 /// it folds the rest into a "+N more" note.
@@ -842,7 +676,7 @@ pub(crate) const VEGA_LEGEND_SYMBOL_LIMIT: u32 = 30;
 /// placed by the legend's own far side (`column`/`row: End`); the near edges
 /// ceil.
 pub fn legend_origin(
-    position: &LegendPosition,
+    position: &Placement,
     x_bounds: (f64, f64),
     y_bounds: (f64, f64),
     plot: (f64, f64),
@@ -851,90 +685,55 @@ pub fn legend_origin(
     if position.overlay {
         return legend_overlay_origin(position, plot, size);
     }
-    legend_edge_origin(
-        position,
-        (x_bounds.0.floor(), x_bounds.1.ceil()),
-        (y_bounds.0.floor(), y_bounds.1.ceil()),
-        size,
-    )
+    ::layout::plot::legend::reserved_origin(position.edge, x_bounds, y_bounds, size)
 }
 
 /// The reserved strip's origin on bounds taken as given: a side legend sits
-/// `VEGA_LEGEND_OFFSET` past (right) or short of (left) `x_bounds`, a top or
+/// `legend::OFFSET` past (right) or short of (left) `x_bounds`, a top or
 /// bottom one the same off `y_bounds`. [`legend_origin`] hands it Vega's
 /// rounded bounds; a family that reserves the strip against the exact plot edge
 /// (the pie) hands it that edge, so the strip is drawn where it was reserved.
 pub fn legend_edge_origin(
-    position: &LegendPosition,
+    position: &Placement,
     x_bounds: (f64, f64),
     y_bounds: (f64, f64),
     size: (f64, f64),
 ) -> (f64, f64) {
-    let (box_w, box_h) = size;
-    match position.edge.as_str() {
-        "left" => (x_bounds.0 - VEGA_LEGEND_OFFSET - box_w, 0.0),
-        "right" => (x_bounds.1 + VEGA_LEGEND_OFFSET, 0.0),
-        "top" => (0.0, y_bounds.0 - VEGA_LEGEND_OFFSET - box_h),
-        "bottom" => (0.0, y_bounds.1 + VEGA_LEGEND_OFFSET),
-        other => unreachable!("legend edge {other:?}: `legend_position` refuses a non-cardinal edge at deserialization"),
-    }
+    ::layout::plot::legend::edge_origin(position.edge, x_bounds, y_bounds, size)
 }
 
-/// Where a floating legend's group sits, in plot coordinates: Vega's corner
-/// orient for the placement (`legend_orient`: `{edge}-right` for an
-/// end-aligned top or bottom legend, `{edge}-left` otherwise, `top-{edge}`
-/// for a side), inset `VEGA_LEGEND_OFFSET` from the plot's two edges
-/// (`legendParams`' corner branches), the far-edge coordinate rounded.
-/// Probed on production's own specs: a 222×30 box on a 449×300.67 plot sits
-/// at (18, 18), (209, 18), (18, 253) and (209, 253); the plot keeps its size,
-/// since a corner legend joins no view bound (`ViewLayout.js`).
-pub fn legend_overlay_origin(position: &LegendPosition, plot: (f64, f64), size: (f64, f64)) -> (f64, f64) {
-    let (pw, ph) = plot;
-    let (box_w, box_h) = size;
-    let near = VEGA_LEGEND_OFFSET;
-    let far_x = d3rs::js_math::js_round(pw - VEGA_LEGEND_OFFSET - box_w);
-    let far_y = d3rs::js_math::js_round(ph - VEGA_LEGEND_OFFSET - box_h);
-    match (position.edge.as_str(), position.align) {
-        ("top", LegendAlign::End) => (far_x, near),
-        ("top", _) | ("left", _) => (near, near),
-        ("bottom", LegendAlign::End) => (far_x, far_y),
-        ("bottom", _) => (near, far_y),
-        ("right", _) => (far_x, near),
-        (other, _) => unreachable!("legend edge {other:?}: `legend_position` refuses a non-cardinal edge at deserialization"),
-    }
+/// [`::layout::plot::legend::overlay_origin`] for a payload's placement.
+pub fn legend_overlay_origin(position: &Placement, plot: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    ::layout::plot::legend::overlay_origin(position.edge, position.align, plot, size)
 }
 
 /// How far a floating legend moves from its first corner: the shift to the first of
 /// `position.corners` whose box (`block`, in the frame of `plot`) touches none of `marks`,
 /// or none when every corner is covered; `marks` is built only when there is a choice. Only top and bottom start/end corners are ever
 /// candidates together, and a corner needs no slide (`slide_union`).
-pub(crate) fn overlay_corner_shift(position: &LegendPosition, plot: (f64, f64), block: (f64, f64), marks: impl FnOnce() -> Vec<crate::annotation::DataMark>) -> (f64, f64) {
+pub(crate) fn overlay_corner_shift(position: &LegendPosition, plot: (f64, f64), block: (f64, f64), marks: impl FnOnce() -> Vec<::layout::plot::annotation::DataMark>) -> (f64, f64) {
     if position.corners.len() < 2 {
         return (0.0, 0.0);
     }
     let marks = marks();
-    let at = |(edge, align): &(String, LegendAlign)| {
-        legend_overlay_origin(&LegendPosition::new(edge, *align, true), plot, block)
-    };
+    let at = |&(edge, align): &(LegendEdge, LegendAlign)| legend_overlay_origin(&Placement { edge, align, overlay: true }, plot, block);
     let first = at(&position.corners[0]);
     let free = position.corners.iter().map(at).find(|&(x, y)| {
-        let legend = crate::vega_fit::Bounds::new(x, y, x + block.0, y + block.1);
+        let legend = ::layout::vega_bounds::Bounds::new(x, y, x + block.0, y + block.1);
         !marks.iter().any(|mark| mark.touches(&legend))
     });
     free.map_or((0.0, 0.0), |(x, y)| (x - first.0, y - first.1))
 }
 
-/// `WARN-LEGEND-OVERLAY-COVERS-MARKS` when a floating legend's drawn box
-/// (`origin` and `size`, in the frame of `plot`) meets a stroked line or a
-/// point among the plot's marks; a filled area is no mark the legend hides.
-/// It reports and moves nothing.
-pub(crate) fn warn_overlay_legend_covers_marks(chart_id: &str, position: &LegendPosition, plot: &[Node], origin: (f64, f64), size: (f64, f64)) {
+/// `WARN-LEGEND-OVERLAY-COVERS-MARKS` ([`::layout::plot::legend::covers_marks`]) when a floating legend's drawn box
+/// (`origin` and `size`, in the frame of `plot`) meets the plot's marks.
+pub(crate) fn warn_overlay_legend_covers_marks(chart_id: &str, position: &Placement, plot: &[Node], origin: (f64, f64), size: (f64, f64)) {
     if !position.overlay {
         return;
     }
-    let legend = crate::vega_fit::Bounds::new(origin.0, origin.1, origin.0 + size.0, origin.1 + size.1);
-    if crate::annotation::DataMark::plot_marks(plot).iter().any(|mark| mark.hidden_by(&legend)) {
-        diagnostic::warn(diagnostic::diag::warn_legend_overlay_covers_marks(chart_id));
+    let covered = ::layout::plot::legend::covers_marks(chart_id, plot, origin, size);
+    if let Some(warning) = covered {
+        diagnostic::warn(warning);
     }
 }
 
@@ -946,19 +745,11 @@ pub(crate) fn warn_overlay_legend_covers_marks(chart_id: &str, position: &Legend
 /// counts, so a legend taller (or wider) than its plot still gives the plot
 /// nothing to shrink by. A floating legend adds nothing: only the four
 /// cardinal orients join the view bounds.
-pub fn legend_fit_bounds(position: &LegendPosition, origin: (f64, f64), size: (f64, f64)) -> Option<vega_fit::Bounds> {
+pub fn legend_fit_bounds(position: &Placement, origin: (f64, f64), size: (f64, f64)) -> Option<vega_fit::Bounds> {
     if position.overlay {
         return None;
     }
-    let (x, y) = origin;
-    let (box_w, box_h) = size;
-    let (px, py) = match position.edge.as_str() {
-        "left" => (x, 0.0),
-        "right" => (x + box_w, 0.0),
-        "top" => (0.0, y),
-        "bottom" => (0.0, y + box_h),
-        other => unreachable!("legend edge {other:?}: `legend_position` refuses a non-cardinal edge at deserialization"),
-    };
+    let (px, py) = ::layout::plot::legend::fit_point(position.edge, origin, size);
     Some(vega_fit::Bounds::new(px, py, px, py))
 }
 
@@ -1041,8 +832,7 @@ pub fn legend_room(cfg: &LegendConfig, span: f64) -> Option<f64> {
     (!cfg.position.overlay && matches!(cfg.position.edge.as_str(), "top" | "bottom")).then_some(span)
 }
 
-/// The narrowest a label is cut to, in px, when the legend must shrink to its room.
-const MIN_FIT_LABEL_LIMIT: f64 = 40.0;
+use ::layout::plot::legend::MIN_FIT_LABEL_LIMIT;
 
 /// Each entry's label as it is drawn: cut with an ellipsis at `labelLimit`. Where the legend has
 /// only `room` px and its entries do not fit, it wraps into the most columns that fit, never more
@@ -1058,7 +848,7 @@ pub fn limited_labels(
 ) -> Result<Vec<String>, String> {
     let (size, family) = (cfg.label.font.size_or(11.0), cfg.label.font.family_or("sans-serif"));
     let cut = |limit: f64| -> Result<Vec<String>, String> {
-        entries.iter().map(|e| truncate_label(e.label, limit, family, size, fonts, true)).collect()
+        entries.iter().map(|e| truncate_label_by(e.label, limit, |t| fonts.measure(t, family, size))).collect()
     };
     let theme_limit = cfg.label.max_width.unwrap_or(VEGA_LEGEND_LABEL_LIMIT);
     let fits = |limit: f64| -> Result<bool, String> {
@@ -1066,28 +856,18 @@ pub fn limited_labels(
         Ok(vega_legend(&with_drawn_labels(entries, &drawn), mixed_marks, title, cfg, fonts)?.box_w <= room.expect("fits is asked only with room"))
     };
     cfg.fitted_columns.set(None);
-    let Some(_) = room else { return cut(theme_limit) };
-    if fits(theme_limit)? {
-        return cut(theme_limit);
-    }
-    if cfg.direction == "horizontal" {
-        let most = match cfg.columns {
-            Some(set) if set > 0 => set - 1,
-            _ => (entries.len() as u32).saturating_sub(1),
-        };
-        for columns in (1..=most).rev() {
-            cfg.fitted_columns.set(Some(columns));
-            if fits(theme_limit)? {
-                return cut(theme_limit);
-            }
+    let Some(room) = room else { return cut(theme_limit) };
+    let fit = ::layout::plot::legend::fit_to_room(theme_limit, MIN_FIT_LABEL_LIMIT, cfg.columns, entries.len(), cfg.direction == "horizontal", |columns, limit| {
+        if columns.is_some() {
+            cfg.fitted_columns.set(columns);
         }
+        let drawn = cut(limit)?;
+        Ok::<_, String>(vega_legend(&with_drawn_labels(entries, &drawn), mixed_marks, title, cfg, fonts)?.box_w <= room)
+    })?;
+    match fit {
+        ::layout::plot::legend::Fit::Cut { limit, .. } => cut(limit),
+        _ => cut(theme_limit),
     }
-    let (mut lo, mut hi) = (MIN_FIT_LABEL_LIMIT.min(theme_limit), theme_limit);
-    while hi - lo > 1.0 {
-        let mid = ((lo + hi) / 2.0).floor();
-        if fits(mid)? { lo = mid } else { hi = mid }
-    }
-    cut(lo)
 }
 
 /// `entries` drawn with `drawn` as their labels; a cut label keeps its full name as `series_key`,
@@ -1121,7 +901,7 @@ pub fn fold_to_height(
         return Ok(None);
     }
     for kept in (1..entries.len().saturating_sub(1)).rev() {
-        let (_, label) = ::bind::legend::fold_limit(entries.len(), kept + 1).expect("kept leaves at least two entries to fold");
+        let (_, label) = ::bind::legend::fold_symbol_limit(entries.len(), kept + 1).expect("kept leaves at least two entries to fold");
         if fits(&folded_entries(entries, kept, &label))? {
             return Ok(Some((kept, label)));
         }
@@ -1129,10 +909,10 @@ pub fn fold_to_height(
     Err(format!("legend: {} entries do not fit a {height}px card even folded into one overflow row", entries.len()))
 }
 
-/// The first `kept` of `entries`, then one swatchless note labeled `label`.
-pub fn folded_entries<'a>(entries: &[LegendEntry<'a>], kept: usize, label: &'a str) -> Vec<LegendEntry<'a>> {
+/// The first `kept` of `entries`, then one swatchless note labeled `label` that stands for the rest.
+pub fn folded_entries<'a>(entries: &'a [LegendEntry<'a>], kept: usize, label: &'a str) -> Vec<LegendEntry<'a>> {
     let mut folded = entries[..kept].to_vec();
-    folded.push(LegendEntry { label, symbol: Some(LegendSymbol::Overflow), series_key: None, recede: None, action: None, ..entries[kept] });
+    folded.push(LegendEntry { label, symbol: Some(LegendSymbol::Overflow(&entries[kept..])), series_key: None, recede: None, action: None, ..entries[kept] });
     folded
 }
 
@@ -1214,11 +994,8 @@ pub fn legend_from_widths(
     let title_size = cfg.title.font.size_or(12.0);
     let title_band = if title_text.is_empty() {
         0.0
-    } else if label_ws.is_empty() {
-        // No entries: the box is the title's own ink, clipped at the origin.
-        vega_fit::text_ink(0.0, 0.0, title_w, title_size, "left", "top").y2
     } else {
-        title_size + VEGA_LEGEND_TITLE_PADDING
+        ::layout::plot::legend::title_band(title_w, title_size, label_ws.is_empty())
     };
     let pad = cfg.inset();
     let box_w = grid.width.max(title_w).ceil() + 2.0 * pad;
@@ -1276,7 +1053,7 @@ pub enum LegendSymbol<'a> {
     Stroke(f64),
     /// A line palette's stroke style drawn on a short segment in the entry's color, with the canvas
     /// color for the inline stroke. Drawn over a [`LegendSymbol::Stroke`] entry, which sets its layout.
-    LineStyle(&'a crate::families::line::styles::PaletteLineStyle, &'a str),
+    LineStyle(&'a ::layout::plot::line_styles::PaletteLineStyle, &'a str),
     /// A pattern fill's key: a [`library::KEY_W`] x [`library::KEY_H`] rect painted with the
     /// entry's key pattern, which carries the tile crop and the ink outline. Lays out 6 px wider
     /// than the 10 px square and pushes the label right by the difference.
@@ -1293,8 +1070,8 @@ pub enum LegendSymbol<'a> {
     /// [`legend_grid`] only; nothing draws through [`drawn_symbol_legend`].
     Glyph(crate::families::scatter_shape::Bounds),
     /// The "+N more" note a folded legend closes on: no swatch, and its label starts at the
-    /// column's left edge, under the swatches.
-    Overflow,
+    /// column's left edge, under the swatches. Carries the entries it folds, which its hover lists.
+    Overflow(&'a [LegendEntry<'a>]),
 }
 
 /// The glyph an entry draws when the author set `legend.symbol.shape`, or hollowed the
@@ -1302,25 +1079,20 @@ pub enum LegendSymbol<'a> {
 /// `None` keeps the mark-derived symbol. A bordered symbol keeps its fill when hollowed:
 /// Vega strokes it with the mark's border, not the series color.
 fn authored_glyph(cfg: &LegendConfig, symbol: Option<LegendSymbol>) -> Option<(PathData, Bounds, f64)> {
-    let named = |shape: &str, opacity: f64| {
-        let path = scatter_shape::path(shape, 5.0).expect("authored legend shapes are Vega symbols");
-        Some((path, scatter_shape::half_extents(shape, 5.0), opacity))
-    };
-    if let Some(shape) = cfg.symbol.shape.as_deref() {
-        return named(shape, 1.0);
-    }
-    if cfg.symbol.fill != Some(false) {
-        return None;
-    }
-    match symbol? {
-        LegendSymbol::Square(_) | LegendSymbol::SquareInFill | LegendSymbol::FilledSquare => named("square", 1.0),
-        LegendSymbol::Circle
-        | LegendSymbol::ThinCircle
-        | LegendSymbol::FilledCircle => named("circle", 1.0),
-        LegendSymbol::FadedCircle(opacity) => named("circle", opacity),
-        LegendSymbol::FilledGlyph(d) => Some((d.clone(), scatter_shape::half_extents("circle", 5.0), 1.0)),
+    let named = cfg.symbol.shape.as_deref().map(|shape| VegaSymbol::from_name(shape).expect("authored legend shapes are Vega symbols"));
+    let own = match symbol {
+        Some(LegendSymbol::Square(_) | LegendSymbol::SquareInFill | LegendSymbol::FilledSquare) => Some((VegaSymbol::Square, 1.0)),
+        Some(LegendSymbol::Circle | LegendSymbol::ThinCircle | LegendSymbol::FilledCircle | LegendSymbol::FilledGlyph(_)) => Some((VegaSymbol::Circle, 1.0)),
+        Some(LegendSymbol::FadedCircle(opacity)) => Some((VegaSymbol::Circle, opacity)),
         _ => None,
-    }
+    };
+    let (vega, opacity) = ::layout::plot::legend::authored_symbol(named, cfg.symbol.fill == Some(false), own)?;
+    let name = cfg.symbol.shape.as_deref().unwrap_or(if vega == VegaSymbol::Square { "square" } else { "circle" });
+    let path = match symbol {
+        Some(LegendSymbol::FilledGlyph(d)) if named.is_none() => d.clone(),
+        _ => scatter_shape::path(name, 5.0).expect("authored legend shapes are Vega symbols"),
+    };
+    Some((path, scatter_shape::half_extents(name, 5.0), opacity))
 }
 
 /// The legend Vega draws for a scale no theme styles: `themed`'s fonts at Vega's own
@@ -1336,7 +1108,7 @@ pub fn vega_default_legend(themed: &LegendConfig, canvas: &str) -> LegendConfig 
     };
     LegendConfig {
         visible: true,
-        position: LegendPosition::new("right", LegendAlign::Start, false),
+        position: LegendPosition::new(LegendEdge::Right, LegendAlign::Start, false),
         direction: "vertical".into(),
         columns: None,
         fitted_columns: Cell::default(),
@@ -1403,7 +1175,7 @@ pub fn symbol_legend(
         let x = legend_x + grid.col_x[i % columns];
         let y = legend_y + grid.row_y[i / columns];
         let c = grid.size / 2.0;
-        let overflow = matches!(entry.symbol, Some(LegendSymbol::Overflow));
+        let overflow = matches!(entry.symbol, Some(LegendSymbol::Overflow(_)));
         let mut symbol = entry_symbol(entry.fill, entry.symbol).unwrap_or(default_symbol);
         let authored = authored_glyph(cfg, Some(symbol));
         if let Some((path, bounds, opacity)) = &authored {
@@ -1417,7 +1189,7 @@ pub fn symbol_legend(
             };
         }
         let receded = |attrs: Attrs| match entry.recede {
-            Some(recede) => recede.recede_attrs(attrs),
+            Some(recede) => recede.recede_attrs(attrs, &["fill", "stroke"]),
             None => attrs,
         };
         let linked = matches!(entry.action, Some(LegendAction::Link(_)));
@@ -1440,12 +1212,20 @@ pub fn symbol_legend(
             .set("font-weight", weight.clone());
         let at = (x + if overflow { 0.0 } else { grid.label_x }, y + c + baseline_shift("middle", size));
         let knockout = cfg.label_halo(Role::Legend, at, label_face.clone(), entry.label);
+        let label_face = match entry.symbol {
+            Some(LegendSymbol::Overflow(hidden)) => {
+                let hidden: Vec<MoreSeries> = hidden.iter().map(|e| MoreSeries { name: e.series_key.unwrap_or(e.label).to_string(), ink: e.fill.to_string(), value: None }).collect();
+                more_series_attrs(label_face, &hidden)
+            }
+            _ => label_face,
+        };
         let label = text_revealing_full_name(Role::Legend, at, receded(label_face.set("fill", color)), entry.label, entry.series_key.map(str::trim).filter(|full| *full != entry.label));
         let label_group = ::layout::contract::legend_label_attrs(series_key, linked);
         let label_group = match entry.action {
             Some(LegendAction::Toggle { view, series }) => view.clickable(label_group, series),
             _ => label_group,
         };
+
         let label = Node::group(Role::Legend, label_group, knockout.into_iter().chain([label]).collect());
         match entry.action {
             Some(LegendAction::Link(link)) => cells.push(Node::new(
@@ -1461,38 +1241,11 @@ pub fn symbol_legend(
 }
 
 /// The box behind a symbol legend: its `block` at `origin`, the border stroke kept inside the block.
-pub(crate) fn legend_box_node(config: &LegendConfig, (w, h): (f64, f64), (x, y): (f64, f64)) -> Node {
+pub(crate) fn legend_box_node(config: &LegendConfig, size: (f64, f64), origin: (f64, f64)) -> Node {
     let border = &config.border;
-    let half = border.width / 2.0;
-    let mut attrs = Attrs::new()
-        .set("class", "mark-rect role-legend-box")
-        .set("pointer-events", "none")
-        .set("fill", config.background.as_str())
-        .num("fill-opacity", config.opacity);
-    let (rect_w, rect_h) = (w - border.width, h - border.width);
-    if border.width > 0.0 {
-        attrs = attrs.set("stroke", border.color.as_str()).num("stroke-width", border.width);
-        let perimeter = ::layout::dash::rect_perimeter(rect_w, rect_h, border.radius);
-        for (name, value) in crate::common::border_dash_pairs(border.dash_array.as_deref(), border.line_cap.as_deref(), border.dash_offset, Some(perimeter)) {
-            attrs = attrs.set(name, value);
-        }
-    }
-    let shape = Shape::Rect { x: x + half, y: y + half, w: rect_w, h: rect_h, rx: border.radius };
-    Node::new(Role::Legend, attrs, shape)
+    let border = ::layout::plot::legend::BoxBorder { width: border.width, color: border.color.as_str(), radius: border.radius, dash_array: border.dash_array.as_deref(), line_cap: border.line_cap.as_deref(), dash_offset: border.dash_offset };
+    ::layout::plot::legend::box_node(config.background.as_str(), config.opacity, &border, size, origin)
 }
-
-/// A text mark painting `shown`; when `full` is the untruncated text it was cut from, the
-/// full text rides a `<title>` so hover reveals it.
-pub(crate) fn text_revealing_full_name(role: Role, at: (f64, f64), attrs: Attrs, shown: &str, full: Option<&str>) -> Node {
-    match full {
-        Some(full) => {
-            let runs = vec![Run::Chars(Chars::new(shown, Escape::Attr)), Run::Title(Chars::new(full, Escape::Attr))];
-            Node::new(role, attrs, Shape::Text { at, bounds: None, runs })
-        }
-        None => Node::text(role, at, attrs, shown),
-    }
-}
-
 /// One legend swatch drawn centered on `(cx, cy)`.
 fn symbol_node(symbol: LegendSymbol, fill: &str, (cx, cy): (f64, f64), size: f64) -> Node {
     let square = |attrs: Attrs| Node::rect(Role::Legend, (cx - size / 2.0, cy - size / 2.0, size, size), attrs);
@@ -1552,17 +1305,13 @@ fn symbol_node(symbol: LegendSymbol, fill: &str, (cx, cy): (f64, f64), size: f64
             Node::rect(Role::Legend, (0.0, 0.0, library::KEY_W * scale, library::KEY_H * scale), Attrs::new().set("fill", fill))
                 .translate(cx - PATTERN_KEY_LEFT * scale, cy - library::KEY_H * scale / 2.0)
         }
-        LegendSymbol::Dash(pattern) => {
-            let attrs = Attrs::new().set("fill", fill).set("stroke", fill).num("stroke-width", 1.5);
-            let len = dash_swatch_len(pattern, size / BASE_SYMBOL_SIDE);
-            path(scene_path(&VegaSymbol::Stroke.draw(len.powi(2))), dashed(pattern, attrs))
-        }
+        LegendSymbol::Dash(pattern) => ::layout::dash::swatch(&pattern_lengths(pattern), pattern, fill, (cx, cy), size / BASE_SYMBOL_SIDE),
         LegendSymbol::DashCircle(pattern) => {
             let attrs = Attrs::new().set("fill", "none").set("stroke", fill).num("stroke-width", 1.5);
             path(disc(), dashed(pattern, attrs))
         }
         LegendSymbol::Glyph(..) => unreachable!("a glyph symbol is laid out, never emitted here"),
-        LegendSymbol::Overflow => unreachable!("the overflow note draws no swatch"),
+        LegendSymbol::Overflow(_) => unreachable!("the overflow note draws no swatch"),
         LegendSymbol::Stroke(width) => {
             path(scene_path(&VegaSymbol::Stroke.draw(4.0 * area)), Attrs::new().set("fill", fill).set("stroke", fill).num("stroke-width", width))
         }
@@ -1674,7 +1423,7 @@ impl SizeLegend {
         let title_font = &cfg.title.font;
         let (title_size, title_family) = (title_font.size_or(12.0), title_font.family_or("sans-serif"));
         let (cells, box_h, box_w) = if horizontal {
-            size_legend_row(&rows.areas, &rows.label_ws, label_size, label_offset, glyph, cfg.entry_gap)
+            size_legend_row(&rows.areas, &rows.label_ws, label_size, label_offset, d3rs::vega_symbol::Extents { x: glyph.x, up: glyph.up, down: glyph.down }, cfg.entry_gap)
         } else {
             let grid = size_legend_grid(&rows.areas, &rows.label_ws, label_size, label_offset, glyph);
             let cells = (0..rows.areas.len())
@@ -1888,9 +1637,13 @@ mod tests {
     fn a_reserved_strip_reads_as_its_edge_and_align() {
         let position = serde_json::json!({"edge": "right", "align": "start", "overlay": false, "corners": [{"edge": "right", "align": "start"}]});
         let read = legend_position(position).unwrap();
-        assert_eq!((read.edge.as_str(), read.align), ("right", LegendAlign::Start));
+        assert_eq!((read.edge, read.align), (LegendEdge::Right, LegendAlign::Start));
         let centered = serde_json::json!({"edge": "top", "align": "center", "overlay": false, "corners": [{"edge": "top", "align": "center"}]});
         assert_eq!(legend_position(centered).unwrap().align, LegendAlign::Center);
+    }
+
+    fn resolved(edge: &str, align: &str, overlay: bool) -> serde_json::Value {
+        serde_json::json!({"id": "c", "legend": {"position": {"edge": edge, "align": align, "overlay": overlay, "corners": [{"edge": edge, "align": align}]}}, "multiples": null})
     }
 
     /// `end` reads as a placement; whether a family may draw it is the
@@ -1900,11 +1653,11 @@ mod tests {
     fn an_end_aligned_strip_reads_and_only_the_cartesian_families_refuse_it() {
         let end = serde_json::json!({"edge": "top", "align": "end", "overlay": false, "corners": [{"edge": "top", "align": "end"}]});
         assert_eq!(legend_position(end).unwrap().align, LegendAlign::End);
-        let resolved = serde_json::json!({"legend": {"position": {"align": "end"}}, "multiples": null});
+        let resolved = resolved("top", "end", false);
         assert!(refuse_unmodeled_slide("pie", &resolved).is_ok());
         for family in ["line", "area", "bar", "histogram", "heatmap", "scatter"] {
-            let err = refuse_unmodeled_slide(family, &resolved).unwrap_err();
-            assert!(err.starts_with("ERR-LEGEND-POSITION-UNSUPPORTED") && err.contains("\"end\""), "{err}");
+            let err = refuse_unmodeled_slide(family, &resolved).unwrap_err().to_string();
+            assert!(err.starts_with("ERR-LEGEND-POSITION-UNSUPPORTED") && err.contains("align=\"end\""), "{err}");
         }
         // A family that draws no legend never reads the baked placement: a
         // board-wide `end` default reaches its payload, and production renders it.
@@ -1917,20 +1670,20 @@ mod tests {
     /// first stays, and a placement with one candidate never moves.
     #[test]
     fn a_floating_legend_takes_the_first_corner_free_of_marks() {
-        use crate::annotation::DataMark;
-        let corners = |list: &[(&str, LegendAlign)]| LegendPosition {
-            corners: list.iter().map(|&(edge, align)| (edge.to_string(), align)).collect(),
+        use ::layout::plot::annotation::DataMark;
+        let corners = |list: &[(LegendEdge, LegendAlign)]| LegendPosition {
+            corners: list.to_vec(),
             ..LegendPosition::new(list[0].0, list[0].1, true)
         };
         let (plot, block) = ((449.0, 300.0), (222.0, 30.0));
-        let search = corners(&[("top", LegendAlign::Start), ("top", LegendAlign::End), ("bottom", LegendAlign::Start)]);
+        let search = corners(&[(LegendEdge::Top, LegendAlign::Start), (LegendEdge::Top, LegendAlign::End), (LegendEdge::Bottom, LegendAlign::Start)]);
         let top_start = DataMark::rect(20.0, 20.0, 40.0, 10.0);
         assert_eq!(overlay_corner_shift(&search, plot, block, || vec![top_start.clone()]), (191.0, 0.0));
         let top_end = DataMark::rect(300.0, 20.0, 40.0, 10.0);
         let bottom_start = DataMark::rect(20.0, 260.0, 40.0, 10.0);
         let all = [top_start, top_end, bottom_start];
         assert_eq!(overlay_corner_shift(&search, plot, block, || all.to_vec()), (0.0, 0.0));
-        let fixed = corners(&[("top", LegendAlign::Start)]);
+        let fixed = corners(&[(LegendEdge::Top, LegendAlign::Start)]);
         assert_eq!(overlay_corner_shift(&fixed, plot, block, || all.to_vec()), (0.0, 0.0));
     }
 
@@ -1940,13 +1693,10 @@ mod tests {
     fn a_floating_placement_reads_its_overlay_and_a_side_edge_floats_centered_only() {
         let floating = serde_json::json!({"edge": "top", "align": "end", "overlay": true, "corners": [{"edge": "top", "align": "end"}]});
         let read = legend_position(floating).unwrap();
-        assert!(read.overlay && read.align == LegendAlign::End && read.edge == "top");
-        let side = serde_json::json!({"edge": "right", "align": "center", "overlay": true, "corners": [{"edge": "right", "align": "center"}]});
-        assert!(legend_position(side).unwrap().overlay);
-        let err = legend_position(serde_json::json!({"edge": "left", "align": "start", "overlay": true, "corners": [{"edge": "left", "align": "start"}]}))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("floating side legend is centered"), "{err}");
+        assert!(read.overlay && read.align == LegendAlign::End && read.edge == LegendEdge::Top);
+        assert!(refuse_unmodeled_slide("line", &resolved("right", "center", true)).is_ok());
+        let err = refuse_unmodeled_slide("line", &resolved("left", "start", true)).unwrap_err().to_string();
+        assert!(err.starts_with("ERR-LEGEND-POSITION-UNSUPPORTED"), "{err}");
     }
 
     /// `legendParams`' corner branches, probed on production's own specs
@@ -1957,7 +1707,7 @@ mod tests {
     /// slides.
     #[test]
     fn a_floating_legend_sits_in_its_corner_adds_no_fit_bound_and_slides_from_there() {
-        let at = |edge: &str, align| LegendPosition::new(edge, align, true);
+        let at = |edge: &str, align| Placement { edge: LegendEdge::try_from(edge).unwrap(), align, overlay: true };
         let plot = (449.0, 300.0 + 2.0 / 3.0);
         let size = (222.0, 30.0);
         assert_eq!(legend_overlay_origin(&at("top", LegendAlign::Start), plot, size), (18.0, 18.0));
@@ -1991,16 +1741,10 @@ mod tests {
 
     #[test]
     fn a_centered_legend_is_not_refused_by_the_slide_gate() {
-        let at = |align: &str, multiples: serde_json::Value| {
-            serde_json::json!({"legend": {"position": {"align": align}}, "multiples": multiples})
-        };
         for family in ["line", "area", "bar", "heatmap", "pie"] {
-            assert!(refuse_unmodeled_slide(family, &at("center", serde_json::Value::Null)).is_ok());
+            assert!(refuse_unmodeled_slide(family, &resolved("top", "center", false)).is_ok());
         }
-        let faceted = at("center", serde_json::json!({"rows": "r"}));
-        assert!(refuse_unmodeled_slide("line", &faceted).is_ok(), "the ERR is raised ahead, from the payload's facts");
-        assert!(refuse_unmodeled_slide("scatter", &at("start", serde_json::Value::Null)).is_ok());
-        assert!(refuse_unmodeled_slide("line", &at("start", serde_json::json!({"rows": "r"}))).is_ok());
+        assert!(refuse_unmodeled_slide("scatter", &resolved("top", "start", false)).is_ok());
     }
 
     /// Production's own slides (`fixtures/boards/legend-align`): a 62px
@@ -2008,7 +1752,7 @@ mod tests {
     /// 968px plot 396 -- `(span - block) / 2`.
     #[test]
     fn legend_slide_centers_the_block_on_the_plot_span() {
-        let at = |edge: &str, align| LegendPosition::new(edge, align, false);
+        let at = |edge: &str, align| Placement { edge: LegendEdge::try_from(edge).unwrap(), align, overlay: false };
         let plot = (968.0, 354.0);
         let block = (176.0, 62.0);
         let center = LegendAlign::Center;
@@ -2028,7 +1772,7 @@ mod tests {
     /// `100px`.
     #[test]
     fn legend_slide_refusal_prints_extents_with_format_g() {
-        let position = LegendPosition::new("top", LegendAlign::Center, false);
+        let position = Placement { edge: LegendEdge::Top, align: LegendAlign::Center, overlay: false };
         let err = slide_block("c", &position, (120.123456, 20.0), (100.0, 50.0)).unwrap_err();
         assert_eq!(err.params["reason"], "its legend (120.123px) is larger than its plot (100px)");
     }
@@ -2037,7 +1781,7 @@ mod tests {
     /// refuses with production's own reason, not the larger-than one.
     #[test]
     fn legend_slide_refusal_names_an_empty_plot_span() {
-        let position = LegendPosition::new("top", LegendAlign::Center, false);
+        let position = Placement { edge: LegendEdge::Top, align: LegendAlign::Center, overlay: false };
         let err = slide_block("c", &position, (20.0, 20.0), (0.0, 50.0)).unwrap_err();
         assert_eq!(err.params["reason"], "its plot has no size to align in");
     }
@@ -2212,30 +1956,6 @@ mod tests {
         assert!(size_legend_grid(&[], &[], 11.0, 8.0, crate::families::scatter_shape::half_extents("circle", 1.0)).row_y.is_empty());
     }
 
-    /// An entry group's top edge is its own origin, so a symbol's ink above it
-    /// adds no height: the 338.7-size entry (r 9.202) of production's size
-    /// legend is `ceil(10 + 9.202 + 1.5) = 21` tall, probed on
-    /// `fixtures/boards/multiples-legend-layers/06`.
-    #[test]
-    fn a_size_legend_row_is_as_tall_as_its_lowest_entry_bottom() {
-        let (_, box_h, _) = size_legend_row(&[3.14, 338.7], &[4.0, 4.0], 11.0, 8.0, crate::families::scatter_shape::half_extents("circle", 1.0), 10.0);
-        assert_eq!(box_h, 21.0);
-    }
-
-    /// Hand-derived from `gridLayout`'s column law for two entries at an 11px
-    /// font, 8px label offset, 4px labels: sizes 4 and 324.38 give cells 11
-    /// and 20 (centers 5.5 and 10); the first entry's right bound is
-    /// `max(8, 19 + 4) = 23`, the second's left bound is -0.505, so the second
-    /// column starts at `23 + 10 + 1 = 34`; the tallest entry's bottom is
-    /// `10 + 9.0 + 1.5 = 20.51`, so the row is 21 tall, each entry centered in it.
-    #[test]
-    fn size_legend_row_lays_entries_out_as_columns() {
-        let (cells, box_h, width) = size_legend_row(&[4.0, 324.3846153846154], &[4.0, 4.0], 11.0, 8.0, crate::families::scatter_shape::half_extents("circle", 1.0), 10.0);
-        assert_eq!((box_h, width), (21.0, 66.0));
-        assert_eq!((cells[0].symbol_x, cells[0].label_x, cells[0].c), (5.5, 19.0, 5.5));
-        assert_eq!((cells[1].symbol_x, cells[1].label_x, cells[1].c), (44.0, 62.0, 10.0));
-        assert!((cells[0].y - 5.25).abs() < 1e-9 && (cells[1].y - 0.2465).abs() < 1e-3, "{:?}", (cells[0].y, cells[1].y));
-    }
 
     /// `clamp(unit width, 100, 200)`: the floor holds below 100, the unit width
     /// passes through between the bounds, the ceiling holds above 200.
@@ -2243,7 +1963,7 @@ mod tests {
     fn a_horizontal_gradient_is_the_unit_width_clamped_to_100_and_200() {
         let probed = [(50.0, 100.0), (64.0, 100.0), (100.0, 100.0), (150.0, 150.0), (199.0, 199.0), (200.0, 200.0), (240.0, 200.0), (300.0, 200.0)];
         for (unit, length) in probed {
-            assert_eq!(horizontal_gradient_length("top", false, unit), length, "unit width {unit}");
+            assert_eq!(horizontal_gradient_length(LegendEdge::Top, false, unit), length, "unit width {unit}");
         }
     }
 
@@ -2265,7 +1985,7 @@ mod tests {
     fn legend_origin_anchors_each_edge_on_its_own_bounds() {
         let (xb, yb, size) = ((-40.6, 300.2), (-3.5, 251.1), (60.0, 45.0));
         let plot = (300.0, 250.0);
-        let strip = |edge: &str| LegendPosition::new(edge, LegendAlign::Start, false);
+        let strip = |edge: &str| Placement { edge: LegendEdge::try_from(edge).unwrap(), align: LegendAlign::Start, overlay: false };
         assert_eq!(legend_origin(&strip("left"), xb, yb, plot, size), (-41.0 - 18.0 - 60.0, 0.0));
         assert_eq!(legend_origin(&strip("right"), xb, yb, plot, size), (301.0 + 18.0, 0.0));
         assert_eq!(legend_origin(&strip("top"), xb, yb, plot, size), (0.0, -4.0 - 18.0 - 45.0));
@@ -2277,7 +1997,7 @@ mod tests {
     #[test]
     fn legend_edge_origin_anchors_the_exact_bounds() {
         let (xb, yb, size) = ((0.0, 300.2), (0.0, 251.1), (60.0, 45.0));
-        let strip = |edge: &str| LegendPosition::new(edge, LegendAlign::Start, false);
+        let strip = |edge: &str| Placement { edge: LegendEdge::try_from(edge).unwrap(), align: LegendAlign::Start, overlay: false };
         assert_eq!(legend_edge_origin(&strip("left"), xb, yb, size), (0.0 - 18.0 - 60.0, 0.0));
         assert_eq!(legend_edge_origin(&strip("right"), xb, yb, size), (300.2 + 18.0, 0.0));
         assert_eq!(legend_edge_origin(&strip("top"), xb, yb, size), (0.0, 0.0 - 18.0 - 45.0));
@@ -2349,7 +2069,7 @@ mod tests {
         let dashed = size_legend_under(&cfg, None, false);
         let svg = print::print(&dashed.nodes(&cfg, SizePaint::Field, 0.0, 0.0, CANVAS));
         let perimeter = ::layout::dash::rect_perimeter(dashed.w - 2.0, dashed.h - 2.0, 4.0);
-        let fitted = crate::common::border_dash_pairs(Some(&[4.0, 2.0]), None, None, Some(perimeter));
+        let fitted = ::layout::dash::border_dash_pairs(Some(&[4.0, 2.0]), None, None, Some(perimeter));
         assert!(svg.contains(&format!("stroke-dasharray=\"{}\"", fitted[0].1)), "{svg}");
     }
 
@@ -2427,20 +2147,20 @@ mod tests {
         cfg.background = "#ffd966".into();
         assert!(has_box(&symbol_legend_under(&cfg).1));
         cfg.background = CANVAS.into();
-        cfg.position.overlay = true;
+        cfg.position.placed.overlay = true;
         assert!(has_box(&symbol_legend_under(&cfg).1));
     }
 
     #[test]
     fn a_label_halo_is_an_outline_in_the_legends_background_and_zero_draws_none() {
         let mut cfg = legend_cfg("horizontal", None);
-        cfg.position.overlay = true;
+        cfg.position.placed.overlay = true;
         assert!(!symbol_legend_under(&cfg).1.contains("stroke-width=\"3\""), "no halo by default, even overlaid");
         cfg.label.halo = 3.0;
         cfg.background = "#ffd966".into();
         let svg = symbol_legend_under(&cfg).1;
         assert!(svg.contains("fill=\"#ffd966\" stroke=\"#ffd966\" stroke-width=\"3\" stroke-linejoin=\"round\""), "{svg}");
-        cfg.position.overlay = false;
+        cfg.position.placed.overlay = false;
         assert!(symbol_legend_under(&cfg).1.contains("stroke-width=\"3\""), "a legend beside the plot takes it too");
     }
 
@@ -2476,7 +2196,7 @@ mod tests {
         assert!(svg.contains(&rect), "{svg}");
         // The dashes are fitted to the box's own outline, so it starts and ends on a dash.
         let perimeter = ::layout::dash::rect_perimeter(w, h, 4.0);
-        let fitted = crate::common::border_dash_pairs(Some(&[4.0, 2.0]), None, None, Some(perimeter));
+        let fitted = ::layout::dash::border_dash_pairs(Some(&[4.0, 2.0]), None, None, Some(perimeter));
         let dashes = format!("stroke-dasharray=\"{}\"", fitted[0].1);
         assert_ne!(fitted[0].1, "4,2", "a box this size does not hold whole authored periods");
         for want in ["rx=\"4\"", "stroke=\"#336699\"", "stroke-width=\"2\"", dashes.as_str(), "stroke-linecap=\"round\"", "fill-opacity=\"0.92\""] {
@@ -2502,7 +2222,7 @@ mod tests {
             .map(|label| LegendEntry { label, fill: "#000", symbol: None, series_key: None, recede: None, action: None })
             .collect();
         let mut cfg = legend_cfg("horizontal", Some(6));
-        cfg.position.edge = "top".into();
+        cfg.position.placed.edge = LegendEdge::Top;
         let drawn = limited_labels(&entries, false, "", &cfg, &fonts, Some(420.0)).unwrap();
         assert_eq!(drawn, labels);
         let fitted = cfg.fitted_columns.get().unwrap();

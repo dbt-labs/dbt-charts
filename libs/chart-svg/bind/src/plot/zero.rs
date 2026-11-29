@@ -67,6 +67,31 @@ pub fn verdict(family: Family, setting: Option<Setting>, values: &[f64]) -> Zero
     }
 }
 
+/// Whether `_pick_scale` abstains on `values` (they touch zero or span it, or, for an `optional` family, sit near it) with
+/// no authored pin: `_bake_y_zero` then bakes no zero flag, though the verdict still anchors non-negative data. A stacked
+/// area's domain keeps its raw stacked total only under a baked flag; without one it rounds up.
+pub fn abstains(setting: Option<Setting>, values: &[f64], optional: bool) -> bool {
+    setting.and_then(Setting::pin).is_none() && extent(values).is_some_and(|(lo, hi)| pick(lo, hi, optional).is_none())
+}
+
+/// The zero of an independent panel's axis (`multiples.scale: independent`): resolve bakes no verdict for a line or a
+/// scatter there but the author's pin and a scatter's data-fitting verdict, so a scatter's renderer joins zero unless one of those
+/// pinned it off and a line's fits the panel's own rows. An area bakes its own (`verdict`).
+pub fn independent(family: Family, setting: Option<Setting>, values: &[f64]) -> Zero {
+    match family {
+        Family::Line | Family::Scatter => match setting.and_then(Setting::pin) {
+            Some(pin) => Zero::Pinned(pin),
+            // A scatter's verdict that fits the data is baked as `zero: false`; one that extends to zero, or none, is not.
+            None if matches!(family, Family::Scatter) => match extent(values).and_then(|(lo, hi)| pick(lo, hi, true)) {
+                Some(false) => Zero::Pinned(false),
+                _ => Zero::Anchored,
+            },
+            None => Zero::Free,
+        },
+        Family::Area { .. } | Family::Bar { .. } => verdict(family, setting, values),
+    }
+}
+
 /// A scatter x: a percent format anchors, an authored domain, log scale or `auto` zero is
 /// left unbaked (`Free`), any other column takes the y law of a line.
 pub fn scatter_x(setting: Option<Setting>, domain_or_log: bool, percent_format: bool, values: &[f64]) -> Zero {
@@ -111,6 +136,14 @@ fn pick(lo: f64, hi: f64, optional: bool) -> Option<bool> {
     (near != 0.0).then_some(true)
 }
 
+/// The zero a wide line's resolve bakes onto its scale where the smart-zero law abstains (`_bake_zero_flag`): the
+/// verdict it settled on for the ladder, `true` for data that stays at or above zero. `None` where the law
+/// has an opinion, or the author pinned one, and nothing is baked.
+pub fn baked_where_abstaining(setting: Option<Setting>, values: &[f64]) -> Option<Zero> {
+    let (lo, _) = extent(values)?;
+    abstains(setting, values, true).then_some(Zero::Pinned(lo >= 0.0))
+}
+
 fn extent(values: &[f64]) -> Option<(f64, f64)> {
     let lo = values.iter().copied().reduce(f64::min)?;
     let hi = values.iter().copied().reduce(f64::max)?;
@@ -124,6 +157,31 @@ mod tests {
     use crate::plot::domain::{linear, Axis, Count, Mark};
 
     const LINE: Family = Family::Line;
+
+    /// An independent scatter bakes `zero: false` only for a verdict that fits the data: 30..70 fits, 12..910 reaches zero.
+    #[test]
+    fn an_independent_scatter_bakes_only_a_fitting_verdict() {
+        assert_eq!(independent(Family::Scatter, None, &[30.0, 70.0]), Zero::Pinned(false));
+        assert_eq!(independent(Family::Scatter, None, &[12.0, 910.0]), Zero::Anchored);
+        assert_eq!(independent(Family::Scatter, Some(Setting::Value(true)), &[30.0, 70.0]), Zero::Pinned(true));
+    }
+
+    /// A wide line pins the zero its abstaining law settled on: up for data that stays at or above zero.
+    #[test]
+    fn a_wide_line_bakes_the_zero_its_abstaining_law_settled_on() {
+        let cases: [(Option<Setting>, &[f64], Option<Zero>); 6] = [
+            (None, &[20.0, 81.0], Some(Zero::Pinned(true))),
+            (None, &[0.0, 5.0], Some(Zero::Pinned(true))),
+            (None, &[-4.0, 9.0], Some(Zero::Pinned(false))),
+            (None, &[-9.0, 0.0], Some(Zero::Pinned(false))),
+            (None, &[60.0, 81.0], None),
+            (Some(Setting::Value(false)), &[20.0, 81.0], None),
+        ];
+        for (setting, values, expected) in cases {
+            assert_eq!(baked_where_abstaining(setting, values), expected, "{setting:?} {values:?}");
+        }
+        assert_eq!(baked_where_abstaining(None, &[]), None);
+    }
 
     #[test]
     fn optional_families_zoom_past_a_quarter_and_anchor_below_it() {
@@ -187,8 +245,8 @@ mod tests {
         assert_eq!(verdict(bar, None, &spans), Zero::Free);
         assert_eq!(verdict(bar, Some(Setting::Auto), &spans), Zero::Anchored);
         let ladder = |zero| {
-            let axis = Axis { scale: crate::bound::ValueScale::Linear, zero, headroom: 0.08, percent: false, count: Some(Count::Auto), values: None, domain: None, min_step: None, independent: false, nice: None, mark: Mark::Bar };
-            let domain = linear(&axis, &spans, &|v: &[f64], _: &[f64]| v.iter().map(f64::to_string).collect()).unwrap().unwrap();
+            let axis = Axis { scale: crate::bound::ValueScale::Linear, zero, headroom: 0.08, percent: false, count: Some(Count::Auto), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, mark: Mark::Bar };
+            let domain = linear(&axis, &spans, &|v: &[f64], _: &[f64], _: bool| v.iter().map(|v| crate::bound::Spelling::plain(v.to_string())).collect()).unwrap().unwrap();
             match domain.ladder {
                 Ladder::Fixed(fixed) => fixed.rungs().iter().map(|r| r.value).collect::<Vec<_>>(),
                 other => panic!("{other:?}"),

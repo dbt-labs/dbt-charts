@@ -40,7 +40,7 @@ struct CellArgs {
     height: Option<f64>,
     inset: (f64, f64, f64, f64),
     title_shift: (f64, f64),
-    images: engine::host::Images,
+    images: bind::run::Images,
 }
 
 /// The answer for `placement` drawn in `args`' cell over the results in the sidecar `raw`, or the bug

@@ -78,12 +78,11 @@ pub fn wall_ms(utc_ms: i64) -> Result<i64, String> {
 
 /// [`wall_ms`] of an instant in fractional days since the epoch.
 pub fn wall_day(at: f64) -> Result<f64, String> {
-    const MS_PER_DAY: f64 = 86_400_000.0;
     let zone = active_time_zone();
     if is_utc(&zone) || !at.is_finite() {
         return Ok(at);
     }
-    let offset = offset_at(&zone, (at * MS_PER_DAY).round() as i64)?;
+    let offset = offset_at(&zone, (at * d3rs::calendar::MS_PER_DAY).round() as i64)?;
     Ok(at + f64::from(offset.seconds()) / 86_400.0)
 }
 
@@ -120,6 +119,19 @@ pub fn zone_names(utc_ms: i64) -> Result<(String, String), String> {
         zone.to_offset_info(at).abbreviation().to_string()
     };
     Ok((z, name))
+}
+
+/// The instant `at` as an aware `datetime` in the board zone holds it, for `portable_strftime`.
+pub fn py_instant(at: Timestamp) -> Result<d3rs::py_strftime::Instant, String> {
+    let zone = active_time_zone();
+    let info = zone.to_offset_info(at);
+    let (_, name) = zone_names(at.as_millisecond())?;
+    Ok(d3rs::py_strftime::Instant {
+        utc_us: at.as_microsecond(),
+        offset_s: i64::from(info.offset().seconds()),
+        zone: name,
+        dst: Some(info.dst().is_dst()),
+    })
 }
 
 thread_local! {

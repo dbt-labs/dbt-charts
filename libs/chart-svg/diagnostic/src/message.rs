@@ -49,29 +49,10 @@ fn shown(level: Level, value: &Value) -> Value {
     }
 }
 
-fn repr(value: &Value) -> String {
-    match value {
-        Value::Array(items) => {
-            format!(
-                "[{}]",
-                items.iter().map(repr).collect::<Vec<_>>().join(", ")
-            )
-        }
-        Value::Object(map) => {
-            let pairs: Vec<String> = map
-                .iter()
-                .map(|(k, v)| format!("{}: {}", py_repr(&Value::String(k.clone())), repr(v)))
-                .collect();
-            format!("{{{}}}", pairs.join(", "))
-        }
-        other => py_repr(other),
-    }
-}
-
 fn plain(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
-        other => repr(other),
+        other => py_repr(other),
     }
 }
 
@@ -123,7 +104,7 @@ pub(crate) fn render(
                 let value = shown(level, value);
                 out.push_str(&match (conv, format) {
                     (None, None) => plain(&value),
-                    (Some("r"), None) => repr(&value),
+                    (Some("r"), None) => py_repr(&value),
                     (None, Some(format)) => spec(&value, format)?,
                     _ => return Err(MessageError::BadTemplate(template.into())),
                 });

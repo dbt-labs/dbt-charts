@@ -31,9 +31,9 @@ pub type Geometries = HashMap<String, Arc<str>>;
 /// document larger than the cap is decoded for its render and not kept.
 pub const CACHE_CAP_BYTES: usize = 32 * 1024 * 1024;
 
-/// One geo source as the host hands it over: the descriptor Python's resolve bakes for a chart's
-/// `geo:` source (a registry entry, or a raw URL with its fallback spelled out) and the document's
-/// unparsed text. The registry lives in the host until the Rust compile takes it.
+/// One geo source as the host hands it over: the descriptor Python's resolve bakes for a
+/// source (a registry entry, or a raw URL with its fallback spelled out) without any chart's `feature` or `key`
+/// override, which the engine applies, and the document's unparsed text. The registry lives in the host until the Rust compile takes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeoInput {
@@ -49,7 +49,27 @@ pub struct GeoInput {
     pub key_examples: Vec<String>,
     /// The registry's name for the source, empty for a raw URL; named in the lookup error.
     pub source_name: String,
+    /// The registry's `projection:`, as the chart grammar spells one (a name, or the block), which a chart
+    /// that authors none draws with. Absent where the source registers none.
+    pub projection: Option<Value>,
     pub document: Arc<str>,
+}
+
+impl GeoInput {
+    /// The registered projection, read as the board grammar reads a chart's `projection:`.
+    pub fn registry_projection(&self) -> Result<Option<board_model::chart::projection::ProjectionChoice>, String> {
+        let Some(wire) = &self.projection else { return Ok(None) };
+        let words = |errors: Vec<diagnostic::Diagnostic>| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+        // `parse_node` reads a board, whose root is a mapping: the projection is that mapping's one value.
+        let board = yaml::parse_node(&serde_json::json!({ "projection": wire }).to_string()).map_err(words)?;
+        let yaml::Kind::Map(entries) = board.kind else { return Err("the registered projection is not read as a value".to_string()) };
+        let node = entries.into_iter().next().map(|(_, entry)| entry.value).ok_or_else(|| "the registered projection is not read as a value".to_string())?;
+        let parsed = model_core::parse::<board_model::chart::projection::ProjectionChoice>(&node, None);
+        if !parsed.errors.is_empty() {
+            return Err(words(parsed.errors.into_iter().map(|e| e.diagnostic).collect()));
+        }
+        parsed.twin.map(Some).ok_or_else(|| "it reads as nothing".to_string())
+    }
 }
 
 /// The host's geo inputs, `{geo source: GeoInput}` as JSON text, each keyed by the source a chart
@@ -68,6 +88,7 @@ pub fn geo_inputs(text: &str) -> Result<IndexMap<String, GeoInput>, String> {
             if !matches!(input.format_type.as_str(), "topojson" | "geojson" | "json") {
                 return Err(format!("geo source {source}: format_type {:?} is not topojson, geojson or json", input.format_type));
             }
+            input.registry_projection().map_err(|e| format!("geo source {source}: projection: {e}"))?;
             Ok((source, input))
         })
         .collect()

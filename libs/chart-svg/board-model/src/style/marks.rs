@@ -619,6 +619,7 @@ pub struct BarMarkStyle {
     #[model(fill_at(to = "visible", value = "auto"))]
     pub labels: BarLabelsStyle,
     /// Stack total label style. Only takes effect on stacked bar charts.
+    #[model(cascade)]
     pub total_label: BarTotalLabelStyle,
     /// Ribbons joining each bar, or stacked segment, to the next.
     pub ribbons: BarRibbonsStyle,
@@ -754,6 +755,7 @@ pub struct SliceMarkStyle {
     /// Arc slice stroke style.
     pub stroke: StrokeStyle,
     /// Per-slice label style.
+    #[model(cascade)]
     pub labels: SliceLabelsStyle,
 }
 

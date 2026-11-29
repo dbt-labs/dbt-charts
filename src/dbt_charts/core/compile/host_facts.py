@@ -17,6 +17,8 @@ HOST_FACTS_VERSION = 1
 
 class _QueryFacts(TypedDict):
     label: str
+    #: The name `dct exposures` and `dct impact` store the query under.
+    name: str
     authored: bool
     source: str | None
 
@@ -31,15 +33,23 @@ class SqlHostQuery(_QueryFacts):
 
 
 class DataHostQuery(_QueryFacts):
-    """A `values` or `schema` query: it carries no SQL text."""
+    """A `values` query: it carries no SQL text."""
 
-    type: Literal["values", "schema"]
+    type: Literal["values"]
+
+
+class SchemaHostQuery(_QueryFacts):
+    """A `schema` query: the relation it inspects, as authored (both null for a listing)."""
+
+    type: Literal["schema"]
+    schema: str | None
+    table: str | None
 
 
 # One query of the board, placed by a chart or not. A query the author wrote is keyed by name (or
 # `<file>#<name>`) and `authored`; one the compile hoisted from inline SQL is keyed by its
 # position (`@charts.<pos>.query`).
-HostQuery = SqlHostQuery | DataHostQuery
+HostQuery = SqlHostQuery | DataHostQuery | SchemaHostQuery
 
 
 class UnboundChart(TypedDict):
@@ -83,6 +93,7 @@ def sql_host_queries(registry: Mapping[str, AnyQuery]) -> dict[str, HostQuery]:
     return {
         name: {
             "label": name,
+            "name": name,
             "authored": True,
             "type": "sql",
             "source": query.source,

@@ -50,22 +50,6 @@ pub fn knock_out(
     cut(marks, canvas, (name, scope), region, found.cuts)
 }
 
-/// `marks` unchanged but for the mask `name` and an undercoat, both cut along `outline` (a
-/// node holding its geometry and stroke shape) at `width`: for marks that keep their own canvas strokes where
-/// they meet, and knock out only along an edge they share with nothing, such as a stack's
-/// envelope.
-pub fn knock_out_along(
-    marks: Vec<Node>,
-    canvas: &str,
-    name: &str,
-    scope: &str,
-    region: (f64, f64, f64, f64),
-    outline: Node,
-    width: f64,
-) -> Knocked {
-    cut(marks, canvas, (name, scope), region, vec![Cut::Outline(outline, width)])
-}
-
 /// What the mask paints for one shape, in paint order.
 enum Cut {
     /// A filled shape's geometry: it covers the halos painted before it.

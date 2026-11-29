@@ -4,7 +4,9 @@ use serde_json::Value as Json;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[cfg(test)]
 use crate::fields::Fields;
+use crate::tables;
 use crate::schema::Schema;
 
 pub type KeyPath = Vec<String>;
@@ -247,10 +249,47 @@ impl Grammars {
         value_map: Option<Arc<ValueMap>>,
         chart_type: Option<&str>,
     ) -> Vec<Move> {
+        let key = tables::suffix_key(self.source, self.target, renames);
+        let pairs: Vec<(KeyPath, KeyPath)> = match tables::find(tables::TABLES.suffix, &key) {
+            Some(found) => found.iter().map(|(old, new)| (tables::split(old), tables::split(new))).collect(),
+            None => self.missing_suffix_pairs(renames, key),
+        };
+        let nesting = self.nesting_prefixes();
+        pairs
+            .into_iter()
+            .map(|(old_path, new_path)| {
+                let mut m = Move::new(self.source, self.target, old_path, new_path);
+                m.value_map = value_map.clone();
+                m.sub_board_prefixes = nesting.clone();
+                m.chart_type = chart_type.map(str::to_string);
+                m
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn missing_suffix_pairs(&self, renames: &[(&[&str], &[&str])], key: String) -> Vec<(KeyPath, KeyPath)> {
+        if !tables::testing::forced() {
+            tables::stale(&key);
+        }
+        let computed = self.suffix_rename_pairs(renames);
+        tables::testing::note(|r| {
+            r.suffix.insert(key, computed.clone());
+        });
+        computed
+    }
+
+    #[cfg(not(test))]
+    fn missing_suffix_pairs(&self, _: &[(&[&str], &[&str])], key: String) -> Vec<(KeyPath, KeyPath)> {
+        tables::stale(&key)
+    }
+
+    /// The `(old, new)` paths of [`Self::suffix_rename_moves`], by walking the target's field tree;
+    /// the generator's, never a runtime path.
+    #[cfg(test)]
+    fn suffix_rename_pairs(&self, renames: &[(&[&str], &[&str])]) -> Vec<(KeyPath, KeyPath)> {
         let tails: BTreeSet<KeyPath> = renames.iter().map(|(n, _)| path(n)).collect();
-        let mut fields = Fields::new(self.target_schema);
-        let paths = fields.paths(&tails);
-        let nesting = Arc::new(fields.board_nesting_prefixes());
+        let paths = Fields::new(self.target_schema).paths(&tails);
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for (new_tail, old_tail) in renames {
@@ -267,11 +306,7 @@ impl Grammars {
                 if self.source_schema.path_exists(&old_path, false)
                     && self.target_schema.path_exists(p, false)
                 {
-                    let mut m = Move::new(self.source, self.target, old_path, p.clone());
-                    m.value_map = value_map.clone();
-                    m.sub_board_prefixes = nesting.clone();
-                    m.chart_type = chart_type.map(str::to_string);
-                    out.push(m);
+                    out.push((old_path, p.clone()));
                 }
             }
         }
@@ -288,25 +323,16 @@ impl Grammars {
         list_tails: &[&str],
         open_map_values: &[&[&str]],
     ) -> Vec<Move> {
-        let tails: BTreeSet<KeyPath> = scalar_tails
-            .iter()
-            .chain(list_tails)
-            .map(|t| path(&[t]))
-            .collect();
-        let mut fields = Fields::new(self.target_schema);
+        let key = tables::respell_key(self.source, self.target, scalar_tails, list_tails);
+        let rows: Vec<(KeyPath, bool)> = match tables::find(tables::TABLES.respell, &key) {
+            Some(found) => found.iter().map(|(p, starred)| (tables::split(p), *starred)).collect(),
+            None => self.missing_respelled(scalar_tails, list_tails, key),
+        };
         let mut out = Vec::new();
-        for p in fields.paths(&tails) {
-            let Some(last) = p.last() else { continue };
-            if !tails.contains(&vec![last.clone()]) || !self.source_schema.path_exists(&p, false) {
-                continue;
-            }
+        for (p, starred) in rows {
             out.push(self.identity(&p, value_map));
-            let starred = [&p[..], &["*".to_string()][..]].concat();
-            if list_tails.contains(&last.as_str())
-                && self.source_schema.path_exists(&starred, false)
-                && self.target_schema.path_exists(&starred, false)
-            {
-                out.push(self.identity(&starred, value_map));
+            if starred {
+                out.push(self.identity(&[&p[..], &["*".to_string()][..]].concat(), value_map));
             }
         }
         out.extend(
@@ -314,6 +340,47 @@ impl Grammars {
                 .iter()
                 .map(|p| self.identity(&path(p), value_map)),
         );
+        out
+    }
+
+    #[cfg(test)]
+    fn missing_respelled(&self, scalar_tails: &[&str], list_tails: &[&str], key: String) -> Vec<(KeyPath, bool)> {
+        if !tables::testing::forced() {
+            tables::stale(&key);
+        }
+        let computed = self.respelled_paths(scalar_tails, list_tails);
+        tables::testing::note(|r| {
+            r.respell.insert(key, computed.clone());
+        });
+        computed
+    }
+
+    #[cfg(not(test))]
+    fn missing_respelled(&self, _: &[&str], _: &[&str], key: String) -> Vec<(KeyPath, bool)> {
+        tables::stale(&key)
+    }
+
+    /// The paths [`Self::token_respell_moves`] respells, each with whether its `*` item path is
+    /// respelled too, by walking the target's field tree; the generator's, never a runtime path.
+    #[cfg(test)]
+    fn respelled_paths(&self, scalar_tails: &[&str], list_tails: &[&str]) -> Vec<(KeyPath, bool)> {
+        let tails: BTreeSet<KeyPath> = scalar_tails
+            .iter()
+            .chain(list_tails)
+            .map(|t| path(&[t]))
+            .collect();
+        let mut out = Vec::new();
+        for p in Fields::new(self.target_schema).paths(&tails) {
+            let Some(last) = p.last() else { continue };
+            if !tails.contains(&vec![last.clone()]) || !self.source_schema.path_exists(&p, false) {
+                continue;
+            }
+            let starred = [&p[..], &["*".to_string()][..]].concat();
+            let item = list_tails.contains(&last.as_str())
+                && self.source_schema.path_exists(&starred, false)
+                && self.target_schema.path_exists(&starred, false);
+            out.push((p, item));
+        }
         out
     }
 
@@ -325,6 +392,53 @@ impl Grammars {
 
     /// The prefixes at which a board holds a board, for a hand-built move.
     pub fn nesting_prefixes(&self) -> Arc<Vec<KeyPath>> {
-        Arc::new(Fields::new(self.target_schema).board_nesting_prefixes())
+        Arc::new(match tables::find(tables::TABLES.nesting, self.target) {
+            Some(found) => tables::paths(found),
+            None => self.missing_nesting(),
+        })
+    }
+
+    #[cfg(test)]
+    fn missing_nesting(&self) -> Vec<KeyPath> {
+        if !tables::testing::forced() {
+            tables::stale(self.target);
+        }
+        let computed = Fields::new(self.target_schema).board_nesting_prefixes();
+        tables::testing::note(|r| {
+            r.nesting.insert(self.target.to_string(), computed.clone());
+        });
+        computed
+    }
+
+    #[cfg(not(test))]
+    fn missing_nesting(&self) -> Vec<KeyPath> {
+        tables::stale(self.target)
+    }
+
+    /// The paths below the root of the target's field tree that end in one of `tails`, or are
+    /// shorter than the widest tail (`Fields::paths`).
+    pub fn paths_ending(&self, tails: &BTreeSet<KeyPath>) -> Vec<KeyPath> {
+        let key = tables::ending_key(self.target, tails);
+        match tables::find(tables::TABLES.ending, &key) {
+            Some(found) => tables::paths(found),
+            None => self.missing_ending(tails, key),
+        }
+    }
+
+    #[cfg(test)]
+    fn missing_ending(&self, tails: &BTreeSet<KeyPath>, key: String) -> Vec<KeyPath> {
+        if !tables::testing::forced() {
+            tables::stale(&key);
+        }
+        let computed = Fields::new(self.target_schema).paths(tails);
+        tables::testing::note(|r| {
+            r.ending.insert(key, computed.clone());
+        });
+        computed
+    }
+
+    #[cfg(not(test))]
+    fn missing_ending(&self, _: &BTreeSet<KeyPath>, key: String) -> Vec<KeyPath> {
+        tables::stale(&key)
     }
 }

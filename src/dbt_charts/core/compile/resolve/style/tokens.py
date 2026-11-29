@@ -301,9 +301,10 @@ def _resolve_color_tokens(
 
     ``keep_self_tokens`` leaves ``theme.background`` in place for
     ``_resolve_self_tokens``, and ``theme.series`` inside an ``annotations``
-    subtree for annotation resolve; only the theme-load walk sets it. Every
-    chart-local walk keeps the default, so a sentinel there raises as the
-    unknown role it is.
+    subtree for annotation resolve; only the theme-load walk sets it. A
+    chart-local patch has its ``theme.background`` substituted before this walk
+    (``merge_chart_style``'s ``_resolve_self_tokens``), so the default only ever
+    raises on ``theme.series`` outside an annotation.
 
     Strings that don't look like a palette token (literal hex, rgb()/rgba(),
     CSS named colors, font-family lists, etc.) pass through unchanged. Lists

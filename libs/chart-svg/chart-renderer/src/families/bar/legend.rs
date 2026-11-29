@@ -3,7 +3,7 @@
 use crate::families::color_scale::{ContinuousColor, NumericLegends};
 use crate::families::layers::{LayerClaim, LayerScale, OverlayLayer};
 use crate::families::legend::{LegendConfig, LegendEntry, LegendSymbol, legend_title_text, narrow_legend_entries};
-use ::bind::legend::{fold_legend_token, legend_order, resolve_legend_values};
+use ::bind::legend::{grouped_legend_order, legend_order, stacked_legend_order};
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use super::BarResolved;
 
 /// The legends of the layers colored by a numeric field, in layer order.
 pub(crate) fn numeric_legends_of<'a>(
-    base: Option<(&'a ContinuousColor, bool, String, Option<&'a crate::common::FormatSlot>)>,
+    base: Option<(&'a ContinuousColor, bool, String, Option<&'a crate::common::ResolvedFormat>)>,
     layers: impl Iterator<Item = (&'a OverlayLayer, &'a LayerClaim)> + Clone,
     legend: &LegendConfig,
     chart_id: &str,
@@ -235,7 +235,7 @@ pub(super) fn scatter_legend_entries(
         }
     }
     let domain: Vec<&str> = entries.iter().map(|(label, _, _)| label.as_str()).collect();
-    legend_order(legend.values.as_deref(), &domain).into_iter().map(|i| entries[i].clone()).collect()
+    legend_order(legend.values.as_deref(), &domain, None).into_iter().map(|i| entries[i].clone()).collect()
 }
 
 /// Once-per-chart legend construction — `LegendState`. Built from a
@@ -279,16 +279,12 @@ pub(super) fn build_legend_state(
     field_labels: &crate::common::FieldLabels,
     wide_labels: &HashMap<String, String>,
     numeric: bool,
-    patterns: &crate::pattern::PatternPlan,
+    patterns: &::layout::pattern::PatternPlan,
 ) -> Result<LegendState, String> {
     let shown = legend.visible && (!color_domain.is_empty() || extra_admit) && !suppress;
     let entries: Vec<(String, String)> = if shown && !color_domain.is_empty() && !numeric {
         if is_stacked {
-            let order: Vec<String> = if reverse_stack_for_legend {
-                series_order.iter().rev().cloned().collect()
-            } else {
-                series_order.to_vec()
-            };
+            let order: Vec<String> = ::bind::stack::stack_listed(series_order, reverse_stack_for_legend).into_iter().map(String::from).collect();
             stacked_legend_entries(&authored_legend_order(order, legend, wide_labels), palette_domain, palette, category_scale, wide_labels, patterns)?
         } else {
             stacked_legend_entries(
@@ -310,74 +306,25 @@ pub(super) fn build_legend_state(
 // ── Horizontal bar render ─────────────────────────────────────────────────────
 
 /// A stacked bar's legend series, `order` (the stack's own) unless `legend.values` is authored: it then
-/// names the entries shown, in its order, as `resolve_legend_values` reads it. The stack keeps its order.
+/// names the entries shown, in its order. The stack keeps its order.
 pub(super) fn authored_legend_order(order: Vec<String>, legend: &LegendConfig, wide_labels: &HashMap<String, String>) -> Vec<String> {
-    let Some(values) = legend.values.as_ref().filter(|values| !values.is_empty()) else { return order };
     let painted: Vec<String> = order.iter().map(|series| ::bind::wide::wide_series_display(series, wide_labels)).collect();
-    let domain: Vec<&str> = order.iter().map(String::as_str).collect();
-    let aliases: Vec<&str> = painted.iter().map(String::as_str).collect();
-    resolve_legend_values(values, &domain, Some(&aliases)).into_iter().map(|i| order[i].clone()).collect()
+    let (domain, aliases): (Vec<&str>, Vec<&str>) = (order.iter().map(String::as_str).collect(), painted.iter().map(String::as_str).collect());
+    stacked_legend_order(legend.values.as_deref(), &domain, &aliases).into_iter().map(|i| order[i].clone()).collect()
 }
 
-/// A grouped bar's legend domain: `color_domain` (the chart's own ranked order when the board colors it
-/// by slot, else alphabetical), unless `legend.values` is authored as a FULL reordering of it
-/// -- same members (an exact spelling, or a case/`-`/`_`/space-folded one,
-/// per `fold_legend_token` above), different order -- in which case the
-/// resolved domain order wins outright. Mirrors `emitters/_channels.py`'s
-/// `resolve_legend_entries` + `bar.py`'s `not unmatched and sorted(resolved)
-/// == sorted(series)` gate for this same (grouped, non-stacked) branch -- an
-/// ambiguous fold (two domain entries fold to the same key) or any entry
-/// that resolves to nothing is treated as WARN-severity does in Python:
-/// silently not a full reorder, fall back to `color_domain`, no error. A
-/// curated SUBSET is a legend-only filter (`apply_color_legend` bakes it
-/// verbatim), never a usable domain here.
+/// A grouped bar's legend domain: `color_domain` (the chart's own ranked order when the board colors it by slot, else
+/// alphabetical), unless `legend.values` is a full
+/// reordering of it (`grouped_legend_order`); `wide_legend_aliases`: a wide entry answers to its raw name and its
+/// painted label.
 pub(super) fn grouped_legend_domain(
     color_domain: &[String],
     legend: &LegendConfig,
     wide_labels: &HashMap<String, String>,
 ) -> Vec<String> {
-    let Some(values) = &legend.values else {
-        return color_domain.to_vec();
-    };
-    // `wide_legend_aliases`: a wide entry answers to its raw name and its painted label.
-    let painted = |entry: &String| ::bind::wide::wide_series_display(entry, wide_labels);
-    let mut folded_to_entries: std::collections::HashMap<String, Vec<&String>> =
-        std::collections::HashMap::new();
-    for entry in color_domain {
-        let mut keys = vec![fold_legend_token(entry)];
-        let label_key = fold_legend_token(&painted(entry));
-        if label_key != keys[0] {
-            keys.push(label_key);
-        }
-        for key in keys {
-            folded_to_entries.entry(key).or_default().push(entry);
-        }
-    }
-    let mut resolved: Vec<String> = Vec::with_capacity(values.len());
-    for token in values {
-        let hit = if let Some(entry) = color_domain.iter().find(|e| *e == token || painted(e) == *token) {
-            Some(entry.clone())
-        } else {
-            match folded_to_entries.get(&fold_legend_token(token)).map(Vec::as_slice) {
-                Some([single]) => Some((*single).clone()),
-                _ => None,
-            }
-        };
-        match hit {
-            Some(entry) if !resolved.contains(&entry) => resolved.push(entry),
-            Some(_) => {}
-            None => return color_domain.to_vec(),
-        }
-    }
-    let mut sorted_resolved = resolved.clone();
-    sorted_resolved.sort();
-    let mut sorted_domain = color_domain.to_vec();
-    sorted_domain.sort();
-    if sorted_resolved == sorted_domain {
-        resolved
-    } else {
-        color_domain.to_vec()
-    }
+    let painted: Vec<String> = color_domain.iter().map(|entry| ::bind::wide::wide_series_display(entry, wide_labels)).collect();
+    let (domain, aliases): (Vec<&str>, Vec<&str>) = (color_domain.iter().map(String::as_str).collect(), painted.iter().map(String::as_str).collect());
+    grouped_legend_order(legend.values.as_deref(), &domain, &aliases).into_iter().map(|i| color_domain[i].clone()).collect()
 }
 
 /// Build `(label, fill)` legend entries in *display* order.
@@ -399,7 +346,7 @@ pub(super) fn stacked_legend_entries(
     palette: &[String],
     scale: Option<&crate::common::CategoryColorScale>,
     wide_labels: &HashMap<String, String>,
-    patterns: &crate::pattern::PatternPlan,
+    patterns: &::layout::pattern::PatternPlan,
 ) -> Result<Vec<(String, String)>, String> {
     legend_domain
         .iter()

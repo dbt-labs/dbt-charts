@@ -34,32 +34,43 @@
 //! is thinned, it ticks the period boundaries and centers each label between two of them. Every
 //! other grained axis stands its labels on its ticks (`on_ticks`).
 //!
+//! An axis whose calendar grain production dropped (bind's `TimeDomain.grain_drop`, the scaffold budget or an
+//! authored `time_unit: none`) is the continuous axis over the grain's ladder: the ladder still settles how
+//! crowded the labels are, but the ticks are the curated ladder's own labels at their dates when the drop was the
+//! budget's and nothing names its own ticks, d3's rung otherwise ([`dropped`]).
+//!
 //! An authored `ticks.time_unit` pins the ticks to its interval and the labels to them: the period
 //! labels of the interval axis and the end-point names are off (`interval_labels_allowed`,
 //! `labels_unpinned`), and a tick speaks where its own date opens a label period.
 
 mod clock;
+mod dropped;
 mod intervals;
 mod on_ticks;
+mod strip;
 
-pub use clock::{Clock, DayLabels};
+pub use clock::{Clock, ClockPlan, DayLabels};
 
-use bind::bound::TimeDomain;
+use bind::bound::{GrainDrop, TimeDomain};
 use bind::plot::time::TimeUnitSetting;
-use bind::temporal::{enumerate_continuous_span, floor_to_bucket_start, next_bucket, TimeUnit};
+use bind::temporal::{enumerate_continuous_span, floor_to_bucket_start, next_bucket, TimePart, TimeUnit};
+use bind::time_format::AuthoredTimeFormat;
+use board_model::style::font::LetterCase;
 use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
 use diagnostic::{diag, refuse, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
 
 use crate::geom::{Insets, Size};
-use crate::plot::label::{flush_align, parity_visible, vega_space};
+use crate::plot::label::{flush_align, parity_visible, vega_baseline, vega_line, vega_row, vega_space};
+use crate::plot::value_axis::{place_across_title, AxisTitle, PlacedTitle};
 use crate::plot::label::{Align, Baseline};
-use crate::plot::time_cadence::{self, Cadence, Crowding};
+use crate::plot::time_cadence::{self, Cadence, Crowding, Words};
+use crate::time_labels::{generic_layout, openers_at, DroppedGrain, LabelUnit};
 use crate::time_ladder::{
     interval_instants, ladder_zone, no_cadence, zone_instants, AuthoredTickCadence,
 };
-use clock::{Bare, ClockPlan, Mark};
+use clock::{Bare, Mark};
 
 /// An x axis' labels as resolved: the face, the width a label is cut at, how far below the axis
 /// line they hang (tick size plus label padding), the least gap Vega's parity rule leaves between
@@ -82,8 +93,9 @@ use clock::{Bare, ClockPlan, Mark};
 /// keep Vega's own labels or extent. A continuous axis never tilts, so an authored `labels.angle` is
 /// the caller's to refuse there as it is on every continuous axis.
 ///
-/// Three laws are the caller's to state where families disagree: `crowding.bucket_aligned` and
-/// `spans_buckets` (a bar's), `clock.points` (a scatter has none) and `rail` (the endpoint-rail arm).
+/// Two laws are the caller's to state where families disagree: `crowding.bucket_aligned` and
+/// `spans_buckets` (both a bar's, which production's bucket-aligned axis sets together), and `clock.points`
+/// (a scatter has none).
 #[derive(Debug, Clone, Copy)]
 pub struct TimeLabels<'a> {
     pub font: Font<'a>,
@@ -92,10 +104,8 @@ pub struct TimeLabels<'a> {
     pub min_gap: f64,
     pub tick_unit: TimeUnitSetting,
     pub tick_step: Option<f64>,
-    pub label_unit: TimeUnitSetting,
+    pub label_unit: LabelGrain,
     pub crowding: Crowding<'a>,
-    /// The board language's quarter words, resolved by bind (`bind::time_locale::quarter_words`).
-    pub quarters: &'a [String; 4],
     pub edge_width: f64,
     /// Pixels the x range keeps off each plot edge: ticks and labels stand over `[inset, width - inset]`
     /// (production's `x_scale_pad`). The caller states it; layout does not derive it. Any finite
@@ -103,14 +113,15 @@ pub struct TimeLabels<'a> {
     /// or authored 0, else the authored padding as written, a negative one included (the range
     /// then overruns the plot) and one past half the plot (the range collapses).
     pub inset: f64,
-    /// `labels.font.case` is set: production measures and draws the cased text, which is not modeled.
-    pub cased: bool,
+    /// `labels.font.case`: production measures and paints the cased text (`AxisLabels::cased`).
+    pub case: LetterCase,
     /// An authored `ticks.count`: production ticks a capped count (`AuthoredTickCadence::Count`) on a
     /// grained axis and picks d3's rung by it on a continuous one. Exclusive with `tick_unit`.
     pub tick_count: Option<usize>,
-    /// `labels.format` or a redefined `date_<grain>` is authored: production prints every label through
-    /// that format (`AuthoredTimeFormat`) and turns the interval labels off, which is not modeled.
-    pub date_format: bool,
+    /// An authored `labels.format`: production prints every label of a grained axis through it
+    /// (`AuthoredTimeFormat`) and turns the interval labels off (`interval_labels_allowed`). A
+    /// redefined `date_<grain>` name is not read.
+    pub format: Option<AuthoredTimeFormat<'a>>,
     /// What an axis over times of day reads; unread without one.
     pub clock: Clock<'a>,
     /// The marks span their buckets, as a bar's do: a grained scale reaches the end of the data's last
@@ -118,10 +129,20 @@ pub struct TimeLabels<'a> {
     /// last instant. The cadence still reads the data's own buckets. An axis over no grain keeps the
     /// instants (`spanning` is `None`, `:339`).
     pub spans_buckets: bool,
-    /// The chart's endpoint rail merges the scales and draws its x ink in closed form over the rows
-    /// (`line/layout.rs:2588`): a native cadence ticks only buckets a row fills, so an empty bucket
-    /// inside the span, which Vega would tick, is refused by name (`:2594`).
-    pub rail: bool,
+    /// An authored `labels.values`, in days: a label outside the set is blanked, its tick and gridline kept
+    /// (`label_values_filter_expr`). Such an axis keeps its labels on their ticks and names no end point
+    /// (`labels_unpinned`).
+    pub listed: Option<&'a [f64]>,
+}
+
+/// `labels.time_unit` as authored. `none` and a time part leave Vega its own per-grain text on its own
+/// interval ticks (`Raw`), the part naming only the vocabulary the crowding test measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelGrain {
+    Absent,
+    Auto,
+    Calendar(TimeUnit),
+    Raw(Option<TimePart>),
 }
 
 /// A label as placed: its text (the year row of a stacked label under a newline), the instant in
@@ -141,6 +162,9 @@ pub struct PlacedLabel {
     pub visible: bool,
     pub ink: Bounds,
     pub space: Bounds,
+    /// The days of the period the label names, which the support table reads to find each bucket's label: an
+    /// interval label's slice of its period in view, an on-tick label's from its own day on.
+    pub span: (f64, f64),
 }
 
 /// The ticks drawn (instants in days) and the labels on them. Over one instant (one bucket) the
@@ -153,22 +177,34 @@ pub struct Placement {
     /// The labels stand between period boundaries (`place_intervals`): production draws this axis'
     /// tick marks (`x_ticks_visible = ticks.visible.unwrap_or(true) || interval_axis.is_some()`).
     pub interval: bool,
+    /// The axis title, standing below the label rows; its band is part of the gutter.
+    pub title: Option<PlacedTitle>,
 }
 
-/// The first and last day an axis over `domain` spans: the data's own, or, when the marks span
-/// their buckets, to the end of the last bucket.
+/// The first and last day an axis over `domain` spans: the data's own, widened to the days annotations anchor at,
+/// or, when the marks span their buckets, to the end of the last bucket.
 pub fn day_extent(domain: &TimeDomain, spans_buckets: bool) -> (f64, f64) {
-    let days = domain.buckets.iter().map(|b| b.pos);
-    let (first, last) = (
-        days.clone().fold(f64::INFINITY, f64::min),
-        days.fold(f64::NEG_INFINITY, f64::max),
+    let days = domain.buckets.iter().filter(|b| !b.nan).map(|b| b.pos);
+    let (first, last) = bind::time_axis::widen_extent(
+        (
+            days.clone().fold(f64::INFINITY, f64::min),
+            days.fold(f64::NEG_INFINITY, f64::max),
+        ),
+        domain.anchored.iter().copied(),
     );
+    if let Some(pinned) = domain.pinned {
+        return pinned;
+    }
+    // A domain no instant feeds is d3's empty one: the epoch.
+    if first > last {
+        return (0.0, 0.0);
+    }
     let fiscal_start = domain.fiscal_start.map_or(1, bind::bound::Month::get);
-    match domain.unit.filter(|_| spans_buckets) {
+    match domain.grain().filter(|_| spans_buckets) {
         Some(unit) => {
             let (y, m, d) = civil_from_days(last as i64);
             let (y, m, d) = next_bucket(floor_to_bucket_start((y, m, d), unit, fiscal_start), unit);
-            (first, days_from_civil(y, m, d) as f64)
+            (domain.reach.iter().copied().fold(first, f64::min), domain.reach.iter().copied().fold(days_from_civil(y, m, d) as f64, f64::max))
         }
         None => (first, last),
     }
@@ -203,9 +239,23 @@ struct Grained {
     data: TimeUnit,
     fiscal_start: u8,
     span: Vec<(i32, u8, u8)>,
-    /// The distinct days of the buckets a row fills, ascending.
-    filled: Vec<f64>,
     cadence: Cadence,
+    /// The labels are Vega's own text on every tick (`labels.time_unit: none` or a time part).
+    raw: bool,
+}
+
+impl<'a> TimeLabels<'a> {
+    /// What prints a grained label's text.
+    pub fn words(&self) -> Words<'a> {
+        Words { case: self.case, format: self.format }
+    }
+}
+
+/// An axis whose calendar grain production dropped: the ladder still decides the labels' crowding, but the
+/// ticks are production's own, the curated ladder's labels or d3's.
+#[derive(Debug, Clone, Copy)]
+struct Dropped {
+    ladder: bool,
 }
 
 pub struct TimeAxis<'a> {
@@ -215,25 +265,49 @@ pub struct TimeAxis<'a> {
     aware: bool,
     cadence: Option<AuthoredTickCadence>,
     grained: Option<Grained>,
+    dropped: Option<Dropped>,
     clock: Option<ClockPlan>,
     ascent: f64,
     descent: f64,
+    bare: bool,
+    /// An authored `labels.angle`: it skips the thinning ladder, so every bucket keeps its label at the axis's own grain
+    /// (`resolve_vega_x_labels`), and pins the labels to their ticks (`labels_unpinned`).
+    authored_angle: Option<f64>,
+    /// An authored `labels.align`: it replaces the flush-edge default of every label and turns the centered interval labels off
+    /// (`interval_labels_allowed`, `x_label_align`).
+    authored_align: Option<Align>,
+    title: Option<(AxisTitle<'a>, f64)>,
 }
 
 impl<'a> TimeAxis<'a> {
+    /// Whether the axis stands on a calendar grain, which production calls a detected cadence.
+    /// Whether no instant feeds the axis: it draws neither tick, label nor the offset that holds them.
+    pub fn is_bare(&self) -> bool {
+        self.bare
+    }
+
+    pub fn is_grained(&self) -> bool {
+        self.grained.is_some() && self.dropped.is_none()
+    }
+
     pub fn new(
         domain: &TimeDomain,
         labels: TimeLabels<'a>,
         book: &'a FontBook,
     ) -> Result<Self, Diagnostic> {
-        if labels.cased {
+        Self::angled(domain, labels, book, None)
+    }
+
+    /// [`Self::new`] under an authored `labels.angle`, which production lets skip the label ladder.
+    pub fn angled(
+        domain: &TimeDomain,
+        labels: TimeLabels<'a>,
+        book: &'a FontBook,
+        authored_angle: Option<f64>,
+    ) -> Result<Self, Diagnostic> {
+        if labels.format.is_some() && domain.unit == Some(TimeUnit::YearWeek) {
             return Err(Diagnostic::refused(refuse!(
-                "a time axis with labels.font.case is not supported"
-            )));
-        }
-        if labels.date_format {
-            return Err(Diagnostic::refused(refuse!(
-                "a time axis with an authored labels.format or date_<grain> format is not supported"
+                "a weekly time axis with an authored labels.format is not supported"
             )));
         }
         if !labels.inset.is_finite() {
@@ -266,36 +340,74 @@ impl<'a> TimeAxis<'a> {
         // An aware timestamp prints its wall clock in the board zone; a bare date or a naive
         // timestamp keeps the one it was written with.
         let aware = domain.aware();
-        let clock = ClockPlan::of(domain, &labels.clock, cadence, aware)?;
-        // Production draws a dropped-grain axis's ticks itself: the curated ladder for a
-        // scaffold-budget drop it keeps (`keeps_dropped_grain_ladder`), d3's ticks for an authored
-        // `time_unit: none` or any other axis that names its own. Layout draws neither, unless the
-        // axis keeps a clock plan.
-        if domain.grain_drop.is_some() && clock.is_none() {
-            return Err(Diagnostic::refused(refuse!(
-                "a time axis whose calendar grain was dropped (for the scaffold budget, or axis_x.time_unit: none) is not supported: production draws its own ticks there"
-            )));
-        }
+        // An authored format words every tick itself, so it replaces the clock's vocabulary (`label_override`).
+        let clock = match domain.clock_extent() {
+            _ if labels.format.is_some() => None,
+            None => None,
+            Some(_) if domain.unit.is_some() => {
+                return Err(diag::err_internal(
+                    "a calendar grain keys a time of day to its bucket, so a grained domain holds none",
+                ))
+            }
+            Some(extent) => ClockPlan::of(&extent, &labels.clock, cadence, aware)?,
+        };
+        // Production draws a dropped-grain axis's ticks itself: the curated ladder for a scaffold-budget
+        // drop it keeps (`keeps_dropped_grain_ladder`), d3's for an authored `time_unit: none` or any axis
+        // that names its own. An axis that keeps a clock plan is that clock's (no unit to drop there).
+        let dropped = domain.grain_drop.filter(|_| clock.is_none()).map(|why| Dropped {
+            ladder: DroppedGrain {
+                calendar_fill: why == GrainDrop::ScaffoldBudget,
+                cadence: cadence.is_some(),
+                time_format: labels.format.is_some(),
+                label_unit_none: labels.label_unit == LabelGrain::Raw(None),
+                ..DroppedGrain::default()
+            }
+            .keeps_ladder(),
+        });
         if domain.buckets.is_empty() {
             return Err(diag::err_internal("a time axis over no x values"));
         }
+        // Vega's `timeunit` yields NaN for a year below 100: such a row stays out of the domain and the ladder,
+        // and a domain of such rows alone has no tick or label to draw.
+        let bare = domain.buckets.iter().all(|b| b.nan);
         let extent = day_extent(domain, labels.spans_buckets);
         let run = book.run("0", &labels.font).map_err(diag::err_internal)?;
         let grained = domain
             .unit
-            .map(|data| Self::grained(domain, data, &labels, extent, book))
+            .filter(|_| !bare)
+            .map(|data| Self::grained(domain, data, &labels, extent, authored_angle, book))
             .transpose()?;
         Ok(Self {
             labels,
             book,
             extent,
             grained,
+            dropped,
             aware,
             clock,
             cadence,
             ascent: run.ascent,
             descent: run.descent,
+            bare,
+            authored_angle,
+            authored_align: None,
+            title: None,
         })
+    }
+
+    /// The grain the labels read at and whether it is the data's own (`label_unit_with_boundary`): a week names an
+    /// instant rather than a span, so production keeps it whatever the extent (`names_span`); every other grain
+    /// needs a boundary to center between.
+    fn label_grain(unit: LabelGrain, data: TimeUnit, extent: (f64, f64), fiscal_start: u8) -> (TimeUnit, bool) {
+        match unit {
+            LabelGrain::Absent | LabelGrain::Auto | LabelGrain::Raw(_) => (data, true),
+            LabelGrain::Calendar(unit) if unit == TimeUnit::YearWeek => (unit, false),
+            LabelGrain::Calendar(unit) => {
+                let (y, m, d) = civil_from_days(extent.0.floor() as i64);
+                let (ny, nm, nd) = next_bucket(floor_to_bucket_start((y, m, d), unit, fiscal_start), unit);
+                if days_from_civil(ny, nm, nd) as f64 <= extent.1 { (unit, false) } else { (data, true) }
+            }
+        }
     }
 
     /// The cadence ladder over a grained domain. `labels.time_unit` names the label grain; one
@@ -306,47 +418,83 @@ impl<'a> TimeAxis<'a> {
         data: TimeUnit,
         labels: &TimeLabels,
         extent: (f64, f64),
+        authored_angle: Option<f64>,
         book: &FontBook,
     ) -> Result<Grained, Diagnostic> {
         let fiscal_start = domain.fiscal_start.map_or(1, bind::bound::Month::get);
-        let (format, label_auto) = match labels.label_unit {
-            TimeUnitSetting::Absent | TimeUnitSetting::Auto => (data, true),
-            // A week names an instant rather than a span, so production keeps it whatever the
-            // extent (`names_span`); every other grain needs a boundary to center between.
-            TimeUnitSetting::Unit(unit) if unit == TimeUnit::YearWeek => (unit, false),
-            TimeUnitSetting::Unit(unit) => {
-                let (y, m, d) = civil_from_days(extent.0.floor() as i64);
-                let (ny, nm, nd) =
-                    next_bucket(floor_to_bucket_start((y, m, d), unit, fiscal_start), unit);
-                if days_from_civil(ny, nm, nd) as f64 <= extent.1 {
-                    (unit, false)
-                } else {
-                    (data, true)
-                }
-            }
-        };
-        let dates: Vec<_> = domain.buckets.iter().map(|b| b.date).collect();
+        // The days a layer or an annotation joins the axis at are dates the ladder judges too (production's `rendered_x_domain`).
+        let mut dates: Vec<_> = domain.buckets.iter().filter(|b| !b.nan).map(|b| b.date).collect();
+        dates.extend(domain.anchored.iter().chain(&domain.reach).map(|day| civil_from_days(day.floor() as i64)));
         let span = enumerate_continuous_span(&dates, data, fiscal_start);
         let mut measure = |text: &str| time_cadence::decision_width(book, text, &labels.font);
-        let cadence = time_cadence::resolve(
-            &span,
-            data,
-            format,
-            label_auto,
-            fiscal_start,
-            &labels.crowding,
-            labels.quarters,
-            &mut measure,
-        )?;
-        let mut filled: Vec<f64> = domain.buckets.iter().map(|b| b.pos).collect();
-        filled.sort_unstable_by(f64::total_cmp);
-        filled.dedup();
+        let cadence = match (authored_angle, labels.label_unit) {
+            (Some(angle), unit) => {
+                let (format, _) = Self::label_grain(unit, data, extent, fiscal_start);
+                Cadence { format, visibility: format, year_step: 1, parity: false, angle, collision: None }
+            }
+            (None, LabelGrain::Raw(part)) => Self::raw_cadence(domain, &span, data, fiscal_start, part, labels, book)?,
+            (None, unit) => {
+                let (format, label_auto) = Self::label_grain(unit, data, extent, fiscal_start);
+                time_cadence::resolve(
+                    &span,
+                    data,
+                    format,
+                    label_auto,
+                    fiscal_start,
+                    &labels.crowding,
+                    &labels.words(),
+                    &mut measure,
+                )?
+            }
+        };
         Ok(Grained {
             data,
             fiscal_start,
             span,
-            filled,
             cadence,
+            raw: matches!(labels.label_unit, LabelGrain::Raw(_)),
+        })
+    }
+
+    /// The crowding verdict of Vega's own labels, one per bucket the data's grain spans
+    /// (`resolve_none_layout`): production measures the author's format, a part's vocabulary or the
+    /// band's own text, plus a space, and judges them as a flat, parity or tilted row.
+    fn raw_cadence(
+        domain: &TimeDomain,
+        span: &[(i32, u8, u8)],
+        data: TimeUnit,
+        fiscal_start: u8,
+        part: Option<TimePart>,
+        labels: &TimeLabels,
+        book: &FontBook,
+    ) -> Result<Cadence, Diagnostic> {
+        let measure = |text: &str| time_cadence::decision_width(book, text, &labels.font);
+        let gap = measure(" ")?;
+        let widths = openers_at(span, data, data, 1, fiscal_start)
+            .into_iter()
+            .map(|at| {
+                let (y, m, d) = span[at];
+                let band = domain
+                    .buckets
+                    .iter()
+                    .find(|b| b.date == span[at])
+                    .map_or_else(|| format!("{y:04}-{m:02}-{d:02}"), |b| b.iso.clone());
+                let text = LabelUnit::Raw(part)
+                    .raw_measure_text(&band, Some(span[at]), Some(days_from_civil(y, m, d) as f64), labels.format)
+                    .map_err(diag::err_internal)?;
+                Ok(measure(&text)? + gap)
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        let Crowding { skip, tilt, usable_width, font_size, .. } = labels.crowding;
+        let layout = generic_layout(&widths, usable_width, skip, tilt.is_some(), tilt, font_size)
+            .map_err(diag::err_internal)?;
+        Ok(Cadence {
+            format: data,
+            visibility: data,
+            year_step: 1,
+            parity: layout.parity,
+            angle: layout.angle,
+            collision: layout.collision,
         })
     }
 
@@ -364,7 +512,17 @@ impl<'a> TimeAxis<'a> {
     /// The instants ticked on an axis `length` px long: the authored interval, else d3's rung for
     /// `ceil(length / 40)` ticks. A domain of one instant ticks it, the finest interval d3 tries.
     fn instants(&self, length: f64) -> Result<Vec<f64>, Diagnostic> {
-        let (lo, hi) = self.extent;
+        // A scatter's or a bar's scale pads its domain (`Scale::domain_at`), so a tick in the pad is drawn; a line's
+        // scale ticks the data's own extent.
+        let (lo, hi) = match self.labels.clock.points {
+            false if self.extent.0 != self.extent.1 => padded_extent(self.extent, self.labels.inset, length),
+            _ => self.extent,
+        };
+        // d3's `tickInterval(s, s, 0)` is `0 / 0`, whose `every(NaN)` is null: a count of 0 ticks nothing,
+        // one instant included.
+        if let Some(AuthoredTickCadence::Count(0) | AuthoredTickCadence::UncappedCount(0)) = self.cadence {
+            return Ok(Vec::new());
+        }
         if lo == hi {
             return Ok(vec![lo]);
         }
@@ -389,6 +547,25 @@ impl<'a> TimeAxis<'a> {
         ticks.map_err(Diagnostic::refused)
     }
 
+    /// Whether the axis authors what pins its labels to their ticks and keeps end points off (`labels_unpinned`):
+    /// a tick cadence, the dates a label keeps, or Vega's own labels (`labels.time_unit: none` or a part).
+    pub(super) fn pinned(&self) -> bool {
+        self.cadence.is_some()
+            || self.labels.listed.is_some()
+            || matches!(self.labels.label_unit, LabelGrain::Raw(_))
+            || self.authored_angle.is_some()
+    }
+
+    /// Whether the label at `day` is one `labels.values` keeps.
+    pub(super) fn is_listed(&self, day: f64) -> bool {
+        crate::time_labels::is_listed(self.labels.listed, day)
+    }
+
+    /// Whether this is a line or area axis, which names points beside its ticks where a scatter's and a bar's do not.
+    pub(super) fn is_line(&self) -> bool {
+        self.labels.clock.points
+    }
+
     /// The x of `day` on a plot `width` across (a tick's, where a gridline stands).
     pub fn x_of(&self, day: f64, width: f64) -> f64 {
         x_on_range(self.extent, self.labels.inset, day, width)
@@ -397,17 +574,68 @@ impl<'a> TimeAxis<'a> {
     /// A grained label's anchor: Vega's flush read on the inset range (`flat_label_anchor`), its
     /// span left unclamped as production leaves it, at `labels.flush`'s threshold (none centers).
     fn range_align(&self, frac: f64, width: f64) -> Align {
+        if let Some(align) = self.authored_align {
+            return align;
+        }
         let span = width - 2.0 * self.labels.inset;
         flush_align(frac * span, span, self.labels.crowding.flush)
     }
 
-    /// The ticks and labels on a plot `plot` across.
+    /// The axis whose labels all stand as `align` says.
+    pub fn aligned(self, align: Option<Align>) -> Self {
+        Self { authored_align: align, ..self }
+    }
+
+    /// The axis titled `title`, which stands below the label rows; `offset` is the axis line's distance below the plot
+    /// (`ticks.offset`), which the labels hang from.
+    pub fn titled(self, title: AxisTitle<'a>, offset: f64) -> Self {
+        Self { title: Some((title, offset)), ..self }
+    }
+
+    /// The ticks and labels on a plot `plot` across, and the title below them when the axis has one, with the room they take.
     pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
-        match &self.grained {
-            None => self.place_continuous(plot),
+        let mut placed = self.place_labels(plot)?;
+        let Some((title, offset)) = self.title else { return Ok(placed) };
+        // The title stands past the last label row's top edge whatever the labels' angle: production sets it from the row
+        // count alone, so a turned label's ink reaches over it (`axis_title_flat`).
+        let size = self.labels.font.size;
+        let rungs: Vec<&PlacedLabel> = placed.labels.iter().filter(|label| label.visible).collect();
+        let label_baseline = (!rungs.is_empty()).then(|| {
+            let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
+            (vega_baseline(plot.height + offset + self.labels.offset, Baseline::Top, size) + (rows - 1) as f64 * vega_row(size), size)
+        });
+        let band = title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size);
+        placed.title = Some(place_across_title(self.book, title, plot, label_baseline, (true, title.wraps))?);
+        placed.gutter.bottom += band;
+        Ok(placed)
+    }
+
+    fn place_labels(&self, plot: Size) -> Result<Placement, Diagnostic> {
+        if self.bare {
+            return Ok(Placement { ticks: Vec::new(), labels: Vec::new(), gutter: Insets::ZERO, interval: false, title: None });
+        }
+        match (&self.grained, self.dropped) {
+            (None, _) => self.place_continuous(plot),
+            // A scatter reads the interval axis on a dropped grain as on a grained one; a line's continuous axis
+            // never does (`line/layout.rs`: `!continuous_axis`).
+            (Some(grained), Some(dropped)) => {
+                let interval = if self.is_line() || self.pinned() {
+                    None
+                } else {
+                    self.place_intervals(grained, plot)?
+                };
+                match interval {
+                    Some(placed) => Ok(placed),
+                    None => self.place_dropped(grained, dropped.ladder, plot),
+                }
+            }
             // An authored cadence pins the labels to its ticks (`interval_labels_allowed`).
-            Some(grained) if self.cadence.is_some() => self.place_on_ticks(grained, plot),
-            Some(grained) => match self.place_intervals(grained, plot)? {
+            (Some(grained), None) if self.pinned() => self.place_on_ticks(grained, plot),
+            // An authored format turns the interval labels off (`interval_labels_allowed`).
+            (Some(grained), None) if self.labels.format.is_some() || self.authored_align.is_some() => {
+                self.place_on_ticks(grained, plot)
+            }
+            (Some(grained), None) => match self.place_intervals(grained, plot)? {
                 Some(placed) => Ok(placed),
                 None => self.place_on_ticks(grained, plot),
             },
@@ -446,7 +674,7 @@ impl<'a> TimeAxis<'a> {
             }
         };
         let upright = Font {
-            weight: 400.0,
+            weight: Some(400.0),
             italic: false,
             ..font
         };
@@ -458,7 +686,11 @@ impl<'a> TimeAxis<'a> {
         let mut aligns = Vec::new();
         for tick in bare.iter().filter(|t| t.mark != Mark::TickOnly) {
             let rows: Vec<&str> = std::iter::once(tick.row1.as_str())
-                .chain(Some(tick.row2.as_str()).filter(|row| !row.is_empty()))
+                .chain(
+                    tick.row2
+                        .as_deref()
+                        .filter(|row| !row.is_empty() || !self.is_line()),
+                )
                 .collect();
             let mut text = Vec::new();
             let (mut ink, mut parity) = (0.0_f64, 0.0_f64);
@@ -518,10 +750,16 @@ impl<'a> TimeAxis<'a> {
                     visible,
                     ink,
                     space,
+                    span: (tick.day, f64::INFINITY),
                 },
             )
             .collect();
         let mut gutter = gutter_of(&labels, plot.width);
+        // A bare axis reserves its room for every label the parity rule keeps, listed or not.
+        let labels: Vec<PlacedLabel> = labels
+            .into_iter()
+            .map(|label| PlacedLabel { visible: label.visible && self.is_listed(label.day), ..label })
+            .collect();
         if self.clock.as_ref().is_some_and(ClockPlan::stacked) {
             let rows = vega_space((0.0, 0.0), (0.0, offset), Baseline::Top, font.size, 2, 0.0);
             gutter.bottom = gutter.bottom.max(rows.y2);
@@ -535,6 +773,7 @@ impl<'a> TimeAxis<'a> {
             labels,
             gutter,
             interval: false,
+            title: None,
         })
     }
 
@@ -557,13 +796,15 @@ impl<'a> TimeAxis<'a> {
                     } else {
                         (day - lo) / (hi - lo)
                     },
-                    row1: d3rs::time_format::multi_format(
-                        (wall * MS_PER_DAY).round(),
-                        0.0,
-                        &locale,
-                    )
-                    .map_err(diag::err_internal)?,
-                    row2: String::new(),
+                    row1: crate::plot::time_cadence::cased(
+                        self.labels.case,
+                        &match self.labels.format {
+                            Some(format) => format.text_at(wall),
+                            None => d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale)
+                                .map_err(diag::err_internal)?,
+                        },
+                    )?,
+                    row2: None,
                     mark: Mark::Both,
                 })
             })
@@ -663,6 +904,7 @@ impl<'a> TimeAxis<'a> {
                 baseline: Baseline::Top,
                 angle: 0.0,
                 visible: true,
+                span: (slice_lo, slice_hi),
                 ink: Bounds {
                     x1,
                     y1: offset,
@@ -685,6 +927,7 @@ impl<'a> TimeAxis<'a> {
             labels,
             gutter,
             interval: true,
+            title: None,
         }))
     }
 }

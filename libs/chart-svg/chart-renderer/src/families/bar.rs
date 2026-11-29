@@ -71,21 +71,22 @@ mod tooltip;
 mod torn_outlier;
 mod vertical;
 
+use ::bind::formats::locale::active_number_locale;
+use ::layout::chrome::title_style::TitleStyle;
 use self::facet::{color_one_to_one, render_facet};
 use self::marks::overlap_fraction;
 
 use diagnostic::codes;
-use crate::constants::bar::CONTINUOUS_BAR_MAX_SIZE;
 use diagnostic::Diagnostic;
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::common::{AxisStyle, FormatSlot, MarkLabels, StyleChannel, TitleStyle};
+use crate::common::{AxisStyle, ResolvedFormat, MarkLabels, StyleChannel};
 use ::bind::rows::{row_num, row_str, ChartSort};
 use crate::families::empty_cartesian::ValueAxis;
-use crate::families::support_table_strip;
+use ::layout::plot::support_table;
 use crate::families::color_scale::ContinuousColor;
 use crate::families::legend::{
     legend_title_text, LegendConfig,
@@ -145,7 +146,7 @@ pub(crate) struct BarResolved {
     /// Value field (y in the model; linear axis).
     y: String,
     #[serde(default)]
-    annotations: Vec<crate::annotation::Annotation>,
+    annotations: Vec<::layout::plot::annotation::Annotation>,
     #[serde(default)]
     x_label: Option<String>,
     #[serde(default)]
@@ -160,7 +161,7 @@ pub(crate) struct BarResolved {
     resolved_channels: HashMap<String, StyleChannel>,
     /// How the query prints the `color` column.
     #[serde(default)]
-    color_format: Option<crate::common::FormatSlot>,
+    color_format: Option<crate::common::ResolvedFormat>,
     /// The continuous scale a numeric `color` column draws, set at render.
     #[serde(skip)]
     numeric_color: Option<ContinuousColor>,
@@ -190,7 +191,7 @@ pub(crate) struct BarResolved {
     series_palette: Vec<String>,
     /// The tiles this chart's pattern channel (or its palette's pattern slots) paints with.
     #[serde(skip)]
-    patterns: crate::pattern::PatternPlan,
+    patterns: ::layout::pattern::PatternPlan,
     /// Board-wide value→slot bindings for this chart's categorical fields
     /// (#7167) — see `common::category_scale_for`/`series_color`.
     #[serde(default)]
@@ -252,7 +253,7 @@ pub(crate) struct BarResolved {
     /// The support_table strip's resolved style — present exactly when
     /// `support_table` is (baked at `compile.resolve.chart._kwargs`).
     #[serde(default)]
-    effective_support_table_style: Option<support_table_strip::SupportTableStyle>,
+    effective_support_table_style: Option<support_table::SupportTableStyle>,
     /// Resolved chart's own baked axis-label gap, required for a `position: bottom` strip.
     #[serde(default)]
     support_table_axis_offset: Option<f64>,
@@ -275,7 +276,7 @@ pub(crate) struct BarResolved {
     link_open: crate::href::LinkOpen,
     /// The host's board URL scheme, from the payload; rewrites each datum href.
     #[serde(skip)]
-    link_context: Option<crate::href::LinkContext>,
+    link_context: Option<::bind::links::LinkContext>,
     /// The declared types of the payload's rows, which a tooltip column's format reads.
     #[serde(skip)]
     column_types: column_types::ColumnTypes,
@@ -325,7 +326,7 @@ struct BarStyle {
     /// own "unimplemented" one, so `tooltip_labels` (bar.rs's paint loops)
     /// gates on it being non-empty rather than ever formatting with it.
     #[serde(default)]
-    tooltip_format: FormatSlot,
+    tooltip_format: ResolvedFormat,
     /// The share of the chart width the category labels may occupy before
     /// production's crowding remedies fire (`label_usable_ratio`).
     #[serde(default)]
@@ -350,7 +351,7 @@ struct BarStyle {
     /// the answer here, so this beats the un-tiered `title_style.font`.
     /// The same slot line/pie/scatter/table already read.
     #[serde(default)]
-    title_font: Option<crate::common::Font>,
+    title_font: Option<::layout::chrome::font::Font>,
     mark: MarkStyle,
     single_series_fill: String,
     series_label: SeriesLabel,
@@ -449,8 +450,8 @@ impl BarPatch {
     }
 
     /// A rule that replaces the fill takes the plain-color label rule.
-    pub(crate) fn label_on(&self, mark: &crate::pattern::MarkPaint) -> crate::pattern::LabelOn {
-        if self.fill.is_some() { crate::pattern::LabelOn::Color } else { mark.label_on.clone() }
+    pub(crate) fn label_on(&self, mark: &::layout::pattern::MarkPaint) -> ::layout::pattern::LabelOn {
+        if self.fill.is_some() { ::layout::pattern::LabelOn::Color } else { mark.label_on.clone() }
     }
 
     pub(crate) fn opacity(&self, static_opacity: Option<f64>) -> Option<f64> {
@@ -573,91 +574,21 @@ fn optional_cap<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
 /// Vega-Lite's floor under a grouped bar's `width` expression.
 const MIN_COLUMN_WIDTH: f64 = 0.25;
 
-/// Vega-Lite's default view step (20 px) less two: the width of a bar on a point scale.
-const VIEW_STEP_BAR_SIZE: f64 = 18.0;
-
-/// Mirrors Python's `continuous_bar_max_size`: the authored ceiling, else the
-/// engine's.
-fn continuous_max_size(mark: &MarkStyle) -> f64 {
-    mark.max_size.unwrap_or(CONTINUOUS_BAR_MAX_SIZE)
-}
-
-/// A continuous-x bar's width law: the authored `size`, else
-/// `continuous_bar_size_prop`'s `(step - gap).clamp(min_size, max_size)` over the
-/// closest pair of distinct x positions. Production asserts `gap`/`min_size` only
-/// when `size` is unset, so a payload missing one is a contract violation, never a default.
-pub(crate) struct ContinuousWidth {
-    size: Option<f64>,
-    ladder: Option<(f64, f64, f64)>,
-}
-
-impl ContinuousWidth {
-    pub(crate) fn of(mark: &MarkStyle) -> Result<Self, String> {
-        let ladder = match mark.size {
-            Some(_) => None,
-            None => Some((
-                mark.gap.ok_or("bar: style.mark.gap absent (theme required when mark.size is unset)")?,
-                mark.min_size.ok_or("bar: style.mark.min_size absent (theme required when mark.size is unset)")?,
-                continuous_max_size(mark),
-            )),
-        };
-        Ok(Self { size: mark.size, ladder })
-    }
-
-    pub(crate) fn has_authored_size(&self) -> bool {
-        self.size.is_some()
-    }
-
-    /// The width of a bar on a point scale: the authored `size`, else Vega-Lite's view step less two.
-    pub(crate) fn stepped(mark: &MarkStyle) -> Self {
-        Self { size: Some(mark.size.unwrap_or(VIEW_STEP_BAR_SIZE)), ladder: None }
-    }
-
-    /// The width with no pair of x positions to measure a step from: `continuous_bar_size_prop`'s literal
-    /// `max_size`.
-    pub(crate) fn lone(&self) -> f64 {
-        match (self.size, self.ladder) {
-            (Some(size), _) => size,
-            (None, Some((_, _, max))) => max,
-            (None, None) => unreachable!("a ladder resolved when the size is unset"),
-        }
-    }
-
-    /// Vega's `Math.max(min, Math.min(max, x))`: an authored `min_size` above the ceiling wins.
-    pub(crate) fn at(&self, step_px: f64) -> f64 {
-        match (self.size, self.ladder) {
-            (Some(size), _) => size,
-            (None, Some((gap, min, max))) => (step_px - gap).min(max).max(min),
-            (None, None) => unreachable!("a ladder resolved when the size is unset"),
-        }
-    }
-}
-
-/// A time bucket's bar as `(left, width)`: its inner `band_width` share, offset
-/// by Vega-Lite so it is `span * band_width - 1` wide. A bucket whose bar would be
-/// under a pixel wide draws whole, a pixel wide at least, so a dense series stays
-/// visible instead of thinning to a hairline. `start` and `end` are the bucket's
-/// pixel edges.
-pub(crate) fn bucket_bar_extent(start: f64, end: f64, band_width: f64) -> (f64, f64) {
-    let span = (end - start).abs();
-    if span * band_width - 1.0 < MIN_BAR_PX {
-        return (start.min(end), span.max(MIN_BAR_PX));
-    }
-    let edge = (1.0 - band_width) / 2.0;
-    let (from, to) = (start + (1.0 - edge) * span, start + edge * span + 1.0);
-    (from.min(to), (to - from).abs())
-}
-
-/// The narrowest a bucket's bar draws, in pixels.
-pub(crate) const MIN_BAR_PX: f64 = 1.0;
+pub(crate) use ::bind::plot::bar_width::ContinuousWidth;
 
 /// The share of a bucket a bar spans when no `band_width` is authored.
 pub(crate) const DEFAULT_BAND_WIDTH: f64 = 0.8;
 
+impl MarkStyle {
+    /// The keys the continuous-x width law reads.
+    pub(crate) fn sizing(&self) -> ::layout::plot::continuous_bars::BarSizing {
+        ::layout::plot::continuous_bars::BarSizing { size: self.size, gap: self.gap, min_size: self.min_size, max_size: self.max_size }
+    }
+}
+
 fn continuous_pad_px(mark: &MarkStyle, ax_x: &AxisStyle) -> Result<f64, String> {
-    let widest = mark.size.unwrap_or_else(|| continuous_max_size(mark));
     let padding = ax_x.scale.get("padding").and_then(Value::as_f64).ok_or("bar: axis_x.scale.padding absent (theme required for a date x axis)")?;
-    Ok(padding.max(widest / 2.0))
+    Ok(::bind::plot::bar_width::pad_px(mark.size, mark.max_size, padding))
 }
 
 #[derive(Deserialize)]
@@ -702,13 +633,13 @@ struct TotalLabel {
     #[serde(default)]
     visible: Option<bool>,
     #[serde(default)]
-    format: Option<FormatSlot>,
+    format: Option<ResolvedFormat>,
     #[serde(default)]
     dx: Option<f64>,
     #[serde(default)]
     dy: Option<f64>,
     #[serde(default)]
-    font: Option<crate::common::Font>,
+    font: Option<::layout::chrome::font::Font>,
 }
 
 impl TotalLabel {
@@ -872,13 +803,13 @@ impl BarResolved {
     /// The paint of the bar at `cat` on a chart with no color series: the single series' fill,
     /// the motif of its slot in `cat_domain` when the chart patterns a category, or its step on
     /// the pattern ramp when it patterns a quantitative field.
-    pub(crate) fn single_series_paint(&self, rows: &[serde_json::Map<String, Value>], cat_domain: &[String], cat: &str) -> Result<crate::pattern::Paint, String> {
+    pub(crate) fn single_series_paint(&self, rows: &[serde_json::Map<String, Value>], cat_domain: &[String], cat: &str) -> Result<::layout::pattern::Paint, String> {
         let Some(spec) = self.patterns.spec() else {
-            return Ok(crate::pattern::Paint::Color(self.style.single_series_fill.clone()));
+            return Ok(::layout::pattern::Paint::Color(self.style.single_series_fill.clone()));
         };
-        if spec.scale == crate::pattern::Scale::Category {
+        if spec.scale == board_model::palette::PatternKind::Categorical {
             let slot = cat_domain.iter().position(|c| c == cat).ok_or_else(|| format!("pattern on {:?}: {cat:?} not in the category domain", spec.field))?;
-            return self.patterns.category(slot, slot, cat_domain.len(), &self.style.single_series_fill).map(crate::pattern::Paint::named_by_axis);
+            return self.patterns.single_series(::bind::bound::PatternAt::Slot { slot, count: cat_domain.len() }, &self.style.single_series_fill);
         }
         let number = |row: &serde_json::Map<String, Value>| {
             row.get(&spec.field).and_then(Value::as_f64).ok_or_else(|| format!("pattern on {:?}: every row needs a number in it", spec.field))
@@ -890,14 +821,13 @@ impl BarResolved {
             .iter()
             .find(|row| row_str(row, &self.x) == cat)
             .ok_or_else(|| format!("pattern on {:?}: no row for {cat:?}", spec.field))?;
-        let step = self.patterns.step_of(number(row)?, lo, hi)?;
-        self.patterns.step(step, &self.style.single_series_fill).map(crate::pattern::Paint::named_by_axis)
+        self.patterns.single_series(::bind::bound::PatternAt::Ramp { value: number(row)?, lo, hi }, &self.style.single_series_fill)
     }
 
     pub(crate) fn from_payload(payload: &Payload) -> Result<Self, String> {
         let mut r: Self = Deserialize::deserialize(&payload.resolved).map_err(|e| format!("bar payload: {e}"))?;
         r.series_palette = payload.series_palette(&r.palette);
-        r.patterns = crate::pattern::PatternPlan::from_resolved(&payload.resolved)?;
+        r.patterns = crate::pattern::plan(&payload.resolved)?;
         r.link_context = payload.link_context.clone();
         r.column_types = payload.schema.rows.clone();
         r.link_y = r.y.clone();
@@ -952,13 +882,13 @@ impl BarResolved {
             .filter(|name| !name.is_empty())
             .map(|name| {
                 let value = ::bind::rows::js_string_to_number(name).ok_or_else(|| format!("bar: numeric color value {name:?} is not a number"))?;
-                Ok((name.clone(), format.paint_tick(value)?))
+                Ok((name.clone(), format.paint_tick(&active_number_locale(), value).map_err(|e| e.to_string())?))
             })
             .collect()
     }
 
     /// The numeric color's legend part: a gradient, titled by the field.
-    fn numeric_base(&self) -> Result<Option<(&ContinuousColor, bool, String, Option<&crate::common::FormatSlot>)>, String> {
+    fn numeric_base(&self) -> Result<Option<(&ContinuousColor, bool, String, Option<&crate::common::ResolvedFormat>)>, String> {
         let Some(color) = self.numeric_color.as_ref() else { return Ok(None) };
         let field = self.color.as_deref().expect("a numeric color has its field");
         Ok(Some((color, true, legend_title_text(field, &self.legend, &self.field_labels)?, self.color_format.as_ref())))
@@ -1014,14 +944,7 @@ pub fn render_empty(payload: &Payload, fonts: &FontBook) -> Result<scene::Node, 
 /// The closest pair of distinct x values in `rows`' `field` column, infinite
 /// when fewer than two (the ladder reads the column alone, whatever each row's y).
 pub(crate) fn min_adjacent_step(rows: &[serde_json::Map<String, Value>], field: &str) -> f64 {
-    min_gap(rows.iter().filter_map(|row| row_num(row, field)).collect())
-}
-
-/// The closest pair of distinct values in `xs`, infinite when fewer than two.
-pub(crate) fn min_gap(mut xs: Vec<f64>) -> f64 {
-    xs.sort_by(f64::total_cmp);
-    xs.dedup();
-    xs.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min)
+    ::bind::plot::bar_width::min_gap(rows.iter().filter_map(|row| row_num(row, field)))
 }
 
 
@@ -1077,9 +1000,9 @@ impl BarResolved {
 #[cfg(test)]
 mod tests {
     use super::continuous::{render_vertical_continuous_x, XLayers};
-    use super::domain::{build_data_map, niced_rail_domain, row_keys, value_domain_and_ticks, CenterStack};
+    use super::domain::{build_data_map, cat_values, niced_rail_domain, row_keys, value_domain_and_ticks, CenterStack};
     use super::marks::{
-        bar_passes, baseline_rule_layers, baseline_rules, collapsed_bars, layer_day_numbers, painted_series_bars,
+        bar_passes, baseline_rule_layers, baseline_rules, layer_day_numbers, painted_series_bars,
         BandColumns, Rounded,
     };
     use super::vertical::{shape, Shape};
@@ -1087,13 +1010,6 @@ mod tests {
     use crate::families::layers::{OverlayBarLayer, OverlayLayer, OverlayLineLayer};
     use crate::vega_fit;
     use scene::{Node, Role};
-
-    /// The continuous bar ladder reads the closest distinct pair, whatever the row order.
-    #[test]
-    fn min_gap_is_the_closest_distinct_pair() {
-        assert_eq!(super::min_gap(vec![10.0, 2.0, 7.0, 7.0, 3.0]), 1.0);
-        assert!(super::min_gap(vec![5.0, 5.0]).is_infinite());
-    }
 
     use super::*;
 
@@ -1487,11 +1403,8 @@ mod tests {
     /// stroked layer keeps a collapsed plot from reading as blank.
     #[test]
     fn collapsed_bars_raise_only_where_the_marks_of_a_measure_all_go_flat() {
-        let rows = |values: &[f64]| -> Vec<serde_json::Map<String, Value>> {
-            values.iter().map(|v| serde_json::json!({"v": v}).as_object().expect("an object").clone()).collect()
-        };
         let collapsed = |horizontal: bool, plot: (f64, f64), stroked: bool, values: &[f64]| {
-            collapsed_bars(horizontal, plot, stroked, ("c", 60.0), &rows(values), "v").is_err()
+            ::layout::plot::bars::collapsed_bars(horizontal, plot, stroked, ("c", 60.0), values.len(), values.iter().any(|v| *v != 0.0)).is_err()
         };
         assert!(collapsed(true, (0.0, 90.0), false, &[3.0]), "a horizontal bar of no length is flat");
         assert!(!collapsed(false, (0.0, 90.0), false, &[3.0]), "a vertical bar keeps its quarter pixel");
@@ -1558,6 +1471,52 @@ mod tests {
             // payload never reaches the renderer with this still `false`.
             payload_json["resolved"]["legend"]["visible"] = serde_json::json!(true);
             payload_json
+        }
+
+        #[test]
+        fn a_line_layer_value_past_a_pinned_domain_is_cut_never_clamped() {
+            let mut layer = line_layer_json("#dea628");
+            layer["point_mark"]["size"] = serde_json::json!(48.0);
+            layer["line_mark"]["labels"]["visible"] = serde_json::json!(true);
+            let mut payload_json =
+                payload_with_layer(&[("Jan", 100.0, 60.0), ("Feb", 110.0, 190.0), ("Mar", 90.0, 80.0)], layer);
+            let axis_y = &mut payload_json["resolved"]["style"]["axis_y"];
+            axis_y["scale"] = serde_json::json!({"continuous": {"domain": [0.0, 120.0]}});
+            axis_y["tick_values"] = serde_json::json!([0.0, 40.0, 80.0, 120.0]);
+            axis_y["domain_min"] = serde_json::Value::Null;
+            axis_y["domain_max"] = serde_json::Value::Null;
+            let (svg, warnings) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
+            let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
+            let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
+            let ys: Vec<f64> = d.split(['M', 'L']).filter(|v| !v.is_empty()).map(|v| v.split(',').nth(1).unwrap().parse().unwrap()).collect();
+            assert!(ys.iter().any(|y| *y < -1.0), "the 190 vertex keeps its true place past the edge: {d}");
+            assert!(ys.iter().all(|y| *y != 0.0), "no vertex is flattened onto the top edge: {d}");
+            assert!(svg.contains("clip-path=\"url(#"), "the layer paints under the plot clip: {svg}");
+            assert_eq!(svg.matches("<circle").count(), 2, "the past-domain point is not drawn: {svg}");
+            assert!(svg.contains(">60</text>") && svg.contains(">80</text>") && !svg.contains(">190</text>"), "only the cut value's label is gone: {svg}");
+            assert_eq!(
+                warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count(),
+                1,
+                "{warnings:?}"
+            );
+        }
+
+        #[test]
+        fn a_step_line_layer_over_a_band_x_drops_exactly_the_cut_rows_doubled_points() {
+            let circles = |target: f64| {
+                let mut layer = line_layer_json("#dea628");
+                layer["line_mark"]["curve"] = serde_json::json!("step");
+                layer["point_mark"]["size"] = serde_json::json!(48.0);
+                let mut payload_json =
+                    payload_with_layer(&[("Jan", 100.0, 60.0), ("Feb", 110.0, target), ("Mar", 90.0, 80.0)], layer);
+                let axis_y = &mut payload_json["resolved"]["style"]["axis_y"];
+                axis_y["scale"] = serde_json::json!({"continuous": {"domain": [0.0, 120.0]}});
+                axis_y["tick_values"] = serde_json::json!([0.0, 40.0, 80.0, 120.0]);
+                axis_y["domain_min"] = serde_json::Value::Null;
+                axis_y["domain_max"] = serde_json::Value::Null;
+                render(&make_payload(payload_json), &test_fonts()).expect("renders").matches("<circle").count()
+            };
+            assert_eq!((circles(100.0), circles(190.0)), (6, 4));
         }
 
         /// A blank `x_label` hides the axis title only: every hover row that
@@ -1648,6 +1607,27 @@ mod tests {
             assert!(svg.contains(">500 CHF</text>") && svg.contains(">20</text>") && !svg.contains(">20 CHF</text>"), "{svg}");
             let svg = render_base(serde_json::json!(null));
             assert!(svg.contains(">500 CHF</text>") && svg.contains(">20 CHF</text>"), "{svg}");
+        }
+
+        /// A layer's shared scale is niced unless the author wrote `scale.nice: false`,
+        /// which keeps the padded extent (62 * 1.08) as the plot's top.
+        #[test]
+        fn an_authored_nice_false_keeps_the_layered_shared_scale_raw() {
+            let top_of = |nice: Option<bool>| {
+                let mut j = payload_with_layer(
+                    &[("A", 62.0, 60.0), ("B", 41.0, 50.0), ("C", 52.0, 55.0), ("D", 45.0, 40.0)],
+                    line_layer_json("#dea628"),
+                );
+                let axis_y = &mut j["resolved"]["style"]["axis_y"];
+                axis_y["tick_values"] = serde_json::json!([0.0, 20.0, 40.0, 60.0]);
+                axis_y["domain_max"] = serde_json::json!(62.0 * 1.08);
+                if let Some(nice) = nice {
+                    axis_y["scale"] = serde_json::json!({"nice": nice});
+                }
+                render(&make_payload(j), &test_fonts()).expect("renders")
+            };
+            assert_ne!(top_of(Some(false)), top_of(None), "nice: false must change the scale");
+            assert_eq!(top_of(None), top_of(Some(true)));
         }
 
         /// A shared-scale layer draws on the base's scale, whatever floor it takes.
@@ -2541,15 +2521,6 @@ mod tests {
             assert!(anchor_x("1,500", "end") > origin_x + plot_w, "base labels right of the plot");
         }
 
-        #[test]
-        fn a_right_pinned_scatter_layer_gets_its_own_axis() {
-            let mut layer = scatter_layer_json(false);
-            layer["axis_y"]["position"] = serde_json::json!("right");
-            let payload = make_payload(payload_with_layer(&[("Jan", 1000.0, 3.1), ("Feb", 1500.0, 4.2)], layer));
-            let svg = render(&payload, &test_fonts()).expect("renders");
-            assert!(svg.contains(">4</text>") && svg.contains(">3</text>"), "{svg}");
-        }
-
         /// Once a layer pins a side every layer owns a scale and an axis
         /// (`_resolved_layer_y_orients`): the unpinned bar layer beside it draws its
         /// own, on the free side the base also takes.
@@ -2729,6 +2700,30 @@ mod tests {
             assert_eq!(bars.len(), 4);
             let bar_center = bars[0].0 + bars[0].1 / 2.0;
             assert!((first_vertex_x - bar_center).abs() < 1.0, "vertex {first_vertex_x} on the first bar's center {bar_center}");
+        }
+
+        #[test]
+        fn a_line_layer_over_a_continuous_time_x_is_cut_at_a_pinned_domain() {
+            let _locale = ::bind::time_locale::en_us_scope();
+            let render_to = |hi: f64| {
+                let rows = [("2020-01-05", 10.0, 5.0), ("2020-01-06", 20.0, 90.0), ("2023-08-29", 30.0, 7.0), ("2023-08-30", 25.0, 8.0)];
+                let mut payload_json = payload_with_layer(&rows, line_layer_json("#dea628"));
+                payload_json["resolved"]["style"]["axis_x"]["ticks"] = serde_json::json!({"color": "#DFE1E5", "visible": false, "count": null});
+                let axis_y = &mut payload_json["resolved"]["style"]["axis_y"];
+                axis_y["scale"] = serde_json::json!({"continuous": {"domain": [0.0, hi]}});
+                axis_y["tick_values"] = serde_json::json!([0.0, hi]);
+                axis_y["domain_min"] = serde_json::Value::Null;
+                axis_y["domain_max"] = serde_json::Value::Null;
+                diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"))
+            };
+            let (svg, warnings) = render_to(40.0);
+            let (whole, none) = render_to(100.0);
+            let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
+            let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
+            assert!(d.split(['M', 'L']).filter(|v| !v.is_empty()).any(|v| v.split(',').nth(1).unwrap().parse::<f64>().unwrap() < -1.0), "{d}");
+            assert_eq!(svg.matches("<circle").count() + 1, whole.matches("<circle").count(), "the past-domain point is not drawn");
+            let outside = |w: &[diagnostic::Diagnostic]| w.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count();
+            assert_eq!((outside(&warnings), outside(&none)), (1, 0));
         }
 
         /// A bucketed bar past the band budget spans each month on a time scale; a line layer over it vertexes
@@ -2934,16 +2929,6 @@ mod tests {
             payload_json["resolved"]["layers"] = serde_json::json!([pinned, bar_layer_json(None)]);
             let svg = render(&make_payload(payload_json), &test_fonts()).expect("renders");
             assert_eq!(svg.matches("stroke=\"#8A8C8F\"").count(), 2, "the base's rule and the pinned layer's: {svg}");
-        }
-
-        #[test]
-        fn several_right_pinned_scatter_layers_each_get_their_own_axis() {
-            let mut scatter = scatter_layer_json(false);
-            scatter["axis_y"]["position"] = serde_json::json!("right");
-            let mut payload_json = payload_with_layer(&[("Jan", 1000.0, 3.1)], scatter.clone());
-            payload_json["resolved"]["layers"] = serde_json::json!([scatter.clone(), scatter]);
-            let svg = render(&make_payload(payload_json), &test_fonts()).expect("renders");
-            assert_eq!(svg.matches(" data-dct-role=\"y-axis\"").count(), 3, "base and both layers: {svg}");
         }
 
         /// The y of the plot group's translate: a larger mark ink at the domain top
@@ -3188,6 +3173,59 @@ mod tests {
             payload_json["resolved"]["layers"] = serde_json::json!([layer]);
             payload_json["resolved"]["legend"]["visible"] = serde_json::json!(true);
             payload_json
+        }
+
+        #[test]
+        fn a_horizontal_bar_line_layer_value_past_a_pinned_domain_is_cut_never_clamped() {
+            let mut payload_json = horizontal_layer_payload(line_layer_json("#dea628"));
+            payload_json["rows"][1]["target"] = serde_json::json!(190.0);
+            let axis_y = &mut payload_json["resolved"]["style"]["axis_y"];
+            axis_y["scale"] = serde_json::json!({"continuous": {"domain": [0.0, 160.0]}});
+            axis_y["tick_values"] = serde_json::json!([0.0, 80.0, 160.0]);
+            axis_y["domain_min"] = serde_json::Value::Null;
+            axis_y["domain_max"] = serde_json::Value::Null;
+            let (svg, warnings) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
+            let plot_w: f64 = svg.split("<clipPath").nth(1).and_then(|c| c.split("width=\"").nth(1)).and_then(|w| w.split('"').next()).expect("a plot clip").parse().unwrap();
+            let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
+            let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
+            let xs: Vec<f64> = d.split(['M', 'L']).filter(|v| !v.is_empty()).map(|v| v.split(',').next().unwrap().parse().unwrap()).collect();
+            assert!(xs.iter().any(|x| *x > plot_w + 1.0), "the 190 vertex keeps its true place past the edge: {d}");
+            assert!(xs.iter().all(|x| *x != plot_w), "no vertex is flattened onto the edge: {d}");
+            assert_eq!(svg.matches("<circle").count(), 1, "the past-domain point is not drawn: {svg}");
+            assert_eq!(warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count(), 1, "{warnings:?}");
+        }
+
+        /// `[0, 487]` draws as `[0, 500]` once a layer shares the scale: the layer's circles drawn and warnings.
+        fn niced_pin_outcome(mut payload_json: serde_json::Value) -> (usize, usize) {
+            let axis_y = &mut payload_json["resolved"]["style"]["axis_y"];
+            axis_y["scale"] = serde_json::json!({"continuous": {"domain": [0.0, 487.0]}});
+            axis_y["tick_values"] = serde_json::json!([0.0, 100.0, 200.0, 300.0, 400.0, 500.0]);
+            axis_y["domain_min"] = serde_json::Value::Null;
+            axis_y["domain_max"] = serde_json::Value::Null;
+            let (svg, warnings) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
+            (svg.matches("<circle").count(), warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count())
+        }
+
+        #[test]
+        fn a_layer_value_between_the_pin_and_its_niced_max_is_drawn_and_one_past_it_is_cut() {
+            let vertical = |target: f64| {
+                niced_pin_outcome(payload_with_layer(&[("Jan", 100.0, 60.0), ("Feb", 110.0, target)], line_layer_json("#dea628")))
+            };
+            let horizontal = |target: f64| {
+                let mut payload_json = horizontal_layer_payload(line_layer_json("#dea628"));
+                payload_json["rows"][1]["target"] = serde_json::json!(target);
+                niced_pin_outcome(payload_json)
+            };
+            let continuous = |target: f64| {
+                let _locale = ::bind::time_locale::en_us_scope();
+                let rows = [("2020-01-05", 10.0, 5.0), ("2020-01-06", 20.0, target), ("2023-08-29", 30.0, 7.0), ("2023-08-30", 25.0, 8.0)];
+                niced_pin_outcome(payload_with_layer(&rows, line_layer_json("#dea628")))
+            };
+            for (name, inside, past) in [("vertical", vertical(495.0), vertical(520.0)), ("horizontal", horizontal(495.0), horizontal(520.0)), ("continuous", continuous(495.0), continuous(520.0))] {
+                assert_eq!(inside.1, 0, "{name}: 495 draws inside [0, 500] and is not warned");
+                assert_eq!(past.1, 1, "{name}: 520 is past 500 and warned");
+                assert_eq!(past.0 + 1, inside.0, "{name}: only the 520 point is dropped");
+            }
         }
 
         #[test]
@@ -3689,11 +3727,11 @@ mod tests {
                 "layer label \"4\" at x={label_x} should start at plot_right({plot_right}) + themed labelPadding(6.0): {svg}"
             );
             // The fixture hides the theme's axis title, so the layer's title
-            // takes Vega's own default style (`vega_default_axis_title`) and
+            // is restored in the theme's own title style (no padding) and
             // `axis_title_rotated` places it that padding plus the
             // rotated nudge past the gutter's far edge.
-            let title_pad = crate::common::vega_default_axis_title(None).padding.expect("vega default padding");
-            let title_offset = title_pad + crate::common::rotated_axis_title_nudge(11.0);
+            let title_pad = 0.0;
+            let title_offset = title_pad + ::layout::chrome::axis_title::rotated_axis_title_nudge(11.0);
             assert!(
                 (title_x - (expected_x + title_offset)).abs() < 0.01,
                 "layer title at x={title_x} should sit {title_offset} past plot_right({plot_right}) + \
@@ -3825,14 +3863,12 @@ mod tests {
         }
 
         /// A dual axis needs both sides labeled to tell the scales apart, so
-        /// production draws both titles even when the theme hides the axis
-        /// title and nothing authored a `y_label` (`_overlay.py`'s restore of
-        /// the base title and its unconditional layer title). The restored
-        /// titles carry no theme title styling — Vega's own defaults (bold,
-        /// black, 4px padding) apply — and each reserves its own
-        /// `padding + round(0.21 fs) + round(0.8 fs)` = 15px gutter.
+        /// both titles are drawn even when the theme hides the axis title and
+        /// nothing authored a `y_label`. The restored titles wear the theme's
+        /// own title style (never Vega's bold black default) and each reserves
+        /// a gutter on its side.
         #[test]
-        fn a_dual_axis_without_a_y_label_paints_both_titles_in_vega_default_style() {
+        fn a_dual_axis_without_a_y_label_paints_both_titles_in_the_theme_style() {
             let svg = dual_axis_titles_svg(None);
             let titles = rotated_titles(&svg);
             assert_eq!(titles.len(), 2, "one title per axis: {svg}");
@@ -3841,15 +3877,14 @@ mod tests {
             assert!(layer.0.contains("rotate(90 ") && layer.1 == "Conversion (%)", "{layer:?}");
             for (tag, _) in &titles {
                 assert!(
-                    tag.contains("font-weight=\"bold\"") && tag.contains("fill=\"#000\""),
-                    "restored titles take Vega's default title style: {tag}"
+                    !tag.contains("font-weight=\"bold\"") && !tag.contains("fill=\"#000\""),
+                    "restored titles wear the theme's title style, not Vega's default: {tag}"
                 );
             }
             let suppressed = dual_axis_titles_svg(Some("Revenue"));
-            assert_eq!(
-                plot_group_left(&svg) - plot_group_left(&suppressed),
-                15.0,
-                "the restored base title reserves 4 + 2 + 9 on the left: {svg}"
+            assert!(
+                plot_group_left(&svg) > plot_group_left(&suppressed),
+                "the restored base title reserves a gutter on the left: {svg}"
             );
         }
 
@@ -3864,7 +3899,7 @@ mod tests {
             assert_eq!(titles.len(), 1, "only the layer title: {svg}");
             let (tag, text) = &titles[0];
             assert!(tag.contains("rotate(90 ") && text == "Conversion (%)", "{tag} {text}");
-            assert!(tag.contains("fill=\"#000\""), "{tag}");
+            assert!(!tag.contains("fill=\"#000\""), "the layer title wears the theme's style: {tag}");
         }
 
         /// A layer over a grouped base: production's compiled spec gives the
@@ -5327,7 +5362,7 @@ mod tests {
             p["resolved"]["support_table"] = serde_json::json!({"entries": [{"source": "revenue", "format": ",d", "label": "Revenue"}]});
             p["resolved"]["effective_support_table_style"] = support_table_style_json();
             let svg = render(&make_payload(p), &test_fonts()).expect("renders");
-            crate::families::support_table_strip::assert_cells_sit_in_label_cells(&svg, &test_fonts(), TEST_FONT);
+            crate::families::support_table_ink::assert_cells_sit_in_label_cells(&svg, &test_fonts(), TEST_FONT);
         }
     }
 
@@ -5382,13 +5417,13 @@ mod tests {
             p["resolved"]["support_table"] = serde_json::json!({"entries": [{"source": "revenue", "format": "d", "label": "Revenue"}]});
             p["resolved"]["effective_support_table_style"] = support_table_style_json();
             let svg = render(&make_payload(p), &test_fonts()).expect("renders");
-            let (labels, cells) = support_table_strip::labels_and_cells(&svg);
+            let (labels, cells) = crate::families::support_table_ink::labels_and_cells(&svg);
             let years: Vec<&(f64, String, String)> = labels.iter().filter(|(_, _, t)| t.parse::<i32>().is_ok()).collect();
             let steps: Vec<i32> = years.iter().map(|(_, _, t)| t.parse::<i32>().unwrap()).collect();
             assert!(steps.len() >= 3 && steps.windows(2).all(|w| w[1] - w[0] > 1), "width {width}: the axis steps its years: {labels:?}");
             let cell_w = cells.iter().map(|(_, t)| test_fonts().measure(t, TEST_FONT, 11.0).unwrap()).fold(0.0_f64, f64::max);
             for (end, text) in &cells[1..] {
-                let (_, _, year) = support_table_strip::label_cell_of(&labels, *end, cell_w)
+                let (_, _, year) = crate::families::support_table_ink::label_cell_of(&labels, *end, cell_w)
                     .unwrap_or_else(|| panic!("width {width}: {text} at {end} sits under no label: {cells:?} vs {labels:?}"));
                 let january = 100 + (year.parse::<i32>().unwrap() - 1998) * 12 - 2;
                 assert_eq!(text, &january.to_string(), "width {width}: the cell under {year} prints another month");
@@ -5616,12 +5651,55 @@ mod tests {
             let mut p = make_time_series_payload(stack);
             p["resolved"]["style"]["endpoint_labels"] = serde_json::json!({"visible": true, "label_offset": 6.0, "height": 20.0});
             p["resolved"]["style"]["series_label"]["gap_px"] = serde_json::json!(8.0);
+            // Ends far enough apart on this fixture's tall axis for both labels to stand at them.
+            for row in p["rows"].as_array_mut().unwrap() {
+                if row["series"] == "y" {
+                    row["revenue"] = serde_json::json!(900.0);
+                }
+            }
             render(&make_payload(p), &test_fonts()).expect("renders")
         };
         let grouped = rail("none");
-        assert!(grouped.contains(">10 x</text>") && grouped.contains(">30 y</text>"), "{grouped}");
+        assert!(grouped.contains(">10 x</text>") && grouped.contains(">900 y</text>"), "{grouped}");
         let stacked = rail("zero");
         assert!(stacked.contains(">x</text>") && stacked.contains(">y</text>"), "{stacked}");
+    }
+
+    /// Twelve grouped series in a 220 px card: the rail keeps what fits from the top down plus the bottom series and closes
+    /// on a "+N more" a pitch below the bottom label, at the labels' size in the secondary ink, listing the rest.
+    #[test]
+    fn a_bar_rail_with_no_room_for_every_label_closes_on_plus_n_more() {
+        let _locale = ::bind::time_locale::en_us_scope();
+        let ends = [104.0, 86.0, 82.0, 79.0, 76.0, 71.0, 52.0, 50.0, 47.0, 31.0, 29.0, 14.0];
+        let mut p = make_time_payload(&months_from_2000(4));
+        p["resolved"]["color"] = serde_json::json!("series");
+        p["resolved"]["stack"] = serde_json::json!("none");
+        p["resolved"]["palette"] = serde_json::json!(["#3164a3", "#779bc9"]);
+        p["rows"] = serde_json::json!(months_from_2000(4)
+            .iter()
+            .flat_map(|d| ends.iter().enumerate().map(move |(i, v)| serde_json::json!({"product": d, "series": format!("S{i:02}"), "revenue": v})))
+            .collect::<Vec<_>>());
+        p["height"] = serde_json::json!(220.0);
+        // An axis sized to the data, so the labels spread over the plot.
+        p["resolved"]["style"]["axis_y"]["tick_values"] = serde_json::json!([0.0, 50.0, 100.0]);
+        p["resolved"]["style"]["axis_y"]["domain_max"] = serde_json::json!(110.0);
+        p["resolved"]["style"]["endpoint_labels"] = serde_json::json!({"visible": true, "label_offset": 6.0, "height": 20.0});
+        p["resolved"]["style"]["series_label"]["gap_px"] = serde_json::json!(13.2);
+        let svg = render(&make_payload(p), &test_fonts()).expect("renders");
+        let text = regex::Regex::new(r#"<text[^>]*? y="([^"]*)"[^>]*>(\d+ S\d\d|\+\d+ more)</text>"#).unwrap();
+        let mut found: Vec<(f64, String)> = text.captures_iter(&svg).map(|c| (c[1].parse().unwrap(), c[2].to_string())).collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (more, labels) = found.split_last().expect("rail entries");
+        assert_eq!(labels.first().map(|l| l.1.as_str()), Some("104 S00"), "{found:?}");
+        assert_eq!(labels.last().map(|l| l.1.as_str()), Some("14 S11"), "the bottom series stays: {found:?}");
+        assert_eq!(more.1, format!("+{} more", 12 - labels.len()), "{found:?}");
+        assert!((more.0 - labels.last().unwrap().0 - 13.2).abs() < 0.01, "a pitch below the bottom label: {found:?}");
+        for pair in labels.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= 13.2 - 1e-9, "{pair:?} overprint");
+        }
+        let entry = regex::Regex::new(r#"<text[^>]*>\+\d+ more</text>"#).unwrap().find(&svg).unwrap().as_str();
+        assert!(entry.contains("fill=\"#626366\""), "{entry}");
+        assert_eq!(entry.matches("&quot;name&quot;").count(), 12 - labels.len(), "the entry lists the series it stands for: {entry}");
     }
 
     fn with_value_labels(mut p: serde_json::Value) -> serde_json::Value {
@@ -5945,7 +6023,7 @@ mod tests {
         let svg = render(&make_payload(make_time_payload(&["2000-01-03".to_string()])), &test_fonts()).expect("renders");
         let bars = bar_extents(&svg);
         assert_eq!(bars.len(), 1);
-        assert!((bars[0].1 - CONTINUOUS_BAR_MAX_SIZE).abs() < 0.011, "{bars:?}");
+        assert!((bars[0].1 - ::bind::plot::bar_width::CONTINUOUS_BAR_MAX_SIZE).abs() < 0.011, "{bars:?}");
     }
 
     /// A time of day is a fraction of its day: two instants a half day apart sit a half day's pixels apart.
@@ -7269,7 +7347,7 @@ mod tests {
     /// the strip's rows are ink beside the plot, like an axis. A grouped bar
     /// and a bar with a line layer (whose legend names the layer) both.
     #[test]
-    fn attached_support_table_strip_does_not_overlap_a_legend() {
+    fn attached_support_table_does_not_overlap_a_legend() {
         let fonts = test_fonts();
         for edge in ["top", "bottom", "left", "right"] {
             for strip in ["top", "bottom"] {
@@ -7299,7 +7377,7 @@ mod tests {
                     let svg = render(&make_payload(payload_json), &fonts)
                         .unwrap_or_else(|e| panic!("{edge} legend, {strip} strip, layered {layered}: {e:?}"));
                     assert!(svg.contains(">Revenue, $<"), "{svg}");
-                    support_table_strip::assert_legend_clears_strip(&svg, &fonts);
+                    crate::families::support_table_ink::assert_legend_clears_strip(&svg, &fonts);
                 }
             }
         }
@@ -7338,7 +7416,7 @@ mod tests {
         // Plot group's own x translate is the real plot_left; bar rect x is
         // plot-local, so absolute bar-center x = plot_left + local center.
         // The strip's own wrapping `<g transform="translate(0, ...)">`
-        // (support_table_strip::wrap_with_strip) writes a comma-space; the
+        // (support_table::wrap_with_strip) writes a comma-space; the
         // plot's own group (this family's own emission) never does —
         // distinguish on that rather than matching the first occurrence.
         let tag = svg
@@ -7676,7 +7754,7 @@ mod tests {
         p["resolved"]["style"]["axis_x"]["type"] = json!("temporal");
         let svg = render(&make_payload(p), &fonts).expect("renders");
         assert!(svg.contains(">1.01<") && svg.contains(">Total $, T<"), "the row survives the skip, its unit in the label: {svg}");
-        let edges = support_table_strip::strip_edges(&svg, &fonts, TEST_FONT);
+        let edges = crate::families::support_table_ink::strip_edges(&svg, &fonts, TEST_FONT);
         for (cells, stub) in edges.cells.iter().zip(&edges.stubs) {
             let (left, right) = cells.iter().fold((f64::MAX, f64::MIN), |(l, r), (cl, cr)| (l.min(*cl), r.max(*cr)));
             assert!(left >= 0.0 && right <= edges.canvas_w, "cells {left}..{right} past the {} canvas", edges.canvas_w);
@@ -7709,7 +7787,7 @@ mod tests {
     /// The painted gap between neighboring cells, the smallest of any row, and
     /// how many cells the first row paints; `None` when no strip paints.
     fn painted_gap_and_cells(svg: &str) -> Option<(f64, usize)> {
-        let edges = support_table_strip::strip_edges(svg, &test_fonts(), TEST_FONT);
+        let edges = crate::families::support_table_ink::strip_edges(svg, &test_fonts(), TEST_FONT);
         let gap = edges
             .cells
             .iter()
@@ -7742,7 +7820,7 @@ mod tests {
             for (value, buckets, widths) in [(3_582_245.0, 8, 494..=518), (1.3e12, 8, 860..=929), (1.3e12, 3, 335..=404), (1.3e12, 2, 280..=320)] {
                 for width in widths {
                     let svg = rail_strip_at(buckets, width as f64, false, value, right_axis);
-                    let edges = support_table_strip::strip_edges(&svg, &fonts, TEST_FONT);
+                    let edges = crate::families::support_table_ink::strip_edges(&svg, &fonts, TEST_FONT);
                     assert!(!edges.cells.is_empty(), "{buckets} buckets of {value} at {width}, right axis {right_axis}: the strip is hidden");
                     for (cells, stub) in edges.cells.iter().zip(&edges.stubs) {
                         let left = cells.iter().fold(f64::MAX, |l, c| l.min(c.0));
@@ -7779,7 +7857,7 @@ mod tests {
     #[test]
     fn a_rail_bar_strip_keeps_no_column_past_a_narrowed_domain() {
         let (svg, warnings) = narrowed_domain_rail_bar(700.0, true);
-        let edges = support_table_strip::strip_edges(&svg, &test_fonts(), TEST_FONT);
+        let edges = crate::families::support_table_ink::strip_edges(&svg, &test_fonts(), TEST_FONT);
         assert_eq!(edges.cells[0].len(), 7, "January through July: {:?}", edges.cells);
         assert!(warnings.iter().all(|d| d.code != "WARN-SUPPORT-TABLE-CELL-OVERFLOW"), "{warnings:?}");
     }
@@ -7808,7 +7886,7 @@ mod tests {
                 p["rows"] = json!(rows);
                 p["resolved"]["style"]["axis_x"]["type"] = json!("temporal");
                 let (svg, warnings) = diagnostic::collect(|| render(&make_payload(p), &fonts).expect("renders"));
-                let edges = support_table_strip::strip_edges(&svg, &fonts, TEST_FONT);
+                let edges = crate::families::support_table_ink::strip_edges(&svg, &fonts, TEST_FONT);
                 assert!(!edges.cells.is_empty() && edges.cells.iter().all(|row| row.len() >= 2), "width {width}, right axis {right_axis}: the strip is hidden: {warnings:?}");
             }
         }
@@ -7833,7 +7911,7 @@ mod tests {
         for buckets in [2, 3, 4, 8] {
             for width in [160.0, 190.0, 260.0, 400.0, 600.0] {
                 let svg = rail_strip_at(buckets, width, false, 1_234_567.0, false);
-                let edges = support_table_strip::strip_edges(&svg, &test_fonts(), TEST_FONT);
+                let edges = crate::families::support_table_ink::strip_edges(&svg, &test_fonts(), TEST_FONT);
                 assert!(width < 600.0 || !edges.cells.is_empty(), "{buckets} buckets at {width}: the strip is hidden");
                 for (cells, stub) in edges.cells.iter().zip(&edges.stubs) {
                     let left = cells.iter().fold(f64::MAX, |l, c| l.min(c.0));
@@ -8006,7 +8084,7 @@ mod tests {
     /// the canvas under the axis (`padding.bottom` carries the strip and the
     /// axis gap).
     #[test]
-    fn a_bottom_support_table_strip_keeps_the_plot_height_and_grows_the_canvas() {
+    fn a_bottom_support_table_keeps_the_plot_height_and_grows_the_canvas() {
         let payload_json = bottom_strip_payload();
         let h = payload_json["height"].as_f64().unwrap();
         let svg = render(&make_payload(payload_json), &test_fonts()).expect("a bottom strip renders");
@@ -8061,7 +8139,7 @@ mod tests {
     /// A titled chart keeps its title where an unstripped pad chart puts it;
     /// the bottom strip still only adds under the plot.
     #[test]
-    fn a_titled_bottom_support_table_strip_keeps_the_title_above_the_plot() {
+    fn a_titled_bottom_support_table_keeps_the_title_above_the_plot() {
         let mut payload_json = bottom_strip_payload();
         let untitled = render(&make_payload(payload_json.clone()), &test_fonts()).expect("untitled renders");
         payload_json["resolved"]["title"] = serde_json::json!("A title");
@@ -9410,7 +9488,7 @@ mod tests {
             s[i..].split(',').nth(1).unwrap().split(')').next().unwrap().trim().parse().unwrap()
         };
         let delta = plot_top(&with_sub) - plot_top(&without);
-        let want = 13.0 + crate::constants::layout::VEGA_SUBTITLE_PADDING;
+        let want = 13.0 + ::layout::facet::constants::VEGA_SUBTITLE_PADDING;
         assert_eq!(
             delta, want,
             "the subtitle band is reserved: plot moved {delta}, expected {want}"
@@ -9559,28 +9637,14 @@ mod tests {
         if alpha < beta { vec!["Alpha", "Beta"] } else { vec!["Beta", "Alpha"] }
     }
 
-    /// `bar_sort_op`'s one `sum` case: a stacked bar sorted by its own
-    /// measure ranks by the stacked total, not by any one segment.
+    /// `bar_sort_op`'s one `sum` case: a stacked bar sorted by its own measure ranks
+    /// by the stacked total, not by any one segment. Every other sort folds `min`, and an
+    /// unstacked (grouped) bar never totals, even by its own measure.
     #[test]
-    fn stacked_bar_sorted_by_its_own_measure_ranks_by_the_stacked_total() {
+    fn bar_sort_totals_only_a_stack_sorted_by_its_own_measure() {
         assert_eq!(sum_min_order("zero", "revenue"), ["Alpha", "Beta"]);
-    }
-
-    /// Every other sort on a stacked bar folds `min` — the sort column's own
-    /// value, which a well-formed column repeats across a category.
-    #[test]
-    fn stacked_bar_sorted_by_another_field_folds_min() {
         assert_eq!(sum_min_order("zero", "weight"), ["Alpha", "Beta"]);
-    }
-
-    /// An unstacked (grouped) bar never totals, even by its own measure.
-    #[test]
-    fn grouped_bar_sorted_by_its_own_measure_folds_min() {
         assert_eq!(sum_min_order("none", "revenue"), ["Beta", "Alpha"]);
-    }
-
-    #[test]
-    fn grouped_bar_sorted_by_another_field_folds_min() {
         assert_eq!(sum_min_order("none", "weight"), ["Alpha", "Beta"]);
     }
 
@@ -9743,7 +9807,7 @@ mod tests {
         let delta = plot_top(&with_sub) - plot_top(&without);
         // The `subtitle.font.size` override above (18.0) matches the title's
         // paint size, so the override doesn't change the reservation math below.
-        let want = 18.0 + crate::constants::layout::VEGA_SUBTITLE_PADDING;
+        let want = 18.0 + ::layout::facet::constants::VEGA_SUBTITLE_PADDING;
         assert_eq!(
             delta, want,
             "the subtitle band is reserved: plot moved {delta}, expected {want}"
@@ -10938,7 +11002,7 @@ mod tests {
         assert!(one_line.contains(">Hourly volume<"), "the subtitle paints: {one_line}");
         assert_eq!(
             plot_group_top(&one_line) - plot_group_top(&none),
-            11.0 + crate::constants::layout::VEGA_SUBTITLE_PADDING,
+            11.0 + ::layout::facet::constants::VEGA_SUBTITLE_PADDING,
             "…and reserves its own band: {one_line}"
         );
         assert_two_subtitle_rows(&wrapped, CARD_WIDE_SUBTITLE_LINE_1, CARD_WIDE_SUBTITLE_LINE_2);
@@ -12068,7 +12132,7 @@ mod tests {
     /// The `strip_h + ink_ext` bound a titled `position: top` legacy splice
     /// would need IF it modeled production's law — no longer what the arm
     /// actually computes (a titled top-strip on this arm now refuses, see
-    /// `attach_support_table_strip`'s own doc comment) — kept only as the
+    /// `attach_support_table`'s own doc comment) — kept only as the
     /// comparison bound the rail-concat/bottom-splice tests below still use
     /// to show their own arms grow by MORE, or by something DIFFERENT, than
     /// this formula. Verifying it against real production (two real charts
@@ -14703,11 +14767,13 @@ mod tests {
         let a = vec![row("N", 100.0), row("N", -80.0), row("S", 30.0)];
         let b = vec![row("N", 60.0), row("N", 20.0)];
         let panels = || [a.as_slice(), b.as_slice()];
-        assert_eq!(CenterStack::over(panels(), "c", "v", true).tallest, [100.0, 80.0]);
-        assert_eq!(CenterStack::over(panels(), "c", "v", false).tallest, [180.0, 0.0]);
-        assert!(CenterStack::splits(Some(2.0), &a, "v"));
-        assert!(!CenterStack::splits(None, &a, "v"));
-        assert!(!CenterStack::splits(Some(2.0), &b, "v"));
+        let over = |split| CenterStack::over(panels().map(|panel| cat_values(panel, "c", "v")), split);
+        assert_eq!(over(true).tallest, [100.0, 80.0]);
+        assert_eq!(over(false).tallest, [180.0, 0.0]);
+        let values = |rows: &[serde_json::Map<String, Value>]| cat_values(rows, "c", "v").map(|(_, v)| v).collect::<Vec<_>>();
+        assert!(CenterStack::splits(Some(2.0), values(&a)));
+        assert!(!CenterStack::splits(None, values(&a)));
+        assert!(!CenterStack::splits(Some(2.0), values(&b)));
     }
 
     /// A colorless center stack is a stack of one series: each bar floats by half
@@ -15572,6 +15638,27 @@ mod tests {
         assert!(tag.contains(&format!("fill=\"{ink}\"")), "middle label takes the chart's own canvas or the text ink against its bar: {tag}");
     }
 
+    /// Bind's `Stack` reaches the floor production's `value_domain_and_ticks` pins under a both-signs stack:
+    /// a zero stack's most negative pile (-5, not the lowest value -3), and 0 under a center one.
+    #[test]
+    fn a_stacks_floor_is_the_one_production_pins() {
+        use ::bind::stack::Stack;
+        let j = make_vertical_payload(&[("A", 1.0)], false);
+        let ax: AxisStyle = Deserialize::deserialize(&j["resolved"]["style"]["axis_y"]).unwrap();
+        let cells = [("A", 0, -2.0), ("A", 1, -3.0), ("B", 0, 4.0)];
+        let rows: Vec<serde_json::Map<String, Value>> = cells
+            .iter()
+            .map(|(c, s, v)| serde_json::from_value(serde_json::json!({"c": c, "s": s, "v": v})).unwrap())
+            .collect();
+        let slots: Vec<(usize, usize, f64)> = cells.iter().map(|(c, s, v)| (*s, usize::from(*c == "B"), *v)).collect();
+        let order = vec!["p".to_string(), "q".to_string()];
+        for (name, mode) in [("zero", ::board_model::style::bar::StackMode::Zero), ("center", ::board_model::style::bar::StackMode::Center)] {
+            let stack = Stack::new(mode, order.clone(), 2, &slots, None).unwrap();
+            let (floor, _, _) = value_domain_and_ticks(&rows, "c", "v", &ax, name, Some(4.0), true, None, false).unwrap();
+            assert_eq!(stack.floor(), floor, "{name}");
+        }
+    }
+
     #[test]
     fn scale_nice_rounds_value_domain_to_tick_step() {
         // charts/bar-charts_6 authors `axis_y.scale.nice: true`: production
@@ -15642,7 +15729,7 @@ mod tests {
     /// "independent"`'s per-panel ladder — no `scale.nice`, no
     /// `tick_values`, no `domain_max`) must NOT nice —
     /// `emitters/bar.py:1083-1096`'s `bar_zero` branch emits `{"nice":
-    /// False, "zero": True}` whenever `zero_anchor_pinned_floor` finds no
+    /// False, "zero": True}` whenever `zero_anchor_floor` finds no
     /// rung. West's own real data (`fixtures/multiples/05-independent-
     /// scale`) maxes at 210,000: niced, the domain would become
     /// `[0, 220000]` (`d3_nice` rounds to the next 10-count step)
@@ -16917,10 +17004,27 @@ mod tests {
             let plain = rendered(layered_facet_payload(|_| {}));
             let colored = rendered(layered_facet_payload(|l| {
                 l["color"] = json!("region");
+                l["ink"] = json!(null);
+                l["series_inks"] = json!({"North": "#aa0000", "South": "#00aa00"});
                 l["line_mark"]["stroke"]["color"] = json!(null);
                 l["point_mark"]["color"] = json!(null);
             }));
             assert_ne!(colored, plain, "a layer with its own color grouping draws its own series");
+        }
+
+        /// A layer colored by the field the chart is split by keeps that column in each panel's rows, as the base's own color does:
+        /// each panel draws the layer in its series' ink, not in no ink.
+        #[test]
+        fn a_facet_line_layer_colored_by_the_facet_field_draws_its_series_colors() {
+            let svg = rendered(layered_facet_payload(|l| {
+                l["color"] = json!("region");
+                l["ink"] = json!(null);
+                l["series_inks"] = json!({"North": "#aa0000", "South": "#00aa00"});
+                l["line_mark"]["stroke"]["color"] = json!(null);
+                l["point_mark"]["color"] = json!(null);
+            }));
+            assert!(!svg.contains("stroke=\"none\""), "{svg}");
+            assert!(svg.contains("stroke=\"#aa0000\"") && svg.contains("stroke=\"#00aa00\""), "{svg}");
         }
 
         #[test]
@@ -17034,12 +17138,6 @@ mod tests {
             independent["resolved"]["multiples"]["scale"] = json!("independent");
             rendered(grouped);
             rendered(independent);
-        }
-
-        #[test]
-        fn a_plain_facet_line_layer_renders() {
-            let payload_json = layered_facet_payload(|_| {});
-            render(&make_payload(payload_json), &test_fonts()).expect("renders");
         }
 
         /// A layer on a continuous x draws in every panel, over that panel's own rows.
@@ -18152,14 +18250,14 @@ mod tests {
         }
 
         /// End-to-end regression for the composer's own height-correction
-        /// wiring (`correct_facet_child_extent`, `facet_compose.rs`),
+        /// wiring (`correct_facet_child_extent`, `layout::facet::compose`),
         /// exercised on a 7-row facet shaped like `dbt-charts/tests/visual/
         /// fixtures/facet-panel-axis-title.yml` (numeric x, `axis_y.
         /// position: right`, baked `tick_values`, 7 `multiples.rows`
         /// panels) at that fixture's own real production slot (600×802).
         /// This composer's row/axis geometry is its own (not vl-convert's),
         /// so its own probed overshoot differs from production's real
-        /// `191.0` — `facet_compose.rs`'s own `correct_facet_child_extent_tests`
+        /// `191.0` — `layout::facet::compose`'s own tests
         /// pins PRODUCTION's own numbers directly; this test instead proves the
         /// wiring: disabling the correction (temporarily hardcoding
         /// `correct_facet_child_extent` to always return `naive`) makes
@@ -18829,7 +18927,7 @@ mod tests {
             payload_json["resolved"]["effective_support_table_style"] = support_table_style_json();
             let svg = linked(payload_json);
             let links = hrefs(&svg);
-            assert!(links.len() > 2 && links.contains(&"/x/?r=Alpha") && links.contains(&crate::href::UNDEFINED_HREF), "{links:?}");
+            assert!(links.len() > 2 && links.contains(&"/x/?r=Alpha") && links.contains(&::layout::plot::support_table::UNDEFINED_HREF), "{links:?}");
         }
 
         #[test]

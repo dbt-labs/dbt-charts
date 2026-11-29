@@ -28,7 +28,6 @@ from dbt_charts.core.project import (
     META_FILENAMES,
     PROJECT_CONFIG_NAME,
     BoardFile,
-    InMemoryBoard,
     Project,
     ProjectPath,
     assert_relpath,
@@ -45,7 +44,7 @@ from dbt_charts.core.project_roots import (
 if TYPE_CHECKING:
     from pydantic import ValidationError as PydanticValidationError
 
-    from dbt_charts.core.compile.compiler import CompileResult
+    from dbt_charts.core.compile.config import ProjectSourcesConfig
     from dbt_charts.core.diagnostics.registry import ErrorCode
 
 
@@ -573,23 +572,55 @@ def build_yaml_render_context(
 
 
 @dataclass(frozen=True)
+class EditorFindings:
+    """The errors and warnings of an editor buffer's compile."""
+
+    errors: list[Diagnostic]
+    warnings: list[Diagnostic]
+
+
+@dataclass(frozen=True)
 class EditorCompileResult:
     """Result of `compile_editor_buffer`.
 
-    `own_file` is whatever identity string the compile was stamped with —
-    `board_path.relpath` on the cascade path, `str(file)` on every fallback
-    branch — the value a `Diagnostic`'s `range.file` equals for a finding on
-    *this* buffer. A cascade merges other project files (`charts/meta.yml`,
-    `extends` targets) into the same compile, and a finding in one of those
-    carries that file's own `range.file` instead — the caller compares
-    against `own_file` to attribute a foreign-origin finding to the file that
-    actually has the problem, rather than squiggling it onto an unrelated
-    line of this buffer.
+    `result` holds the findings (the language server reads `errors` and `warnings` off it, and is
+    versioned apart from this package, so the field stays). `own_file` is the project-relative
+    path the compile stamped, the value a `Diagnostic`'s `range.file` equals for a finding on
+    *this* buffer. A cascade merges other project files (`charts/meta.yml`, `extends` targets)
+    into the same compile, and a finding in one of those carries that file's own `range.file`
+    instead: the caller compares against `own_file` to attribute a foreign-origin finding to the
+    file that actually has the problem, rather than squiggling it onto an unrelated line of this
+    buffer.
     """
 
-    result: CompileResult
+    result: EditorFindings
     own_file: str
     config_error: str | None = None
+
+
+def _engine_findings(
+    path: ProjectPath, content: str, sources: ProjectSourcesConfig | None
+) -> tuple[list[Diagnostic], list[Diagnostic]]:
+    """The errors and warnings of the engine's compile of *path* with *content* as its text."""
+    from dbt_charts import _engine
+    from dbt_charts.core.compile.engine import (
+        engine_compile,
+        refusal_diagnostics,
+        wire_diagnostic,
+    )
+
+    try:
+        compiled = engine_compile(path, True, content, sources=sources)
+    except _engine.CompileError as refusal:
+        return (
+            refusal_diagnostics(refusal),
+            [wire_diagnostic(w) for w in refusal.warnings],
+        )
+    found = [wire_diagnostic(w) for w in compiled.diagnostics()]
+    return (
+        [d for d in found if d.level == "error"],
+        [d for d in found if d.level == "warning"],
+    )
 
 
 def compile_editor_buffer(content: str, file: Path) -> EditorCompileResult:
@@ -599,68 +630,59 @@ def compile_editor_buffer(content: str, file: Path) -> EditorCompileResult:
     Resolves a `Project` from `file`'s ancestry, the same "does a project
     exist here" check the CLI uses (`find_dct_root`), so an editor buffer
     compiles under the same cascade `dct validate`/`dct render` would apply.
-
-    Every fallback branch below drops to the non-cascade `compile()` with no
-    `project_sources` — so alongside skipping the folder `meta.yml` cascade
-    (`source:`, `extends:`, lint config), a SQL query's dialect is unknown and
-    compile stays silent about SQL syntax rather than guessing one (see
-    `_sql_parse_warnings`).
+    A file outside any project compiles as a project of its own directory,
+    with no sources: the SQL dialect is unknown and compile stays silent about
+    SQL syntax rather than guessing one.
 
     `EditorCompileResult.config_error` is an optional config-load-error
     message for the caller to surface as a *separate* diagnostic — folding a
     broken `dbt_charts.yml` into the compile result would replace every real
     finding on the board with one line-1 error blaming the wrong document.
     """
-    # Lazy: core.compile is the heavy stack agent_api's PEP 562 laziness
-    # exists to keep out of `import dbt_charts.cli.main` — this module is
-    # imported eagerly by cli/_project.py and cli/_workspace_guard.py, so a
-    # top-level import here would defeat that (test_lazy_imports.py).
-    from dbt_charts.core.compile.compiler import (
-        CompileResult,
-        compile as dct_compile,
-        compile_file,
-    )
+    from dbt_charts.core.compile.config import ProjectSourcesConfig
 
-    own_file = str(file)
+    no_sources = ProjectSourcesConfig(sources={})
     root = find_dct_root(file.parent)
+    config_error: str | None = None
+    sources: ProjectSourcesConfig | None = None
     if root is None:
-        return EditorCompileResult(dct_compile(content, file=own_file), own_file)
-
-    project = FilesystemProject(root)
+        project = FilesystemProject(file.parent)
+        sources = no_sources
+    else:
+        project = FilesystemProject(root)
     try:
         board_path = project.path_for_fspath(file)
     except ValueError:
-        return EditorCompileResult(
-            dct_compile(content, file=own_file),
-            own_file,
-            config_error=(
-                f"{file} is outside project root {root}; folder meta.yml "
-                "defaults were not applied"
-            ),
+        config_error = (
+            f"{file} is outside project root {root}; folder meta.yml "
+            "defaults were not applied"
         )
+        project = FilesystemProject(file.parent)
+        board_path = project.path_for_fspath(file)
+        sources = no_sources
 
     # dbt_charts.yml and a `_`-prefixed private YAML partial are never
-    # boards: compiling either through compile_file() misapplies the board
-    # schema. Neither needs project.sources/cache loaded below,
-    # and both validate the live buffer text, not what is on disk, matching
-    # every other branch of this function. Same dispatch as
-    # agent_api.validate._validate_resolved.
+    # boards: compiling either as one misapplies the board schema. Neither
+    # needs project.sources/cache loaded below, and both validate the live
+    # buffer text, not what is on disk, matching every other branch of this
+    # function. Same dispatch as agent_api.validate._validate_resolved.
     if board_path.relpath == PROJECT_CONFIG_NAME:
         errors = project_config_content_diagnostics(content, board_path.relpath)
-        return EditorCompileResult(CompileResult(errors=errors), board_path.relpath)
+        return EditorCompileResult(EditorFindings(errors, []), board_path.relpath)
     if is_patch_fragment(board_path):
         errors = patch_content_diagnostics(content, board_path.relpath)
-        return EditorCompileResult(CompileResult(errors=errors), board_path.relpath)
+        return EditorCompileResult(EditorFindings(errors, []), board_path.relpath)
 
-    try:
-        _ = project.sources
-        _ = project.cache
-    except Exception as exc:  # noqa: BLE001 — attributed below, not swallowed
-        return EditorCompileResult(
-            dct_compile(content, file=own_file),
-            own_file,
-            config_error=f"Project dbt_charts.yml could not be loaded: {exc}",
-        )
-
-    result = compile_file(InMemoryBoard(content, path=board_path))
-    return EditorCompileResult(result, board_path.relpath)
+    if sources is None:
+        try:
+            _ = project.sources
+            _ = project.cache
+        except Exception as exc:  # noqa: BLE001 — attributed below, not swallowed
+            config_error = f"Project dbt_charts.yml could not be loaded: {exc}"
+            project = FilesystemProject(file.parent)
+            board_path = project.path_for_fspath(file)
+            sources = no_sources
+    errors, warnings = _engine_findings(board_path, content, sources)
+    return EditorCompileResult(
+        EditorFindings(errors, warnings), board_path.relpath, config_error
+    )

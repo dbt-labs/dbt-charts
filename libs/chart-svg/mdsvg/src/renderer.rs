@@ -11,9 +11,9 @@
 //! `_numeric_weight`, `_wrap_colored_line`, `_truncate_segments`,
 //! `SVGRenderer`'s constructor/measurement/text-block machinery and every
 //! `_render_*` block arm above (including `_render_table`/`_render_
-//! horizontal_rule` and their own `_table_cell_runs`/`_table_cell_lines_
-//! to_inner_svg`/`_measure_table_row_layout`/
-//! `_render_table_row` helpers; `run_sequence_width` is Rust-only), and
+//! horizontal_rule` and their own `_table_cell_runs`/`_measure_table_row_
+//! layout`/`_render_table_row` helpers, which lay a cell out through the
+//! one `_layout_lines`/`_emit_lines` prose reads), and
 //! `TextRun`. `used_faces` is renamed `used_fonts` (guarded token).
 //!
 //! `measure_blocks`/`render_block_window` are also ported — the public
@@ -27,15 +27,11 @@
 //! an alias Pygments does not know takes the plain branch. A raw HTML block
 //! paints as the escaped text of its source (`_render_raw_html_block` with
 //! `allow_raw_html=False`, the constructor default and the only value the
-//! `none` and `safe-subset` tiers reach); the `foreignObject` arm behind
-//! `allow_raw_html=True`, with its nh3 sanitization, is not ported, and a
-//! caller that would set it checks `types::contains_raw_html` and refuses
-//! first, so that arm's `css_font_family_stack`-wrapped `font-family`
-//! (`renderer.py:1696`) has no Rust counterpart to wrap. Block and inline
+//! `none` and `safe-subset` tiers reach); with `allow_raw_html=True`
+//! (`trusted-raw`) it is the `foreignObject` of `raw_html::sanitize`. Block and inline
 //! images paint at their authored, `data:`-decoded (`images.rs`), or
-//! fallback size; a file or remote read is not ported and refuses by name,
-//! as do an inline image in a table cell and a `measure_blocks` paragraph
-//! whose lines an image makes unequal in height.
+//! fallback size; a file or remote size read is not ported and refuses by
+//! name.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -43,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use crate::css::css_font_family_stack;
 use crate::highlight::{highlight_code, CodeSegment};
 use crate::images::{data_uri_image_size, is_data_uri, ImageSize};
-use crate::parser::parse as parse_markdown;
+use crate::parser::{parse as parse_markdown, PY_INT_MAX_STR_DIGITS};
 use crate::style::Style;
 use crate::types::{
     AnyBlock, Blockquote, CodeBlock, Document, Heading, ImageBlock, ListItem, OrderedList,
@@ -51,7 +47,7 @@ use crate::types::{
 };
 use crate::utils::collapse_spaces;
 use d3rs::invariant::{at, broken, Invariant};
-use d3rs::py_float::{py_float_sum, py_sum, PyNum};
+use d3rs::py_float::{py_float_sum, py_fsum, py_sum, PyNum};
 use d3rs::py_str::is_py_space;
 use measure::fonts::{
     split_token_precise, wrap_measured_pieces, FontMeasurer, FontSlot, FontSlots, WrapPiece,
@@ -313,17 +309,35 @@ fn list_window(block: &AnyBlock, start: usize, count: usize) -> Result<AnyBlock,
     })
 }
 
-/// The number the item `offset` places after the list's first one carries.
-fn list_number(start: &Start, offset: usize) -> Result<u128, String> {
+/// The number the item `offset` places after the list's first one carries,
+/// as `ol.start + idx` prints it (an unbounded int).
+fn list_number(start: &Start, offset: usize) -> Result<String, String> {
     let refusal = |digits: &dyn std::fmt::Display| {
         format!("mdsvg-rs: ordered list number {digits} is too large to count and is not supported")
     };
-    match start {
-        Start::Number(first) => first
-            .checked_add(offset as u128)
-            .ok_or_else(|| refusal(&format!("{first} + {offset}"))),
-        Start::TooLarge(digits) => Err(refusal(digits)),
+    let first = match start {
+        Start::Number(first) => first,
+        Start::TooLarge(digits) => return Err(refusal(digits)),
+    };
+    let mut digits: Vec<u8> = first.bytes().rev().map(|b| b - b'0').collect();
+    let mut carry = offset;
+    for digit in digits.iter_mut() {
+        if carry == 0 {
+            break;
+        }
+        carry += usize::from(*digit);
+        *digit = (carry % 10) as u8;
+        carry /= 10;
     }
+    while carry > 0 {
+        digits.push((carry % 10) as u8);
+        carry /= 10;
+    }
+    let sum: String = digits.iter().rev().map(|d| char::from(b'0' + d)).collect();
+    if sum.len() > PY_INT_MAX_STR_DIGITS {
+        return Err(refusal(&format!("{first} + {offset}")));
+    }
+    Ok(sum)
 }
 
 fn round_half(size: f64) -> f64 {
@@ -388,9 +402,9 @@ fn truncate_segments(segments: &[CodeSegment], max_len: i64) -> Vec<CodeSegment>
 }
 
 /// `renderer.py::TableRowLayout`: measured layout for one rendered table
-/// row — `cell_lines[cell][line]` is that line's own text runs.
+/// row — `cell_lines[cell]` is that cell's laid-out lines.
 struct TableRowLayout {
-    cell_lines: Vec<Vec<Vec<TextRun>>>,
+    cell_lines: Vec<Vec<Line>>,
     row_height: f64,
 }
 
@@ -647,6 +661,9 @@ pub struct SVGRenderer {
     /// its source for an intrinsic size. Off, an image is sized by its authored
     /// `{width= height=}` or the style alone. On is not ported and refuses.
     fetch_image_sizes: bool,
+    /// Python's `allow_raw_html` (default false): whether a raw HTML block is sanitized into a `foreignObject`
+    /// (`board.html_policy == "trusted-raw"`) rather than painted as the text of its source.
+    allow_raw_html: bool,
     /// Python's `dash_fitter`: the host's law for stretching a divider's dash pattern to the
     /// rule's length. Unset, the authored pattern is drawn as is.
     dash_fit: Option<fn(&str, f64) -> String>,
@@ -699,6 +716,7 @@ impl SVGRenderer {
             max_content_width: Cell::new(0.0),
             used_fonts: RefCell::new(HashSet::new()),
             fetch_image_sizes: false,
+            allow_raw_html: false,
             dash_fit: None,
         })
     }
@@ -733,6 +751,12 @@ impl SVGRenderer {
     /// Mirrors the constructor's `fetch_image_sizes=` keyword.
     pub fn with_fetch_image_sizes(mut self, fetch_image_sizes: bool) -> Self {
         self.fetch_image_sizes = fetch_image_sizes;
+        self
+    }
+
+    /// Mirrors the constructor's `allow_raw_html=` keyword.
+    pub fn with_allow_raw_html(mut self, allow_raw_html: bool) -> Self {
+        self.allow_raw_html = allow_raw_html;
         self
     }
 
@@ -969,29 +993,13 @@ impl SVGRenderer {
             .chain(table.rows.iter().map(|row| (row, false)));
         for (row, is_header) in rows {
             for (col, cell) in row.cells.iter().enumerate() {
-                let runs = self.table_cell_runs(cell, is_header)?;
-                let mut widest_token = 0.0_f64;
-                for run in &runs {
-                    for token in split_whitespace_tokens(&run.text) {
-                        if token.chars().all(is_py_space) {
-                            continue;
-                        }
-                        widest_token = widest_token.max(self.measure_text(
-                            token,
-                            size,
-                            run.is_bold,
-                            run.is_italic,
-                            run.is_code,
-                            None,
-                            false,
-                        )?);
-                    }
-                }
+                let widest_token = self.widest_token(&self.table_cell_runs(cell, is_header, if is_header { 0.0 } else { size })?, size, None, false)?;
+                let one_line = self.one_line_width(&self.table_cell_runs(cell, is_header, 0.0)?, size, None, false)?;
                 let (Some(min), Some(max)) = (mins.get_mut(col), maxs.get_mut(col)) else {
                     return Err(TABLE_ROW_TOO_WIDE.into());
                 };
                 *min = min.max(widest_token + padding);
-                *max = max.max(self.one_line_width(&runs, size, None, false)? + padding);
+                *max = max.max(one_line + padding);
             }
         }
         let round_up = |w: &f64| (w * 100.0).ceil() / 100.0;
@@ -1015,7 +1023,8 @@ impl SVGRenderer {
     fn widest_token(&self, runs: &[TextRun], font_size: f64, font_weight: Option<&str>, is_heading: bool) -> Result<f64, String> {
         let mut widest = 0.0_f64;
         for run in runs {
-            for token in split_whitespace_tokens(&run.text) {
+            // `str.split()`: the words between whitespace runs, never a run itself.
+            for token in split_whitespace_tokens(&run.text).into_iter().filter(|token| !token.chars().all(is_py_space)) {
                 let width = self.measure_text(token, font_size, run.is_bold, run.is_italic, run.is_code, font_weight, is_heading)?;
                 widest = widest.max(width + 2.0 * self.chip_inset(run));
             }
@@ -1200,14 +1209,6 @@ impl SVGRenderer {
                     self.style.line_height,
                     false,
                 )?;
-                // A line an inline image makes taller than the rest refuses
-                // rather than packs.
-                let first_height = lines.first().map(|line| line.height);
-                if lines.iter().any(|line| Some(line.height) != first_height) {
-                    return Err(
-                        "mdsvg-rs: inline image taller than its line in measure_blocks not supported".into(),
-                    );
-                }
                 metrics.push(BlockMetrics {
                     // An empty paragraph still occupies one blank line.
                     line_advances: if lines.is_empty() {
@@ -1931,16 +1932,11 @@ impl SVGRenderer {
         stroke
     }
 
-    /// `renderer.py::_table_cell_runs`: forces bold widths for header cells.
-    /// A cell's inline image refuses by name: production lays a cell out
-    /// through `_layout_lines`/`_emit_lines`, whose image box this crate's
-    /// table path does not carry.
-    fn table_cell_runs(&self, cell: &TableCell, is_header: bool) -> Result<Vec<TextRun>, String> {
-        if cell.spans.iter().any(|span| span.span_type == SpanType::Image) {
-            return Err("mdsvg-rs: inline image in a table cell not supported".into());
-        }
+    /// `renderer.py::_table_cell_runs`: forces bold widths for header cells; an inline image is sized for
+    /// `max_width`.
+    fn table_cell_runs(&self, cell: &TableCell, is_header: bool, max_width: f64) -> Result<Vec<TextRun>, String> {
         Ok(self
-            .build_text_runs(&cell.spans, 0.0)?
+            .build_text_runs(&cell.spans, max_width)?
             .into_iter()
             .map(|run| TextRun {
                 chip: false,
@@ -1948,58 +1944,6 @@ impl SVGRenderer {
                 ..run
             })
             .collect())
-    }
-
-    /// `renderer.py::_table_cell_lines_to_inner_svg`: inline spans for one
-    /// wrapped table-cell line.
-    fn table_cell_lines_to_inner_svg(&self, line_runs: &[TextRun], font_size: f64) -> Vec<Child> {
-        let mut parts: Vec<Child> = Vec::new();
-        for run in line_runs {
-            if run.text.is_empty() {
-                continue;
-            }
-            let raw_text = if run.is_code && !self.style.code_font_case.is_empty() {
-                apply_case(&run.text, &self.style.code_font_case)
-            } else {
-                run.text.clone()
-            };
-            let text = quoted(collapse_spaces(&raw_text));
-            let mut style_parts: Vec<String> = Vec::new();
-
-            if run.is_bold {
-                style_parts.push(format!("font-weight: {}", self.style.bold_font_weight));
-            }
-            if run.is_italic {
-                style_parts.push("font-style: italic".to_string());
-            }
-            if run.is_code {
-                style_parts.extend(self.code_inline_style_parts(font_size));
-            }
-            if run.is_link {
-                style_parts.push(format!("fill: {}", self.style.link_color));
-                style_parts.extend(self.link_text_decoration_style().into_iter().map(String::from));
-            }
-
-            let style_attr: Vec<(&'static str, AttrValue)> = if style_parts.is_empty() {
-                Vec::new()
-            } else {
-                vec![("style", t(style_parts.join("; ")))]
-            };
-            if run.is_link && run.url.is_some() {
-                let url = run.url.as_deref().unwrap_or_default();
-                let tspan = el("tspan", style_attr, vec![text]);
-                parts.push(Child::Element(el(
-                    "a",
-                    vec![("href", t(collapse_spaces(&safe_href(url))))],
-                    vec![Child::Element(tspan)],
-                )));
-            } else if !style_parts.is_empty() {
-                parts.push(Child::Element(el("tspan", style_attr, vec![text])));
-            } else {
-                parts.push(text);
-            }
-        }
-        parts
     }
 
     /// `renderer.py::_measure_table_row_layout`: wraps each cell and
@@ -2013,44 +1957,24 @@ impl SVGRenderer {
         is_header: bool,
     ) -> Result<TableRowLayout, String> {
         let line_height = font_size * self.style.line_height;
-        let mut cell_lines: Vec<Vec<Vec<TextRun>>> = Vec::new();
-        let mut max_lines = 1usize;
-
+        // A cell's text sits one font size below its line's top, not on the half-leading baseline
+        // prose uses. An empty cell still paints one (empty) line, so every cell holds at least one.
+        let mut cell_lines: Vec<Vec<Line>> = Vec::new();
         for (cell, col_width) in row.cells.iter().zip(col_widths) {
             let max_width = (col_width - (padding * 2.0)).max(1.0);
-            let runs = self.table_cell_runs(cell, is_header)?;
-            let mut wrapped = self.wrap_runs(&runs, max_width, font_size, None, false)?;
-            if wrapped.is_empty() {
-                wrapped = vec![Vec::new()];
+            let runs = self.table_cell_runs(cell, is_header, max_width)?;
+            let mut lines = self.layout_lines(&runs, max_width, font_size, font_size, line_height, None, false)?;
+            if lines.is_empty() {
+                lines.push(Line { runs: Vec::new(), ascent: font_size, height: line_height });
             }
-            max_lines = max_lines.max(wrapped.len());
-            cell_lines.push(wrapped);
+            cell_lines.push(lines);
         }
-
-        let row_height = (max_lines as f64 * line_height) + (padding * 2.0);
-        Ok(TableRowLayout { cell_lines, row_height })
-    }
-
-    /// Sums measured widths of a run sequence, for content-width tracking.
-    /// Rust-only: Python's `_emit_line` sums the same per-run measurements
-    /// inline.
-    fn run_sequence_width(&self, runs: &[TextRun], font_size: f64) -> Result<f64, String> {
-        let mut total = 0.0;
-        for run in runs {
-            if run.text.is_empty() {
-                continue;
-            }
-            total += self.measure_text(
-                &run.text,
-                font_size,
-                run.is_bold,
-                run.is_italic,
-                run.is_code,
-                None,
-                false,
-            )?;
-        }
-        Ok(total)
+        let content_height = cell_lines
+            .iter()
+            .map(|lines| py_fsum(&lines.iter().map(|line| line.height).collect::<Vec<_>>()))
+            .reduce(f64::max)
+            .unwrap_or(line_height);
+        Ok(TableRowLayout { cell_lines, row_height: content_height + (padding * 2.0) })
     }
 
     /// `renderer.py::_render_table_row`.
@@ -2059,7 +1983,7 @@ impl SVGRenderer {
         &self,
         elements: &mut Vec<Element>,
         row: &TableRow,
-        cell_lines: &[Vec<Vec<TextRun>>],
+        cell_lines: &[Vec<Line>],
         start_x: f64,
         y: f64,
         col_widths: &[f64],
@@ -2067,56 +1991,25 @@ impl SVGRenderer {
         font_size: f64,
         is_header: bool,
     ) -> Result<(), String> {
+        let weight = if is_header { self.style.bold_font_weight.as_str() } else { "normal" };
+        let text_attrs = vec![
+            ("class", t(self.scoped_class("text"))),
+            ("font-size", g(font_size)),
+            ("font-weight", t(weight.to_string())),
+        ];
         let mut x = start_x;
-        let line_height = font_size * self.style.line_height;
-
         for (idx, cell) in row.cells.iter().enumerate() {
             // `table_column_extents` refused a row wider than the header, and
-            // `measure_table_row_layout` wraps every cell of a row that was not.
-            let line_runs = at(cell_lines, idx);
+            // `measure_table_row_layout` lays out every cell of a row that was not.
+            let lines = at(cell_lines, idx);
             let col_width = *at(col_widths, idx);
-
-            let (text_x, anchor) = match cell.align.as_deref() {
+            let (anchor_x, anchor) = match cell.align.as_deref() {
                 Some("center") => (x + col_width / 2.0, "middle"),
                 Some("right") => (x + col_width - padding, "end"),
                 _ => (x + padding, "start"),
             };
-
-            let css_class = self.scoped_class("text");
-            let weight = if is_header {
-                self.style.bold_font_weight.as_str()
-            } else {
-                "normal"
-            };
-
-            let mut text_y = y + padding + font_size;
-            for runs in line_runs {
-                let inner = self.table_cell_lines_to_inner_svg(runs, font_size);
-                elements.push(text_el(
-                    vec![
-                        ("x", g(text_x)),
-                        ("y", g(text_y)),
-                        ("class", t(css_class.clone())),
-                        ("font-size", g(font_size)),
-                        ("font-weight", t(weight.to_string())),
-                        ("text-anchor", t(anchor.to_string())),
-                    ],
-                    inner,
-                ));
-                // Python's `_emit_line` has no exception guard around its run
-                // measurements either — an unmeasurable glyph aborts the whole
-                // render there too, so this propagates rather than
-                // substituting a 0-width fallback.
-                let line_width = self.run_sequence_width(runs, font_size)?;
-                let right_edge = match anchor {
-                    "middle" => text_x + line_width / 2.0,
-                    "end" => text_x,
-                    _ => text_x + line_width,
-                };
-                self.max_content_width.set(self.max_content_width.get().max(right_edge));
-                text_y += line_height;
-            }
-
+            // Measured at no particular weight, the same as the cell was wrapped.
+            self.emit_lines(elements, lines, anchor_x, anchor, y + padding, font_size, None, false, &text_attrs)?;
             x += col_width;
         }
         Ok(())
@@ -2139,14 +2032,31 @@ impl SVGRenderer {
         )
     }
 
-    /// `renderer.py::_render_raw_html_block` with `allow_raw_html=False`: the
+    /// `renderer.py::_render_raw_html_block`. Without `allow_raw_html` the
     /// block's source is one plain `Span`, so it is never parsed for markdown
-    /// and reaches the SVG through the same escaping as any paragraph text.
+    /// and reaches the SVG through the same escaping as any paragraph text;
+    /// with it, the sanitized block is a `foreignObject` as tall as its lines.
     fn render_raw_html_block(
         &self,
         raw: &RawHtmlBlock,
         ctx: &RenderContext,
     ) -> Result<(Vec<Element>, f64), String> {
+        if self.allow_raw_html {
+            let (mut children, line_count) = crate::raw_html::sanitize(&raw.html)?;
+            if children.is_empty() {
+                children.push(quoted(""));
+            }
+            let height = line_count as f64 * self.style.base_font_size * self.style.line_height + 16.0;
+            let style = format!(
+                "font-family: {}; font-size: {}px; color: {};",
+                css_font_family_stack(&self.style.font_family),
+                print::geometry(self.style.base_font_size),
+                self.style.text_color
+            );
+            let wrapper = el("div", vec![("xmlns", t("http://www.w3.org/1999/xhtml")), ("style", t(style))], children);
+            let fo = el("foreignObject", vec![("x", g(ctx.x)), ("y", g(ctx.y)), ("width", g(ctx.width)), ("height", g(height))], vec![Child::Element(wrapper)]);
+            return Ok((vec![fo], height));
+        }
         self.render_paragraph(
             &Paragraph {
                 spans: vec![Span::text(raw.html.as_str())],
@@ -2725,10 +2635,25 @@ impl SVGRenderer {
     ) -> Result<Vec<Line>, String> {
         let runs = self.build_text_runs(spans, width)?;
         let text_ascent = self.baseline_offset(font_size, line_height_multiplier);
-        let line_height = font_size * line_height_multiplier;
-        let wrapped = self.wrap_runs(&runs, width, font_size, Some(font_weight), is_heading)?;
-        // `renderer.py::_layout_lines`: an inline image's bottom sits on the
-        // baseline, so one taller than the text ascent grows its line upward.
+        self.layout_lines(&runs, width, font_size, text_ascent, font_size * line_height_multiplier, Some(font_weight), is_heading)
+    }
+
+    /// `renderer.py::_layout_lines`, the one line layout prose and table cells read: `runs` wrapped at
+    /// `max_width`, each line `line_height` tall with its baseline `text_ascent` below its top, unless
+    /// an inline image on it is taller than `text_ascent`: the image's bottom sits on the baseline, so
+    /// the box grows upward by the difference.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_lines(
+        &self,
+        runs: &[TextRun],
+        max_width: f64,
+        font_size: f64,
+        text_ascent: f64,
+        line_height: f64,
+        font_weight: Option<&str>,
+        is_heading: bool,
+    ) -> Result<Vec<Line>, String> {
+        let wrapped = self.wrap_runs(runs, max_width, font_size, font_weight, is_heading)?;
         Ok(wrapped
             .into_iter()
             .map(|runs| {
@@ -2767,23 +2692,30 @@ impl SVGRenderer {
             ("class", t(css_class.to_string())),
         ];
         let mut elements: Vec<Element> = Vec::new();
-        let mut line_top = ctx.y;
+        let height = self.emit_lines(&mut elements, lines, anchor_x, anchor, ctx.y, font_size, Some(font_weight), is_heading, &text_attrs)?;
+        Ok((elements, height))
+    }
+
+    /// `renderer.py::_emit_lines`: paint `lines` downward from `top`; return the height they took.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_lines(
+        &self,
+        elements: &mut Vec<Element>,
+        lines: &[Line],
+        anchor_x: f64,
+        anchor: &str,
+        top: f64,
+        font_size: f64,
+        font_weight: Option<&str>,
+        is_heading: bool,
+        text_attrs: &[(&'static str, AttrValue)],
+    ) -> Result<f64, String> {
+        let mut line_top = top;
         for line in lines {
-            self.emit_line(
-                &mut elements,
-                &line.runs,
-                anchor_x,
-                anchor,
-                line_top + line.ascent,
-                font_size,
-                font_weight,
-                is_heading,
-                &text_attrs,
-            )?;
+            self.emit_line(elements, &line.runs, anchor_x, anchor, line_top + line.ascent, font_size, font_weight, is_heading, text_attrs)?;
             line_top += line.height;
         }
-        let heights: Vec<f64> = lines.iter().map(|line| line.height).collect();
-        Ok((elements, py_float_sum(&heights)))
+        Ok(py_fsum(&lines.iter().map(|line| line.height).collect::<Vec<_>>()))
     }
 
     /// `renderer.py::_emit_line`: one line's code chips, then its text on
@@ -2800,7 +2732,7 @@ impl SVGRenderer {
         anchor: &str,
         baseline: f64,
         font_size: f64,
-        font_weight: &str,
+        font_weight: Option<&str>,
         is_heading: bool,
         text_attrs: &[(&'static str, AttrValue)],
     ) -> Result<(), String> {
@@ -2821,7 +2753,7 @@ impl SVGRenderer {
                         run.is_bold,
                         run.is_italic,
                         run.is_code,
-                        Some(font_weight),
+                        font_weight,
                         is_heading,
                     )? + 2.0 * self.chip_inset(run)
                 }
@@ -2923,7 +2855,7 @@ impl SVGRenderer {
         anchor: &str,
         runs: &[TextRun],
         font_size: f64,
-        font_weight: &str,
+        font_weight: Option<&str>,
     ) -> Element {
         let mut attrs = vec![("x", g(x)), ("y", g(baseline))];
         attrs.extend(text_attrs.iter().cloned());
@@ -2980,7 +2912,7 @@ impl SVGRenderer {
         run: &TextRun,
         segment_x: f64,
         font_size: f64,
-        font_weight: &str,
+        font_weight: Option<&str>,
         is_heading: bool,
     ) -> Result<(TextRun, f64), String> {
         let stripped = run.text.trim_start_matches(' ');
@@ -2994,7 +2926,7 @@ impl SVGRenderer {
             run.is_bold,
             run.is_italic,
             run.is_code,
-            Some(font_weight),
+            font_weight,
             is_heading,
         )?;
         Ok((run.with_text(stripped), segment_x + ws_width))
@@ -3003,7 +2935,7 @@ impl SVGRenderer {
     /// `renderer.py::_tspan_content`: a stretch of text runs as
     /// `<tspan>`/`<a>` inner nodes. A chip's padding is reserved in the line
     /// by a `dx` on its text and on the text after it.
-    fn tspan_content(&self, runs: &[TextRun], font_size: f64, font_weight: &str) -> Vec<Child> {
+    fn tspan_content(&self, runs: &[TextRun], font_size: f64, font_weight: Option<&str>) -> Vec<Child> {
         let mut tspan_parts: Vec<Child> = Vec::new();
         let mut shift = 0.0;
         for run in runs {
@@ -3025,8 +2957,8 @@ impl SVGRenderer {
             let mut style_parts: Vec<String> = Vec::new();
             if run.is_bold {
                 style_parts.push(format!("font-weight: {}", self.style.bold_font_weight));
-            } else if font_weight != "normal" {
-                style_parts.push(format!("font-weight: {font_weight}"));
+            } else if let Some(weight) = font_weight.filter(|weight| *weight != "normal") {
+                style_parts.push(format!("font-weight: {weight}"));
             }
             if run.is_italic {
                 style_parts.push("font-style: italic".to_string());

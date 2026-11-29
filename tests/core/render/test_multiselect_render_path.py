@@ -59,6 +59,7 @@ def _render(variables: dict[str, object] | None) -> str:
     executor = Run(
         result.board,
         env=build_exec_env(FilesystemProject(Path.cwd())),
+        variables=variables,
     )
     output = render(
         result.board, executor.ctx, executor.ledger, format="svg", variables=variables

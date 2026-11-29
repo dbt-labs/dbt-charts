@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
@@ -58,6 +58,7 @@ from dbt_charts.core.render.chart_interactivity import (
 )
 from dbt_charts.core.render.controls import ships_page_runtime
 from dbt_charts.core.render.engine_cell import placements
+from dbt_charts.core.render.engine_router import draw_board_svg
 from dbt_charts.core.render.layout_sizing import RenderCache
 from dbt_charts.core.render.prose import render_prose_svg
 from dbt_charts.core.render.svg_utils import (
@@ -1065,6 +1066,13 @@ def _dedupe_repeated_style_rules(svg: str) -> str:
     return _STYLE_BLOCK_RE.sub(dedupe_block, svg)
 
 
+def stalest_cache_hit(results: ChartDataProvider) -> datetime | None:
+    """When the data the board draws was as of: the oldest cache hit of its queries, so a
+    board never reads fresher than its stalest query; `None` when no query hit a cache."""
+    hits = results.cache_hit_ats
+    return min(hits) if hits else None
+
+
 def render_board_svg(
     board: ResolvedBoard,
     results: ChartDataProvider,
@@ -1084,10 +1092,22 @@ def render_board_svg(
             board.regional.week_start,
             board.regional.zone,
             language=board.regional.resolved_language,
+            stated_week_start=board.regional.stated_week_start,
         ),
         board_clock(board.clock(results.rendered_at)),
         placements(),
     ):
+        engine_svg = draw_board_svg(
+            board,
+            variables,
+            background,
+            grid,
+            margins,
+            embed_fonts,
+            stalest_cache_hit(results),
+        )
+        if engine_svg is not None:
+            return engine_svg
         return _render_board_svg(
             board,
             results,
@@ -1417,8 +1437,7 @@ def _render_board_svg(
         # export can't know the viewer's zone, and the render process's own zone
         # is an accidental deployment artifact. min() shows the stalest cached
         # query so the board never reads fresher than it is.
-        cache_hit_ats = results.cache_hit_ats
-        data_as_of = min(cache_hit_ats) if cache_hit_ats else render_time_utc
+        data_as_of = stalest_cache_hit(results) or render_time_utc
         display_timestamp = portable_strftime(
             data_as_of.astimezone(board.regional.zone), timestamp_style.format
         )

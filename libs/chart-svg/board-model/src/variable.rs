@@ -57,7 +57,23 @@ string_enum!(
 #[derive(Debug, Clone, PartialEq)]
 pub enum StaticOptions {
     Strings(Vec<String>),
-    Numbers(Vec<f64>),
+    Numbers(Vec<Number>),
+}
+
+impl StaticOptions {
+    /// The option values as Python's `str(value)` spells them.
+    pub fn spelled(&self) -> Vec<String> {
+        match self {
+            Self::Strings(s) => s.clone(),
+            Self::Numbers(n) => n
+                .iter()
+                .map(|n| match n.as_f64().filter(|_| n.is_f64()) {
+                    Some(float) => d3rs::py_float::float_repr(float),
+                    None => n.to_string(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl ReadScalar for StaticOptions {
@@ -84,9 +100,8 @@ impl ReadScalar for StaticOptions {
             return Some(Self::Strings(strings.collect()));
         }
         if items.iter().all(Value::is_number) {
-            return Some(Self::Numbers(
-                items.iter().filter_map(Value::as_f64).collect(),
-            ));
+            let numbers = items.iter().filter_map(|v| v.as_number().cloned());
+            return Some(Self::Numbers(numbers.collect()));
         }
         bad(cx)
     }
@@ -96,7 +111,7 @@ impl Spell for StaticOptions {
     fn spell(&self) -> Value {
         match self {
             Self::Strings(s) => s.spell(),
-            Self::Numbers(n) => n.spell(),
+            Self::Numbers(n) => Value::Array(n.iter().cloned().map(Value::Number).collect()),
         }
     }
 }

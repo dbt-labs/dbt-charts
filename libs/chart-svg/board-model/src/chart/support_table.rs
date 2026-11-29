@@ -244,6 +244,11 @@ impl SupportTableSpec {
         self.0.entries.as_deref().unwrap_or_default()
     }
 
+    /// Whether a `per_series:` entry prints one row per series, in that series' ink (`support_table_names_series`).
+    pub fn names_series(&self) -> bool {
+        self.entries().iter().any(|entry| matches!(entry, SupportTableEntry::PerSeries(p) if p.by_measure != Some(true)))
+    }
+
     /// Data-free validation of the entry list: no row appears twice
     /// (`validate_support_table_shape`). Messages are Python's `ValueError` texts.
     pub fn shape(&self) -> Vec<String> {

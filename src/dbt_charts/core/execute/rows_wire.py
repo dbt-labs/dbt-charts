@@ -54,15 +54,23 @@ def schema_wire(schema: dict[str, ColumnType]) -> JsonDict:
 def dataset_wire(
     rows: list[dict[str, Any]],  # type-state: explicit_any — query cells
     schema: dict[str, ColumnType],
+    truncation: str | None = None,
 ) -> JsonDict:
-    """A result as the engine's dataset: its rows, cells tagged, and its schema;
+    """A result as the engine's dataset: its rows, cells tagged, its schema and the
+    limit that cut it short (`max_rows` or `max_result_bytes`), when one did;
     `json.dumps` it with `json_default` and `allow_nan=False`."""
-    return {"rows": encode_cells(rows), "schema": schema_wire(schema)}
+    wire: JsonDict = {"rows": encode_cells(rows), "schema": schema_wire(schema)}
+    if truncation is not None:
+        wire["truncation"] = {"reason": truncation}
+    return wire
 
 
 def dumps_rows(
     rows: list[dict[str, Any]],  # type-state: explicit_any — query cells
     schema: dict[str, ColumnType],
+    truncation: str | None = None,
 ) -> str:
     """The JSON `_engine.load_rows` parses."""
-    return json.dumps(dataset_wire(rows, schema), default=json_default, allow_nan=False)
+    return json.dumps(
+        dataset_wire(rows, schema, truncation), default=json_default, allow_nan=False
+    )

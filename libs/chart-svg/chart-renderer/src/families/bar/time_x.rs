@@ -13,18 +13,18 @@ use crate::common::{AxisStyle};
 use ::bind::rows::{row_num, row_str};
 use crate::families::scatter_axis::{authored_day_domain, DateColumn, Indexed, TemporalXAxis};
 use crate::families::subday::SubdaySource;
-use crate::families::support_table_strip::{first_bucket_of_each_label, Align, Column};
+use ::layout::plot::support_table::{first_bucket_of_each_label, strip_column, Align, Column};
 use ::bind::temporal::{complete_ordinal_rows, normalize_labeled_temporal};
 use ::bind::temporal::{floor_to_bucket_start, next_bucket, TimePart, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil};
 use diagnostic::Diagnostic;
 use ::bind::time_axis::{TimeAxis, Unreadable};
 use ::bind::x_type::{Grain, XResolution};
-use ::layout::labels_expr::Expr;
 use measure::FontBook;
 
 use ::bind::wide::RAW_X;
 use super::marks::{BandColumns, ColumnSplit};
+use ::layout::plot::continuous_bars::continuous_width;
 use super::{continuous_pad_px, x_resolution, BarResolved, ContinuousWidth, MarkStyle};
 
 type Row = Map<String, Value>;
@@ -133,12 +133,8 @@ fn range_domain(axis: &mut TimeAxis, range: &DateRange, grain: Option<TimeUnit>,
 
 /// The closest pair of distinct dates, the pair a continuous bar's width is sized against. Every date is read.
 fn closest_pair(axis: &TimeAxis, dates: &[String]) -> Option<(String, String)> {
-    let mut days: Vec<(f64, &str)> = dates.iter().map(|d| (axis.day(d), d.as_str())).collect();
-    days.sort_by(|a, b| a.0.total_cmp(&b.0));
-    days.dedup_by(|a, b| a.0 == b.0);
-    (1..days.len())
-        .min_by(|&i, &j| (days[i].0 - days[i - 1].0).total_cmp(&(days[j].0 - days[j - 1].0)))
-        .map(|at| (days[at - 1].1.to_string(), days[at].1.to_string()))
+    let days: Vec<(f64, &str)> = dates.iter().map(|d| (axis.day(d), d.as_str())).collect();
+    ::bind::temporal::closest_pair(&days).map(|(from, to)| (from.to_string(), to.to_string()))
 }
 
 /// `rows` with each date of `field` keyed the way the time axis keys the bars': at the start of the `grain`
@@ -175,18 +171,6 @@ pub(super) fn at_bucket_starts<'a>(axis: &mut TimeAxis, rows: Cow<'a, [Row]>, fi
 /// production raises `ERR-CHART-PAINTED-NO-MARKS`.
 pub(super) fn has_year_below_100(axis: &mut TimeAxis, rows: &[Row], x: &str) -> bool {
     rows.iter().any(|row| row.get(x).and_then(Value::as_str).and_then(|text| axis.civil(text).ok()).is_some_and(|(year, _, _)| year < 100))
-}
-
-/// Days a bucket spans in the reference month Vega-Lite sizes a grouped bar's offset scale against;
-/// probe-pinned per grain by the `bar-continuous-time-x` grouped fixtures (month, quarter, year, week, day).
-fn canonical_days(tu: TimeUnit) -> f64 {
-    match tu {
-        TimeUnit::Year => 365.0,
-        TimeUnit::YearQuarter => 90.0,
-        TimeUnit::YearMonth => 31.0,
-        TimeUnit::YearWeek => 7.0,
-        TimeUnit::YearMonthDate => 1.0,
-    }
 }
 
 /// The distinct `keys`, read by `axis` and left to right.
@@ -404,10 +388,10 @@ impl TimeX {
                 }
                 match grain {
                     Some(_) if value_labels && grouped => Sizing::Band { width: None },
-                    Some(_) => Sizing::Stepped { width: ContinuousWidth::stepped(mark) },
+                    Some(_) => Sizing::Stepped { width: ContinuousWidth::stepped(mark.size) },
                     None => {
                         let closest = closest_pair(axis, &ladder);
-                        let width = ContinuousWidth::of(mark)?;
+                        let width = continuous_width(&mark.sizing())?;
                         if value_labels {
                             if let (Some(_), true) = (&closest, days.len() >= 2) {
                                 let first_is_closest = days[1].0 - days[0].0 <= days.windows(2).map(|w| w[1].0 - w[0].0).fold(f64::INFINITY, f64::min);
@@ -476,7 +460,7 @@ impl TimeX {
             axis.tick_under_labels();
         }
         if let Some(src) = r.style.axis_x.labels.expr.as_deref() {
-            let expr = Expr::parse(src).map(|e| e.on("x")).map_err(|e| ::layout::labels_expr::describe(&e, src))?;
+            let expr = ::layout::labels_expr::parse_on(src, "x")?;
             axis.speak(expr, &self.ladder)?;
         }
         Ok(axis)
@@ -610,7 +594,7 @@ impl TimeX {
             .into_iter()
             .zip(cells)
             .map(|(center, cell)| match cell {
-                Some((_, x, anchor)) => Column { x, align: Align::of_text_anchor(anchor) },
+                Some((_, x, anchor)) => strip_column(x, Align::of_text_anchor(anchor), 0.0, None),
                 None => Column::centered(center),
             })
             .collect())
@@ -649,8 +633,8 @@ impl TimeX {
         let sizing = match &self.sizing {
             Sizing::Bucket { grain, .. } => Sizing::Bucket { size: mark.size, grain: *grain, band_width: mark.band_width },
             // The layer's own dates size its bars.
-            Sizing::Instant { .. } => Sizing::Instant { width: ContinuousWidth::of(mark)?, closest: closest_pair(&self.axis, own_dates) },
-            Sizing::Stepped { .. } => Sizing::Stepped { width: ContinuousWidth::stepped(mark) },
+            Sizing::Instant { .. } => Sizing::Instant { width: continuous_width(&mark.sizing())?, closest: closest_pair(&self.axis, own_dates) },
+            Sizing::Stepped { .. } => Sizing::Stepped { width: ContinuousWidth::stepped(mark.size) },
             Sizing::Band { .. } => unreachable!("production paints no marks for a bar layer over grouped bars, which the chart refuses before it paints"),
         };
         Ok(self.columns_sized(&sizing, axis, pw, None))
@@ -661,7 +645,7 @@ impl TimeX {
         let reference = match (sizing, split) {
             (Sizing::Bucket { grain, .. }, Some(_)) => {
                 let (start, end) = (&self.cats[0], &self.ends[0]);
-                Some(canonical_days(*grain) * extents[0].1 / (self.axis.day(end).floor() - self.axis.day(start).floor()))
+                Some(::layout::plot::bins::bucket_reference(*grain, extents[0].1, self.axis.day(start), self.axis.day(end)))
             }
             _ => None,
         };
@@ -676,7 +660,7 @@ impl TimeX {
                     (Sizing::Bucket { size: Some(size), .. }, None) => BandColumns::centered(span, *size),
                     // Edge insets follow `bucket_bar_extent`.
                     (Sizing::Bucket { size: None, band_width, .. }, None) => {
-                        let (left, width) = super::bucket_bar_extent(0.0, span, *band_width);
+                        let (left, width) = layout::plot::bins::bucket_bar_extent(0.0, span, *band_width);
                         BandColumns::unsplit(span, left, width, 0.0)
                     }
                     (Sizing::Bucket { .. }, Some(split)) => {

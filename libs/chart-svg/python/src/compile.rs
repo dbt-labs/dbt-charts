@@ -88,6 +88,13 @@ impl CompiledBoard {
         Ok(serde_json::to_string(&facts).expect("host facts are plain data"))
     }
 
+    /// The board document as versioned JSON text: what `describe`, `get_board` and the
+    /// playground's compile read (see `normalize::document`).
+    fn document_json(&self, py: Python<'_>) -> PyResult<String> {
+        let document = self.0.structure.document().map_err(|d| crate::coded_error(py, &d))?;
+        Ok(serde_json::to_string(&document).expect("the document is plain data"))
+    }
+
     /// The board's index as versioned JSON text (see [`index_text`]).
     fn index_json(&self) -> String {
         index_text(&self.0.structure.index, self.0.structure.files.iter())
@@ -170,7 +177,7 @@ enum Board<'a> {
     Text(&'a str),
 }
 
-/// `compile(files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql, named, text, anchor)`.
+/// `compile(files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql, named, markdown_metadata_table, chart_focus, text, anchor)`.
 ///
 /// `path` is `None` for a board with no project location, whose `text` is then required (and
 /// refused beside a path): it inherits no `meta.yml` and resolves no relative reference, unless
@@ -185,7 +192,7 @@ enum Board<'a> {
 /// `today` is `YYYY-MM-DD`. `sql` is the host's analyzer (`analyze_all(requests) -> outcomes`);
 /// without one a SQL query is refused. The GIL is released while compiling.
 #[pyfunction]
-#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, text=None, anchor=None))]
+#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, markdown_metadata_table=false, chart_focus=None, text=None, anchor=None))]
 #[allow(clippy::too_many_arguments)]
 fn compile(
     py: Python<'_>,
@@ -202,6 +209,8 @@ fn compile(
     zones: BTreeMap<String, (String, Option<String>)>,
     sql: Option<Py<PyAny>>,
     named: bool,
+    markdown_metadata_table: bool,
+    chart_focus: Option<&str>,
     text: Option<&str>,
     anchor: Option<&str>,
 ) -> PyResult<CompiledBoard> {
@@ -255,6 +264,8 @@ fn compile(
             cache_root: &cache_root,
             source_caches: &source_caches,
             named,
+            markdown_metadata_table,
+            chart_focus,
         };
         match &board {
             Board::At(path) => normalize::compile_or_refuse(&files, path, &host),
@@ -318,6 +329,8 @@ fn index(
             cache_root: &no_cache,
             source_caches: &no_source_caches,
             named: false,
+            markdown_metadata_table: false,
+            chart_focus: None,
         };
         normalize::compile_index(&files, &path, &host)
     });

@@ -3,7 +3,7 @@
 //! the production raise site it ports; Rust carries the code and params only.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -236,30 +236,9 @@ pub fn check(payload: &Payload, chart_type: &str) -> Result<(), Diagnostic> {
     }
     let facts = Facts::deserialize(&payload.resolved).map_err(|e| format!("{chart_type} payload: {e}"))?;
     if let (Some(template), "bar" | "line" | "area" | "scatter") = (&facts.link, chart_type) {
-        let mut missing = None;
-        // The walk finds the first placeholder naming a channel the chart does not encode.
-        let _ = crate::href::resolve_channel_href(template, |channel| {
-            let encoded = match channel {
-                "x" => facts.x.is_some(),
-                "y" => facts.y.as_ref().is_some_and(|y| !y.is_null()),
-                "color" => facts.color.is_some(),
-                // `theta` is a pie channel; these families never encode it.
-                "theta" => false,
-                // Any other name reads the row's column, checked where the row is.
-                _ => true,
-            };
-            if encoded {
-                return Ok(String::new());
-            }
-            missing = Some(channel.to_string());
-            Err(String::new())
-        });
-        if let Some(channel) = missing {
-            return Err(Diagnostic::new(
-                &codes::ERR_LINK_CHANNEL_NOT_ENCODED,
-                [("chart_id", json!(facts.chart_id())), ("channel", json!(channel))],
-            ));
-        }
+        // `theta` is a pie channel; these families never encode it.
+        let encoded = bind::links::Encoded { x: facts.x.is_some(), y: facts.y.as_ref().is_some_and(|y| !y.is_null()), color: facts.color.is_some(), theta: false };
+        bind::links::require_encoded(template, encoded, facts.chart_id())?;
     }
     if facts.x.is_none() && !payload.resolved.get("support_table").is_none_or(Value::is_null) {
         return Err(Diagnostic::new(&codes::ERR_SUPPORT_TABLE_NO_X_ENCODING, []));
@@ -324,76 +303,18 @@ pub fn check(payload: &Payload, chart_type: &str) -> Result<(), Diagnostic> {
     legend_align(&facts)
 }
 
-/// `validation.py::_plot_key_fields`: the columns one row per key must hold.
-fn plot_key_fields(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<Vec<String>, Diagnostic> {
+/// `validation.py::validate_preaggregated_data`, for one panel's rows (`bind::checks::duplicate_rows`).
+fn duplicate_rows(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
+    // `connect:` draws one vertex per row, so a shared x is a revisit, not a duplicate.
+    let Some(x) = facts.x.as_deref().filter(|_| facts.connect.is_none()) else { return Ok(()) };
     let color = if facts.wide_measures.is_empty() { facts.color_field() } else { facts.color.as_deref() };
-    let y_fields: Vec<&str> = if facts.wide_measures.is_empty() {
+    let ys: Vec<&str> = if facts.wide_measures.is_empty() {
         facts.y.as_ref().and_then(Value::as_str).into_iter().collect()
     } else {
         facts.wide_measures.iter().map(String::as_str).collect()
     };
-    let Some(x_field) = facts.x.as_deref().filter(|x| !x.is_empty()) else { return Ok(Vec::new()) };
-    if y_fields.is_empty() {
-        return Ok(Vec::new());
-    }
-    let y_types: Vec<VegaType> = y_fields.iter().map(|f| infer_vega_type(types, rows, f)).collect::<Result<_, _>>()?;
-    let mut fields = if facts.chart_type == "bar" {
-        let x_type = infer_vega_type(types, rows, x_field)?;
-        let all_quantitative = y_types.iter().all(|t| *t == VegaType::Quantitative);
-        if x_type != VegaType::Quantitative && all_quantitative {
-            vec![x_field.to_string()]
-        } else if y_fields.len() == 1 && matches!(y_types[0], VegaType::Nominal | VegaType::Ordinal) && x_type == VegaType::Quantitative {
-            vec![y_fields[0].to_string()]
-        } else {
-            return Ok(Vec::new());
-        }
-    } else {
-        if y_types.iter().any(|t| *t != VegaType::Quantitative) {
-            return Ok(Vec::new());
-        }
-        vec![x_field.to_string()]
-    };
-    fields.extend(color.map(str::to_string));
-    Ok(fields)
-}
-
-/// `validation.py::validate_preaggregated_data`, for one panel's rows.
-fn duplicate_rows(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
-    let fields = plot_key_fields(facts, types, rows)?;
-    // `connect:` draws one vertex per row, so a shared x is a revisit, not a duplicate.
-    if fields.is_empty() || facts.connect.is_some() {
-        return Ok(());
-    }
-    // Counter semantics: keys in first-seen order, each previewed by its first row.
-    let mut counts: HashMap<Vec<::bind::rows::PyKey>, usize> = HashMap::new();
-    let mut first_seen: Vec<(Vec<::bind::rows::PyKey>, Vec<&Value>)> = Vec::new();
-    for row in rows {
-        let key: Vec<&Value> = fields.iter().map(|f| row.get(f).unwrap_or(&Value::Null)).collect();
-        let identity: Vec<::bind::rows::PyKey> = key.iter().map(|v| ::bind::rows::py_scalar_key(v)).collect();
-        let count = counts.entry(identity.clone()).or_insert(0);
-        *count += 1;
-        if *count == 1 {
-            first_seen.push((identity, key));
-        }
-    }
-    let duplicated: Vec<&Vec<&Value>> = first_seen.iter().filter(|(id, _)| counts[id] > 1).map(|(_, key)| key).collect();
-    if duplicated.is_empty() {
-        return Ok(());
-    }
-    let preview: Vec<String> = duplicated
-        .iter()
-        .take(3)
-        .map(|key| fields.iter().zip(key.iter()).map(|(f, v)| format!("{f}={}", py_repr(v))).collect::<Vec<_>>().join(", "))
-        .collect();
-    Err(Diagnostic::new(
-        &codes::ERR_BAR_DUPLICATE_ROWS,
-        [
-            ("chart_id", json!(facts.chart_id_or_unknown())),
-            ("chart_type", json!(facts.title())),
-            ("duplicate_preview", json!(preview.join("; "))),
-            ("field_list", json!(fields.join(", "))),
-        ],
-    ))
+    let fields = ::bind::checks::plot_key_fields(&facts.chart_type, types, rows, x, &ys, color)?;
+    ::bind::checks::duplicate_rows(facts.chart_id_or_unknown(), &facts.title(), &fields, rows)
 }
 
 /// `validation.py::validate_color_series`: a NULL in a categorical series column.
@@ -462,33 +383,25 @@ fn mirror(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagno
     if !facts.mirrored() {
         return Ok(());
     }
-    let chart_id = || json!(facts.chart_id());
     // Layers mirror when they share the base's one y scale: a layer pinning its own y
     // axis has a scale of its own, and a horizontal bar measures along x.
     let horizontal = facts.chart_type == "bar" && facts.orientation.as_deref() == Some("horizontal");
     let own_scale = |layer: &Layer| layer.axis_y.as_ref().is_some_and(|axis| axis.position.is_some());
-    if !facts.layers.is_empty() && (horizontal || facts.layers.iter().any(own_scale)) {
-        return Err(Diagnostic::new(&codes::ERR_MIRROR_LAYERS, [("chart_id", chart_id())]));
-    }
-    // A multi-measure heatmap folds its list `y` into sublayers: no shared y encoding.
-    if let Some(Value::Array(y)) = &facts.y {
-        let names: Vec<&str> = y.iter().filter_map(Value::as_str).collect();
-        return Err(Diagnostic::new(&codes::ERR_MIRROR_MULTI_SERIES, [("chart_id", chart_id()), ("y", json!(names.join(", ")))]));
-    }
-    // No y anywhere (a histogram's count aside) leaves nothing to reflect.
-    if facts.y.as_ref().is_none_or(Value::is_null) && facts.chart_type != "histogram" {
-        return Ok(());
-    }
-    if !facts.wide_measures.is_empty() {
-        return Err(Diagnostic::new(
-            &codes::ERR_MIRROR_MULTI_SERIES,
-            [("chart_id", chart_id()), ("y", json!(facts.wide_measures.join(", ")))],
-        ));
-    }
-    if facts.rail().is_some() {
-        let code = if facts.multiples.is_some() { &codes::ERR_MULTIPLES_ENDPOINT_LABELS } else { &codes::ERR_MIRROR_ENDPOINT_LABELS };
-        return Err(Diagnostic::new(code, [("chart_id", chart_id())]));
-    }
+    // A multi-measure heatmap folds its list `y` into sublayers: no shared y encoding. No y anywhere (a histogram's
+    // count aside) leaves nothing to reflect, and no wide measure to name.
+    let measures: Vec<String> = match &facts.y {
+        Some(Value::Array(y)) => y.iter().filter_map(Value::as_str).map(String::from).collect(),
+        y if y.as_ref().is_none_or(Value::is_null) && facts.chart_type != "histogram" => return Ok(()),
+        _ => facts.wide_measures.iter().map(|measure| measure.to_string()).collect(),
+    };
+    ::bind::mirror::check(&::bind::mirror::Facts {
+        chart_id: facts.chart_id(),
+        multiples: facts.multiples.is_some(),
+        layered: !facts.layers.is_empty(),
+        own_scale: horizontal || facts.layers.iter().any(own_scale),
+        measures: &measures,
+        rail: facts.rail().is_some(),
+    })?;
     mirror_format(facts, types, rows)?;
     unmeasurable_align(facts)
 }
@@ -511,10 +424,10 @@ fn mirror_format(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(),
         }
         _ => return Ok(()),
     };
-    let slot: crate::common::FormatSlot =
+    let slot: crate::common::ResolvedFormat =
         Deserialize::deserialize(format).map_err(|e| format!("{}: axis_y.mirror.format is not a ResolvedFormat: {e}", facts.chart_type))?;
     let move_it_to = match facts.chart_type.as_str() {
-        "heatmap" => super::cartesian_x_errors::HEATMAP_FORMAT_REMEDY,
+        "heatmap" => ::bind::x_errors::HEATMAP_FORMAT_REMEDY,
         "scatter" => "Remove axis_y.mirror.format; to format the measure instead, author it on style.axis_x.labels.format.",
         _ => "Remove axis_y.mirror.format; to format the measure instead, author it on style.axis_y.labels.format.",
     };
@@ -522,8 +435,8 @@ fn mirror_format(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(),
         "axis_y.mirror.format relabels the shared y-scale on the opposite edge, and that scale is categorical here \u{2014} it can't carry a number format. {move_it_to}"
     );
     let categorical = matches!(vl_type, VegaType::Nominal | VegaType::Ordinal);
-    super::cartesian_x_errors::gate_label_format(
-        Some(&slot),
+    ::bind::x_errors::gate_label_format(
+        Some(slot.spec.as_str()),
         "axis_y.mirror.format",
         field,
         vl_type,
@@ -598,23 +511,6 @@ fn multiples_conflicts(facts: &Facts, payload: &Payload) -> Result<(), Diagnosti
     Ok(())
 }
 
-/// `validation.py::_forms_gapless_integer_run`: whole numbers that cover every
-/// integer between their min and max exactly once, the shape `GROUP BY` makes.
-fn gapless_integer_run(values: &[Option<&Value>]) -> bool {
-    if values.len() < 5 {
-        return false;
-    }
-    let mut whole = std::collections::BTreeSet::new();
-    for value in values {
-        let Some(Value::Number(n)) = value else { return false };
-        let Some(f) = n.as_f64().filter(|f| f.fract() == 0.0) else { return false };
-        if !whole.insert(f as i64) {
-            return false;
-        }
-    }
-    whole.last().zip(whole.first()).is_some_and(|(max, min)| max - min + 1 == whole.len() as i64)
-}
-
 /// `bar.py::_emit_histogram` and `validation.py::validate_raw_rows_for_histogram`.
 fn histogram(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let non_numeric = |field: &str, vl_type: &str| {
@@ -628,22 +524,7 @@ fn histogram(facts: &Facts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Dia
     if x_type != VegaType::Quantitative {
         return Err(non_numeric(x, x_type.name()));
     }
-    let color = facts.color_field();
-    let mut numeric_extra: Vec<&String> = Vec::new();
-    for column in rows[0].keys().filter(|column| column.as_str() != x && Some(column.as_str()) != color) {
-        if infer_vega_type(types, rows, column)? == VegaType::Quantitative {
-            numeric_extra.push(column);
-        }
-    }
-    let x_values: Vec<Option<&Value>> = rows.iter().map(|row| row.get(x)).collect();
-    if numeric_extra.is_empty() || !gapless_integer_run(&x_values) {
-        return Ok(());
-    }
-    let count_fields: Vec<String> = numeric_extra.iter().map(|c| py_repr(&json!(c))).collect();
-    Err(Diagnostic::new(
-        &codes::ERR_HISTOGRAM_PREAGGREGATED,
-        [("chart_id", json!(facts.chart_id_or_unknown())), ("count_fields", json!(count_fields.join(", "))), ("field", json!(x))],
-    ))
+    ::bind::checks::histogram_preaggregated(&facts.chart_id_or_unknown(), x, facts.color_field(), types, rows)
 }
 
 /// `value_labels.py::ValueLabelFeature.apply`: a `labels.field` must name a
@@ -772,7 +653,7 @@ fn layer_x(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
     let mut base_values = base_rows.iter().filter_map(|row| row.get(base_field)).filter(|v| !v.is_null()).peekable();
     // Only a date-like base takes a temporal layer.
     let base_date_shaped =
-        base_values.peek().is_some() && base_values.all(|v| v.as_str().is_some_and(super::temporal::is_date_like_string));
+        base_values.peek().is_some() && base_values.all(|v| v.as_str().is_some_and(::bind::temporal::is_date_like_string));
     for layer in facts.layers.iter().filter(|l| l.y.as_ref().is_some_and(|y| !y.is_null())) {
         let Some(x_field) = layer.x.as_deref() else { continue };
         let own_rows;

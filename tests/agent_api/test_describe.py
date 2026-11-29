@@ -113,6 +113,75 @@ class TestDescribeBoardDescribesQueriesChartsVariablesLayout:
             assert "label" not in c.encoding
 
 
+class TestDescribeBoardKeepsWhatTheNormalizedBoardSaid:
+    """Describe's output predates the engine's board document: a donut is a pie, and a tabs
+    board lists the hidden select its layout generates."""
+
+    def test_a_donut_is_described_as_a_pie(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.describe import describe_board
+
+        board = _write_board(
+            tmp_path,
+            """
+title: Share
+queries:
+  seats:
+    columns: [plan, n]
+    values:
+      - [free, 1]
+charts:
+  donut:
+    query: seats
+    type: donut
+    color: plan
+    theta: n
+rows:
+  - donut
+""",
+        )
+        result = describe_board(board, project=local_project(tmp_path))
+
+        assert result.success is True, result.errors
+        assert [c.type for c in result.charts] == ["pie"]
+
+    def test_a_tabs_board_lists_its_hidden_tab_variable(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.describe import describe_board
+
+        board = _write_board(
+            tmp_path,
+            """
+title: Tabbed
+tabs:
+  One:
+    rows:
+      - type: kpi
+        query:
+          columns: [v]
+          values:
+            - [1]
+        value: v
+  Two:
+    rows:
+      - type: kpi
+        query:
+          columns: [v]
+          values:
+            - [2]
+        value: v
+""",
+        )
+        result = describe_board(board, project=local_project(tmp_path))
+
+        assert result.success is True, result.errors
+        (tab,) = result.variables
+        assert tab.name.startswith("_tab_")
+        assert (tab.type, tab.default, tab.options) == ("select", "one", ["one", "two"])
+
+
 class TestDescribeBoardOnNonFilesystemProject:
     """describe_board must work against any Project, not just FilesystemProject."""
 
@@ -715,9 +784,10 @@ rows:
 
         assert result.success is False
         (err,) = result.errors
-        assert err.code == "ERR-UNKNOWN-QUERY"
+        # The engine refuses the board at compile, whatever chart is scoped.
+        assert err.code == "ERR-QUERY-EMBED-UNKNOWN"
         assert "bse" in err.message
-        assert err.hint is not None and "base" in err.hint
+        assert err.fields["available"] == ["base", "top"]
 
     def test_unknown_chart_fails_with_available_charts(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]

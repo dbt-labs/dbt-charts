@@ -16,6 +16,16 @@ impl Rect {
         }
     }
 
+    /// The insets between `self`, a cell, and `inner`, the box inside it.
+    pub fn insets_of(&self, inner: &Rect) -> Insets {
+        Insets {
+            top: inner.y - self.y,
+            right: (self.x + self.width) - (inner.x + inner.width),
+            bottom: (self.y + self.height) - (inner.y + inner.height),
+            left: inner.x - self.x,
+        }
+    }
+
     /// The rectangle less `insets` on each side; a side never goes negative.
     pub fn inset(&self, insets: Insets) -> Rect {
         Rect {
@@ -33,7 +43,7 @@ pub struct Size {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 pub struct Insets {
     pub top: f64,
     pub right: f64,
@@ -55,4 +65,16 @@ impl Insets {
 pub fn bar_corner_radius(authored: f64, thickness: f64, length: f64) -> f64 {
     const THICKNESS_SHARE: f64 = 0.25;
     authored.min(THICKNESS_SHARE * thickness).min(length / 2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insets_are_the_cell_edges_to_the_inner_box() {
+        let cell = Rect { x: 0.0, y: 0.0, width: 600.0, height: 400.0 };
+        let inner = Rect { x: 17.0, y: 44.0, width: 500.0, height: 340.0 };
+        assert_eq!(cell.insets_of(&inner), Insets { top: 44.0, right: 83.0, bottom: 16.0, left: 17.0 });
+    }
 }

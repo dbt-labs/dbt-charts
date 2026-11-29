@@ -75,6 +75,7 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("engine.py", "record_engine_warnings"),
         # engine_cell.py: an execute error with no code is a host bug, never author input.
         ("engine_cell.py", "failure_wire"),
+        ("engine_cell.py", "_template_params"),
         # conditions.py
         ("conditions.py", "eval_bool_condition"),
     }

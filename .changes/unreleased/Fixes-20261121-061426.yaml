@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap with a date axis and an authored sort now labels each row or column with its own date.
+time: 2026-11-21T06:14:26.173368097Z

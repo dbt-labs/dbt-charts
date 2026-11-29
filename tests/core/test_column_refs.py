@@ -2,31 +2,48 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 import pytest
 import yaml
 
-from dbt_charts.core.column_refs import extract_base_column_refs, parse_sql_statements
-from dbt_charts.core.compile import compile as compile_board
+from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core import column_refs
+from dbt_charts.core.column_refs import parse_sql_statements
 from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.compile.engine import engine_compile
+from dbt_charts.core.compile.host_facts import HostQuery, parse_host_facts
 
 _SOURCES = ProjectSourcesConfig(sources={"s": {"type": "duckdb", "path": ":memory:"}})
 
 
-def _compile(queries: dict[str, str], **board_extra):
-    result = compile_board(
-        yaml.dump(
-            {
-                "source": "s",
-                "queries": queries,
-                "charts": {name: {"query": name, "type": "table"} for name in queries},
-                "rows": list(queries),
-                **board_extra,
-            }
-        ),
-        project_sources=_SOURCES,
+def _compile(queries: dict[str, object], **board_extra: object):
+    text = yaml.dump(
+        {
+            "source": "s",
+            "queries": queries,
+            "charts": {name: {"query": name, "type": "table"} for name in queries},
+            "rows": list(queries),
+            **board_extra,
+        }
     )
-    assert result.board is not None, result.errors
-    return result
+    return compile_board(text)
+
+
+def compile_board(text: str, project_sources: ProjectSourcesConfig = _SOURCES):
+    with tempfile.TemporaryDirectory() as root:
+        compiled = engine_compile(
+            None,
+            content=text,
+            project=FilesystemProject(Path(root)),
+            sources=project_sources,
+        )
+    return parse_host_facts(compiled.host_facts_json())["queries"]
+
+
+def extract_base_column_refs(queries: dict[str, HostQuery]):
+    return column_refs.extract_base_column_refs(queries, _SOURCES.sources)
 
 
 def test_plain_select_records_table_and_column():
@@ -156,7 +173,6 @@ def test_templated_expression_in_column_position_is_indeterminate():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == set()
     assert refs["q"].indeterminate is not None
@@ -187,7 +203,6 @@ def test_a_bound_variable_is_a_value_not_a_column(sql):
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].indeterminate is None
     assert refs["q"].columns == {("orders", "customer_id"), ("orders", "status")}
@@ -221,7 +236,6 @@ def test_templated_value_inside_a_literal_does_not_disturb_extraction():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == {("orders", "customer_id"), ("orders", "day")}
     assert refs["q"].indeterminate is None
@@ -242,7 +256,6 @@ def test_unresolvable_dialect_falls_back_to_a_generic_parse():
             }
         )
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == {("orders", "customer_id")}
     assert refs["q"].indeterminate is None
@@ -266,7 +279,6 @@ def test_inline_chart_sql_is_indexed_not_skipped():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     all_columns = set().union(*(r.columns for r in refs.values()))
     assert ("orders", "customer_id") in all_columns
@@ -302,7 +314,6 @@ def test_templated_trailing_table_part_is_indeterminate():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == set()
     assert refs["q"].indeterminate is not None
@@ -331,7 +342,6 @@ def test_suffix_templated_identifiers_are_indeterminate():
             ),
             project_sources=_SOURCES,
         )
-        assert result.board is not None, result.errors
         refs = extract_base_column_refs(result)
         assert refs["q"].columns == set(), sql
         assert refs["q"].indeterminate is not None, sql
@@ -369,7 +379,6 @@ def test_snowflake_uppercasing_does_not_defeat_placeholder_detection():
             ),
             project_sources=snowflake,
         )
-        assert result.board is not None, result.errors
         refs = extract_base_column_refs(result)
         assert refs["q"].columns == set(), sql
         assert refs["q"].indeterminate is not None, sql
@@ -445,7 +454,6 @@ def test_setup_sql_temp_view_is_not_a_base_table():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == {("orders", "customer_id")}
     assert refs["q"].indeterminate is None
@@ -468,7 +476,6 @@ def test_setup_sql_function_body_is_not_an_indeterminacy():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].indeterminate is None
     assert ("orders", "customer_id") in refs["q"].columns
@@ -568,17 +575,9 @@ def test_setup_sql_dotted_temp_view_is_not_a_base_table():
         ),
         project_sources=_SOURCES,
     )
-    assert result.board is not None, result.errors
     refs = extract_base_column_refs(result)
     assert refs["q"].columns == {("orders", "customer_id")}
     assert refs["q"].indeterminate is None
-
-
-def test_extraction_requires_a_compiled_board():
-    result = compile_board("title: X\nrows:\n  - nope\n")
-    assert result.board is None
-    with pytest.raises(ValueError, match="compiled board"):
-        extract_base_column_refs(result)
 
 
 @pytest.mark.parametrize(

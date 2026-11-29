@@ -161,8 +161,8 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
     // A time spec on a categorical y paints through a UTC labelExpr over date
     // bands (`emitters/scatter.py`); over any other value `gate_label_format`
     // raises instead of painting "Invalid Date".
-    if let Some(spec) = r.style.axis_y.labels.spec().filter(|s| y_nominal && crate::families::temporal::is_time_format(s)) {
-        crate::families::cartesian_x_errors::time_format(spec, "axis_y.labels.format", &r.y, &prepared.rows, None)?;
+    if let Some(spec) = r.style.axis_y.labels.spec().filter(|s| y_nominal && d3rs::format_spec::is_time_format(s)) {
+        ::bind::x_errors::time_format(spec, "axis_y.labels.format", &r.y, &prepared.rows, None)?;
     }
     let y_log = r.style.axis_y.is_log_scale();
     // A log axis is never baked (`_resolve_cartesian_ticks` returns no
@@ -189,7 +189,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
         .filter(|_| quantitative_color(&r))
         .map(|field| color_extent(drawn_rows.iter().copied(), field));
     let size_domain = size_scale_domain(&r, &drawn_rows, (x_nominal, x_dates, y_nominal))?;
-    r.legend_view = crate::legend_view::LegendView::of(
+    r.legend_view = crate::legend_view::of(
         &prepared,
         &crate::legend_view::ViewFacts {
             family: crate::legend_view::Family::Scatter,
@@ -201,7 +201,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
             continuous_color: quantitative_color(&r),
         },
     )?;
-    if let Some(narrowed) = r.legend_view.clone().and_then(|view| view.narrowed(&prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
+    if let Some(narrowed) = r.legend_view.clone().and_then(|view| crate::legend_view::narrowed(&view, &prepared, r.color.as_deref().expect("a legend view needs a color field"))) {
         if narrowed.refits_axes() {
             let shown = |field: &str| -> Vec<f64> { narrowed.payload.rows.iter().filter_map(|row| ::bind::rows::row_num(row, field)).collect() };
             for (axis, field, numeric) in [(&mut r.style.axis_x, r.x.as_str(), !x_nominal && !x_dates), (&mut r.style.axis_y, r.y.as_str(), !y_nominal)] {
@@ -212,7 +212,7 @@ pub fn bind(payload: &Payload) -> Result<Bound<'_>, Diagnostic> {
                 }
             }
         }
-        r.unviewed = r.legend_view.as_ref().map(|view| view.unviewed(payload));
+        r.unviewed = r.legend_view.as_ref().map(|view| crate::legend_view::unviewed(view, payload));
         r.whole_rows = Some(narrowed.whole);
         prepared = Cow::Owned(narrowed.payload);
     }

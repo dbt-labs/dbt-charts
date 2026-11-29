@@ -16,6 +16,9 @@
 //! - `{{ name | format('<d3 spec>') }}` and
 //!   `{{ (name / <number>) | format('<d3 spec>') }}`
 //!
+//! A `labels.where` is the exception: [`Where`] evaluates it in the shared minijinja
+//! environment.
+//!
 //! Scope (`label_data.py::prepare_pie_label_data`): the row's columns, then
 //! `percent` (share of the total), `value` (the theta cell), `total` and
 //! `color` (the identity cell) overriding any same-named column.
@@ -23,8 +26,19 @@
 //! `finalize` prints a NULL as empty text. A template's rendered text splits
 //! on `\n` into lines.
 
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use column_types::{CellRow, ColumnTypes, Dataset};
 use d3rs::py_float::float_repr;
+use indexmap::IndexMap;
+use minijinja::value::{Value as JinjaValue, ValueKind};
+use minijinja::{Environment, ErrorKind};
 use serde_json::{Map, Value};
+use template::environment::{environment, Kind};
+
+use crate::py_cell::{self, Failure, Unreadable};
+use crate::py_order::{self, Unrewritable};
 
 use d3rs::native::NULL_DISPLAY;
 
@@ -67,14 +81,14 @@ impl Val {
 
     /// Jinja's `str(value)` after `finalize` (`None` prints as empty text).
     fn py_str(&self) -> String {
-        match self {
-            Val::Null => String::new(),
-            Val::Bool(true) => "True".into(),
-            Val::Bool(false) => "False".into(),
-            Val::Int(i) => i.to_string(),
-            Val::Float(f) => float_repr(*f),
-            Val::Str(s) => s.clone(),
-        }
+        let scalar = match self {
+            Val::Null => return String::new(),
+            Val::Bool(b) => JinjaValue::from(*b),
+            Val::Int(i) => JinjaValue::from(*i),
+            Val::Float(f) => JinjaValue::from(*f),
+            Val::Str(s) => JinjaValue::from(s.as_str()),
+        };
+        py_order::py_str(&scalar).expect("a scalar has Python's `str`")
     }
 }
 
@@ -85,6 +99,35 @@ pub struct Scope<'a> {
     pub color_field: Option<&'a str>,
     pub percent: f64,
     pub total: f64,
+}
+
+impl Scope<'_> {
+    /// The scope `prepare_pie_label_data` gives a `where`: the row's cells ([`typed_scope`]), then
+    /// `percent`, `value`, `total`, `color`, `index`, `is_first` and `is_last` over same-named cells.
+    pub fn where_scope(&self, dataset: &Dataset, index: usize, count: usize) -> IndexMap<String, JinjaValue> {
+        let mut scope = typed_scope(self.row, &dataset.schema, dataset.cell_text.get(index), dataset.lost.get(index));
+        let cell = |field: &str| scope.get(field).cloned().unwrap_or_else(|| JinjaValue::from(()));
+        let (value, color) = (cell(self.theta_field), self.color_field.map_or(JinjaValue::from(()), cell));
+        scope.insert("percent".into(), self.percent.into());
+        scope.insert("value".into(), value);
+        scope.insert("total".into(), self.total.into());
+        scope.insert("color".into(), color);
+        scope.insert("index".into(), index.into());
+        scope.insert("is_first".into(), (index == 0).into());
+        scope.insert("is_last".into(), (index + 1 == count).into());
+        scope
+    }
+}
+
+/// A row's cells as production's `where` context holds them: the values `result_codec` restores by
+/// declared type ([`py_cell::cell_value`], from the wire and its `tags`). A cell the wire cannot
+/// carry faithfully is an [`Unreadable`] that [`Where::holds`] refuses when the expression reads it.
+pub fn typed_scope(row: &Map<String, Value>, schema: &ColumnTypes, tags: Option<&CellRow>, lost: Option<&std::collections::BTreeSet<String>>) -> IndexMap<String, JinjaValue> {
+    let cell = |column: &str, cell: &Value| match schema.get(column) {
+        Ok(declared) => py_cell::cell_value(cell, declared, (tags.and_then(|t| t.get(column)), lost.is_some_and(|set| set.contains(column)))),
+        Err(why) => JinjaValue::from_object(Unreadable(why)),
+    };
+    row.iter().map(|(column, value)| (column.clone(), cell(column, value))).collect()
 }
 
 /// What a template name resolves to.
@@ -295,73 +338,185 @@ fn parse_expr(src: &str) -> Result<Expr, String> {
     }
 }
 
-/// A `labels.where` predicate: `<name> <op> <number>`, bare or in one `{{ }}` pair
-/// (`labels_env.py::strip_jinja_braces`), compiled by production as a Jinja expression
-/// over the template's scope. Every other expression is refused by name.
-#[derive(Debug, PartialEq)]
+/// A `labels.where` expression (`label_data.py::prepare_label_data`): a Jinja expression over
+/// the slice's scope ([`Scope::where_scope`]), in one outer `{{ }}` pair or bare, evaluated in
+/// the shared environment with Python's ordering ([`py_order`]). What production raises is
+/// [`WhereError::Raised`], worded as its `ERR-INTERNAL` words it.
+#[derive(Debug)]
 pub struct Where {
-    name: String,
-    op: Cmp,
-    number: f64,
+    source: String,
+    reads: BTreeSet<String>,
+    /// The tests and filters applied that Python answers differently on a typed cell than minijinja.
+    applied: BTreeSet<String>,
+    env: Environment<'static>,
+    /// The first `TypeError` an ordering raised, in Python's words.
+    raised: Arc<Mutex<Option<String>>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Cmp {
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Eq,
-    Ne,
+#[derive(Debug, PartialEq)]
+pub enum WhereError {
+    /// Production's exception, as `<type>: <message>`.
+    Raised(String),
+    /// A shape this engine does not evaluate, named.
+    Unmodeled(String),
 }
 
 impl Where {
     pub fn parse(source: &str) -> Result<Where, String> {
-        let trimmed = source.trim();
-        let bare = trimmed.strip_prefix("{{").and_then(|s| s.strip_suffix("}}")).unwrap_or(trimmed).trim();
-        let refused = || bare.to_string();
-        let [name, op, number] = bare.split_whitespace().collect::<Vec<_>>()[..] else { return Err(refused()) };
-        if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(refused());
+        let first = |errors: Vec<template::Diagnostic>| errors.into_iter().next().map_or_else(String::new, |e| e.message);
+        let (clause, _) = template::where_clause(source).map_err(first)?;
+        let info = template::parse(source, Kind::Where).map_err(first)?;
+        if let Some(construct) = info.unanalyzed {
+            return Err(construct.to_string());
         }
-        let op = match op {
-            "<" => Cmp::Lt,
-            "<=" => Cmp::Le,
-            ">" => Cmp::Gt,
-            ">=" => Cmp::Ge,
-            "==" => Cmp::Eq,
-            "!=" => Cmp::Ne,
-            _ => return Err(refused()),
-        };
-        let number = number.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(refused)?;
-        Ok(Where { name: name.to_string(), op, number })
-    }
-
-    /// Whether the slice in `scope` keeps its label, as Python compares: a null or text value is
-    /// never equal to a number, and ordering one against a number raises in production, so it errs.
-    /// An int compares through `f64`, exact only below 2^53.
-    pub fn holds(&self, scope: &impl Lookup) -> Result<bool, String> {
-        let x = match scope.get(&self.name)? {
-            Val::Int(i) => i as f64,
-            Val::Float(f) => f,
-            Val::Bool(b) => f64::from(u8::from(b)),
-            other => {
-                return match self.op {
-                    Cmp::Eq => Ok(false),
-                    Cmp::Ne => Ok(true),
-                    _ => Err(format!("pie: slice-label where orders '{}', which is not a number: {other:?}", self.name)),
+        let source = py_order::with_python_operators(clause, &py_order::widened(clause, &[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &py_order::widened(clause, &info.concats)).map_err(|why| match why {
+            Unrewritable::Span => format!("an operator's span lies outside its text: {clause}"),
+            Unrewritable::Parenthesized => format!("a parenthesized operand of a comparison or `~`: {clause}"),
+        })?;
+        let raised = Arc::new(Mutex::new(None::<String>));
+        let mut env = environment(Kind::Where).map_err(|e| e.to_string())?;
+        // Production's exception, as `<type>: <message>`; the first one stops the evaluation.
+        let raise = {
+            let sink = raised.clone();
+            move |message: String| {
+                if let Ok(mut first) = sink.lock() {
+                    first.get_or_insert(message.clone());
                 }
+                minijinja::Error::new(ErrorKind::InvalidOperation, message)
             }
         };
-        Ok(match self.op {
-            Cmp::Lt => x < self.number,
-            Cmp::Le => x <= self.number,
-            Cmp::Gt => x > self.number,
-            Cmp::Ge => x >= self.number,
-            Cmp::Eq => x == self.number,
-            Cmp::Ne => x != self.number,
-        })
+        let undefined = || minijinja::Error::from(ErrorKind::UndefinedError);
+        let raise_order = raise.clone();
+        env.add_function(py_order::ORDER, move |left: JinjaValue, op: String, right: JinjaValue| {
+            if left.is_undefined() || right.is_undefined() {
+                return Err(undefined());
+            }
+            py_cell::compare(&left, &op, &right).map_err(|failure| match failure {
+                Failure::Raised(message) => raise_order(message),
+                Failure::Unmodeled(what) => minijinja::Error::new(ErrorKind::InvalidOperation, what),
+            })
+        });
+        env.add_function(py_order::STR, move |value: JinjaValue| {
+            if value.is_undefined() {
+                return Err(undefined());
+            }
+            py_order::py_str(&value).ok_or_else(|| minijinja::Error::new(ErrorKind::InvalidOperation, "`~` of a value that is no scalar"))
+        });
+        env.add_filter("format", move |value: JinjaValue, spec: JinjaValue| -> Result<String, minijinja::Error> {
+            let Some(spec) = spec.as_str() else {
+                return Err(minijinja::Error::new(ErrorKind::InvalidOperation, "`format` with a spec that is no string"));
+            };
+            where_format(&value, spec).map_err(|failure| match failure {
+                WhereFormat::Raised(message) => raise(message),
+                WhereFormat::Undefined => undefined(),
+                WhereFormat::Unmodeled(what) => minijinja::Error::new(ErrorKind::InvalidOperation, what),
+            })
+        });
+        // minijinja's builtin tests and filters answer by its own kinds and `==`, not Python's: they are
+        // refused beside a typed cell rather than answered wrong. `none`, `defined` and `undefined` ask
+        // only what the cell is not, and `format` is the one filter this engine ports.
+        let applied = info.tests.iter().filter(|name| !["none", "defined", "undefined"].contains(&name.as_str())).map(|name| format!("`is {name}`")).chain(info.filters.iter().filter(|name| *name != "format").map(|name| format!("`| {name}`"))).collect();
+        Ok(Where { source, reads: info.variables, applied, env, raised })
     }
+
+    /// Whether the slice keeps its label: the expression's truth, as Python's `not` reads it.
+    pub fn holds(&self, scope: &IndexMap<String, JinjaValue>) -> Result<bool, WhereError> {
+        for name in &self.reads {
+            let Some(cell) = scope.get(name) else { continue };
+            if let Some(unreadable) = cell.downcast_object_ref::<Unreadable>() {
+                return Err(WhereError::Unmodeled(format!("`where` reading '{name}', {}", unreadable.0)));
+            }
+            if let (Some(typed), Some(applied)) = (py_cell::cell(cell), self.applied.first()) {
+                return Err(WhereError::Unmodeled(format!("`where` applying {applied} beside the {} cell '{name}'", typed.py_type())));
+            }
+        }
+        let unmodeled = |e: minijinja::Error| WhereError::Unmodeled(e.to_string());
+        py_cell::unanswered_read();
+        let evaluated = self.env.compile_expression(&self.source).map_err(unmodeled)?.eval(JinjaValue::from_iter(scope.clone()));
+        if let Some(typed) = py_cell::unanswered_read() {
+            return Err(WhereError::Unmodeled(format!("`where` reading an attribute or item of a {typed} cell")));
+        }
+        if let Some(message) = self.raised.lock().ok().and_then(|mut first| first.take()) {
+            return Err(WhereError::Raised(message));
+        }
+        match evaluated {
+            // `compile_expression`'s `undefined_to_none`: an undefined result reads as `None`.
+            Ok(value) => Ok(!value.is_undefined() && value.is_true()),
+            Err(e) if e.kind() == ErrorKind::UndefinedError => Err(self.undefined(scope)),
+            Err(e) => Err(unmodeled(e)),
+        }
+    }
+
+    /// `StrictUndefined`'s error, naming the one name the scope lacks.
+    fn undefined(&self, scope: &IndexMap<String, JinjaValue>) -> WhereError {
+        match self.reads.iter().filter(|name| !scope.contains_key(*name)).collect::<Vec<_>>()[..] {
+            [name] => WhereError::Raised(format!("UndefinedError: '{name}' is undefined")),
+            [] => WhereError::Unmodeled("an attribute or item of a cell".to_string()),
+            _ => WhereError::Unmodeled("more than one undefined name".to_string()),
+        }
+    }
+}
+
+/// `format_d3(x, spec)` for a non-empty spec: a predefined native member, else d3-format.
+fn format_number(spec: &str, x: f64) -> Result<String, String> {
+    if let Some((number, unit)) = d3rs::native::predefined_native(spec, x)? {
+        return Ok(format!("{number}{unit}"));
+    }
+    crate::formats::locale::d3_format(spec, x)
+}
+
+enum WhereFormat {
+    Raised(String),
+    Undefined,
+    Unmodeled(String),
+}
+
+/// The `format` filter of the label environment (`labels_env.py::_format_filter`, which is
+/// `format_d3.py::format_d3`), in its order: `None` prints the house dash; an empty spec is
+/// `str(value)`; a predefined member formats `float(value)`; any other spec is parsed by d3-format
+/// (`D3FormatError` if it rejects it) before `float(value)` reads the value, which is where an
+/// undefined name raises. A string `float` cannot read raises `ValueError`; one it reads, or any
+/// string under a predefined member (`f"{value:.1f}"`), is not modeled.
+fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
+    let unmodeled = |what: &str| WhereFormat::Unmodeled(format!("`format` of {what}"));
+    if value.is_none() {
+        return Ok(NULL_DISPLAY.to_string());
+    }
+    let predefined = d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&spec);
+    if !spec.is_empty() && !predefined {
+        if let Err(error) = d3rs::format_spec::parse(spec) {
+            return Err(WhereFormat::Raised(format!("D3FormatError: {}", error.message(spec, diagnostic::py_str_repr))));
+        }
+    }
+    if value.is_undefined() {
+        return Err(WhereFormat::Undefined);
+    }
+    if spec.is_empty() {
+        return py_order::py_str(value).ok_or_else(|| unmodeled("a value that is no scalar"));
+    }
+    if let Some(cell) = py_cell::cell(value) {
+        if predefined {
+            return Err(unmodeled(&format!("a {} under a predefined member", cell.py_type())));
+        }
+        return match cell.py_float() {
+            Ok(x) => format_number(spec, x).map_err(WhereFormat::Unmodeled),
+            Err(Failure::Raised(message)) => Err(WhereFormat::Raised(message)),
+            Err(Failure::Unmodeled(what)) => Err(WhereFormat::Unmodeled(what)),
+        };
+    }
+    let x = match value.kind() {
+        ValueKind::Bool => f64::from(u8::from(value.is_true())),
+        ValueKind::Number => f64::try_from(value.clone()).map_err(|_| unmodeled("a number out of range"))?,
+        ValueKind::String => {
+            let text = value.as_str().unwrap_or_default();
+            if predefined || !matches!(crate::display_text::python_float(text), Ok(None)) {
+                return Err(unmodeled("a string"));
+            }
+            return Err(WhereFormat::Raised(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text))));
+        }
+        _ => return Err(unmodeled("a value that is no scalar")),
+    };
+    format_number(spec, x).map_err(WhereFormat::Unmodeled)
 }
 
 impl Template {
@@ -428,11 +583,7 @@ impl Expr {
                 }
                 let x = val.as_f64(name)?;
                 let x = divisor.map_or(x, |d| x / d);
-                let context = |e: String| format!("pie: slice-label template format '{spec}': {e}");
-                if let Some((number, unit)) = d3rs::native::predefined_native(spec, x).map_err(context)? {
-                    return Ok(format!("{number}{unit}"));
-                }
-                crate::formats::locale::d3_format(spec, x).map_err(context)
+                format_number(spec, x).map_err(|e| format!("pie: slice-label template format '{spec}': {e}"))
             }
         }
     }
@@ -469,32 +620,55 @@ fn py_format(spec: &PySpec, val: &Val, name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod where_tests {
     use super::*;
+    use column_types::ColumnType;
 
-    fn scope<'a>(row: &'a Map<String, Value>, percent: f64) -> Scope<'a> {
-        Scope { row, theta_field: "n", color_field: Some("label"), percent, total: 10.0 }
+    fn holds(source: &str, row: &str, index: usize) -> Result<bool, WhereError> {
+        let row: Map<String, Value> = serde_json::from_str(row).unwrap();
+        let schema = ColumnTypes::default().with("label", ColumnType::String).with("n", ColumnType::Integer).with("note", ColumnType::String);
+        let scope = Scope { row: &row, theta_field: "n", color_field: Some("label"), percent: 0.4, total: 10.0 };
+        Where::parse(source).unwrap().holds(&scope.where_scope(&Dataset { schema, ..Dataset::default() }, index, 3))
     }
 
     #[test]
-    fn a_where_comparison_holds_per_slice_braced_or_bare() {
-        let row: Map<String, Value> = serde_json::from_str(r#"{"label": "a", "n": 4}"#).unwrap();
-        for (source, holds) in [("{{ percent > 0.3 }}", true), ("percent >= 0.5", false), ("value == 4", true), ("value != 4", false), ("n < 5", true), ("n <= 3.5", false)] {
-            assert_eq!(Where::parse(source).unwrap().holds(&scope(&row, 0.4)).unwrap(), holds, "{source}");
+    fn a_where_is_a_jinja_expression_over_the_slice_scope() {
+        let row = r#"{"label": "a", "n": 4, "note": null}"#;
+        for (source, index, kept) in [
+            ("{{ percent > 0.3 }}", 0, true),
+            ("percent >= 0.5", 0, false),
+            ("value == 4 and n < 5", 0, true),
+            ("label != 'a' or is_last", 1, false),
+            ("label != 'a' or is_last", 2, true),
+            ("is_first or index == 2", 1, false),
+            ("note is none", 0, true),
+            ("note == 1", 0, false),
+            ("label != 1", 0, true),
+            ("(percent > 0.3) and not is_first", 1, true),
+            ("0 < n in [1]", 0, false),
+            ("0 < n not in [1]", 0, true),
+        ] {
+            assert_eq!(holds(source, row, index), Ok(kept), "{source} @ {index}");
         }
+    }
+
+    #[test]
+    fn a_where_raises_what_python_raises() {
+        let row = r#"{"label": "a", "n": 4, "note": null}"#;
+        let raised = |message: &str| Err(WhereError::Raised(message.to_string()));
+        assert_eq!(holds("label > 1", row, 0), raised("TypeError: '>' not supported between instances of 'str' and 'int'"));
+        assert_eq!(holds("note < 'm'", row, 0), raised("TypeError: '<' not supported between instances of 'NoneType' and 'str'"));
+        assert_eq!(holds("percent <= 'x'", row, 0), raised("TypeError: '<=' not supported between instances of 'float' and 'str'"));
+        assert_eq!(holds("share > 0.2", row, 0), raised("UndefinedError: 'share' is undefined"));
+        // An undefined result is `None`, not an error.
+        assert_eq!(holds("share", row, 0), Ok(false));
+        assert_eq!(holds("is_first and share", row, 0), Ok(false));
+        // Short-circuit: the undefined name is never read.
+        assert_eq!(holds("is_first or share > 1", row, 0), Ok(true));
     }
 
     #[test]
     fn a_where_this_engine_does_not_evaluate_is_named() {
-        for source in ["percent > 0.1 and value < 900", "percent", "label == 'a'", "percent > x", "{{ a }} and {{ b }}"] {
+        for source in ["{{ a }} and {{ b }}", "value >"] {
             assert!(Where::parse(source).is_err(), "{source}");
         }
-    }
-
-    #[test]
-    fn a_where_ordering_a_null_or_text_value_is_an_error_as_python_raises() {
-        let row: Map<String, Value> = serde_json::from_str(r#"{"label": "a", "n": 4, "note": null}"#).unwrap();
-        assert!(Where::parse("note > 1").unwrap().holds(&scope(&row, 0.4)).is_err());
-        assert!(Where::parse("label > 1").unwrap().holds(&scope(&row, 0.4)).is_err());
-        assert!(!Where::parse("note == 1").unwrap().holds(&scope(&row, 0.4)).unwrap());
-        assert!(Where::parse("label != 1").unwrap().holds(&scope(&row, 0.4)).unwrap());
     }
 }

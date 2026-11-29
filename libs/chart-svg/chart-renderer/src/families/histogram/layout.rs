@@ -15,7 +15,8 @@ use d3rs::scale::Continuous;
 use crate::families::color_scale::GradientAt;
 use crate::families::heatmap::{flat_label, rotated_label, svg_text_anchor, tick_line, LabelFace};
 use crate::families::legend;
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::layout::{IntrinsicWidth, Layout, Rect};
 use crate::vega_fit;
 use measure::Measure;
@@ -35,7 +36,7 @@ pub fn height_for_width(bound: &Bound, _width: f64, _measure: &Measure) -> Resul
 /// its pixel span `[bin_start_px, bin_end_px]`: the time bucket's bar law
 /// (`bucket_bar_extent`).
 fn bar_edges(bin_start_px: f64, bin_end_px: f64, band_width: f64) -> (f64, f64) {
-    let (left, width) = crate::families::bar::bucket_bar_extent(bin_start_px, bin_end_px, band_width);
+    let (left, width) = layout::plot::bins::bucket_bar_extent(bin_start_px, bin_end_px, band_width);
     (left, left + width)
 }
 
@@ -230,20 +231,18 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let y_flush = y_above && !y_labels_flipped && (val_on_right || ax_y.labels.align.as_deref() == Some("left"));
     // The value labels' anchor x and align on a plot `pw` wide whose label gutter is `gutter` wide.
     let y_anchor_at = |pw: f64, gutter: f64| -> (f64, &'static str) {
-        let near = if val_on_right { pw + y_tick_eff + y_label_gap } else { -(y_tick_eff + y_label_gap) };
-        match (y_flush, val_on_right) {
-            (false, _) => (near, y_align),
-            (true, true) => (near + gutter, "right"),
-            (true, false) => (near - gutter, "left"),
+        if y_flush {
+            return ::layout::chrome::axis_style::value_label_x(::layout::chrome::axis_style::LabelSide::of(val_on_right, false), true, !val_on_right, pw, y_tick_eff, y_label_gap, y_label_gap + gutter);
         }
+        (if val_on_right { pw + y_tick_eff + y_label_gap } else { -(y_tick_eff + y_label_gap) }, y_align)
     };
     // The mirror ghost's anchor x and align when `ghost_w` is its widest label.
     let ghost_anchor_at = |pw: f64, ghost_w: f64| -> (f64, &'static str, &'static str) {
+        let x = ::layout::plot::value_axis::ghost_x(val_on_right, y_above, pw, y_tick_eff + y_label_gap, ghost_w);
         match (y_above, val_on_right) {
-            (false, true) => (-(y_tick_eff + y_label_gap), ghost_align, ghost_baseline),
-            (false, false) => (pw + y_tick_eff + y_label_gap, ghost_align, ghost_baseline),
-            (true, true) => (-(y_tick_eff + y_label_gap + ghost_w), "left", y_value_baseline),
-            (true, false) => (pw + y_tick_eff + y_label_gap + ghost_w, "right", y_value_baseline),
+            (false, _) => (x, ghost_align, ghost_baseline),
+            (true, true) => (x, "left", y_value_baseline),
+            (true, false) => (x, "right", y_value_baseline),
         }
     };
     // How far the labels' ink reaches past their anchor, away from the plot
@@ -273,8 +272,8 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let y_title_paint = bound.y_title.as_str();
     let y_title_extra = crate::common::y_title_extra(&ax_y.title, y_title_paint);
     let x_title_extra = crate::common::x_title_extra(&ax_x.title, &x_title_paint);
-    let x_title_w = crate::common::widest_title_line(&ax_x.title, &x_title_paint, fonts)?;
-    let y_title_w = crate::common::widest_title_line(&ax_y.title, y_title_paint, fonts)?;
+    let x_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_x.title, &x_title_paint, fonts)?;
+    let y_title_w = ::layout::chrome::axis_style::widest_title_line(&ax_y.title, y_title_paint, fonts)?;
 
     let corner_r = r.style.mark.border.radius;
     let band_width = r.style.mark.band_width;
@@ -520,7 +519,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     let (lx, ly) = legend_xy.get();
     if let Some(lg) = &symbol_legend {
         let (slide_x, slide_y) = legend::legend_slide(&r.id, &r.legend.position, lg, (plot_w, plot_h))?;
-        let (corner_x, corner_y) = legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), (lg.box_w, lg.box_h()), || crate::annotation::DataMark::plot_marks(&plot));
+        let (corner_x, corner_y) = legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), (lg.box_w, lg.box_h()), || ::layout::plot::annotation::DataMark::plot_marks(&plot));
         let (dx, dy) = (slide_x + corner_x, slide_y + corner_y);
         plot.extend(legend::drawn_symbol_legend(&symbol_entries, lg, &r.legend, swatch, lx + dx, ly + dy, false, r.canvas.as_str()));
     } else if let Some(color) = gradient_color {
@@ -528,7 +527,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
         let legend = at.legend(&r.legend, color, gradient_id, &bound.legend_title, fonts)?;
         let block = (legend.box_width(at.length), legend.height(at.length));
         let (slide_x, slide_y) = legend::slide_block(&r.id, &r.legend.position, block, (plot_w, plot_h))?;
-        let (corner_x, corner_y) = legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), block, || crate::annotation::DataMark::plot_marks(&plot));
+        let (corner_x, corner_y) = legend::overlay_corner_shift(&r.legend.position, (plot_w, plot_h), block, || ::layout::plot::annotation::DataMark::plot_marks(&plot));
         let (dx, dy) = (slide_x + corner_x, slide_y + corner_y);
         plot.extend(legend.nodes(lx + dx, ly + dy, at.length, r.canvas.as_str()));
     }

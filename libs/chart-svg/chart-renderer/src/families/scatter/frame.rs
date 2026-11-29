@@ -7,11 +7,14 @@ use serde_json::Value;
 
 use super::bind::Bound;
 use super::{quantitative_color, ScatterResolved, Shape};
-use crate::common::{format_mark_label, AxisStyle, Font, FormatSlot};
+use crate::common::{format_mark_label, AxisStyle, ResolvedFormat};
+use ::layout::chrome::font::Font;
 use crate::families::layers::OverlayLayer;
-use crate::families::legend::LegendAlign;
+use ::board_model::style::legend::{LegendAlign, LegendEdge};
 use crate::families::scatter_shape::SeriesSymbol;
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::ChartFrameExt;
+use ::layout::chrome::vega_title::FrameTitle;
 use crate::layout::{Layout, Rect};
 use crate::vega_fit::Bounds;
 use crate::Payload;
@@ -164,7 +167,7 @@ impl<'a> FramedAxis<'a> {
 /// An axis's two end labels: each end in the authored format, else by the range-end rule.
 fn end_labels(ax: &AxisStyle, (lo, hi): (f64, f64)) -> Result<[String; 2], String> {
     match ax.labels.format.as_ref() {
-        Some(authored) => Ok([authored.paint_tick(lo)?, authored.paint_tick(hi)?]),
+        Some(authored) => Ok([authored.paint_tick(&::bind::formats::locale::active_number_locale(), lo)?, authored.paint_tick(&::bind::formats::locale::active_number_locale(), hi)?]),
         None => range_end_labels(lo, hi),
     }
 }
@@ -196,7 +199,7 @@ fn range_end_label(v: f64, extra: usize, trim: bool) -> Result<String, String> {
     let exponent = if v.abs() < 1.0 { 0.0 } else { (v.abs().log10() / 3.0).floor().min(8.0) * 3.0 };
     let mantissa_digits = (v.abs() / 10f64.powf(exponent)).log10().floor().max(0.0) as usize + 1;
     let spec = format!(".{}{}s", mantissa_digits.max(2) + extra, if trim { "~" } else { "" });
-    let slot = FormatSlot { spec, raw: Some("number".into()), ..FormatSlot::default() };
+    let slot = ResolvedFormat { spec, raw: Some("number".into()), ..ResolvedFormat::default() };
     format_mark_label(Some(&slot), v, true)
 }
 
@@ -297,8 +300,8 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
         if bound.color_domain.is_empty() {
             return Ok(r.style.single_series_fill.clone());
         }
-        crate::common::series_color(s, own_order, &r.series_palette, category_scale, &crate::pattern::PatternPlan::default())
-            .map(crate::pattern::Paint::into_color)
+        crate::common::series_color(s, own_order, &r.series_palette, category_scale, &::layout::pattern::PatternPlan::default())
+            .map(::layout::pattern::Paint::into_color)
     };
     let glyph_of = |s: &str| -> Result<Glyph, String> {
         if multi {
@@ -310,7 +313,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
 
     let key_font = &r.legend.label.font;
     let key: Vec<(SeriesSymbol, &String, f64)> = if multi && r.legend.visible {
-        if r.legend.position.edge != "top" {
+        if r.legend.position.edge != LegendEdge::Top {
             return Err(diagnostic::refuse!("scatter: `frame: range` with a legend off the top edge is not supported").into());
         }
         let legend = &r.legend;
@@ -432,8 +435,8 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
         let [ring, mut mark] = point_nodes(&Glyph::Open(*symbol, radius), &ink_of(name)?, canvas, halo, center, Role::Legend, symbol_attrs);
         let mut label = text_node(Role::Legend, (key_x + KEY_NAME_X, key_base), "start", key_font, name)?;
         if let Some(recede) = recede {
-            mark.attrs = recede.recede_attrs(std::mem::take(&mut mark.attrs));
-            label.attrs = recede.recede_attrs(std::mem::take(&mut label.attrs));
+            mark.attrs = recede.recede_attrs(std::mem::take(&mut mark.attrs), &["fill", "stroke"]);
+            label.attrs = recede.recede_attrs(std::mem::take(&mut label.attrs), &["fill", "stroke"]);
         }
         let label_attrs = ::layout::contract::legend_label_attrs(None, false);
         let label_attrs = match view {

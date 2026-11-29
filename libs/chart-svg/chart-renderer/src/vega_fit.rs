@@ -19,93 +19,32 @@
 //!    `AUTOSIZE_PADDING_PASSES`, which is also why the title's x can end up
 //!    outside the padded view and get clamped back to it.
 
-use crate::constants::layout::VEGA_SUBTITLE_PADDING;
 use crate::labels_expr::FitPlan;
 use ::layout::zoom::lift_ground;
+use ::layout::plot::tilt::{fits_flat, max_pair, pick_tilt};
 use d3rs::scale::Transform;
 
-/// Vega-Lite's default `labelLimit` — the width cap it truncates axis and
-/// legend labels to when the theme doesn't override it.
-pub const DEFAULT_VL_LABEL_LIMIT: f64 = 180.0;
+pub use ::layout::chrome::axis_labels::DEFAULT_VL_LABEL_LIMIT;
 
-/// Axis-aligned bounds with Vega `Bounds` semantics (x1/y1 top-left).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds {
-    pub x1: f64,
-    pub y1: f64,
-    pub x2: f64,
-    pub y2: f64,
-}
+pub use layout::text_ink::{baseline_rise, middle_rise, text_ink, text_ink_rows};
+pub use layout::vega_bounds::Bounds;
+pub use layout::title::TitleInk;
+pub use layout::chrome::frame::{fit_from, title_layout, FitMargins, AUTOSIZE_PADDING_PASSES};
+use layout::plot::label::{tilted_anchor, tilted_y_anchor, Align, Baseline};
 
-impl From<Bounds> for scene::Bounds {
-    fn from(b: Bounds) -> Self {
-        scene::Bounds { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
-    }
-}
-
-impl From<scene::Bounds> for Bounds {
-    fn from(b: scene::Bounds) -> Self {
-        Bounds { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
-    }
-}
-
-impl Bounds {
-    pub fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
-        Bounds { x1, y1, x2, y2 }
-    }
-
-    /// Vega `Bounds.set`: the corners in either order, normalized.
-    pub fn spanning(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
-        Bounds { x1: x1.min(x2), y1: y1.min(y2), x2: x1.max(x2), y2: y1.max(y2) }
-    }
-
-    pub fn union(&mut self, o: &Bounds) {
-        self.x1 = self.x1.min(o.x1);
-        self.y1 = self.y1.min(o.y1);
-        self.x2 = self.x2.max(o.x2);
-        self.y2 = self.y2.max(o.y2);
-    }
-
-    /// Vega `Bounds.expand(d)` — every side moves outward by `d`.
-    pub fn expand(mut self, d: f64) -> Self {
-        self.x1 -= d;
-        self.y1 -= d;
-        self.x2 += d;
-        self.y2 += d;
-        self
-    }
-
-    /// Vega `Bounds.rotate(angle, x, y)`: the box of the four corners
-    /// rotated by `angle_deg` (clockwise, y down) about `(x, y)`.
-    pub fn rotate(self, angle_deg: f64, x: f64, y: f64) -> Self {
-        let (sin, cos) = angle_deg.to_radians().sin_cos();
-        let (dx, dy) = (x - x * cos + y * sin, y - x * sin - y * cos);
-        let mut out = Bounds::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (px, py) in [(self.x1, self.y1), (self.x1, self.y2), (self.x2, self.y1), (self.x2, self.y2)] {
-            out.union(&Bounds::new(
-                cos * px - sin * py + dx,
-                sin * px + cos * py + dy,
-                cos * px - sin * py + dx,
-                sin * px + cos * py + dy,
-            ));
-        }
-        out
-    }
-
-    /// Vega `Bounds()` (no-arg constructor): the sentinel "nothing unioned
-    /// yet" state `families/facet_layout.rs`'s `grid_layout` port starts
-    /// its own accumulator from.
-    pub fn empty_new() -> Self {
-        Bounds::new(f64::MAX, f64::MAX, -f64::MAX, -f64::MAX)
-    }
-
-    /// Vega `Bounds.prototype.translate`.
-    pub fn translate(&mut self, dx: f64, dy: f64) {
-        self.x1 += dx;
-        self.x2 += dx;
-        self.y1 += dy;
-        self.y2 += dy;
-    }
+/// A label anchor as the `(align, baseline)` names this crate's text helpers take.
+fn svg_names((align, baseline): (Align, Baseline)) -> (&'static str, &'static str) {
+    let align = match align {
+        Align::Left => "left",
+        Align::Center => "center",
+        Align::Right => "right",
+    };
+    let baseline = match baseline {
+        Baseline::Top => "top",
+        Baseline::Middle => "middle",
+        Baseline::Bottom => "bottom",
+    };
+    (align, baseline)
 }
 
 /// Vega-Lite's `labelAngle` normalization: the item angle in `[0, 360)`.
@@ -120,21 +59,7 @@ pub fn normalize_angle(angle: f64) -> f64 {
 /// the angle falls in relative to the axis side, and the baseline is
 /// `middle` within 45° of vertical, `top`/`bottom` otherwise.
 pub fn vl_x_label_anchor(angle: f64, orient_bottom: bool) -> (&'static str, &'static str) {
-    let align = if angle % 180.0 == 0.0 {
-        "center"
-    } else if (0.0 < angle && angle < 180.0) == orient_bottom {
-        "left"
-    } else {
-        "right"
-    };
-    let baseline = if (45.0 < angle && angle < 135.0) || (225.0 < angle && angle < 315.0) {
-        "middle"
-    } else if (angle <= 45.0 || 315.0 <= angle) == !orient_bottom {
-        "bottom"
-    } else {
-        "top"
-    };
-    (align, baseline)
+    svg_names(tilted_anchor(angle, orient_bottom))
 }
 
 /// Vega-Lite's default `(labelAlign, labelBaseline)` for a rotated y-axis
@@ -144,38 +69,7 @@ pub fn vl_x_label_anchor(angle: f64, orient_bottom: bool) -> (&'static str, &'st
 /// vertical (swapped on the right axis), `middle` elsewhere. Probe-pinned
 /// against `vegalite_to_svg` at 28 angles per orient.
 pub fn vl_y_label_anchor(angle: f64, orient_left: bool) -> (&'static str, &'static str) {
-    let align = if (angle - 90.0) % 180.0 == 0.0 {
-        "center"
-    } else if (90.0 < angle && angle < 270.0) == orient_left {
-        "left"
-    } else {
-        "right"
-    };
-    let baseline = if 45.0 < angle && angle < 135.0 {
-        if orient_left { "top" } else { "bottom" }
-    } else if 225.0 < angle && angle < 315.0 {
-        if orient_left { "bottom" } else { "top" }
-    } else {
-        "middle"
-    };
-    (align, baseline)
-}
-
-/// How far a text of the given Vega `baseline` hangs above its anchor: the ink rise
-/// (`0.8 * font_size`, rounded) less Vega's baseline shift.
-pub fn baseline_rise(font_size: f64, baseline: &str) -> f64 {
-    (0.8 * font_size).round() - measure::baseline_shift(baseline, font_size)
-}
-
-/// [`baseline_rise`] of a `middle`-baselined text.
-pub fn middle_rise(font_size: f64) -> f64 {
-    baseline_rise(font_size, "middle")
-}
-
-/// The advance between the rows of a stacked axis label (Vega's default
-/// `lineHeight`: the font size plus 2).
-pub fn label_row_advance(font_size: f64) -> f64 {
-    font_size + 2.0
+    svg_names(tilted_y_anchor(angle, orient_left))
 }
 
 /// Vega's `padDomain` (vega-encode, over vega-util's `zoomLinear`, `zoomLog`,
@@ -190,87 +84,6 @@ pub fn pad_domain((lo, hi): (f64, f64), pw: f64, pad: f64, transform: Transform)
     let (d0, d1) = (lift(lo), lift(hi));
     let center = (d0 + d1) / 2.0;
     (ground(center + (d0 - center) * frac), ground(center + (d1 - center) * frac))
-}
-
-/// Ink bounds of a single-line text item, per vega-scenegraph
-/// `marks/text.js bound()`: the box top sits at
-/// `y + baseline_shift − round(0.8·fs)` and spans one `fs` of height;
-/// horizontally it spans `width` from the anchor per `align`.
-pub fn text_ink(x: f64, y: f64, width: f64, font_size: f64, align: &str, baseline: &str) -> Bounds {
-    let dy = measure::baseline_shift(baseline, font_size) - (0.8 * font_size).round();
-    let dx = match align {
-        "center" => -width / 2.0,
-        "right" => -width,
-        _ => 0.0,
-    };
-    Bounds::new(x + dx, y + dy, x + dx + width, y + dy + font_size)
-}
-
-/// [`text_ink`] of a label that paints on `rows` lines: each line after the first adds a line height below.
-pub fn text_ink_rows(x: f64, y: f64, width: f64, font_size: f64, align: &str, baseline: &str, rows: usize) -> Bounds {
-    let mut ink = text_ink(x, y, width, font_size, align, baseline);
-    ink.y2 += rows.saturating_sub(1) as f64 * crate::text::line_height(font_size);
-    ink
-}
-
-/// The widest adjacent-pair mean advance in a sequence of label widths —
-/// port of `_max_pair` (`emitters/_label_overlap.py`): a lone label is its
-/// own width; otherwise only adjacent pairs' means count, never a single
-/// wide label on its own. Shared by bar's ordinal tilt ladder
-/// (`category_label_layout`) and line/area's native temporal generic layout
-/// (L1's `_generic_layout`/`_fits_flat`).
-pub fn max_pair(widths: &[f64]) -> f64 {
-    if widths.len() == 1 {
-        return widths[0];
-    }
-    widths.windows(2).map(|w| (w[0] + w[1]) / 2.0).fold(0.0, f64::max)
-}
-
-/// True when `widths` fit flat against one already-divided `band` — port of
-/// `_fits_flat`.
-pub fn fits_flat(widths: &[f64], band: f64) -> bool {
-    if widths.is_empty() {
-        return true;
-    }
-    max_pair(widths) <= band
-}
-
-/// A rung off the tilt ladder: its angle and whether its rotated footprint
-/// fits one band (the last rung when none does).
-pub struct TiltPick {
-    pub angle: f64,
-    pub fits: bool,
-    /// The widest label's rotated bounding-box height at `angle`
-    /// (`_label_block_height`): what the tilt costs below the axis.
-    pub block_height: f64,
-}
-
-/// `_label_block_height`: the rotated bounding-box height of the widest label,
-/// read as one line of text.
-pub fn label_block_height(max_width: f64, font_size: f64, angle: f64) -> f64 {
-    let (sin, cos) = angle.abs().to_radians().sin_cos();
-    max_width * sin + font_size * cos
-}
-
-/// Shallowest ladder angle whose rotated footprint fits one `band` — port of
-/// `_pick_tilt_for_widths` (`emitters/_label_overlap.py`), shared by bar's
-/// ordinal category axis and line/area's native temporal labels (L1).
-/// `band` is already divided by `widths.len()` (production recomputes it
-/// against whatever `widths` slice — full or parity-halved — is passed in).
-pub fn pick_tilt(widths: &[f64], band: f64, increments: &[f64], font_size: f64) -> TiltPick {
-    if increments.is_empty() || widths.is_empty() {
-        return TiltPick { angle: 0.0, fits: true, block_height: font_size };
-    }
-    let max_width = widths.iter().cloned().fold(0.0, f64::max);
-    let fits = |angle: &&f64| {
-        let (sin, cos) = angle.abs().to_radians().sin_cos();
-        max_width * cos + font_size * sin <= band
-    };
-    let (angle, fit) = match increments.iter().find(fits) {
-        Some(&angle) => (angle, true),
-        None => (increments.last().copied().unwrap_or(0.0), false),
-    };
-    TiltPick { angle, fits: fit, block_height: label_block_height(max_width, font_size, angle) }
 }
 
 /// An ordinal category axis's label layout: the tilt angle and, when every
@@ -338,7 +151,7 @@ pub fn category_label_widths(
     with_gap: bool,
 ) -> Result<Vec<f64>, String> {
     let gap = if with_gap { labels.font.measure_weighted(fonts, " ", font_size)? } else { 0.0 };
-    cats.iter().map(|c| labels.measure(fonts, c, font_size).map(|w| w + gap)).collect()
+    ::layout::plot::tilt::padded_widths(cats, gap, |c| labels.measure(fonts, c, font_size))
 }
 
 /// Vega's `labelOverlap` parity transform (vega-encode overlap.js) over
@@ -429,161 +242,6 @@ pub fn greedy_visible(ink: &[Bounds], separation: f64) -> Vec<bool> {
     visible
 }
 
-/// Title (and optional subtitle) contribution, stacked above the view per
-/// layout/title.js. `ink_h` is the group's stacked ink height
-/// (`fs` for a lone single-line title; `title_fs + padding + subtitle_fs`
-/// with a subtitle). `dy_quirk` is the title text's own local bounds shift
-/// `round(0.79·fs) − round(0.8·fs)` (0 or −1 depending on font size).
-#[derive(Clone)]
-pub struct TitleInk {
-    pub ink_h: f64,
-    pub dy_quirk: f64,
-    /// Gap between the view ink and the title group (`title.offset`).
-    pub offset: f64,
-    /// Rendered text width — measured, capped at the compiled title
-    /// `limit` (observed in every captured spec as the padded view width,
-    /// e.g. 568 on a 600-wide card with 16px padding); anchored at
-    /// `viewBounds.x1`. That anchoring plus that cap leave it inert on the
-    /// horizontal for every width but the last pixel before the cap — see
-    /// `a_capped_title_reaches_the_right_margin_only_at_its_cap`.
-    pub width: f64,
-}
-
-
-impl TitleInk {
-    pub fn single(font_size: f64, offset: f64, width: f64) -> Self {
-        TitleInk {
-            ink_h: font_size,
-            dy_quirk: (0.79 * font_size).round() - (0.8 * font_size).round(),
-            offset,
-            width,
-        }
-    }
-
-    /// Each line past the first advances the title block by the Vega text
-    /// mark's default lineHeight, `fontSize + 2` (oracle-probed: a wheel
-    /// spec's origin moves exactly +16 per extra 14px title line and +13
-    /// per extra 11px subtitle line, at any of the probed sizes).
-    pub const LINE_ADVANCE_EXTRA: f64 = 2.0;
-
-    /// `single`, wrapped onto `lines` lines (two-line overflow).
-    pub fn with_lines(font_size: f64, lines: usize, offset: f64, width: f64) -> Self {
-        let mut t = Self::single(font_size, offset, width);
-        t.ink_h += (lines.max(1) - 1) as f64 * (font_size + Self::LINE_ADVANCE_EXTRA);
-        t
-    }
-
-    /// Title with a subtitle stacked under it. The group's box top follows
-    /// the title row (so `dy_quirk` stays the title's, as in `single`), and
-    /// its bottom is the subtitle line at
-    /// `title_fs + VEGA_SUBTITLE_PADDING + sub_fs + q(sub)` below that row — so
-    /// the box height carries both quirks: `t + 3 + s + q(s) − q(t)`.
-    /// Oracle: scenegraph origin sweeps over (t, s) ∈ {12,14,17,18} ×
-    /// {11,12,17} all land `margin = ink_h + offset − dy_quirk` exactly.
-    pub fn with_subtitle(
-        font_size: f64,
-        subtitle_font_size: f64,
-        offset: f64,
-        width: f64,
-        subtitle_width: f64,
-    ) -> Self {
-        Self::with_subtitle_lines(font_size, 1, subtitle_font_size, 1, offset, width, subtitle_width)
-    }
-
-    /// `with_subtitle`, with either block wrapped onto multiple lines: each
-    /// extra line advances by its own `fontSize + 2` (see `with_lines`),
-    /// additive across the title and subtitle blocks (oracle-probed).
-    pub fn with_subtitle_lines(
-        font_size: f64,
-        title_lines: usize,
-        subtitle_font_size: f64,
-        subtitle_lines: usize,
-        offset: f64,
-        width: f64,
-        subtitle_width: f64,
-    ) -> Self {
-        let q = |fs: f64| (0.79 * fs).round() - (0.8 * fs).round();
-        let extra = (title_lines.max(1) - 1) as f64
-            * (font_size + Self::LINE_ADVANCE_EXTRA)
-            + (subtitle_lines.max(1) - 1) as f64
-                * (subtitle_font_size + Self::LINE_ADVANCE_EXTRA);
-        TitleInk {
-            ink_h: font_size + VEGA_SUBTITLE_PADDING + subtitle_font_size
-                + q(subtitle_font_size)
-                - q(font_size)
-                + extra,
-            dy_quirk: q(font_size),
-            offset,
-            width: width.max(subtitle_width),
-        }
-    }
-}
-
-/// The negotiated plot rectangle: margins are relative to the padded view
-/// (`plot_left = padding.left + left`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct FitMargins {
-    pub left: f64,
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-    pub plot_w: f64,
-    pub plot_h: f64,
-    /// Title group position in plot coordinates (anchor start / frame
-    /// bounds: x at the view ink's left edge in the FINAL layout pass, y
-    /// stacked above it), already clamped to `padding.left` the way
-    /// production's `fix_title_alignment` post-pass does — where the title
-    /// must actually be drawn. `None` for an untitled chart.
-    pub title_pos: Option<(f64, f64)>,
-    /// `left` before the `.ceil()` — the drawn ink's own raw `-b.x1`, never
-    /// negative. Real Vega's cell bounds are the union of the group rect
-    /// `[0, width]`, the mark ink, and the zero/baseline rule, ceiled ONCE
-    /// on whichever side a caller needs; this is that same union's LEFT
-    /// side, unceiled, so a caller measuring the RIGHT-side reach past
-    /// `plot_w` (real Vega ceils `bounds.x2` once, never a hand-rolled
-    /// mark-only term) can read this field instead of re-deriving one.
-    /// NOT symmetric in general: this closure also measures a left value
-    /// axis (its own gutter joins the SAME left union), a title, and a
-    /// legend, none of which have a right-side counterpart — a caller may
-    /// only treat `raw_left` as the right reach too on a shape with NO
-    /// left value axis, title, or legend in its own `ink` closure (a
-    /// facet's right-axis arm); a left-axis arm reads [`Self::raw_right`].
-    pub raw_left: f64,
-    /// `right` before the `.ceil()`: the drawn ink's own raw `b.x2 - pw`, never
-    /// negative. The right-side reach of a shape whose left side carries a value
-    /// axis, where [`Self::raw_left`] is the gutter instead.
-    pub raw_right: f64,
-}
-
-/// Vega's autosize-fit resize loop is BOUNDED — it does not run to a fixed
-/// point. Each `runAsync()` drains exactly one generation of the dataflow's
-/// postrun queue (`evaluate` snapshots `_postrun`, rebinds the field, then
-/// iterates the snapshot, so callbacks queued while draining wait for the
-/// next run), and one generation is one padding computation: `viewSizeLayout`
-/// measures the view ink and calls `_resizeView`, whose queued callback sets
-/// `_autosize = 0` and re-runs the marks at the negotiated size — that layout
-/// skips the autosize block — before `autosize.resize` re-arms
-/// `view.resize()` for the run after. vl-convert's `vegaToSvg` makes three
-/// such calls (run → the `geo_interval_init_tick` poke → run → `toSVG()`,
-/// whose headless render awaits a third), so the THIRD pass's margins and
-/// origin are what renders, and the layout it triggers — at the third pass's
-/// plot size — is the drawn scenegraph.
-///
-/// `vegaToScenegraph` makes only two of those calls, so its `origin` is one
-/// pass behind the SVG whenever the sequence has not converged: probe the
-/// rendered SVG, not the scenegraph, on a diverging chart.
-///
-/// Shared with the legacy scatter arm's top-margin solve, which runs the same
-/// passes over the one margin it derives from tick-label ink.
-pub(crate) const AUTOSIZE_PADDING_PASSES: usize = 3;
-
-/// Vega `titleLayout`: the title group lands at
-/// `y = viewBounds.y1 − tempBounds.height() − offset`, anchored
-/// (`anchor: start`, `frame: bounds`) at `x = viewBounds.x1`.
-fn title_layout(b: &Bounds, t: &TitleInk) -> (f64, f64) {
-    (b.x1, b.y1 - t.ink_h - t.offset)
-}
-
 /// Negotiate the plot rect the way `viewSizeLayout` does for
 /// `autosize: {type: fit, contains: padding, resize: true}`.
 ///
@@ -622,79 +280,21 @@ pub fn fit_plot_height(
 pub fn fit_passes(
     view_w: f64,
     view_h: f64,
-    pad: (f64, f64, f64, f64),
+    pad: (f64, f64, f64, f64), // (left, right, top, bottom)
     passes: usize,
     fixed_width: bool,
-    mut ink: impl FnMut(f64, f64, &mut Bounds),
+    ink: impl FnMut(f64, f64, &mut Bounds),
     title: Option<&TitleInk>,
 ) -> FitMargins {
-    let (pad_l, pad_r, pad_t, pad_b) = pad;
-    let avail_w = view_w - pad_l - pad_r;
-    let avail_h = view_h - pad_t - pad_b;
-    // Vega's first layout pass runs at the spec width/height signals — the
-    // full outer dims — before the first resize.
-    let mut pw = view_w;
-    let mut ph = view_h;
-    let (mut left, mut top, mut right, mut bottom) = (0.0, 0.0, 0.0, 0.0);
-    let mut raw_left = 0.0;
-    let mut raw_right = 0.0;
     // A chart whose axis expressions read the view settles its layout one padding pass at a time
     // (`labels_expr::render_passes`), so the labels each pass measures are the ones its plot size paints.
     let passes_asked = passes;
-    let (passes, pinned) = match crate::labels_expr::fit_plan() {
-        FitPlan::Normal => (passes, None),
-        FitPlan::From((w, h)) => {
-            if !fixed_width {
-                pw = w;
-            }
-            ph = h;
-            (1, None)
-        }
-        FitPlan::Pinned(m) => (0, Some(m)),
+    let (passes, start, pinned) = match crate::labels_expr::fit_plan() {
+        FitPlan::Normal => (passes, (view_w, view_h), None),
+        FitPlan::From((w, h)) => (1, (if fixed_width { view_w } else { w }, h), None),
+        FitPlan::Pinned(m) => (0, (view_w, view_h), Some(m)),
     };
-    if let Some(m) = &pinned {
-        (left, top, right, bottom, pw, ph) = (m.left, m.top, m.right, m.bottom, m.plot_w, m.plot_h);
-        raw_left = m.raw_left;
-    }
-    for _ in 0..passes {
-        let mut b = Bounds::new(0.0, 0.0, pw, ph);
-        ink(pw, ph, &mut b);
-        if let Some(t) = title {
-            let (tx, ty) = title_layout(&b, t);
-            b.union(&Bounds::new(tx, ty + t.dy_quirk, tx + t.width, ty + t.dy_quirk + t.ink_h));
-        }
-        raw_left = (-b.x1).max(0.0);
-        left = raw_left.ceil();
-        top = (-b.y1).ceil().max(0.0);
-        raw_right = (b.x2 - pw).max(0.0);
-        right = raw_right.ceil();
-        bottom = (b.y2 - ph).ceil().max(0.0);
-        if !fixed_width {
-            pw = (avail_w - left - right).max(0.0);
-        }
-        ph = (avail_h - top - bottom).max(0.0);
-    }
-    // The layout `_resizeView` triggers inside the last padding pass runs
-    // with `_autosize = 0`: it re-places every mark at the negotiated size
-    // and never revisits the margins. This is the DRAWN layout, so it runs
-    // unconditionally — callers whose `ink` closure records a decision as it
-    // measures (a legend x, which tick labels survive) must record it at the
-    // size the chart is drawn at, not at the size pass 3 measured.
-    let mut drawn = Bounds::new(0.0, 0.0, pw, ph);
-    ink(pw, ph, &mut drawn);
-    // The title group is placed in that same layout, so its x is the drawn
-    // ink's `x1` — on a sequence that has not converged that is left of the
-    // `x1` whose ceil fixed `left`, and the title hangs outside the padded
-    // view. Production then post-processes the rendered SVG with
-    // `title_overflow.py::fix_title_alignment`: whenever `padding.left` is
-    // positive, a title group whose absolute x (`main_group_x +
-    // title_group_x`) sits below it is moved right to exactly
-    // `padding.left`. Absolute x here is `pad_l + left + tx`.
-    let title_pos = title.map(|t| {
-        let (tx, ty) = title_layout(&drawn, t);
-        (if pad_l > 0.0 { tx.max(-left) } else { tx }, ty)
-    });
-    let margins = FitMargins { left, top, right, bottom, plot_w: pw, plot_h: ph, title_pos, raw_left, raw_right };
+    let margins = fit_from((view_w, view_h), pad, passes, fixed_width, start, pinned.as_deref(), ink, title);
     crate::labels_expr::fit_done((view_w, view_h), passes_asked, &margins);
     margins
 }

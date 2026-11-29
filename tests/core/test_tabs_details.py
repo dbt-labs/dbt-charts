@@ -494,6 +494,9 @@ class TestTabRendering:
 class TestTabInteractiveScript:
     """The canonical SVG embeds variables.js for tab navigation."""
 
+    @pytest.mark.legacy_render(
+        "draws a board against a mock executor, outside the run the router wraps the engine in"
+    )
     def test_variables_script_embedded_for_tabs_without_variable_controls(self):
         """Tab-only board (no variables: section) must still embed variables.js.
 
@@ -798,8 +801,9 @@ class TestUnknownTabValue:
         from dbt_charts.core.render.renderer import render
 
         board, executor = _compile_and_build_executor(_TWO_TAB_BOARD, local_project)
+        variables = {"_tab_test": "second_tab"}
         svg = render(
-            board, executor.ctx, executor.ledger, variables={"_tab_test": "second_tab"}
+            board, executor.under(variables), executor.ledger, variables=variables
         ).output
         assert "Second content" in svg
         assert "First content" not in svg
@@ -828,7 +832,7 @@ def _tab_link_values(svg: str) -> dict[str, object]:
         parse_variable_json_strings,
     )
 
-    match = re.search(r'<a href="([^"]+)"', svg)
+    match = re.search(r'<a [^>]*href="(\?[^"]+)"', svg)
     assert match is not None
     query = urlparse(html.unescape(match.group(1))).query
     return parse_variable_json_strings(dict(parse_qsl(query)))
@@ -844,8 +848,9 @@ class TestToggleLinkCarriesVariables:
             _DATERANGE_TAB_BOARD, local_project
         )
         span = ["2026-10-20", "2026-10-26"]
+        variables = {"span": span}
         svg = render(
-            board, executor.ctx, executor.ledger, variables={"span": span}
+            board, executor.under(variables), executor.ledger, variables=variables
         ).output
         assert _tab_link_values(svg)["span"] == span
 
@@ -866,8 +871,9 @@ class TestToggleLinkCarriesVariables:
             _DATERANGE_TAB_BOARD, local_project
         )
         regions = ["East", "West"]
+        variables = {"regions": regions}
         svg = render(
-            board, executor.ctx, executor.ledger, variables={"regions": regions}
+            board, executor.under(variables), executor.ledger, variables=variables
         ).output
         assert _tab_link_values(svg)["regions"] == regions
 
@@ -1178,7 +1184,11 @@ tabs:
         from dbt_charts.core.render.svg_utils import extract_svg_dimensions
 
         result = render(
-            board, executor.ctx, executor.ledger, format="svg", variables=variables
+            board,
+            executor.under(variables),
+            executor.ledger,
+            format="svg",
+            variables=variables,
         )
         assert not result.warnings, f"Unexpected warnings: {result.warnings}"
         svg = result.output

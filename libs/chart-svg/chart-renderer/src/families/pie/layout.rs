@@ -4,6 +4,8 @@
 //! Python SVG composer. A pie has no height of its own and hugs nothing; only an attached
 //! table makes the canvas differ from the cell.
 
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use ::layout::scene_path::scene_path;
 use d3rs::arc::Arc;
 use d3rs::pie::pie;
@@ -14,11 +16,11 @@ use d3rs::radial_fit::{Ink, SolveError};
 
 use super::bind::{Align, Attached, Bound, Placement, SliceLabel, Wheel};
 use super::{Parts, Resolved, WheelError, ALL_PARTS, BARE};
-use crate::common::{Font, TitleStyle};
 use crate::contract::{self, Reads};
 use ::layout::contract::ItemRole;
 use diagnostic::Diagnostic;
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::{ChartFrameExt, FrameTitle};
 use crate::layout::{IntrinsicWidth, Layout, Rect};
 use crate::vega_fit;
 
@@ -86,10 +88,7 @@ fn compose(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Composed, Dia
                 .as_deref()
                 .ok_or("pie: a placeholder chart needs board_style.placeholder.overlay.font.family")?;
             let (text, weight) = style.overlay_label(None)?;
-            vec![
-                Node::group(Role::Chrome, Attrs::new().num("opacity", style.opacity), drawn.nodes((0.0, 0.0))),
-                style.overlay_node(frame.w, frame.h, family, text, weight),
-            ]
+            style.faded(drawn.nodes((0.0, 0.0)), (frame.w, frame.h), family, text, weight)
         } else {
             drawn.nodes((0.0, 0.0))
         };
@@ -331,7 +330,7 @@ fn vega_title_block_height(r: &Resolved) -> Result<f64, String> {
                 .as_ref()
                 .and_then(|f| f.size)
                 .ok_or("pie: a titled attached_table at the top requires style.title_font.size")?;
-            let subtitle = if subtitled { subtitle_size()? + crate::constants::layout::VEGA_SUBTITLE_PADDING } else { 0.0 };
+            let subtitle = if subtitled { subtitle_size()? + ::layout::facet::constants::VEGA_SUBTITLE_PADDING } else { 0.0 };
             title_size + subtitle
         }
     };
@@ -658,7 +657,7 @@ fn wheel(
         .path();
         let path = scene_path(&path);
         let bound_slice = &wheel.slices[slice.index];
-        let anchor = r.selection.mark(r.link_open.anchor(bound_slice.href.as_deref()));
+        let anchor = r.link_open.marked(&r.selection, bound_slice.href.as_deref());
         // The wedge's short side: its radial depth, or its arc at the mid radius.
         let short_side = (radius - inner).min((slice.end_angle - slice.start_angle).abs() * (radius + inner) / 2.0);
         let mark = bound_slice.fill.for_mark(short_side, "none", 0.0);
@@ -677,7 +676,7 @@ fn wheel(
             // A stroke of no color knocks nothing out, so it leaves no gap for the ink line to sit beside.
             let gap_w = slice_stroke(&bound_slice.patch).filter(|(color, ..)| color != "none").map_or(0.0, |(_, width, _)| width);
             let id = format!("{}-rim{}", contract::scoped_id(&r.id), slice.index);
-            wedges.extend(crate::pattern::inner_rule_nodes(&id, path.clone(), &mark.stroke, gap_w));
+            wedges.extend(::layout::pattern::inner_rule_nodes(&id, path.clone(), &mark.stroke, gap_w));
         }
     }
     // Slices sit on the canvas, so only the mask matters: the undercoat has nothing to cut.
@@ -742,7 +741,7 @@ fn wheel(
             let y_anchored = cy - sl.mid.cos() * (radius + label_offset)
                 + if top { -(sl.label.lines.len() as f64 * label_lh) } else { 0.0 };
             let first_dy = baseline_shift("top", label_fs);
-            let anchor = r.selection.mark(r.link_open.anchor(wheel.slices[sl.label.idx].href.as_deref()));
+            let anchor = r.link_open.marked(&r.selection, wheel.slices[sl.label.idx].href.as_deref());
             let tspans = sl
                 .label
                 .lines

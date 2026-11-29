@@ -6,7 +6,6 @@
 
 use bind::bound::{self, Family};
 use board_model::style::font::FontStyle;
-use board_model::style::board::EmojiMode;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::{baseline_shift, stand_in_family};
@@ -23,15 +22,15 @@ const LINE_GAP: f64 = 6.0;
 /// The "No results" card's text centered in `area` (`no_results::render`): the headline in `text_face`
 /// (`data-authored-kind="no_results"`), and under it, when the chart has a filters line, that line in
 /// its own face (`no_results_filters`), cut to `area`'s width.
-pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Rect, book: &FontBook, emoji: &EmojiMode) -> Result<Vec<Node>, Diagnostic> {
+pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Rect, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let center = (area.x + area.width / 2.0, area.y + area.height / 2.0);
-    let headline = ink(text_face, emoji)?;
+    let headline = ink(text_face)?;
     let text = display_text::language::tr("chart.no_results", None, &[])?;
     let line = |ink: &Ink, at: (f64, f64), text: &str, kind: &str| Node::text(Role::Label, (at.0, at.1 + baseline_shift("middle", ink.size)), ink.attrs(Some("middle")).set("data-authored-kind", kind), text);
     let mut nodes = vec![line(&headline, center, text.as_str(), "no_results")];
     if let Some((face, filters)) = filters {
-        let ink = ink(face, emoji)?;
-        let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: 400.0, italic: false };
+        let ink = ink(face)?;
+        let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false };
         let fitted = measure::fit::truncate_label_by(filters, area.width, |text| book.raw_advance(text, &measured).map_err(diag::err_internal))?;
         let at = (center.0, center.1 + headline.size / 2.0 + LINE_GAP + ink.size / 2.0);
         nodes.push(line(&ink, at, &fitted, "no_results_filters"));
@@ -43,7 +42,7 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
 /// background, the title band when the chart has a title and [`body`] in the plot box under it.
 /// `heading` is the chart's title resolved, present exactly when the chart has one. A subtitle is
 /// the caller's to refuse: this draws none.
-pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &FontBook, emoji: &EmojiMode, card_padding: f64) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &FontBook, card_padding: f64) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let (Ok(Family::Cartesian(bound::Cartesian::NoData { empty, headline })), Some(frame)) = (&chart.family, &chart.frame) else {
         return Err(diag::err_internal("an empty plot reached a chart that is not bound over no rows with a frame"));
     };
@@ -53,11 +52,11 @@ pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &
         bottom: frame.padding.bottom + card_padding,
         left: frame.padding.left + card_padding,
     };
-    let title = heading_block(chart, heading, cell.width, (padding.left, padding.top), padding.right, book, emoji)?;
+    let title = heading_block((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, (padding.left, padding.top), padding.right, book)?;
     let area = plot_box(Rect { x: 0.0, y: 0.0, width: cell.width, height: cell.height }, padding, title.as_ref().map(|(title, _)| &title.metrics), Insets::ZERO);
     let filters = empty.filters.as_deref().map(|line| (&frame.title.base.subtitle.font, line));
-    let text = body(headline, filters, area, book, emoji)?;
-    let mut children = vec![Node::rect(Role::Chrome, (0.0, 0.0, cell.width, cell.height), Attrs::new().set("fill", marks_background(frame)?))];
+    let text = body(headline, filters, area, book)?;
+    let mut children = vec![Node::rect(Role::Chrome, (0.0, 0.0, cell.width, cell.height), Attrs::new().set("fill", marks_background(frame)))];
     if let Some((_, nodes)) = &title {
         children.extend(nodes.iter().cloned());
     }

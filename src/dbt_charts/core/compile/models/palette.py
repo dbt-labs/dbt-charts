@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 # Alias values: hex color string, another alias name, or 1-indexed slot ref (int).
 PaletteAliasValue = str | int
 
-# The renderer's pattern vocabulary (chart-renderer/data/pattern_motifs.json);
+# The renderer's pattern vocabulary (layout/assets/pattern_motifs.json);
 # a parity test pins them.
 PatternMotif = Literal[
     "hatch-45",

@@ -23,6 +23,8 @@ struct Outlier {
     ink: String,
     /// How deep its tear bites into the card.
     depth: f64,
+    /// Where its column ends, which its label stays above.
+    baseline: f64,
 }
 
 /// Warns when a bar tore under `variant: torn` on a chart shape that cannot draw an off-chart
@@ -44,6 +46,8 @@ pub(super) struct OffChart {
     content: Vec<scene::Bounds>,
     /// The band's rectangles, in card coordinates.
     strips: Vec<scene::Bounds>,
+    /// The boxes of the floating legends over the plot, in plot coordinates. They never move.
+    legends: Vec<scene::Bounds>,
     /// The header content that paints over the bars, on the band.
     front: Vec<Node>,
 }
@@ -51,7 +55,7 @@ pub(super) struct OffChart {
 impl OffChart {
     pub(super) fn new(r: &BarResolved, max: f64, top: f64) -> Self {
         let reveal = r.style.outliers.as_ref().map_or(Reveal::Chart, |o| o.reveal);
-        Self { reveal, max, top, canvas: r.canvas.clone(), bars: Vec::new(), content: Vec::new(), strips: Vec::new(), front: Vec::new() }
+        Self { reveal, max, top, canvas: r.canvas.clone(), bars: Vec::new(), content: Vec::new(), strips: Vec::new(), legends: Vec::new(), front: Vec::new() }
     }
 
     /// Blanks the value labels of the bars that run off the chart: this chart names them itself.
@@ -72,7 +76,7 @@ impl OffChart {
     /// to, and `ceiling` the axis maximum's, the plot's top, which its drawing keeps clear of.
     pub(super) fn tear(&mut self, value: f64, x: (f64, f64), (baseline, reach, ceiling): (f64, f64, f64), ink: &str, mut nodes: Vec<Node>) -> Vec<Node> {
         if value > self.max {
-            let mut edge = crate::torn::ragged(x, self.top, 1.0, x.1 - x.0, value.to_bits());
+            let mut edge = ::layout::plot::tear::ragged(x, self.top, 1.0, x.1 - x.0, value.to_bits());
             // Room above the highest band strip the bar crosses: a tear deeper than its share
             // scales down, so solid bar shows over the title.
             let room = self.content.iter().filter(|b| b.x1 < x.1 && b.x2 > x.0).map(|b| b.y1 - self.top).fold(f64::INFINITY, f64::min);
@@ -89,16 +93,31 @@ impl OffChart {
                 path = path.line_to(px, py);
             }
             retrace(&mut nodes, &path.line_to(x.1, baseline).close());
-            stamp_hover(&mut nodes, &Hover { length: baseline - reach, plot: baseline - ceiling, reveal: self.reveal.published() }, &self.canvas);
-            self.bars.push(Outlier { x, value, ink: ink.to_string(), depth });
+            if let Some(reveal) = self.reveal.published() {
+                stamp_hover(&mut nodes, &Hover { length: baseline - reach, plot: baseline - ceiling, reveal }, &self.canvas);
+            }
+            self.bars.push(Outlier { x, value, ink: ink.to_string(), depth, baseline });
         }
         nodes
+    }
+
+    /// Marks the floating legend `nodes` (card coordinates, the plot at `origin`) as space a torn
+    /// bar's label keeps clear of.
+    pub(super) fn keep_clear_of(&mut self, nodes: &[Node], origin: (f64, f64), fonts: &FontBook) -> Result<(), String> {
+        for node in nodes {
+            if let Some(b) = measured_bounds(node, fonts, false)? {
+                self.legends.push(scene::Bounds { x1: b.x1 - origin.0, y1: b.y1 - origin.1, x2: b.x2 - origin.0, y2: b.y2 - origin.1 });
+            }
+        }
+        Ok(())
     }
 
     /// Every outlier's value, upright inside its bar from just under its tear, its arrow at the
     /// top. A label the lifted header content would cover drops to just inside the plot's top
     /// instead. With `row_above`, a row
     /// sits on the plot's top in every category (a top axis's labels, a top table), so all drop.
+    /// A floating legend wins over the label: one it would cover moves down its bar's column to
+    /// just under the legend, and is left out where it cannot clear the legend above the bar's foot.
     pub(super) fn labels(&mut self, row_above: bool, r: &BarResolved, board_style: Option<&crate::BoardStyle>, fonts: &FontBook) -> Result<Vec<Node>, String> {
         if self.bars.is_empty() {
             return Ok(Vec::new());
@@ -110,14 +129,22 @@ impl OffChart {
             Some(color) => color.clone(),
             None => dbt_charts_color::ensure_readable_ink(&font.ink, &r.canvas, crate::common::OUTSIDE_INK_CONTRAST, font.board_ink.as_deref())?,
         };
-        let face = Face { family: &font.family, size };
+        let face = Face { family: &font.family, size, hover: self.reveal.published().is_some() };
         let mut nodes = Vec::new();
         for bar in &self.bars {
             let text = format!("{} \u{2192}", label_text(ml, r.style.label_is_house, bar.value, None)?);
             let length = fonts.measure_at_weight(&text, &font.family, size, Some(BOLD))?;
             let under_tear = self.top + bar.depth + TEAR_GAP;
             let covered = row_above || self.content.iter().any(|b| b.x1 < bar.x.1 && b.x2 > bar.x.0 && b.y1 < under_tear + length && b.y2 > under_tear);
-            let end = if covered { PLOT_GAP } else { under_tear };
+            let mut end = if covered { PLOT_GAP } else { under_tear };
+            let mut yielded = false;
+            while let Some(legend) = self.legends.iter().find(|b| b.x1 < bar.x.1 && b.x2 > bar.x.0 && b.y1 < end + length && b.y2 > end) {
+                end = legend.y2 + PLOT_GAP;
+                yielded = true;
+            }
+            if yielded && end + length > bar.baseline {
+                continue;
+            }
             let at = ((bar.x.0 + bar.x.1) / 2.0 + measure::baseline_shift("middle", size), end);
             // A bar narrower than the type keeps its label legible on the card's color instead.
             let narrow = bar.x.1 - bar.x.0 < size + 2.0;
@@ -136,11 +163,12 @@ impl OffChart {
     /// Moves every header line of a class in `lines` and the legend above the plot (in `head`,
     /// card coordinates, the plot `plot_w` wide at `origin`) to `front`, on one band of the card's color,
     /// `BAND_OPACITY` opaque and as wide as the text it backs, so the header always paints over the
-    /// torn bars. Call it before the bars tear: each tear fits the room above the band. The
-    /// band and the lines carry `data-dbt-lifted`, which the hover runtime copies
+    /// torn bars. Call it before the bars tear: each tear fits the room above the band. With a
+    /// hover reveal the band and the lines carry `data-dbt-lifted`, which the hover runtime copies
     /// over the bars it draws at true length, crossed or not. The band is one shape, the strips
     /// behind each line merged, so where two meet the bars show through it once.
     pub(super) fn lift(&mut self, head: &mut Vec<Node>, origin: (f64, f64), plot_w: f64, lines: &[&str], fonts: &FontBook) -> Result<(), String> {
+        let hover = self.reveal.published().is_some();
         let mut strips: Vec<scene::Bounds> = Vec::new();
         let mut lifted: Vec<usize> = Vec::new();
         for (i, node) in head.iter_mut().enumerate() {
@@ -163,7 +191,9 @@ impl OffChart {
             if let Some(strip) = strip {
                 strips.push(strip);
                 lifted.push(i);
-                node.attrs = std::mem::take(&mut node.attrs).set("data-dbt-lifted", "");
+                if hover {
+                    node.attrs = std::mem::take(&mut node.attrs).set("data-dbt-lifted", "");
+                }
             }
         }
         if lifted.is_empty() {
@@ -214,7 +244,7 @@ impl OffChart {
                     crossed = true;
                 }
             }
-            if crossed {
+            if crossed && self.reveal.published().is_some() {
                 node.attrs = std::mem::take(&mut node.attrs).set("data-dbt-lifted", "");
             }
         }
@@ -239,7 +269,7 @@ impl OffChart {
             }
         }
         let attrs = Attrs::new().set("fill", &self.canvas).num("fill-opacity", BAND_OPACITY);
-        let attrs = attrs.set("data-dbt-lifted", "");
+        let attrs = if self.reveal.published().is_some() { attrs.set("data-dbt-lifted", "") } else { attrs };
         let mut front = vec![Node::new(Role::Chrome, attrs, Shape::Path(band))];
         front.append(&mut self.front);
         front
@@ -352,12 +382,15 @@ fn stamp_hover(nodes: &mut [Node], hover: &Hover, canvas: &str) {
 struct Face<'a> {
     family: &'a str,
     size: f64,
+    /// Publish the label for the hover runtime to copy over a true-length drawing.
+    hover: bool,
 }
 
 impl Face<'_> {
     fn text(&self, at: (f64, f64), anchor: &str, text: &str, weight: f32, fill: &str) -> Node {
+        let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", self.family).num("font-size", self.size).set("font-weight", format!("{weight}")).set("fill", fill);
         // The hover runtime copies an outlier's label over its true-length drawing.
-        let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", self.family).num("font-size", self.size).set("font-weight", format!("{weight}")).set("fill", fill).set("data-dbt-off-chart-label", "");
+        let attrs = if self.hover { attrs.set("data-dbt-off-chart-label", "") } else { attrs };
         Node::text(Role::Label, at, attrs, text)
     }
 }

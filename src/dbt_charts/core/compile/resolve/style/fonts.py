@@ -29,6 +29,7 @@ from dbt_charts.core.diagnostics.codes_compile import (
 )
 
 if TYPE_CHECKING:
+    from dbt_charts.core.compile.models.style.context import ChartStyleContext
     from dbt_charts.core.compile.models.style.theme.style import Style
 
 T = TypeVar("T", bound=BaseModel)
@@ -105,6 +106,20 @@ def _check_known(name: str, registry: Mapping[str, NamedFont], path: str) -> Non
             ERR_FONT_UNKNOWN,
             message=f"Unknown font '{name}' at {path}. Known fonts: {', '.join(known)}.",
         )
+
+
+def expand_chart_fonts(
+    chart: T, chart_id: str, chart_style_context: ChartStyleContext
+) -> T:
+    """``chart`` with every named font its style writes expanded from the board's registry.
+
+    Raises:
+        ValueError: the context carries no font registry, which resolution always bakes.
+    """
+    registry = chart_style_context.pre_style.fonts
+    if registry is None:
+        raise ValueError("a chart style context carries the board's font registry")
+    return expand_named_fonts(chart, registry, f"charts.{chart_id}")
 
 
 def expand_named_fonts(

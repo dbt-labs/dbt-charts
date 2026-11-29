@@ -16,7 +16,8 @@
 //! `Resolved.raw`. `apply` starts again from `raw` when an upper layer touches `fonts`, an
 //! `extends`, or a sparse slot that holds a font (`Tables.opaque_fonts`). Both finish the
 //! inherited patch with the generated `fill` (each `fill` literal, once the inherit has run,
-//! where its container is set and the leaf is not; `Tables.fill`).
+//! where its container is set and the leaf is not; `Tables.fill`) and then write every font stack
+//! as it paints (`Tables.resolve_families`), so a reader of a family takes it as it stands.
 
 use crate::{Build, Empty, Leaf, Lift, Refused, SetLeaves, Slot, Tri, Unset};
 use std::fmt;
@@ -44,9 +45,16 @@ pub type Link<T> = (u16, u16, fn(&mut <T as Leaf>::Patch, &mut Vec<Refused>));
 /// Called with the authored path of each leaf a fill set.
 pub type Filled<'a> = &'a mut dyn FnMut(&str);
 
-/// The color pass: the patch to resolve and the patch whose palette bindings and roles apply.
+/// The color pass: the patch to resolve, the patch whose palette bindings and roles apply, when
+/// the card canvas is known that canvas (with it the pass only replaces the canvas token, leaving
+/// every other token for the pass that resolves them), and the path prefix of the leaves it visits
+/// (`""` for every leaf).
 pub type ResolveColors<T> =
-    fn(&mut <T as Leaf>::Patch, &<T as Leaf>::Patch) -> Result<(), Vec<Refused>>;
+    fn(&mut <T as Leaf>::Patch, &<T as Leaf>::Patch, Option<&str>, &str, Option<&Memo>) -> Result<(), Vec<Refused>>;
+
+/// What a color pass keeps between calls: the hook's context for the palettes and roles it was built
+/// from, which a style applied many times would otherwise rebuild per call. The hook owns the type.
+pub type Memo = std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>;
 
 /// One generated cascade for a root model `T`.
 pub struct Tables<T: Leaf + 'static> {
@@ -84,6 +92,11 @@ pub struct Tables<T: Leaf + 'static> {
     /// Replace each color token in the first patch with the color it names, in the palette and
     /// role context of the second.
     pub resolve_colors: ResolveColors<T>,
+    /// Write each font's family as the stack it paints: run on the inherited patch once it is filled,
+    /// so every reader of a family holds the painted one.
+    pub resolve_families: fn(&mut T::Patch) -> Result<(), Vec<Refused>>,
+    /// The leaves `resolve_families` reads: an upper layer that sets one starts again from `raw`.
+    pub family_from: &'static [&'static str],
 }
 
 /// No parent.
@@ -111,6 +124,9 @@ impl fmt::Display for CascadeError {
 
 impl std::error::Error for CascadeError {}
 
+/// How many layers `apply` defers merging into `raw` before it merges them.
+const MAX_PENDING: usize = 8;
+
 /// A resolved style with the patches it came from. Shared: a style patch is tens of kilobytes, and
 /// a compile holds a scope's style for every chart in it, so a clone is four reference counts, and
 /// `apply` copies the four patches it changes.
@@ -118,11 +134,37 @@ pub struct Resolved<T: Leaf + 'static> {
     tables: &'static Tables<T>,
     /// What the cascade's layers set; inherit's record of which leaves were set anywhere.
     pub folded: Arc<T::Patch>,
-    /// The layers as merged, named fonts unexpanded: what a font change has to start again from.
-    pub raw: Arc<T::Patch>,
+    /// The layers as merged, named fonts unexpanded, less the `pending` layers: what a font change has to start
+    /// again from. Read it through [`Resolved::raw`].
+    raw: Arc<T::Patch>,
+    /// The layers `apply` has put over `raw` and not yet merged into it: a layer that sets no palette, role,
+    /// font or categorical palette leaves what a color pass reads from `raw` as it was, so merging it is
+    /// deferred to the first reader that needs the whole.
+    pending: Arc<Vec<T::Patch>>,
     /// `folded` with every inherited leaf filled.
     pub inherited: Arc<T::Patch>,
     pub total: Arc<T>,
+    /// The card canvas the canvas tokens of the layers were replaced with, when they were
+    /// ([`Resolved::on_canvas`]): a pass that starts again from `raw` replaces them again.
+    canvas: Option<Arc<str>>,
+    /// The color pass's context for `raw`, built on the first apply and shared by every style that keeps `raw`.
+    colors: Arc<Memo>,
+}
+
+impl<T: Leaf + 'static> Tables<T>
+where
+    T::Patch: Clone,
+{
+    /// `patch` with every canvas token replaced by `canvas`, its other tokens left as written.
+    fn canvas_into(&self, patch: &mut T::Patch, canvas: &str) -> Result<(), CascadeError> {
+        self.canvas_under(patch, "", canvas)
+    }
+
+    /// [`Tables::canvas_into`] for the leaves whose path starts with `under` alone.
+    fn canvas_under(&self, patch: &mut T::Patch, under: &str, canvas: &str) -> Result<(), CascadeError> {
+        let with = patch.clone();
+        (self.resolve_colors)(patch, &with, Some(canvas), under, None).map_err(CascadeError::Refused)
+    }
 }
 
 /// A set of node ids.
@@ -215,6 +257,14 @@ impl<'t, T: Leaf + 'static> Pass<'t, T> {
     }
 }
 
+impl<T: Leaf + 'static> Resolved<T> {
+    /// Whether some layer of this style's lineage, its theme included, set the leaf `leaf` reaches:
+    /// production's `pre_style.<leaf> is not None`, read off the folded patch before inherit fills it.
+    pub fn authored<A: crate::IsAuthored>(&self, leaf: impl FnOnce(&T::Patch) -> &A) -> bool {
+        leaf(&self.folded).is_authored()
+    }
+}
+
 impl<T: Leaf + 'static> Clone for Resolved<T>
 where
     T: Clone,
@@ -225,20 +275,23 @@ where
             tables: self.tables,
             folded: self.folded.clone(),
             raw: self.raw.clone(),
+            pending: self.pending.clone(),
             inherited: self.inherited.clone(),
             total: self.total.clone(),
+            canvas: self.canvas.clone(),
+            colors: self.colors.clone(),
         }
     }
 }
 
 impl<T: Leaf + 'static> PartialEq for Resolved<T>
 where
-    T: PartialEq,
-    T::Patch: PartialEq,
+    T: PartialEq + Build + Clone,
+    T::Patch: PartialEq + Clone + Slot + SetLeaves + Empty,
 {
     fn eq(&self, other: &Self) -> bool {
         self.folded == other.folded
-            && self.raw == other.raw
+            && self.raw() == other.raw()
             && self.inherited == other.inherited
             && self.total == other.total
     }
@@ -279,19 +332,130 @@ where
     ) -> Result<Self, CascadeError> {
         let raw = Arc::new(folded.clone());
         let mut folded = folded;
-        (tables.resolve_colors)(&mut folded, with).map_err(CascadeError::Refused)?;
+        (tables.resolve_colors)(&mut folded, with, None, "", None).map_err(CascadeError::Refused)?;
         (tables.expand)(&mut folded).map_err(CascadeError::Refused)?;
         let mut inherited = folded.clone();
         (tables.inherit)(&mut inherited).map_err(CascadeError::Refused)?;
         (tables.fill)(&mut inherited, &mut |_| {}).map_err(CascadeError::Refused)?;
+        (tables.resolve_families)(&mut inherited).map_err(CascadeError::Refused)?;
         let total = T::build(inherited.clone(), &crate::At::ROOT).map_err(CascadeError::Unset)?;
         Ok(Self {
             tables,
             folded: Arc::new(folded),
             raw,
+            pending: Arc::default(),
             inherited: Arc::new(inherited),
             total: Arc::new(total),
+            canvas: None,
+            colors: Arc::default(),
         })
+    }
+
+    /// `folded` inherited and filled as [`Resolved::base`] does, through only the links `link`
+    /// admits (by target path, then source path) and with only the fills `fill` admits (by the
+    /// filled leaf's path): this cascade's own pass read the way another implementation of it shapes
+    /// the result, never a second cascade. Admitting everything gives `inherited`.
+    pub fn view(&self, link: impl Fn(&str, &str) -> bool, fill: impl Fn(&str) -> bool) -> Result<T::Patch, CascadeError> {
+        let path = |id: u16| self.tables.paths.get(usize::from(id)).copied().unwrap_or_default();
+        let mut view = (*self.folded).clone();
+        let mut refused = Vec::new();
+        for (from, to, run) in self.tables.links {
+            if link(path(*to), path(*from)) {
+                run(&mut view, &mut refused);
+            }
+        }
+        if !refused.is_empty() {
+            return Err(CascadeError::Refused(refused));
+        }
+        let linked = view.clone();
+        let mut held = Vec::new();
+        (self.tables.fill)(&mut view, &mut |at| {
+            if !fill(at) {
+                held.push(at.to_string());
+            }
+        })
+        .map_err(CascadeError::Refused)?;
+        for at in held {
+            let id = self.tables.paths.binary_search(&at.as_str()).ok().and_then(|id| u16::try_from(id).ok());
+            let Some(id) = id else { return Err(CascadeError::Refused(vec![Refused::other(at, "a filled leaf has no node")])) };
+            (self.tables.copy)(id, &linked, &mut view);
+        }
+        (self.tables.resolve_families)(&mut view).map_err(CascadeError::Refused)?;
+        Ok(view)
+    }
+
+    /// This style on the card `canvas` its tokens name: every canvas token, wherever it sits in the
+    /// folded tree, becomes the canvas and the cascade runs again over the result (production's
+    /// `_resolve_canvas_tokens`, one walk over the whole style tree, after the palette tokens
+    /// resolved).
+    pub fn on_canvas(&self, canvas: &str) -> Result<Self, CascadeError> {
+        let t = self.tables;
+        let mut folded = (*self.folded).clone();
+        t.canvas_into(&mut folded, canvas)?;
+        let mut inherited = folded.clone();
+        (t.inherit)(&mut inherited).map_err(CascadeError::Refused)?;
+        (t.fill)(&mut inherited, &mut |_| {}).map_err(CascadeError::Refused)?;
+        (t.resolve_families)(&mut inherited).map_err(CascadeError::Refused)?;
+        t.canvas_into(&mut inherited, canvas)?;
+        let total = T::build(inherited.clone(), &crate::At::ROOT).map_err(CascadeError::Unset)?;
+        Ok(Self {
+            tables: t,
+            folded: Arc::new(folded),
+            raw: self.raw.clone(),
+            pending: self.pending.clone(),
+            inherited: Arc::new(inherited),
+            total: Arc::new(total),
+            canvas: Some(canvas.into()),
+            colors: self.colors.clone(),
+        })
+    }
+
+    /// This style, which still holds its canvas tokens, with those of the leaves below any of `unders` on `own` and every other
+    /// on `canvas`, after the inherit: production's `merge_chart_style`, which inherits a patched family from the
+    /// token-bearing `canvas_token_charts` and then substitutes the chart's own canvas in it.
+    pub fn on_canvases(&self, (unders, own): (&[&str], &str), canvas: &str) -> Result<Self, CascadeError> {
+        if self.canvas.is_some() {
+            return Err(CascadeError::Refused(vec![Refused::other(unders.first().copied().unwrap_or(""), "a style already on its canvas holds no canvas token to place")]));
+        }
+        let t = self.tables;
+        let mut folded = (*self.folded).clone();
+        let mut inherited = (*self.inherited).clone();
+        for patch in [&mut folded, &mut inherited] {
+            for under in unders {
+                t.canvas_under(patch, under, own)?;
+            }
+            t.canvas_into(patch, canvas)?;
+        }
+        let total = T::build(inherited.clone(), &crate::At::ROOT).map_err(CascadeError::Unset)?;
+        Ok(Self {
+            tables: t,
+            folded: Arc::new(folded),
+            raw: self.raw.clone(),
+            pending: self.pending.clone(),
+            inherited: Arc::new(inherited),
+            total: Arc::new(total),
+            canvas: Some(canvas.into()),
+            colors: self.colors.clone(),
+        })
+    }
+
+    /// `layer` with its canvas tokens replaced by `canvas` and its other tokens left as written.
+    pub fn canvas_layer(&self, layer: &T::Patch, canvas: &str) -> Result<T::Patch, CascadeError> {
+        let mut layer = layer.clone();
+        self.tables.canvas_into(&mut layer, canvas)?;
+        Ok(layer)
+    }
+
+    /// The layers as merged, named fonts unexpanded: what a font change has to start again from.
+    pub fn raw(&self) -> std::borrow::Cow<'_, T::Patch> {
+        if self.pending.is_empty() {
+            return std::borrow::Cow::Borrowed(&*self.raw);
+        }
+        let mut raw = (*self.raw).clone();
+        for layer in self.pending.iter() {
+            raw.merge(layer.clone());
+        }
+        std::borrow::Cow::Owned(raw)
     }
 
     /// `upper` with its color tokens resolved as [`Resolved::apply`] resolves them: against this
@@ -299,7 +463,7 @@ where
     /// below it. Color tokens only: named fonts (`extends`) are not expanded here, as `apply`
     /// expands them on its way to the total.
     pub fn resolved_layer(&self, upper: &T::Patch) -> Result<T::Patch, CascadeError> {
-        let mut raw = (*self.raw).clone();
+        let mut raw = self.raw().into_owned();
         raw.merge(upper.clone());
         self.resolve_tokens(&raw, upper)
     }
@@ -307,17 +471,38 @@ where
     /// The one law: `upper`'s color tokens resolve against `raw`, the layers with `upper` over them.
     fn resolve_tokens(&self, raw: &T::Patch, upper: &T::Patch) -> Result<T::Patch, CascadeError> {
         let mut upper = upper.clone();
-        (self.tables.resolve_colors)(&mut upper, raw).map_err(CascadeError::Refused)?;
+        (self.tables.resolve_colors)(&mut upper, raw, None, "", Some(&self.colors)).map_err(CascadeError::Refused)?;
         Ok(upper)
     }
 
     /// Resolve `upper` over this style: what a full recompute of `folded` merged with `upper`
     /// gives, at the cost of what `upper` changes.
     pub fn apply(&self, upper: &T::Patch) -> Result<Self, CascadeError> {
+        self.apply_on(upper, None)
+    }
+
+    /// [`Resolved::apply`] with the canvas tokens of `upper` replaced by `canvas` as its other
+    /// tokens resolve: a layer that sits on a card canvas of its own (a chart's style over its board's).
+    pub fn apply_on(&self, upper: &T::Patch, canvas: Option<&str>) -> Result<Self, CascadeError> {
+        self.laid(upper, canvas, true)
+    }
+
+    /// [`Resolved::apply`] with the font stacks `upper` sets, and those they reach, left as written: a
+    /// reader that lays its own tiers over the resolved style (production's `resolved_axis_style`
+    /// merges a chart's axis over the cascade after its emoji pass).
+    pub fn apply_as_written(&self, upper: &T::Patch) -> Result<Self, CascadeError> {
+        self.laid(upper, None, false)
+    }
+
+    /// Whether `upper` changes what the slots took or what a color pass reads, as `(renames, recontexts)`: a font registry
+    /// entry, a slot's `extends`, a palette, a role or a leaf the family pass reads starts again from the layers; the
+    /// categorical palette is part of a color pass's context and merges at once.
+    fn restarts(&self, upper: &T::Patch) -> (bool, bool) {
         let t = self.tables;
-        // A font registry entry or a slot's `extends` changes what the slots took: start again.
         let mut renames = false;
+        let mut recontexts = false;
         upper.set_leaves("", &mut |path| {
+            recontexts |= path.starts_with("charts.color.categorical");
             renames |= path == "palettes"
                 || path.starts_with("palettes.")
                 || path == "roles"
@@ -325,18 +510,49 @@ where
                 || path == "fonts"
                 || path.starts_with("fonts.")
                 || path.ends_with(".extends")
+                || t.family_from.contains(&path)
                 || t.opaque_fonts.iter().any(|o| {
                     path == *o || path.strip_prefix(o).is_some_and(|r| r.starts_with('.'))
                 });
         });
+        (renames, recontexts)
+    }
+
+    /// Whether [`Resolved::apply`] of `upper` is incremental: it touches no palette, role, font, `extends` or categorical
+    /// palette, so its color tokens resolve in the context this style already holds.
+    pub fn applies_incrementally(&self, upper: &T::Patch) -> bool {
+        let (renames, recontexts) = self.restarts(upper);
+        !renames && !recontexts
+    }
+
+    fn laid(&self, upper: &T::Patch, canvas: Option<&str>, families: bool) -> Result<Self, CascadeError> {
+        let t = self.tables;
+        let (renames, recontexts) = self.restarts(upper);
         if renames {
-            let mut raw = (*self.raw).clone();
-            raw.merge(upper.clone());
-            return Self::base(t, raw);
+            let mut layer = upper.clone();
+            if let Some(canvas) = canvas {
+                t.canvas_into(&mut layer, canvas)?;
+            }
+            let mut raw = self.raw().into_owned();
+            raw.merge(layer);
+            let rebuilt = Self::base(t, raw)?;
+            return match &self.canvas {
+                Some(own) => rebuilt.on_canvas(own),
+                None => Ok(rebuilt),
+            };
         }
-        let mut raw = (*self.raw).clone();
-        raw.merge(upper.clone());
-        let upper = self.resolve_tokens(&raw, upper)?;
+        let authored = upper;
+        // A layer deferred in `pending` is one whose color context is `raw`'s; one that sets what the context reads
+        // (the categorical palette; `palettes` and `roles` restarted above) merges now.
+        let merged = (recontexts || self.pending.len() >= MAX_PENDING).then(|| {
+            let mut raw = self.raw().into_owned();
+            raw.merge(authored.clone());
+            raw
+        });
+        let mut upper = self.resolve_tokens(merged.as_ref().unwrap_or(&self.raw), upper)?;
+        if let Some(canvas) = canvas {
+            t.canvas_into(&mut upper, canvas)?;
+        }
         let mut folded = (*self.folded).clone();
         folded.merge(upper.clone());
         let mut inherited = (*self.inherited).clone();
@@ -384,6 +600,14 @@ where
         for id in filled.iter().filter_map(|path| node_of(t.paths, path)) {
             pass.changed(id);
         }
+        // Only a leaf this pass reset or filled holds a family as written; the others already paint.
+        if families {
+            (t.resolve_families)(&mut inherited).map_err(CascadeError::Refused)?;
+        }
+        // What a fill wrote is a color token too: it takes the canvas the layer sits on.
+        if let Some(canvas) = canvas.or(self.canvas.as_deref()) {
+            t.canvas_into(&mut inherited, canvas)?;
+        }
         let mut unset = Vec::new();
         let mut rebuilt = Bits::new(n);
         for id in 0..n {
@@ -399,12 +623,24 @@ where
         if !unset.is_empty() {
             return Err(CascadeError::Unset(Unset { paths: unset }));
         }
+        // A deferred layer leaves what the color context reads as it was, so its memo carries over.
+        let (raw, pending, colors) = match merged {
+            Some(merged) => (Arc::new(merged), Arc::default(), Arc::default()),
+            None => {
+                let mut pending = (*self.pending).clone();
+                pending.push(authored.clone());
+                (self.raw.clone(), Arc::new(pending), self.colors.clone())
+            }
+        };
         Ok(Self {
             tables: t,
             folded: Arc::new(folded),
-            raw: Arc::new(raw),
+            raw,
+            pending,
             inherited: Arc::new(inherited),
             total: Arc::new(total),
+            canvas: self.canvas.clone(),
+            colors,
         })
     }
 }

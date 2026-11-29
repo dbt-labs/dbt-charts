@@ -9,17 +9,26 @@ error: leaving that board out would read as "nothing depends on this model".
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import PurePosixPath
 
 import yaml
 from pydantic import BaseModel, ConfigDict
 
-from dbt_charts.core.compile.compiler import compile_file
+from dbt_charts import _engine
 from dbt_charts.core.compile.config import load_config
+from dbt_charts.core.compile.engine import (
+    EngineIndex,
+    engine_compile,
+    refusal_diagnostics,
+)
 from dbt_charts.core.compile.errors import CompilationError
+from dbt_charts.core.compile.host_facts import (
+    parse_host_facts,
+    sql_texts,
+)
 from dbt_charts.core.compile.models.config import ExposureOwner
-from dbt_charts.core.compile.models.query.normalized import is_sql_query
 from dbt_charts.core.execute.dbt_jinja import (
     REF_CALL_RE,
     SOURCE_CALL_RE,
@@ -107,20 +116,20 @@ def _build(
             continue
         relpath = board_path.relpath
         try:
-            result = compile_file(board_path.read_board())
-        except (OSError, UnicodeDecodeError, CompilationError) as exc:
-            errors.append(f"{relpath}: does not compile: {exc}")
-            continue
-        board = result.board
-        if board is None:
-            reasons = "; ".join(e.message for e in result.errors)
+            compiled = engine_compile(board_path)
+        except _engine.CompileError as refusal:
+            reasons = "; ".join(d.message for d in refusal_diagnostics(refusal))
             errors.append(f"{relpath}: does not compile: {reasons}")
             continue
+        except CompilationError as exc:
+            errors.append(f"{relpath}: does not compile: {exc}")
+            continue
+        index: EngineIndex = json.loads(compiled.index_json())
+        facts = parse_host_facts(compiled.host_facts_json())
         queries: dict[str, tuple[str, ...]] = {}
-        for name, query in result.query_registry.items():
-            if not is_sql_query(query):
-                continue
-            sql = query.sql + "\n" + (query.setup_sql or "")
+        for query in sql_texts(facts["queries"]).values():
+            name = query["name"]
+            sql = query["sql"] + "\n" + (query["setup_sql"] or "")
             calls = _dbt_calls(sql)
             if isinstance(calls, str):
                 errors.append(f"{relpath}: query {name}: {calls}")
@@ -139,9 +148,9 @@ def _build(
         exposures[name] = DbtExposure(
             name=name,
             board=relpath,
-            label=board.title,
-            description=board.notes,
-            tags=tuple(board.tags),
+            label=index["title"] or "",
+            description=index["notes"] or "",
+            tags=tuple(index["tags"]),
             depends_on=tuple(sorted({c for cs in queries.values() for c in cs})),
             queries=dict(sorted(queries.items())),
         )

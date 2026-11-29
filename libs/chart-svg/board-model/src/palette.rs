@@ -5,6 +5,7 @@
 //! references (`:N`, `_r`, a role, a variant) resolve as `compile/resolve/style/palette.py` does,
 //! checked by `tests/test_board_model_palette_fixture.py`.
 
+use crate::names::{HARD_FAIL_PALETTE_NAMES, WARNED_RECOMMENDATIONS};
 use indexmap::IndexMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -45,11 +46,81 @@ enum Alias {
     Text(String),
 }
 
+/// A pattern palette's kind: which scale of `pattern:` it suits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternKind {
+    Categorical,
+    Sequential,
+    Diverging,
+}
+
+impl PatternKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Categorical => "categorical",
+            Self::Sequential => "sequential",
+            Self::Diverging => "diverging",
+        }
+    }
+}
+
+/// A line palette's stroke cap (`LineStyle.cap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineCap {
+    Butt,
+    Round,
+}
+
+impl LineCap {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Butt => "butt",
+            Self::Round => "round",
+        }
+    }
+}
+
+/// `LineStyleInline`: a canvas-colored stroke drawn over a line's ink, cutting a hollow or beaded look.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineStyleInline {
+    pub width: f64,
+    pub dash: Vec<f64>,
+    pub cap: LineCap,
+    pub offset: f64,
+}
+
+/// `LineStyle`: one stroke style of a line palette, how a series' line is drawn without color. An empty `dash` is solid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineStyle {
+    pub width: f64,
+    pub dash: Vec<f64>,
+    pub cap: LineCap,
+    pub inline: Option<LineStyleInline>,
+}
+
+/// A line palette file (`kind: line`): stroke styles in slot order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinePalette {
+    pub styles: Vec<LineStyle>,
+}
+
+/// A pattern palette file: a categorical one lists motifs or names a ladder (fills chosen by the chart's series count), a sequential or diverging one names a ramp of `steps`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternPalette {
+    pub kind: PatternKind,
+    pub motifs: Vec<String>,
+    pub ladder: Option<String>,
+    pub ramp: Option<String>,
+    pub steps: Option<usize>,
+}
+
 #[derive(Debug, Clone)]
 struct Spine {
     family: &'static str,
     colors: Option<Vec<String>>,
     aliases: IndexMap<String, Alias>,
+    pattern: Option<PatternPalette>,
+    line: Option<LinePalette>,
 }
 
 struct Raw {
@@ -57,6 +128,8 @@ struct Raw {
     extends: Option<String>,
     colors: Option<Vec<String>>,
     aliases: IndexMap<String, Alias>,
+    pattern: Option<PatternPalette>,
+    line: Option<LinePalette>,
 }
 
 fn scalar_text(n: &Node) -> Option<String> {
@@ -112,6 +185,18 @@ fn parse(family: &'static str, text: &str) -> Result<(String, Raw), PaletteError
             aliases.insert(k.clone(), alias);
         }
     }
+    let (pattern, line) = shape_of(&name, map, colors.is_some())?;
+    // `Palette._numeric_aliases_stay_outside_the_ladder`: a numbered address checks aliases before `colors`, so a numeric alias
+    // inside the ladder would silently redefine that stop.
+    let stops = colors.as_ref().map_or(0, Vec::len);
+    let shadowed: Vec<String> = aliases.keys().filter(|k| k.bytes().all(|b| b.is_ascii_digit()) && k.parse::<usize>().is_ok_and(|n| (1..=stops).contains(&n))).map(|k| diagnostic::py_str_repr(k)).collect();
+    if !shadowed.is_empty() {
+        return err(format!("palette '{name}' declares numeric alias(es) [{}] inside its own stops 1-{stops}; declare only stops outside them.", shadowed.join(", ")));
+    }
+    // `_load_spine_raw`: the four variant words are reserved on a categorical palette's own aliases.
+    if let Some(alias) = family.eq("categorical").then(|| aliases.keys().find(|k| color::VARIANT_WORDS.contains(&k.as_str()))).flatten() {
+        return err(format!("categorical palette '{name}' alias '{alias}' collides with the variant segment; rename the alias."));
+    }
     Ok((
         name,
         Raw {
@@ -119,8 +204,130 @@ fn parse(family: &'static str, text: &str) -> Result<(String, Raw), PaletteError
             extends,
             colors,
             aliases,
+            pattern,
+            line,
         },
     ))
+}
+
+/// `Palette._kind_shape`: the `kind` of a palette file with the `motifs`, `ladder`, `ramp`, `steps` or `styles` it needs, which must agree:
+/// a pattern palette or a line palette (`kind: line`), none for a color palette.
+fn shape_of(name: &str, map: &IndexMap<String, yaml::Entry>, has_colors: bool) -> Result<(Option<PatternPalette>, Option<LinePalette>), PaletteError> {
+    let get = |k: &str| map.get(k).map(|e| &e.value);
+    if get("kind").and_then(scalar_text).as_deref() == Some("line") {
+        let other = ["motifs", "ladder", "ramp", "steps"].iter().any(|k| get(k).is_some_and(|n| !matches!(n.kind, Kind::Scalar(Value::Null))));
+        if has_colors {
+            return err(format!("line palette '{name}' draws no colors."));
+        }
+        let styles = match get("styles").map(|n| &n.kind) {
+            Some(Kind::Seq(items)) if !items.is_empty() && !other => items.iter().map(|item| line_style_of(name, item)).collect::<Result<Vec<_>, _>>()?,
+            _ => return err(format!("line palette '{name}' needs `styles:` and no `motifs:`, `ladder:`, `ramp:` or `steps:`.")),
+        };
+        return Ok((None, Some(LinePalette { styles })));
+    }
+    if get("styles").is_some_and(|n| !matches!(n.kind, Kind::Scalar(Value::Null))) {
+        return match get("kind").and_then(scalar_text) {
+            Some(kind) => err(format!("{kind} pattern palette '{name}' takes no `styles:`.")),
+            None => err(format!("palette '{name}' names motifs, a ladder, a ramp or styles without a kind.")),
+        };
+    }
+    Ok((pattern_of(name, map, has_colors)?, None))
+}
+
+/// `LineStyle` or `LineStyleInline`'s fields off a styles entry: a `width` over zero, a `dash` list, a `cap` of `butt` or `round`.
+fn stroke_of(name: &str, map: &IndexMap<String, yaml::Entry>, allowed: &[&str]) -> Result<(f64, Vec<f64>, LineCap), PaletteError> {
+    if map.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return err("Extra inputs are not permitted");
+    }
+    let number = |n: &Node| match &n.kind {
+        Kind::Scalar(Value::Number(x)) => x.as_f64(),
+        _ => None,
+    };
+    // The messages are pydantic's own for these fields (`LineStyle`/`LineStyleInline`).
+    let width = match map.get("width").map(|e| number(&e.value)) {
+        None => return err("Field required"),
+        Some(Some(w)) if w > 0.0 => w,
+        Some(Some(_)) => return err("Input should be greater than 0"),
+        Some(None) => return err("Input should be a valid number"),
+    };
+    let dash = match map.get("dash").map(|e| &e.value.kind) {
+        None | Some(Kind::Scalar(Value::Null)) => Vec::new(),
+        Some(Kind::Seq(items)) => items.iter().map(|i| number(i).ok_or_else(|| PaletteError(format!("line palette '{name}' style `dash` must be numbers.")))).collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return err(format!("line palette '{name}' style `dash` must be a list of numbers.")),
+    };
+    let cap = match map.get("cap").and_then(|e| scalar_text(&e.value)).as_deref() {
+        None | Some("butt") => LineCap::Butt,
+        Some("round") => LineCap::Round,
+        Some(_) => return err("Input should be 'butt' or 'round'"),
+    };
+    Ok((width, dash, cap))
+}
+
+fn line_style_of(name: &str, item: &Node) -> Result<LineStyle, PaletteError> {
+    let Kind::Map(map) = &item.kind else {
+        return err(format!("line palette '{name}' styles must be mappings."));
+    };
+    let (width, dash, cap) = stroke_of(name, map, &["width", "dash", "cap", "inline"])?;
+    let inline = match map.get("inline").map(|e| &e.value) {
+        None => None,
+        Some(node) if matches!(node.kind, Kind::Scalar(Value::Null)) => None,
+        Some(node) => {
+            let Kind::Map(inline) = &node.kind else {
+                return err(format!("line palette '{name}' style `inline` must be a mapping."));
+            };
+            let (width, dash, cap) = stroke_of(name, inline, &["width", "dash", "cap", "offset"])?;
+            let offset = match inline.get("offset").map(|e| &e.value.kind) {
+                None => 0.0,
+                Some(Kind::Scalar(Value::Number(x))) => x.as_f64().unwrap_or(0.0),
+                Some(_) => return err(format!("line palette '{name}' style inline `offset` must be a number.")),
+            };
+            Some(LineStyleInline { width, dash, cap, offset })
+        }
+    };
+    Ok(LineStyle { width, dash, cap, inline })
+}
+
+/// `Palette._pattern_shape`: the `kind`, `motifs`, `ladder`, `ramp` and `steps` of a pattern palette file, which must agree.
+fn pattern_of(name: &str, map: &IndexMap<String, yaml::Entry>, has_colors: bool) -> Result<Option<PatternPalette>, PaletteError> {
+    let get = |k: &str| map.get(k).map(|e| &e.value);
+    let motifs = match get("motifs").map(|n| &n.kind) {
+        Some(Kind::Seq(items)) => Some(items.iter().map(|i| scalar_text(i).ok_or_else(|| PaletteError("palette motifs must be text".into()))).collect::<Result<Vec<_>, _>>()?),
+        _ => None,
+    };
+    let ladder = get("ladder").and_then(scalar_text);
+    let ramp = get("ramp").and_then(scalar_text);
+    let steps = match get("steps").map(|n| &n.kind) {
+        Some(Kind::Scalar(Value::Number(x))) => match x.as_i64().and_then(|i| usize::try_from(i).ok()).filter(|i| (3..=9).contains(i)) {
+            Some(steps) => Some(steps),
+            None => return err(format!("palette '{name}' steps must be an integer from 3 to 9")),
+        },
+        _ => None,
+    };
+    let kind = match get("kind").and_then(scalar_text).as_deref() {
+        None => None,
+        Some("categorical") => Some(PatternKind::Categorical),
+        Some("sequential") => Some(PatternKind::Sequential),
+        Some("diverging") => Some(PatternKind::Diverging),
+        Some(other) => return err(format!("palette '{name}' has an unknown pattern kind {other:?}")),
+    };
+    let Some(kind) = kind else {
+        if motifs.is_some() || ladder.is_some() || ramp.is_some() || steps.is_some() {
+            return err(format!("palette '{name}' names motifs, a ladder or a ramp without a pattern kind."));
+        }
+        return Ok(None);
+    };
+    if has_colors {
+        return err(format!("pattern palette '{name}' draws no colors."));
+    }
+    let motifs_listed = motifs.as_ref().is_some_and(|m| !m.is_empty());
+    if kind == PatternKind::Categorical {
+        if motifs_listed == ladder.is_some() || ramp.is_some() || steps.is_some() {
+            return err(format!("categorical pattern palette '{name}' needs exactly one of `motifs:` or `ladder:`, and takes no `ramp:` or `steps:`."));
+        }
+    } else if ramp.is_none() || steps.is_none() || motifs.is_some() || ladder.is_some() {
+        return err(format!("{} pattern palette '{name}' needs `ramp:` and `steps:` (3-9) and no `motifs:` or `ladder:`.", kind.as_str()));
+    }
+    Ok(Some(PatternPalette { kind, motifs: motifs.unwrap_or_default(), ladder, ramp, steps }))
 }
 
 /// Every shipped palette by name, `extends:` folded.
@@ -146,16 +353,22 @@ fn merged(
     seen: &mut Vec<String>,
 ) -> Result<Spine, PaletteError> {
     if seen.iter().any(|s| s == name) {
-        return err(format!("palette extends cycle detected at {name}"));
+        let mut chain = seen.clone();
+        chain.sort_unstable();
+        chain.push(name.to_string());
+        return err(format!("palette extends cycle detected: {}", chain.join(" → ")));
     }
     let Some(r) = raw.get(name) else {
-        return err(format!("unknown palette {name:?}"));
+        // The catalog is still being built here, so the nearest-name hint is unavailable.
+        return err(format!("unknown palette '{name}'"));
     };
     let Some(parent) = &r.extends else {
         return Ok(Spine {
             family: r.family,
             colors: r.colors.clone(),
             aliases: r.aliases.clone(),
+            pattern: r.pattern.clone(),
+            line: r.line.clone(),
         });
     };
     seen.push(name.to_string());
@@ -167,16 +380,37 @@ fn merged(
         family: r.family,
         colors: r.colors.clone().or(p.colors),
         aliases,
+        pattern: r.pattern.clone(),
+        line: r.line.clone(),
     })
+}
+
+/// The shipped palette `name`; a probe that discards the miss must not build `spine`'s
+/// did-you-mean message, a difflib pass over the whole catalog.
+fn find(name: &str) -> Option<&'static Spine> {
+    catalog().as_ref().ok()?.get(name)
 }
 
 fn spine(name: &str) -> Result<&'static Spine, PaletteError> {
     match catalog() {
         Ok(c) => c
             .get(name)
-            .ok_or_else(|| PaletteError(format!("unknown palette {name:?}"))),
+            .ok_or_else(|| PaletteError(unknown_palette_message(name, name))),
         Err(e) => Err(e.clone()),
     }
+}
+
+/// Every alias of tone palette `name` (`solid`, `bg`, ...) as its color, in the palette's own order
+/// (`tone_colors`, `compile/resolve/style/palette.py`).
+pub fn tone_colors(name: &str) -> Result<IndexMap<String, String>, PaletteError> {
+    let sp = spine(name)?;
+    if sp.family != "tone" {
+        return err(format!("{name:?} is not a tone palette."));
+    }
+    sp.aliases
+        .keys()
+        .map(|alias| Ok((alias.clone(), color(&format!("{name}.{alias}"))?)))
+        .collect()
 }
 
 /// Every shipped palette name, sorted (Python's `list_palettes`).
@@ -186,9 +420,60 @@ pub fn palette_names() -> Result<Vec<String>, PaletteError> {
     Ok(names)
 }
 
+/// `list_palettes(family)`: the shipped palette names of one family, sorted.
+pub fn palette_names_of(family: &str) -> Result<Vec<String>, PaletteError> {
+    let mut names: Vec<String> = catalog().as_ref().map_err(Clone::clone)?.iter().filter(|(_, sp)| sp.family == family).map(|(name, _)| name.clone()).collect();
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// The shipped palette `name`, as `Unresolved` would not tell it: a miss carries the unknown-palette message.
+fn shipped(name: &str) -> Result<&'static Spine, Raised> {
+    find(name).ok_or_else(|| raised("UnknownPaletteError", unknown_palette_message(name, name)))
+}
+
+/// The shipped palette names of `family`, comma-joined for a "takes one of" message.
+fn one_of(family: &str) -> String {
+    palette_names_of(family).map(|names| names.join(", ")).unwrap_or_default()
+}
+
+/// `pattern_palette`: the pattern palette `name` names, a theme pattern role (`roles` is the theme's `palettes:` map) or a
+/// pattern palette file.
+pub fn pattern_palette(name: &str, roles: &IndexMap<String, String>) -> Result<PatternPalette, Raised> {
+    let resolved = roles.get(name).map_or(name, String::as_str);
+    let sp = shipped(resolved)?;
+    sp.pattern.clone().ok_or_else(|| {
+        let kind = if sp.line.is_some() { "line" } else { "color" };
+        raised("UnknownPaletteError", format!("'{resolved}' is a {kind} palette, not a pattern palette; `style.pattern.palette` takes one of: {}.", one_of("pattern")))
+    })
+}
+
+/// `line_palette_styles`: the stroke styles of the line palette the theme binds to `line_category`, none when it binds no line palette.
+pub fn line_palette_styles(roles: &IndexMap<String, String>) -> Result<Vec<LineStyle>, Raised> {
+    let Some(bound) = roles.get("line_category") else {
+        return Ok(Vec::new());
+    };
+    shipped(bound)?.line.as_ref().map(|line| line.styles.clone()).ok_or_else(|| {
+        raised("UnknownPaletteError", format!("palettes.line_category names '{bound}', which is not a line palette; it takes one of: {}.", one_of("line")))
+    })
+}
+
 /// Whether `name` is a shipped palette.
 pub fn is_palette(name: &str) -> bool {
-    spine(name).is_ok()
+    find(name).is_some()
+}
+
+/// The one word a font color takes besides a color where Python types it `Color(keywords=(AUTO,))`
+/// on a shared model (`SupportTableFontStyle`).
+pub fn is_auto_keyword(word: &str) -> bool {
+    word == "auto"
+}
+
+/// The words `style.pattern.ground` takes besides a color: `background`, `tint`, and the name of
+/// a categorical palette (`PATTERN_GROUND_KEYWORDS`).
+pub fn is_pattern_ground_keyword(word: &str) -> bool {
+    matches!(word, "background" | "tint")
+        || find(word).is_some_and(|s| s.family == "categorical")
 }
 
 const STOP_LIST: [&str; 4] = ["categorical", "sequential", "diverging", "scaffold"];
@@ -224,7 +509,7 @@ fn alias_chain(
                     .filter(|i| (1..=colors.len()).contains(i))
                 {
                     Some(i) => Ok(colors.get(i - 1).cloned().unwrap_or_default()),
-                    None => err(format!("alias '{current}' slot index {i} out of range")),
+                    None => err(format!("alias '{current}' slot index {i} out of range (palette has {} stops; 1-indexed)", colors.len())),
                 };
             }
             Alias::Text(t) if t.starts_with('#') => return Ok(t.clone()),
@@ -233,15 +518,16 @@ fn alias_chain(
     }
 }
 
-/// `sorted(aliases)` as Python prints the list.
-fn known_aliases(aliases: &IndexMap<String, Alias>) -> String {
-    let mut keys: Vec<&String> = aliases.keys().collect();
+/// `sorted(keys)` as Python prints the list.
+fn sorted_keys<'a>(keys: impl Iterator<Item = &'a String>) -> String {
+    let mut keys: Vec<&String> = keys.collect();
     keys.sort_unstable();
-    let items: Vec<String> = keys
-        .into_iter()
-        .map(|k| diagnostic::py_str_repr(k))
-        .collect();
+    let items: Vec<String> = keys.into_iter().map(|k| diagnostic::py_str_repr(k)).collect();
     format!("[{}]", items.join(", "))
+}
+
+fn known_aliases(aliases: &IndexMap<String, Alias>) -> String {
+    sorted_keys(aliases.keys())
 }
 
 fn positional(name: &str, idx: i64, sp: &Spine) -> Result<String, PaletteError> {
@@ -311,8 +597,8 @@ fn color_without_variant(token: &str) -> Result<String, PaletteError> {
             "color token must be dotted 'palette.slot', got {token:?}"
         ));
     };
-    let sp = spine(palette)
-        .map_err(|_| PaletteError(format!("unknown palette {palette:?} in {token:?}")))?;
+    let sp = find(palette)
+        .ok_or_else(|| PaletteError(unknown_palette_message(palette, token)))?;
     if matches!(sp.family, "tone" | "scaffold") {
         if sp.aliases.contains_key(slot) {
             return alias_chain(slot, &sp.aliases, sp.colors.as_deref());
@@ -357,7 +643,7 @@ pub fn color(token: &str) -> Result<String, PaletteError> {
             };
             let resolved = color_without_variant(base).map_err(|_| original.clone())?;
             let palette = base.split_once('.').map_or(base, |(p, _)| p);
-            if spine(palette).map(|s| s.family) != Ok("categorical") {
+            if find(palette).map(|s| s.family) != Some("categorical") {
                 return err(format!(
                     "unknown color token {token:?}. Variants apply to categorical palettes."
                 ));
@@ -390,7 +676,7 @@ fn bound(
     let Some(b) = t.palettes.get(role) else {
         let mut roles: Vec<&str> = t.palettes.keys().map(String::as_str).collect();
         roles.sort_unstable();
-        let retired = migrate::respell_retired_variant(token)
+        let retired = diagnostic::hints::respell_retired_variant(token)
             .map(|now| format!(" '{token}' was retired; use '{now}' instead."))
             .unwrap_or_default();
         return err(format!(
@@ -400,7 +686,7 @@ fn bound(
         ));
     };
     let (name, v) = split_variant(b);
-    let sp = spine(name).map_err(|_| {
+    let sp = find(name).ok_or_else(|| {
         PaletteError(format!(
             "palette '{name}' (role '{role}') not found in catalog"
         ))
@@ -446,7 +732,7 @@ fn dispatch(
                     {
                         Some(i) => Ok((list.get(i - 1).cloned().unwrap_or_default(), "literal")),
                         None => err(format!(
-                            "single-series palette has {} slot(s); requested slot {n}",
+                            "single-series palette has {} slot(s); requested slot {n} (1-indexed)",
                             list.len()
                         )),
                     };
@@ -491,7 +777,7 @@ fn dispatch(
         return Ok((with_bound(c, v)?, sp.family));
     }
     let Some(target) = t.roles.get(token) else {
-        return err(format!("unknown color token '{token}': not a dotted palette address, bracket form, or theme role"));
+        return err(format!("unknown color token '{token}': not a dotted palette address, bracket form, or theme role. Defined theme roles: {}", sorted_keys(t.roles.keys())));
     };
     // A board's own ink is a hex role, used as set.
     if token == "ink" && target.starts_with('#') {
@@ -537,6 +823,11 @@ pub fn color_from_theme(token: &str, theme: &ThemeColors) -> Result<String, Pale
 /// What a token resolves to wherever the theme's palette context applies: a direct
 /// `palette.slot` address first, then the role-indirected forms, as `_resolve_one_color_token`.
 pub fn resolve_token(token: &str, theme: &ThemeColors) -> Result<String, PaletteError> {
+    // A token whose head names no shipped palette (no dot at all, or `role.slot`) is no `palette.slot` address: the direct
+    // read can only fail, and its message, a did-you-mean over every palette, is never used.
+    if !token.split_once('.').is_some_and(|(head, _)| is_palette(head)) {
+        return color_from_theme(token, theme);
+    }
     match color(token) {
         Ok(c) => Ok(c),
         Err(direct) => {
@@ -588,7 +879,7 @@ fn parse_reference(r: &str) -> Result<(String, Option<usize>, bool), PaletteErro
         None => (body, None),
     };
     if name.is_empty() {
-        return err(format!("palette reference is missing name: {r:?}"));
+        return err(format!("palette reference is missing name: {}", diagnostic::py_str_repr(r)));
     }
     Ok((name.to_string(), steps, reverse))
 }
@@ -635,21 +926,75 @@ struct Reference {
     spine: &'static Spine,
 }
 
-fn reference(authored: &str) -> Result<Reference, PaletteError> {
+/// The exception `palette()` raises: its class and text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Raised {
+    pub class: &'static str,
+    pub message: String,
+}
+
+impl fmt::Display for Raised {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.class, self.message)
+    }
+}
+
+fn raised(class: &'static str, message: String) -> Raised {
+    Raised { class, message }
+}
+
+/// Why a palette reference names no palette, as the resolver's own checks tell them apart: a malformed `:N`, a perceptual
+/// anti-pattern, or a name nothing answers to.
+enum Unresolved {
+    Malformed(PaletteError),
+    AntiPattern(String),
+    Unknown(String),
+}
+
+const ANTI_PATTERN_DOCS: &str = "https://docs.dbtcharts.com/guides/palette-resolver/#anti-patterns";
+
+impl Unresolved {
+    fn raised(self, authored: &str) -> Raised {
+        match self {
+            Self::Malformed(e) => raised("ValueError", e.0),
+            Self::AntiPattern(name) => raised("UnknownPaletteError", format!("palette '{name}' is a known perceptual anti-pattern and is not shipped. See {ANTI_PATTERN_DOCS}")),
+            Self::Unknown(name) => raised("UnknownPaletteError", unknown_palette_message(&name, authored)),
+        }
+    }
+}
+
+fn resolve_reference(authored: &str) -> Result<Reference, Unresolved> {
     let (name, variants) = split_variants(authored);
     let (name, steps, reverse) = if name.contains(':') || name.ends_with("_r") {
-        parse_reference(name)?
+        parse_reference(name).map_err(Unresolved::Malformed)?
     } else {
         (name.to_string(), None, false)
     };
-    if ["hsv", "jet", "rainbow"].contains(&name.as_str()) {
-        return err(format!(
-            "palette '{name}' is a known perceptual anti-pattern and is not shipped"
-        ));
+    if HARD_FAIL_PALETTE_NAMES.contains(&name.as_str()) {
+        return Err(Unresolved::AntiPattern(name));
     }
-    let spine = spine(&name)
-        .map_err(|_| PaletteError(format!("unknown palette {name:?} in {authored:?}")))?;
+    let Some(spine) = find(&name) else { return Err(Unresolved::Unknown(name)) };
     Ok(Reference { variants, name, steps, reverse, spine })
+}
+
+fn reference(authored: &str) -> Result<Reference, PaletteError> {
+    resolve_reference(authored).map_err(|unresolved| PaletteError(unresolved.raised(authored).message))
+}
+
+/// `_unknown_palette_message`: the retirement hint for a retired spelling of `authored`, else the shipped palette `name`
+/// is closest to.
+pub fn unknown_palette_message(name: &str, authored: &str) -> String {
+    if let Some(now) = diagnostic::hints::respell_retired_variant(authored) {
+        return format!("unknown palette '{name}'. '{authored}' was retired; use '{now}' instead.");
+    }
+    let names: Vec<&str> = match catalog() {
+        Ok(c) => c.keys().map(String::as_str).collect(),
+        Err(_) => Vec::new(),
+    };
+    match diagnostic::hints::close_match_at(name, &names, 0.6) {
+        Some(near) => format!("unknown palette '{name}'. Did you mean '{near}'?"),
+        None => format!("unknown palette '{name}'"),
+    }
 }
 
 /// `palette_family`: the family of a palette reference, resolved the way `palette_list` resolves it.
@@ -661,31 +1006,32 @@ pub fn palette_family(authored: &str) -> Result<&'static str, PaletteError> {
 /// first N stops of a categorical or scaffold palette and evenly spaces N over a continuous ramp
 /// (11 when unstated), `_r` reverses, and a trailing variant moves every stop of a categorical one.
 pub fn palette_list(authored: &str) -> Result<Vec<String>, PaletteError> {
-    let Reference { variants, name, steps, reverse, spine: sp } = reference(authored)?;
-    let colors = || {
-        sp.colors
-            .clone()
-            .ok_or_else(|| PaletteError(format!("palette '{name}' has no 'colors:' array")))
-    };
+    palette_stops(authored).map_err(|raised| PaletteError(raised.message))
+}
+
+/// What `palette()` raises for a palette that is no list of color stops, or `None`.
+fn not_stops(name: &str, family: &str) -> Option<Raised> {
+    match family {
+        "tone" => Some(raised("ToneAsPaletteError", format!("'{name}' is a tone palette. Use color('{name}.solid') etc., not palette()."))),
+        "pattern" => Some(raised("PatternAsPaletteError", format!("'{name}' is a pattern palette: it names fill patterns, not color stops. Set it as `style.pattern.palette`."))),
+        "line" => Some(raised("LineAsPaletteError", format!("'{name}' is a line palette: it names stroke styles, not color stops. Set it as the `palettes.line_category` role."))),
+        _ => None,
+    }
+}
+
+/// [`palette_list`] with the exception `palette()` raises, its class and text.
+pub fn palette_stops(authored: &str) -> Result<Vec<String>, Raised> {
+    let Reference { variants, name, steps, reverse, spine: sp } = resolve_reference(authored).map_err(|unresolved| unresolved.raised(authored))?;
+    if let Some(raised) = not_stops(&name, sp.family) {
+        return Err(raised);
+    }
+    let colors = || sp.colors.clone().ok_or_else(|| raised("UnknownPaletteError", format!("palette '{name}' has no 'colors:' array")));
     let mut stops = match sp.family {
-        "tone" => {
-            return err(format!(
-                "'{name}' is a tone palette. Use color('{name}.solid') etc., not palette()."
-            ))
-        }
-        "pattern" => {
-            return err(format!(
-                "'{name}' is a pattern palette: it names fill patterns, not color stops. Set it as `style.pattern.palette`."
-            ))
-        }
         "categorical" | "scaffold" => {
             let mut stops = colors()?;
             if let Some(n) = steps {
                 if n > stops.len() {
-                    return err(format!(
-                        "palette '{name}' has {} stops; cannot return {n}. Pick a different palette or reduce steps.",
-                        stops.len()
-                    ));
+                    return Err(raised("CategoricalOverrequestError", format!("palette '{name}' has {} stops; cannot return {n}. Pick a different palette or reduce steps.", stops.len())));
                 }
                 stops.truncate(n);
             }
@@ -704,19 +1050,125 @@ pub fn palette_list(authored: &str) -> Result<Vec<String>, PaletteError> {
     };
     if !variants.is_empty() {
         if sp.family != "categorical" {
-            return err(format!(
-                "unknown palette '{name}.{}'. Variants apply to categorical palettes.",
-                variants.join(".")
-            ));
+            return Err(variants_on_continuous(&name, &variants));
         }
         for v in variants {
-            stops = stops
-                .iter()
-                .map(|s| apply_variant(s, v))
-                .collect::<Result<_, _>>()?;
+            stops = stops.iter().map(|s| apply_variant(s, v).map_err(|e| raised("ValueError", e.0))).collect::<Result<_, _>>()?;
         }
     }
     Ok(stops)
+}
+
+fn variants_on_continuous(name: &str, variants: &[&str]) -> Raised {
+    raised("UnknownPaletteError", format!("unknown palette '{name}.{}'. Variants apply to categorical palettes.", variants.join(".")))
+}
+
+/// `resolve_named_palette(name, surface="table", text_color=..., canvas_tone=...)`: a sequential or diverging palette carved to the
+/// stops whose fill holds `text_color` at WCAG AA (`_table_surface_seq` and `_table_surface_div`), on a dark canvas the
+/// palette's `-dark` twin when it has one. `Err` is the exception `palette()` raises, as `Class: message`.
+pub fn table_palette_list(authored: &str, text_color: &str, dark_canvas: bool) -> Result<Vec<String>, Raised> {
+    let Reference { variants, name, steps, reverse, spine: sp } = resolve_reference(authored).map_err(|unresolved| unresolved.raised(authored))?;
+    if let Some(raised) = not_stops(&name, sp.family) {
+        return Err(raised);
+    }
+    if matches!(sp.family, "categorical" | "scaffold") {
+        return Err(raised("SurfaceUnsupportedError", format!("palette '{name}' (family={}) does not support surface variants", sp.family)));
+    }
+    let twin = format!("{name}-dark");
+    let (name, sp) = if dark_canvas && !name.ends_with("-dark") {
+        match find(&twin) {
+            Some(twin_spine) if matches!(twin_spine.family, "sequential" | "diverging") => (twin, twin_spine),
+            _ => {
+                let recommended = WARNED_RECOMMENDATIONS.iter().find(|(warned, _)| *warned == name).map(|(_, to)| *to).ok_or_else(|| raised("KeyError", diagnostic::py_str_repr(&name)))?;
+                return Err(raised("SurfaceUnsupportedError", format!("palette '{name}' has no dark-canvas version, so it cannot keep table text readable on a dark theme. Use {recommended}, which has one.")));
+            }
+        }
+    } else {
+        (name, sp)
+    };
+    let source = sp.colors.clone().ok_or_else(|| raised("UnknownPaletteError", format!("palette '{name}' (family={}) is missing 'colors:' array", sp.family)))?;
+    let oklch = source.iter().map(|hex| color::hex_to_oklch(hex).map_err(|e| raised("ValueError", e))).collect::<Result<Vec<_>, _>>()?;
+    let steps = steps.unwrap_or(11);
+    let mut stops = if sp.family == "sequential" { carve_sequential(&oklch, steps, text_color) } else { carve_diverging(&oklch, steps, text_color) }?;
+    if reverse {
+        stops.reverse();
+    }
+    if !variants.is_empty() {
+        return Err(variants_on_continuous(&name, &variants));
+    }
+    Ok(stops)
+}
+
+/// WCAG AA, the contrast `_WCAG_TABLE_MIN` asks of a cell's text on its fill.
+const WCAG_TABLE_MIN: f64 = 4.5;
+
+/// `_interpolate_oklch_at_t`: the OKLCH spine at `t`, hue by the shortest arc.
+fn oklch_at(spine: &[(f64, f64, f64)], t: f64) -> Result<String, Raised> {
+    let n = spine.len();
+    let segment = t * n.saturating_sub(1) as f64;
+    let at = n.saturating_sub(2).min(segment as usize);
+    let seg_t = segment - at as f64;
+    let (Some(&(l0, c0, h0)), Some(&(l1, c1, h1))) = (spine.get(at), spine.get(at + 1)) else {
+        return Err(raised("ValueError", "a table palette's OKLCH spine needs two or more stops".to_string()));
+    };
+    let hue = ((h1 - h0 + 540.0) % 360.0) - 180.0;
+    color::oklch_to_hex(l0 + seg_t * (l1 - l0), c0 + seg_t * (c1 - c0), (h0 + seg_t * hue).rem_euclid(360.0)).map_err(|e| raised("ValueError", e))
+}
+
+fn contrast_at(spine: &[(f64, f64, f64)], t: f64, text: &str) -> Result<f64, Raised> {
+    color::wcag_contrast(text, &oklch_at(spine, t)?).map_err(|e| raised("ValueError", e))
+}
+
+/// `_wcag_boundary_t`: the last `t` that holds the text, searched from a passing `t_pass` toward a failing `t_fail`.
+fn boundary(spine: &[(f64, f64, f64)], (mut t_pass, mut t_fail): (f64, f64), text: &str) -> Result<f64, Raised> {
+    for _ in 0..50 {
+        let mid = (t_pass + t_fail) / 2.0;
+        if contrast_at(spine, mid, text)? >= WCAG_TABLE_MIN {
+            t_pass = mid;
+        } else {
+            t_fail = mid;
+        }
+    }
+    Ok(t_pass)
+}
+
+/// `_table_surface_seq`: the sub-range of the spine that holds `text`, anchored on its better end, `steps` stops.
+fn carve_sequential(spine: &[(f64, f64, f64)], steps: usize, text: &str) -> Result<Vec<String>, Raised> {
+    let (c0, c1) = (contrast_at(spine, 0.0, text)?, contrast_at(spine, 1.0, text)?);
+    if c0.max(c1) < WCAG_TABLE_MIN {
+        return Err(raised("ValueError", format!("No stop of sequential palette meets WCAG {WCAG_TABLE_MIN}:1 against table text '{text}'.")));
+    }
+    let (t_lo, t_hi) = if c0 >= c1 {
+        (0.0, if c1 >= WCAG_TABLE_MIN { 1.0 } else { boundary(spine, (0.0, 1.0), text)? })
+    } else {
+        (if c0 >= WCAG_TABLE_MIN { 0.0 } else { boundary(spine, (1.0, 0.0), text)? }, 1.0)
+    };
+    if steps == 1 {
+        return Ok(vec![oklch_at(spine, (t_lo + t_hi) / 2.0)?]);
+    }
+    (0..steps).map(|i| oklch_at(spine, t_lo + (i as f64 * (t_hi - t_lo)) / (steps - 1) as f64)).collect()
+}
+
+/// `_table_surface_div`: each arm of the spine truncated toward its pole until the fill no longer holds `text`, anchored on the
+/// midpoint, which must hold it; an even `steps` flanks the midpoint and leaves it out.
+fn carve_diverging(spine: &[(f64, f64, f64)], steps: usize, text: &str) -> Result<Vec<String>, Raised> {
+    if contrast_at(spine, 0.5, text)? < WCAG_TABLE_MIN {
+        return Err(raised("ValueError", format!("Midpoint of diverging palette fails WCAG {WCAG_TABLE_MIN}:1 against table text '{text}'.")));
+    }
+    let t_left = if contrast_at(spine, 0.0, text)? >= WCAG_TABLE_MIN { 0.0 } else { boundary(spine, (0.5, 0.0), text)? };
+    let t_right = if contrast_at(spine, 1.0, text)? >= WCAG_TABLE_MIN { 1.0 } else { boundary(spine, (0.5, 1.0), text)? };
+    if steps == 1 {
+        return Ok(vec![oklch_at(spine, 0.5)?]);
+    }
+    let ts: Vec<f64> = if steps.is_multiple_of(2) {
+        let half = steps / 2;
+        let left = (0..half).map(|i| t_left + (i as f64 * (0.5 - t_left)) / half as f64);
+        let right = (0..half).map(|i| 0.5 + ((i + 1) as f64 * (t_right - 0.5)) / half as f64);
+        left.chain(right).collect()
+    } else {
+        (0..steps).map(|i| t_left + (i as f64 * (t_right - t_left)) / (steps - 1) as f64).collect()
+    };
+    ts.into_iter().map(|t| oklch_at(spine, t)).collect()
 }
 
 /// `resolve_palette_ref`: a leading theme role in a palette reference replaced by the palette the
@@ -758,6 +1210,21 @@ pub fn adopt_board_palette(
     }
 }
 
+/// `_canvases`: the canvas a chart or board sits on. Its own fill when it paints one, else the card fill `card` (`charts.background`,
+/// when some layer of the lineage authored it), over each body's background from the innermost out (`chain`, the root's
+/// first), the root's over the theme's. A layer that is the canvas token itself contributes nothing, as an unparsed one does.
+pub fn canvas_over(own: Option<&str>, card: Option<&str>, chain: &[&str], theme_background: &str) -> Result<String, String> {
+    let layers: Vec<&str> = own.or(card).into_iter().chain(chain.iter().rev().copied()).chain([theme_background]).collect();
+    color::ink_canvas(&layers)
+}
+
+/// `composited`, the board canvas, spelled as the card fill or the page fill that is it (`ink_canvas` lowercases, and a
+/// re-spelled opaque `#FFFFFF` would churn what reads the token's text).
+pub fn spelled_ground(composited: String, card_fill: &str, page_fill: &str) -> String {
+    let spelled = [card_fill, page_fill].into_iter().find(|candidate| candidate.to_lowercase() == composited);
+    spelled.map_or(composited, str::to_string)
+}
+
 /// What the generated color pass calls: the palette bindings and roles of the patch being
 /// resolved, and one token at a time.
 pub mod hook {
@@ -769,41 +1236,108 @@ pub mod hook {
         palettes: IndexMap<String, String>,
         roles: IndexMap<String, String>,
         /// The theme's single-series ink list, what `single_series[N]` indexes.
-        single_series: Option<Vec<String>>,
+        single_series: std::sync::OnceLock<Option<Vec<String>>>,
+        /// The leaf `single_series` is built from, on the first token that reads it.
+        single_series_leaf: Option<crate::primitives::SeriesInk>,
+        /// Whether a theme role's value names `single_series`: such a role reads the list through its alias.
+        roles_read_single_series: bool,
         /// The board's categorical palette, what `category[N]` indexes; the error when the list
         /// the board authors does not resolve, which every token then reports.
         category: Result<Option<Vec<String>>, String>,
+        /// The card canvas, when it is known: the pass then replaces the canvas token with it and
+        /// nothing else.
+        canvas: Option<String>,
     }
 
     impl Ctx {
+        /// The single-series ink list, built on first use: building it resolves every color it lists.
+        fn single_series(&self) -> Option<&[String]> {
+            self.single_series
+                .get_or_init(|| single_series_list(self.single_series_leaf.as_ref(), &self.palettes, &self.roles))
+                .as_deref()
+        }
+
+        /// The theme `token` resolves in; the single-series list only for a token that can read it: its own
+        /// text names `single_series`, or a role it may reach does.
+        fn theme_for(&self, token: &str) -> Result<ThemeColors<'_>, String> {
+            let reads = self.roles_read_single_series || token.contains("single_series");
+            let mut theme = self.theme()?;
+            theme.single_series = if reads { self.single_series() } else { None };
+            Ok(theme)
+        }
+
         fn theme(&self) -> Result<ThemeColors<'_>, String> {
             Ok(ThemeColors {
                 palettes: &self.palettes,
                 roles: &self.roles,
-                single_series: self.single_series.as_deref(),
+                single_series: None,
                 category: self.category.as_ref().map_err(Clone::clone)?.as_deref(),
             })
         }
     }
 
-    pub fn ctx(style: &StylePatch) -> Ctx {
-        let palettes = style
-            .palettes
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_ref()?.as_str().to_string())))
-            .collect();
-        let roles = style
-            .roles
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_ref()?.clone())))
-            .collect();
-        let single_series = single_series_list(style, &palettes, &roles);
-        let category = category_list(style, &palettes, &roles, single_series.as_deref());
+    /// A context with the patch it was built from, cut to what it reads.
+    struct Memoed {
+        from: StylePatch,
+        ctx: Ctx,
+    }
+
+    impl Memoed {
+        fn built_from(&self, style: &StylePatch) -> bool {
+            self.from.palettes == style.palettes
+                && self.from.roles == style.roles
+                && self.from.charts.color.categorical == style.charts.color.categorical
+        }
+    }
+
+    /// [`ctx`] with no card canvas, reusing what `memo` holds when it was built from the same palettes, roles and
+    /// categorical palette: a style applied many times builds its context once. With a canvas, a fresh one in `fresh`.
+    pub fn ctx_in<'a>(
+        memo: Option<&'a model_core::cascade::Memo>,
+        style: &StylePatch,
+        canvas: Option<&str>,
+        fresh: &'a mut Option<Ctx>,
+    ) -> &'a Ctx {
+        if let (None, Some(memo)) = (canvas, memo) {
+            let held = memo
+                .get_or_init(|| {
+                    let mut from = StylePatch { palettes: style.palettes.clone(), roles: style.roles.clone(), ..StylePatch::default() };
+                    from.charts.color.categorical = style.charts.color.categorical.clone();
+                    Box::new(Memoed { from, ctx: ctx(style, None) })
+                })
+                .downcast_ref::<Memoed>();
+            if let Some(held) = held.filter(|held| held.built_from(style)) {
+                return &held.ctx;
+            }
+        }
+        fresh.insert(ctx(style, canvas))
+    }
+
+    pub fn ctx(style: &StylePatch, canvas: Option<&str>) -> Ctx {
+        let mut palettes = IndexMap::with_capacity(style.palettes.len());
+        palettes.extend(style.palettes.iter().filter_map(|(k, v)| Some((k.clone(), v.as_ref()?.as_str().to_string()))));
+        let mut roles = IndexMap::with_capacity(style.roles.len());
+        roles.extend(style.roles.iter().filter_map(|(k, v)| Some((k.clone(), v.as_ref()?.clone()))));
+        let single_series_leaf = match &style.charts.color.categorical {
+            model_core::Tri::Value(categorical) => categorical.single_series_palette.clone(),
+            _ => None,
+        };
+        let single_series = std::sync::OnceLock::new();
+        // A categorical palette listed as colors resolves its tokens against the single-series list.
+        let listed = matches!(&style.charts.color.categorical, model_core::Tri::Value(c) if c.palette.as_ref().is_some_and(|leaf| PaletteLeaf::name(leaf).is_none()));
+        if listed {
+            let _ = single_series.set(single_series_list(single_series_leaf.as_ref(), &palettes, &roles));
+        }
+        let roles_read_single_series = roles.values().any(|value| value.contains("single_series"));
+        let category = category_list(style, &palettes, &roles, single_series.get().and_then(|list| list.as_deref()));
         Ctx {
             palettes,
             roles,
             single_series,
+            single_series_leaf,
+            roles_read_single_series,
             category,
+            canvas: canvas.map(str::to_string),
         }
     }
 
@@ -855,14 +1389,11 @@ pub mod hook {
     /// their tokens resolved (`single_series[N]` inside it has no list to index). `None` when it
     /// does not resolve; its own leaf pass then refuses the token.
     fn single_series_list(
-        style: &StylePatch,
+        leaf: Option<&crate::primitives::SeriesInk>,
         palettes: &IndexMap<String, String>,
         roles: &IndexMap<String, String>,
     ) -> Option<Vec<String>> {
-        let model_core::Tri::Value(categorical) = &style.charts.color.categorical else {
-            return None;
-        };
-        let leaf = categorical.single_series_palette.as_ref()?;
+        let leaf = leaf?;
         match PaletteLeaf::name(leaf) {
             Some(name) => palette_list(&resolve_palette_ref(&name, palettes).ok()?).ok(),
             None => {
@@ -880,36 +1411,88 @@ pub mod hook {
         }
     }
 
-    /// `None` for a string that is neither a token nor a bare theme role, or the canvas token
-    /// `theme.background`, which stays until the board's canvas is known.
-    pub fn resolve(ctx: &Ctx, s: &str) -> Result<Option<String>, String> {
-        if s == "theme.background" {
-            return Ok(None);
+    /// `s`, a token no palette resolves, refused with `reason`.
+    fn token(s: &str, reason: String) -> model_core::ColorRefusal {
+        model_core::ColorRefusal {
+            word: false,
+            text: s.to_string(),
+            reason,
+            below: Vec::new(),
+        }
+    }
+
+    fn resolve_known(ctx: &Ctx, s: &str) -> Result<String, model_core::ColorRefusal> {
+        let theme = ctx.theme_for(s).map_err(|e| token(s, e))?;
+        resolve_token(s, &theme).map_err(|e| token(s, e.0))
+    }
+
+    /// A category binding's color: `None` for a string that is neither a token nor a bare theme
+    /// role, or the canvas token `theme.background`, which stays until the board's canvas is known.
+    /// A binding states its own colors, which the parse already checked.
+    pub fn resolve_binding(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        if s == "theme.background" || ctx.canvas.is_some() {
+            return Ok(ctx.canvas.clone().filter(|_| s == "theme.background"));
         }
         if !color::is_color_token(s) && !ctx.roles.contains_key(s) {
             return Ok(None);
         }
-        let theme = ctx.theme()?;
-        resolve_token(s, &theme).map(Some).map_err(|e| e.0)
+        resolve_known(ctx, s).map(Some)
+    }
+
+    /// As [`resolve_binding`] for a color field, where a bare word that is neither a token, a theme
+    /// role nor a CSS color name is refused (`_unknown_color_name`).
+    pub fn resolve(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        let resolved = resolve_binding(ctx, s)?;
+        if resolved.is_none() && ctx.canvas.is_none() && color::is_unknown_color_name(s) {
+            return Err(model_core::ColorRefusal {
+                word: true,
+                text: s.to_string(),
+                reason: format!("'{s}' is not a CSS color name or a palette token"),
+                below: Vec::new(),
+            });
+        }
+        Ok(resolved)
+    }
+
+    /// As [`resolve`] for a field whose `keywords` name words it takes besides a color.
+    pub fn resolve_except(
+        ctx: &Ctx,
+        keywords: fn(&str) -> bool,
+        s: &str,
+    ) -> Result<Option<String>, model_core::ColorRefusal> {
+        if keywords(s) {
+            return Ok(None);
+        }
+        resolve(ctx, s)
     }
 
     /// As [`resolve`] inside `annotations`, where `theme.series` stands for the series' ink and is
     /// left for the annotation's own chart to substitute.
-    pub fn resolve_annotation(ctx: &Ctx, s: &str) -> Result<Option<String>, String> {
+    pub fn resolve_annotation(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
         if s == "theme.series" {
             return Ok(None);
         }
         resolve(ctx, s)
     }
 
-    /// As [`resolve`], for a field that may name a query column: a bare word there is the column,
-    /// never a role.
-    pub fn resolve_column(ctx: &Ctx, s: &str) -> Result<Option<String>, String> {
-        if s == "theme.background" || !color::is_color_token(s) {
+    /// As [`resolve_binding`], for a field that may name a query column or holds free text (production's walk
+    /// reads every string of a style): a bare word there is the column or the text, never a role.
+    pub fn resolve_column(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        if s == "theme.background" || ctx.canvas.is_some() {
+            return Ok(ctx.canvas.clone().filter(|_| s == "theme.background"));
+        }
+        if !color::is_color_token(s) {
             return Ok(None);
         }
-        let theme = ctx.theme()?;
-        resolve_token(s, &theme).map(Some).map_err(|e| e.0)
+        resolve_known(ctx, s).map(Some)
+    }
+
+    /// As [`resolve_column`] for free text inside `annotations`, where `theme.series` stays for the series' ink.
+    pub fn resolve_annotation_text(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        if s == "theme.series" {
+            return Ok(None);
+        }
+        resolve_column(ctx, s)
     }
 
     /// A palette field of a categorical color style: a name (or a theme role) becomes its stops;
@@ -918,6 +1501,14 @@ pub mod hook {
         let Some(leaf) = slot.as_ref() else {
             return Ok(());
         };
+        if let Some(canvas) = &ctx.canvas {
+            let mut colors = leaf.colors();
+            if leaf.name().is_none() && colors.contains(&"theme.background".to_string()) {
+                colors.iter_mut().filter(|c| *c == "theme.background").for_each(|c| *c = canvas.clone());
+                *slot = Some(L::from_colors(colors)?);
+            }
+            return Ok(());
+        }
         let stops = match leaf.name() {
             Some(name) => {
                 let r = resolve_palette_ref(&name, &ctx.palettes)
@@ -930,7 +1521,7 @@ pub mod hook {
                 let theme = ThemeColors {
                     palettes: &ctx.palettes,
                     roles: &ctx.roles,
-                    single_series: ctx.single_series.as_deref(),
+                    single_series: ctx.single_series(),
                     category: None,
                 };
                 let mut colors = leaf.colors();
@@ -996,8 +1587,11 @@ pub mod hook {
         let ctx = Ctx {
             palettes: IndexMap::new(),
             roles: IndexMap::new(),
-            single_series: None,
+            single_series: std::sync::OnceLock::new(),
+            single_series_leaf: None,
+            roles_read_single_series: false,
             category: Ok(None),
+            canvas: None,
         };
         name_only_ref(&ctx, name).map(drop)
     }
@@ -1039,39 +1633,11 @@ pub mod hook {
             && !authored.contains(':')
             && !authored.starts_with('#')
             && d3rs::vega_schemes::scheme(authored).is_none()
-            && !["hsv", "jet", "rainbow"].contains(&authored);
+            && !super::HARD_FAIL_PALETTE_NAMES.contains(&authored);
         if role {
             return None;
         }
-        Some(match e.0.strip_prefix("unknown palette \"") {
-            Some(rest) => match rest.split_once('"') {
-                Some((name, _)) => unknown_message(name, authored),
-                None => e.0.clone(),
-            },
-            None if e.0.contains("is a known perceptual anti-pattern") => format!(
-                "{}. See https://docs.dbtcharts.com/guides/palette-resolver/#anti-patterns",
-                e.0
-            ),
-            None => e.0,
-        })
-    }
-
-    /// `_unknown_palette_message`: the retirement hint for a retired spelling of `authored`, else
-    /// the shipped palette `name` is closest to.
-    fn unknown_message(name: &str, authored: &str) -> String {
-        if let Some(now) = migrate::respell_retired_variant(authored) {
-            return format!(
-                "unknown palette '{name}'. '{authored}' was retired; use '{now}' instead."
-            );
-        }
-        let names: Vec<&str> = match super::catalog() {
-            Ok(c) => c.keys().map(String::as_str).collect(),
-            Err(_) => Vec::new(),
-        };
-        match diagnostic::hints::close_match_at(name, &names, 0.6) {
-            Some(near) => format!("unknown palette '{name}'. Did you mean '{near}'?"),
-            None => format!("unknown palette '{name}'"),
-        }
+        Some(e.0)
     }
 
     /// A palette-or-colors leaf type.
@@ -1129,7 +1695,7 @@ pub mod hook {
         let Some(name) = leaf.name() else {
             let mut colors = leaf.colors();
             for c in &mut colors {
-                if let Some(resolved) = resolve_column(ctx, c)? {
+                if let Some(resolved) = resolve_column(ctx, c).map_err(|e| e.reason)? {
                     *c = resolved;
                 }
             }
@@ -1138,6 +1704,9 @@ pub mod hook {
             }
             return Ok(());
         };
+        if ctx.canvas.is_some() {
+            return Ok(());
+        }
         let r = name_only_ref(ctx, &name)?;
         if r != name {
             *slot = Some(L::with_name(r)?);
@@ -1209,5 +1778,27 @@ pub mod hook {
         fn with_name(name: String) -> Result<Self, String> {
             crate::facet::SchemeName::try_from(name).map(Self::Name)
         }
+    }
+}
+
+#[cfg(test)]
+mod line_palette_tests {
+    use super::*;
+
+    /// Every line palette body Python's `Palette` refuses (`dump_lines`, `tests/test_board_model_palette_fixture.py`) is refused here
+    /// with its message.
+    #[test]
+    fn a_line_palette_file_python_refuses_is_refused_with_its_message() -> Result<(), String> {
+        let fx: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/line_palettes.json")).map_err(|e| e.to_string())?;
+        let refused = fx.get("refused").and_then(serde_json::Value::as_object).ok_or("no refused cases")?;
+        assert!(refused.len() >= 6);
+        for (label, case) in refused {
+            let field = |name: &str| case.get(name).and_then(serde_json::Value::as_str).ok_or_else(|| format!("{label}: no {name}"));
+            let body = field("body")?;
+            let error = parse("line", &format!("name: probe\nkind: line\n{body}")).err().ok_or_else(|| format!("{label}: accepted"))?;
+            assert_eq!(error.0, field("msg")?, "{label}");
+        }
+        assert!(parse("line", "name: probe\nkind: line\nstyles:\n  - width: 1\n").is_ok());
+        Ok(())
     }
 }

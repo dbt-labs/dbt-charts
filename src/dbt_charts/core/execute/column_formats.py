@@ -36,13 +36,22 @@ def reads_dbt_node(query: SqlQuery) -> bool:
 def with_dbt_column_formats(
     board: Board, results: ResolveDataProvider, variables: VariableValues
 ) -> Board:
-    """The board with each dbt-reading chart query's ``formats:`` widened by lineage.
+    """The board with each dbt-reading chart query's ``formats:`` widened by lineage."""
+    return dbt_column_formats(board, results, variables)[0]
+
+
+def dbt_column_formats(
+    board: Board, results: ResolveDataProvider, variables: VariableValues
+) -> tuple[Board, dict[str, dict[str, str]]]:
+    """The board with each dbt-reading chart query's ``formats:`` widened by lineage,
+    and the formats each query gained, by query name.
 
     Lineage runs once per query, before anything resolves, against the engine
     names and the root board's ``style.formats`` (nested boards inherit them): a
     name outside those fails the query's charts in every placement.
     """
     derived: dict[str, dict[str, str] | None] = {}
+    gained: dict[str, dict[str, str]] = {}
 
     def widen(node: Board) -> Board:
         items = []
@@ -74,6 +83,7 @@ def with_dbt_column_formats(
                     else {col: fmt for col, fmt in found.items() if col not in authored}
                 )
                 if usable:
+                    gained[chart.query_name] = usable
                     query = chart.query.model_copy(
                         update={"formats": {**usable, **authored}}
                     )
@@ -88,7 +98,7 @@ def with_dbt_column_formats(
             update={"layout": node.layout.model_copy(update={"items": items})}
         )
 
-    return widen(board)
+    return widen(board), gained
 
 
 def raise_column_format_error(chart: Chart, results: ResolveDataProvider) -> None:

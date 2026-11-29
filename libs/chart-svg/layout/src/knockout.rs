@@ -20,6 +20,14 @@ fn stroke_shape(from: &Attrs, paint: Attrs) -> Attrs {
         .fold(paint, |paint, name| paint.quick_some(name, from.get(name)))
 }
 
+/// The class of the group an undercoat is painted in.
+const UNDERCOAT_CLASS: &str = "knockout-undercoat";
+
+/// Whether `node` is a [`Knocked`] undercoat.
+pub fn is_undercoat(node: &Node) -> bool {
+    node.attrs.get("class") == Some(UNDERCOAT_CLASS)
+}
+
 /// The marks a halo touches, as painted: the `undercoat` goes in before the background
 /// annotations, `marks` where the marks were.
 pub struct Knocked {
@@ -46,6 +54,45 @@ pub fn knock_out(
     };
     let marks = found.strip(marks);
     cut(marks, canvas, (name, scope), region, found.cuts)
+}
+
+/// `marks` unchanged but for the mask `name` and an undercoat, both cut along `outline` (a
+/// node holding its geometry and stroke shape) at `width`: for marks that keep their own canvas strokes where
+/// they meet, and knock out only along an edge they share with nothing, such as a stack's
+/// envelope.
+pub fn knock_out_along(
+    marks: Vec<Node>,
+    canvas: &str,
+    name: &str,
+    scope: &str,
+    region: (f64, f64, f64, f64),
+    outline: Node,
+    width: f64,
+) -> Knocked {
+    cut(
+        marks,
+        canvas,
+        (name, scope),
+        region,
+        vec![Cut::Outline(outline, width)],
+    )
+}
+
+/// The id of a chart's `ordinal`th plot-sized layer clip, named by the chart's id `scope`.
+pub fn plot_clip_id(scope: &str, ordinal: usize) -> String {
+    format!("dbt-layer-clip-{scope}-{ordinal}")
+}
+
+/// The `<clipPath>` `id` over a plot of `plot` width and height.
+pub fn plot_clip(id: &str, (width, height): (f64, f64)) -> Node {
+    Node::new(Role::Chrome, Attrs::new().set("id", id), Shape::ClipPath(vec![Node::rect(Role::Chrome, (0.0, 0.0, width, height), Attrs::new())]))
+}
+
+/// `nodes` under a one-plot chart's layer clip, which the first call (`defined` still false) defines ahead of them.
+pub fn plot_clipped(scope: &str, plot: (f64, f64), defined: &mut bool, nodes: Vec<Node>) -> Vec<Node> {
+    let id = plot_clip_id(scope, 0);
+    let clipped = clip(nodes, &format!("url(#{id})"));
+    if std::mem::replace(defined, true) { clipped } else { std::iter::once(plot_clip(&id, plot)).chain(clipped).collect() }
 }
 
 /// `nodes` clipped by `clip` (a `url(#id)`). A masked group carries the clip itself: under a
@@ -174,7 +221,7 @@ fn cut(
         undercoat: vec![Node::group(
             Role::Chrome,
             Attrs::new()
-                .set("class", "knockout-undercoat")
+                .set("class", UNDERCOAT_CLASS)
                 .set("aria-hidden", "true"),
             undercoat,
         )],
@@ -316,6 +363,16 @@ impl Found<'_> {
             _ => {}
         }
         Some(node)
+    }
+}
+
+/// The namespace a placement of a chart mints its ids in (`contract.rs::scoped_id`): its [`safe_scope`], and for a
+/// later placement in the board the suffix `.placed{n}` (`placement_suffix`), so `url(#id)`, which resolves
+/// document-wide, never reaches another placement's def. `.` is never in a `safe_scope`.
+pub fn placed_scope(chart_id: &str, placement: usize) -> String {
+    match placement {
+        0 => safe_scope(chart_id),
+        n => format!("{}.placed{n}", safe_scope(chart_id)),
     }
 }
 

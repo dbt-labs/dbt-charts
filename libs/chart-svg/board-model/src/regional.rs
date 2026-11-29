@@ -369,8 +369,8 @@ pub struct RegionalLocale {
     #[model(fill = "en-US")]
     pub number: NumberLocaleChoice,
     /// A d3-time-format locale name or definition.
-    #[model(fill = "en-US")]
-    pub time: TimeLocaleChoice,
+    #[model(absent = "en-US, with Sunday as the first weekday")]
+    pub time: Option<TimeLocaleChoice>,
 }
 
 /// How a board writes numbers and times: its locales, currency and zone.

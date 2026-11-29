@@ -441,9 +441,21 @@ rows:
 
         assert result.success is True
         assert result.board is not None
-        assert result.board.title == "Test Dashboard"
-        assert "test_query" in result.board.queries
-        assert "test_chart" in result.board.charts
+        assert result.board["title"] == "Test Dashboard"
+        assert [q["name"] for q in result.board["queries"]] == ["test_query"]
+        assert [c["id"] for c in result.board["charts"]] == ["test_chart"]
+
+    def test_a_named_note_with_a_chart_fence_is_a_board(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """A markdown file the user names is a board when it holds a chart fence, wherever it lives."""
+        (tmp_path / "docs").mkdir()
+        note = tmp_path / "docs" / "note.md"
+        note.write_text("Prose.\n\n```charts\nmissing\n```\n")
+
+        result = get_board(note, project=local_project(tmp_path))
+
+        assert [e.code for e in result.errors] == ["ERR-UNRESOLVED-REFERENCE"]
 
     def test_get_board_with_raw_yaml(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
@@ -496,7 +508,7 @@ class TestGetDashboardReadsThroughProject:
 
         assert result.success is True
         assert result.board is not None
-        assert result.board.title == "RIGHT"
+        assert result.board["title"] == "RIGHT"
         assert result.raw_yaml == right_yaml
 
 
@@ -1825,7 +1837,7 @@ class TestDashboardPathTypes:
         )
         result = get_board(dashboard, project=local_project(tmp_path))
         assert result.board is not None
-        assert result.board.title == "T"
+        assert result.board["title"] == "T"
 
     def test_render_dashboard_accepts_path_arg(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]

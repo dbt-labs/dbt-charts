@@ -56,9 +56,15 @@ pub fn dash_attrs(attrs: Attrs, dash_array: Option<&[f64]>, line_cap: Option<&st
     }
 }
 
+/// [`dash_attrs`] of a resolved `border`; a `perimeter` of `None` is a stroke that is not a closed box (a
+/// tab bar's rail), which keeps the authored pattern.
+pub fn dashed(attrs: Attrs, border: &BorderStyle, perimeter: Option<f64>) -> Attrs {
+    dash_attrs(attrs, border.dash_array.as_deref(), border.line_cap.as_ref().map(|cap| cap.as_str()), border.dash_offset, perimeter.unwrap_or(0.0))
+}
+
 /// `svg_utils.border_rect`: a stroke-only rect tracing a `width` x `height` box, inset by half the
 /// stroke so the border stays inside the box; nothing when it strokes nothing.
-pub fn border_rect(width: f64, height: f64, border: &BorderStyle, class: &str) -> Option<Node> {
+pub fn border_rect(width: f64, height: f64, border: &BorderStyle, class: &str, grows: bool) -> Option<Node> {
     let stroke = border.width;
     if stroke <= 0.0 || border.color.as_str().is_empty() {
         return None;
@@ -67,30 +73,37 @@ pub fn border_rect(width: f64, height: f64, border: &BorderStyle, class: &str) -
     let attrs = Attrs::new().set("class", class).set("fill", "none").set("stroke", border.color.as_str()).num("stroke-width", stroke);
     let (w, h, rx) = ((width - stroke).max(0.0), (height - stroke).max(0.0), (border.radius - inset).max(0.0));
     let perimeter = crate::dash::rect_perimeter(w, h, rx);
-    let attrs = dash_attrs(attrs, border.dash_array.as_deref(), border.line_cap.as_ref().map(|cap| cap.as_str()), border.dash_offset, perimeter);
+    let attrs = dashed(attrs, border, Some(perimeter)).set_if(grows, "data-dbt-flow-bg", "");
     Some(Node::new(Role::Chrome, attrs, Shape::Rect { x: inset, y: inset, w, h, rx }))
 }
 
 /// The card's `content` in its chrome, in a `width` x `height` box: the shadow first, the content
-/// clipped to `radius` when it is above zero, the border last.
-pub fn card_layers(content: Vec<Node>, (width, height): (f64, f64), radius: f64, border: Option<&BorderStyle>, shadow: Option<Shadow>) -> Result<Vec<Node>, Diagnostic> {
+/// clipped to `radius` when it is above zero, the border last. `grows_with` is the placement key (`id`,
+/// `id#2`) of a card a live page grows (a table that opens rows): its shadow, clip and border are
+/// stretched with it and its clip takes an id of its own (`round_clipped`).
+pub fn card_layers(content: Vec<Node>, (width, height): (f64, f64), radius: f64, border: Option<&BorderStyle>, shadow: Option<Shadow>, grows_with: Option<&str>) -> Result<Vec<Node>, Diagnostic> {
+    let grows = grows_with.is_some();
     let mut nodes = Vec::new();
     if let Some(Shadow { shadow, fill, radius }) = shadow {
         let (dx, dy, blur, color) = parts(shadow)?;
         let filter = format!("filter: drop-shadow({}px {}px {}px {color})", format_g(dx), format_g(dy), format_g(blur));
-        let attrs = Attrs::new().set("class", "dbt-card-shadow").set("fill", fill).set("style", filter);
+        let attrs = Attrs::new().set("class", "dbt-card-shadow").set("fill", fill).set("style", filter).set_if(grows, "data-dbt-flow-bg", "");
         nodes.push(Node::new(Role::Chrome, attrs, Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius }));
     }
     if radius > 0.0 {
         // The clip id is the geometry itself: two cards sharing an id share a shape.
-        let id = format!("dbt-card-clip-{}-{}-{}", numeric(width), numeric(height), numeric(radius));
-        let rect = Node::new(Role::Chrome, Attrs::new(), Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius });
+        let mut id = format!("dbt-card-clip-{}-{}-{}", numeric(width), numeric(height), numeric(radius));
+        if let Some(placement) = grows_with {
+            // `#` cannot sit in an id `url()` names.
+            id = format!("{id}-{}", placement.replace('#', "-"));
+        }
+        let rect = Node::new(Role::Chrome, Attrs::new().set_if(grows, "data-dbt-flow-bg", ""), Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius });
         nodes.push(Node::new(Role::Chrome, Attrs::new().set("id", id.as_str()), Shape::ClipPath(vec![rect])));
         nodes.push(Node::group(Role::Chrome, Attrs::new().set("clip-path", format!("url(#{id})")), content));
     } else {
         nodes.extend(content);
     }
-    nodes.extend(border.and_then(|border| border_rect(width, height, border, "dbt-card-border")));
+    nodes.extend(border.and_then(|border| border_rect(width, height, border, "dbt-card-border", grows)));
     Ok(nodes)
 }
 

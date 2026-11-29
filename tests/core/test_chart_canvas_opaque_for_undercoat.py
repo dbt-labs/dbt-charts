@@ -19,8 +19,8 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.colors import parse_css_color
 from dbt_charts.core.compile import compile as df_compile
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.render import render
 from dbt_charts.core.render.board_resolve import build_resolved_board
-from dbt_charts.core.render.boards import render_board_svg
 
 from .._run import Run
 
@@ -59,6 +59,12 @@ def _resolve(tmp_path: Path):
     return executor, build_resolved_board(result.board, executor, {})
 
 
+def _svg(executor: Run) -> str:
+    rendered = render(executor.ctx.board, executor.ctx, executor.ledger, format="svg")
+    assert isinstance(rendered.output, str), rendered.board_error
+    return rendered.output
+
+
 def test_area_chart_canvas_is_opaque_even_when_card_fill_is_transparent(
     tmp_path: Path,
 ) -> None:
@@ -81,10 +87,8 @@ def test_undercoat_backdrop_paints_the_opaque_canvas_not_transparent(
     chart's own composited canvas, not its raw (transparent) card fill."""
     import re
 
-    executor, (resolved, render_cache) = _resolve(tmp_path)
-    svg = render_board_svg(
-        resolved, executor, {}, resolved.style.background, render_cache=render_cache
-    )
+    executor, _ = _resolve(tmp_path)
+    svg = _svg(executor)
     backdrops = re.findall(r'fill="([^"]*)"[^>]*fill-opacity="1"', svg)
     assert backdrops, "expected at least one opaque backdrop layer"
     assert "transparent" not in backdrops
@@ -147,9 +151,7 @@ def test_inside_bar_labels_paint_the_opaque_canvas_in_a_multi_chart_board(
     resolved, render_cache = build_resolved_board(result.board, executor, {})
     for name in ("value_labels", "stacked"):
         assert resolved.charts[name].background == "transparent"
-    svg = render_board_svg(
-        resolved, executor, {}, resolved.style.background, render_cache=render_cache
-    )
+    svg = _svg(executor)
     for label in ("168,000", "28,000"):
         tags = re.findall(rf"<text\b([^>]*)>{label}</text>", svg)
         assert len(tags) == 2, f"expected {label} in both charts, got {tags}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dbt_charts.core.diagnostics.hints import (
     suggest_close_chart,
+    suggest_close_embedded_query,
     suggest_close_extends,
     suggest_close_format,
     suggest_close_palette,
@@ -441,7 +442,7 @@ ERR_VALIDATION_FIELD = REGISTRY.register(
         code="ERR-VALIDATION-FIELD",
         domain="compile",
         title="Board YAML field failed Pydantic validation",
-        message_template="Field {field_path!r}: {pydantic_msg}",
+        message_template="Field '{field_path}': {pydantic_msg}",
         doc="Fired when a board YAML field fails Pydantic's type or constraint validation, or a normalize-stage rule on one field that Pydantic cannot express (a cross-field exclusion, a root-only constraint). The message carries the specific error. A missing required field lists the fields the block accepts. Check the field value against the schema.",
         docs_topic="board",
     )
@@ -618,6 +619,18 @@ ERR_ANNOTATION_INVALID = REGISTRY.register(
         message_template="Chart {chart_id!r}: annotation {index}: {reason}.",
         doc="Fired when an annotation does not fit the chart it is on: an anchor whose value does not match the axis column's type, an aggregate or fit the axis cannot take, a missing or unknown `series`, a range whose `from` is past its `to`, or text that does not render.",
         summary="Fired when an annotation does not fit the chart it is on.",
+        docs_topic="charts",
+    )
+)
+
+ERR_AXIS_LABELS_EXPR_REJECTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-AXIS-LABELS-EXPR-REJECTED",
+        domain="compile",
+        title="An axis `labels.expr` the expression compiler rejects",
+        message_template="An axis `labels.expr` {expr!r} was rejected: {reason}.",
+        doc="Fired when an axis `labels.expr` cannot be compiled: a syntax error, a function the expression language does not have, or a dataset name the chart does not hold. The message quotes the expression and the compiler's own reason.",
+        summary="Fired when an axis `labels.expr` cannot be compiled.",
         docs_topic="charts",
     )
 )
@@ -2313,6 +2326,7 @@ ERR_QUERY_EMBED_UNKNOWN = REGISTRY.register(
         doc="Fired when a query's SQL embeds `{{ queries.NAME }}` and the board and its imports define no query NAME, such as after deleting a query another one still embeds. Python accepts such a board and fails only when it plans the query.",
         summary="Fired when a query's SQL embeds a query that is not defined.",
         docs_topic="queries",
+        hint_generator=suggest_close_embedded_query,
     )
 )
 
@@ -2326,6 +2340,7 @@ ERR_QUERY_CACHE_REF_UNKNOWN = REGISTRY.register(
         doc="Fired when a query's SQL reads `{{ queries.NAME.cache }}` and the board and its imports define no query NAME. Python accepts such a board and fails only when it runs against a warehouse.",
         summary="Fired when a query's SQL reads the cache of a query that is not defined.",
         docs_topic="queries",
+        hint_generator=suggest_close_embedded_query,
     )
 )
 
@@ -2446,5 +2461,17 @@ ERR_VARIABLE_DEFAULT_INVALID = REGISTRY.register(
         message_template="Variable {name!r}: {reason}. Give the variable a default that is a literal of its type.",
         doc="Fired when the default of a variable a board shows is not a value the board can read.",
         docs_topic="variables",
+    )
+)
+
+ERR_AXIS_DOMAIN_NOT_NUMBERS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-AXIS-DOMAIN-NOT-NUMBERS",
+        domain="compile",
+        title="A continuous axis domain holds a value that is not a number",
+        message_template="Chart {chart_id!r} sets {field_path} to {domain}, but a continuous domain must hold numbers, and a scatter's y axis does not take dates. Write each end as a number, for example [0, 100].",
+        doc="Fired when a scatter's `axis_y.scale.continuous.domain` has an end that is text. A continuous scale cannot place text, so the axis would have no range and the chart would draw no points. Write each end of the domain as a number.",
+        summary="Fired when a scatter's continuous y domain has an end that is text.",
+        docs_topic="charts",
     )
 )

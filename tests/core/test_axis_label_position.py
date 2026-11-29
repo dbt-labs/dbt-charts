@@ -197,10 +197,15 @@ rows:
   - c
 """
     )
+    # The value labels of the axis that moved left: the y-axis group's numeric texts, whatever their x (the axis group translates them).
     left = [
         (float(x), anchor)
+        for axis in re.findall(
+            r'data-dct-role="y-axis".*?(?=<g class="mark-group role-axis"|$)', svg, re.S
+        )[:1]
         for x, anchor in re.findall(
-            r'<text x="([\d.]+)" y="[\d.]+" text-anchor="(\w+)"[^>]*>\s*[\d,]+\s*<', svg
+            r'<text x="(-?[\d.]+)" y="[\d.]+" text-anchor="(\w+)"[^>]*>\s*[\d,]+\s*<',
+            axis,
         )
         if float(x) < 100
     ]

@@ -435,6 +435,7 @@ pub fn hoist_charts(
             query_owners: found.query_owners,
             query_boards,
             text_queries: elsewhere.text_queries,
+            query_refs: elsewhere.query_refs,
             ..BoardIndex::default()
         },
         inline,
@@ -716,6 +717,7 @@ fn resolve_each(
     let mut imported = Vec::new();
     let mut owners = BTreeMap::new();
     let mut text_queries = BTreeMap::new();
+    let mut query_refs = BTreeMap::new();
     for (chart_name, chart) in patch.body.charts.iter_mut() {
         let Some(chart) = chart else { continue };
         let owner = scopes
@@ -760,6 +762,7 @@ fn resolve_each(
                         if name.contains('#') {
                             let id = external
                                 .query(&name, chart_name, file, &known, &mut ext, &mut uses)?;
+                            query_refs.entry(id.to_string()).or_insert(name.clone());
                             own_gathered(&mut owners, &ext, &owner);
                             id
                         } else {
@@ -877,6 +880,7 @@ fn resolve_each(
         scoped,
         gathered,
         text_queries,
+        query_refs,
     })
 }
 
@@ -901,6 +905,9 @@ struct Elsewhere {
     /// The query each `queries.<name>` an imported chart's display text reads stands for, by the
     /// chart's key.
     text_queries: BTreeMap<String, BTreeMap<String, QueryId>>,
+    /// The reference as authored (`file#name`) of each query read from another file by a chart's
+    /// `#` name, by key; the first spelling a board uses wins.
+    query_refs: BTreeMap<String, String>,
 }
 
 /// Python's `_is_lexically_scoped_query_name`: an imported chart's `query:` that is read in the

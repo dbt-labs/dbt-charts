@@ -9,6 +9,7 @@ pub mod callout;
 pub mod category_colors;
 pub mod chart_base;
 pub mod charts;
+pub mod dump_shape;
 pub mod font;
 pub mod geoshape;
 pub mod heatmap;

@@ -24,7 +24,7 @@
 //! `merge = override | deep | by_key`, `inherit = ".."`, `inherit_slot = ".."`
 //! with `links(leaf = "path", ..)`, `link_at(to = "a.b", from = "path")` and
 //! `fill_at(to = "a.b", value = <literal>)` (a link or fill for a node below the field at this
-//! mount only: one shared type mounted at different tiers), `local`, `nested = drop`, `fill = fn` or `fill = <literal>` (a constant the schema states as `default`),
+//! mount only: one shared type mounted at different tiers), `local`, `cascade`, `nested = drop`, `fill = fn` or `fill = <literal>` (a constant the schema states as `default`),
 //! `accept = Type`, `directive`, `keys`, `arm_pattern`, `nullable`, `role = ..`; a bare `#[flatten]`
 //! composes a mixin. A struct or enum takes `#[model(constraint(kind(key, ..)))]`
 //! with kind `requires | forbids | value_in | items_match | range | unique |

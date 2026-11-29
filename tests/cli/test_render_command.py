@@ -2059,3 +2059,17 @@ class TestRenderMarkdownPage:
 
         assert result.exit_code == 2
         assert "from --output README.md" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["legacy", "engine"])
+def test_the_render_engine_option_sets_the_process_mode(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dbt_charts import agent_api
+    from dbt_charts.core.render import engine_router
+
+    seen: list[object] = []
+    monkeypatch.setattr(agent_api, "set_engine_mode", seen.append)
+    result = runner.invoke(app, ["--render-engine", mode, "examples"])
+    assert result.exit_code == 0, result.output
+    assert seen == [engine_router.EngineMode(mode)]

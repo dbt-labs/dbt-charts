@@ -39,8 +39,37 @@ rows:
   - text: "Block text"
 """
 _RED = "#ff0000"
-_CARD_BORDER = re.compile(r'<rect class="dbt-card-border"[^>]*>')
-_CARD_SHADOW = re.compile(r'<rect class="dbt-card-shadow"[^>]*>')
+_RECT_TAG = re.compile(r"<rect\b([^>]*)>")
+
+
+class _Rects:
+    """The ``<rect class="dbt-card-<kind>">`` tags of an SVG as attribute dicts, numbers parsed.
+
+    Attribute order and the spelling of a number (``4`` or ``4.0``) are formatting, not
+    what a card draws, so a test reads the attribute, never the tag's text.
+    """
+
+    def __init__(self, kind: str) -> None:
+        self._class = f"dbt-card-{kind}"
+
+    def findall(self, svg: str) -> list[dict[str, float | str]]:
+        found: list[dict[str, float | str]] = []
+        for tag in _RECT_TAG.finditer(svg):
+            attrs = dict(re.findall(r'([\w:-]+)="([^"]*)"', tag.group(1)))
+            if attrs.get("class") == self._class:
+                found.append({k: _number(v) for k, v in attrs.items()})
+        return found
+
+
+def _number(value: str) -> float | str:
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+_CARD_BORDER = _Rects("border")
+_CARD_SHADOW = _Rects("shadow")
 
 
 @pytest.fixture
@@ -82,9 +111,9 @@ def test_charts_border_paints_on_each_chart_card(
     borders = _CARD_BORDER.findall(svg)
     assert len(borders) == 2
     for rect in borders:
-        assert f'stroke="{_RED}"' in rect
-        assert 'stroke-width="4.0"' in rect
-        assert 'rx="4.0"' in rect
+        assert rect["stroke"] == _RED
+        assert rect["stroke-width"] == 4.0
+        assert rect["rx"] == 4.0
 
 
 def test_table_chart_style_border_paints(svg_of: Callable[[str], str]) -> None:
@@ -95,7 +124,7 @@ def test_table_chart_style_border_paints(svg_of: Callable[[str], str]) -> None:
     )
     borders = _CARD_BORDER.findall(svg_of(board=board))
     assert len(borders) == 1
-    assert f'stroke="{_RED}"' in borders[0]
+    assert borders[0]["stroke"] == _RED
 
 
 def test_table_border_overrides_board_default_field_by_field(
@@ -108,8 +137,8 @@ def test_table_border_overrides_board_default_field_by_field(
         )
     )
     bar, table = _CARD_BORDER.findall(svg)
-    assert 'stroke="#00ff00"' in bar and 'stroke-width="2.0"' in bar
-    assert f'stroke="{_RED}"' in table and 'stroke-width="2.0"' in table
+    assert bar["stroke"] == "#00ff00" and bar["stroke-width"] == 2.0
+    assert table["stroke"] == _RED and table["stroke-width"] == 2.0
 
 
 def test_point_map_border_overrides_board_default(
@@ -133,8 +162,8 @@ def test_point_map_border_overrides_board_default(
         board=board,
     )
     map_card, bar, table = _CARD_BORDER.findall(svg)
-    assert f'stroke="{_RED}"' in map_card
-    assert 'stroke="#00ff00"' in bar and 'stroke="#00ff00"' in table
+    assert map_card["stroke"] == _RED
+    assert bar["stroke"] == "#00ff00" and table["stroke"] == "#00ff00"
 
 
 def _with_chart(chart_yaml: str, query_yaml: str, row: str) -> str:
@@ -158,7 +187,7 @@ def test_kpi_card_inherits_charts_border_and_honors_its_own(
         _style(f"charts:\n  border:\n    width: 4\n    color: '{_RED}'"), board=board
     )
     kpi_card = _CARD_BORDER.findall(inherited)[0]
-    assert f'stroke="{_RED}"' in kpi_card and 'stroke-width="4.0"' in kpi_card
+    assert kpi_card["stroke"] == _RED and kpi_card["stroke-width"] == 4.0
     own = svg_of(
         _style(
             f"charts:\n  border:\n    width: 4\n    color: '{_RED}'\n"
@@ -167,7 +196,7 @@ def test_kpi_card_inherits_charts_border_and_honors_its_own(
         ),
         board=board,
     )
-    assert 'stroke="#00ff00"' in _CARD_BORDER.findall(own)[0]
+    assert _CARD_BORDER.findall(own)[0]["stroke"] == "#00ff00"
 
 
 def test_kpi_card_border_dash_array_reaches_the_stroke(
@@ -187,8 +216,8 @@ def test_kpi_card_border_dash_array_reaches_the_stroke(
     )
     kpi_card = _CARD_BORDER.findall(svg)[0]
     # The authored 4,4 is stretched a hair so the outline closes on a dash.
-    assert re.search(r'stroke-dasharray="([\d.]+),\1"', kpi_card)
-    assert 'stroke-linecap="round"' in kpi_card
+    assert re.fullmatch(r"([\d.]+),\1", str(kpi_card["stroke-dasharray"]))
+    assert kpi_card["stroke-linecap"] == "round"
 
 
 def test_callout_keeps_its_own_border_and_shadow_radius(
@@ -205,12 +234,18 @@ def test_callout_keeps_its_own_border_and_shadow_radius(
     )
     assert len(_CARD_BORDER.findall(svg)) == 2
     callout_shadow = _CARD_SHADOW.findall(svg)[0]
-    assert 'rx="4.0"' in callout_shadow
+    assert callout_shadow["rx"] == 4.0
 
 
 def test_rounded_card_clips_its_content(svg_of: Callable[..., str]) -> None:
     svg = svg_of(_style("charts:\n  border:\n    width: 2\n    radius: 8"))
-    clips = re.findall(r'<clipPath id="(dbt-card-clip-[^"]+)"><rect[^>]*rx="8.0"', svg)
+    clips = [
+        clip
+        for clip, rect in re.findall(
+            r'<clipPath id="(dbt-card-clip-[^"]+)"><rect([^>]*)>', svg
+        )
+        if _number(dict(re.findall(r'([\w:-]+)="([^"]*)"', rect)).get("rx", "")) == 8.0
+    ]
     assert len(clips) == 2
     assert all(f'clip-path="url(#{clip})"' in svg for clip in clips)
     assert "dbt-card-clip" not in svg_of()
@@ -232,8 +267,8 @@ def test_geoshape_border_overrides_board_default(svg_of: Callable[..., str]) -> 
         board=board,
     )
     geo_card = _CARD_BORDER.findall(svg)[0]
-    assert f'stroke="{_RED}"' in geo_card
-    assert 'stroke-width="2.0"' in geo_card
+    assert geo_card["stroke"] == _RED
+    assert geo_card["stroke-width"] == 2.0
 
 
 def test_shadow_fill_is_the_charts_own_canvas(svg_of: Callable[..., str]) -> None:
@@ -243,7 +278,7 @@ def test_shadow_fill_is_the_charts_own_canvas(svg_of: Callable[..., str]) -> Non
     )
     svg = svg_of(_style("box_shadow: '0 2px 8px #000000'"), board=board)
     bar_shadow = _CARD_SHADOW.findall(svg)[0]
-    assert 'fill="#112233"' in bar_shadow
+    assert bar_shadow["fill"] == "#112233"
 
 
 def test_shadow_follows_card_corner_radius(svg_of: Callable[..., str]) -> None:
@@ -251,7 +286,7 @@ def test_shadow_follows_card_corner_radius(svg_of: Callable[..., str]) -> None:
         _style("box_shadow: '0 2px 8px #000000'\ncharts:\n  border:\n    radius: 6")
     )
     shadows = _CARD_SHADOW.findall(svg)
-    assert shadows and all('rx="6.0"' in rect for rect in shadows)
+    assert shadows and all(rect["rx"] == 6.0 for rect in shadows)
 
 
 def test_box_shadow_paints_on_chart_cards(svg_of: Callable[[str], str]) -> None:
@@ -259,7 +294,7 @@ def test_box_shadow_paints_on_chart_cards(svg_of: Callable[[str], str]) -> None:
     shadows = _CARD_SHADOW.findall(svg)
     assert len(shadows) == 2
     for rect in shadows:
-        assert "drop-shadow(0px 2px 8px #000000)" in rect
+        assert "drop-shadow(0px 2px 8px #000000)" in str(rect["style"])
 
 
 @pytest.mark.parametrize(

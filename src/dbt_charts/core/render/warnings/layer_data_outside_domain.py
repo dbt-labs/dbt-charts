@@ -3,7 +3,9 @@ core/diagnostics/codes_render.py for what this fires on.
 
 A layer's rows come from its own query when it overrides the chart's, else from
 the chart's result set. One diagnostic per offending layer, anchored on its
-authored ``axis_y.scale.domain``.
+authored ``axis_y.scale.domain``. A mark past the pair a chart's own shared
+scale pins is cut by the engine, which reports it; those anchor on the chart's
+``style.axis_y.scale.continuous.domain``.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from dbt_charts.core.compile.models.chart.resolved._layer import (
     ResolvedLayer,
 )
 from dbt_charts.core.diagnostics import WARN_LAYER_DATA_OUTSIDE_DOMAIN, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render.chart.geometry_warnings import EngineParams
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def painted_float(
@@ -109,5 +112,25 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
                     fix=WARN_LAYER_DATA_OUTSIDE_DOMAIN.fix_template,
                 )
             )
+
+    # The engine reports once per color group and panel; one chart and column is one finding.
+    merged: dict[tuple[str, str], EngineParams] = {}
+    for chart_id, params in engine_warnings(ctx, WARN_LAYER_DATA_OUTSIDE_DOMAIN):
+        seen = merged.setdefault((chart_id, params["layer_col"]), dict(params))
+        seen["data_min"] = min(seen["data_min"], params["data_min"])
+        seen["data_max"] = max(seen["data_max"], params["data_max"])
+    for (chart_id, layer_col), params in merged.items():
+        warnings.append(
+            Diagnostic.from_code(
+                WARN_LAYER_DATA_OUTSIDE_DOMAIN,
+                chart=chart_id,
+                field=layer_col,
+                path=f"charts.{chart_id}.style.axis_y.scale.continuous.domain",
+                message=WARN_LAYER_DATA_OUTSIDE_DOMAIN.message_template.format(
+                    **params
+                ),
+                fix=WARN_LAYER_DATA_OUTSIDE_DOMAIN.fix_template,
+            )
+        )
 
     return warnings

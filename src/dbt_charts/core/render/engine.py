@@ -135,6 +135,7 @@ from dbt_charts.core.render.chart.x_domain_paint_order import (
     XDomainPaintOrder,
     record_x_domain_paint_order,
 )
+from dbt_charts.core.render.contrast_warning import record_engine_ink_contrast
 from dbt_charts.core.render.controls import is_flat_export, ships_page_runtime
 from dbt_charts.core.render.geo.loader import load_geometry_text
 from dbt_charts.core.render.sizing import TABLE_PAGINATION_CONTROL_HEIGHT
@@ -145,6 +146,7 @@ from dbt_charts.core.text.format_d3 import (
     TimeLocaleDefinition,
     active_format_locale,
     active_language,
+    active_stated_week_start,
     active_time_locale,
     active_time_zone,
     active_week_start,
@@ -240,6 +242,7 @@ def board_style_envelope(
     time_zone: str,
     week_start: int,
     language: str = "en",
+    week_start_stated: int | None = None,
 ) -> JsonDict:
     """The board-level style tokens every chart payload carries beyond its own
     style slice (KPI support-row tones, the pie attached-table view height, the
@@ -302,6 +305,7 @@ def board_style_envelope(
         "time_locale": time_locale,
         "time_zone": time_zone,
         "week_start": week_start,
+        "week_start_stated": week_start_stated,
         "language": language,
     }
 
@@ -466,6 +470,7 @@ def build_chart_layout(
             active_time_zone().key,
             active_week_start(),
             active_language(),
+            active_stated_week_start(),
         ),
         "is_placeholder": is_placeholder,
         "pie_mode": pie_mode,
@@ -572,7 +577,12 @@ def chart_data_error(exc: _engine.RenderDiagnosticError) -> ChartDataError:
         raise TypeError(
             f"engine raised {exc.code}, which is not an error code"
         ) from exc
-    return ChartDataError.from_code(registered, **exc.params)
+    if exc.cause_params is None:
+        return ChartDataError.from_code(registered, **exc.params)
+    # A re-keyed error (a pie's attached table) reads as its cause does, on the chart that holds it.
+    error = ChartDataError.from_code(registered, **exc.cause_params)
+    error.fields["chart_id"] = exc.params["chart_id"]
+    return error
 
 
 def measure_table_natural_width(
@@ -662,6 +672,7 @@ _GEOMETRY_WARNINGS = (
     "WARN-DIRECT-OVERLAY-COLLIDES",
     "WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM",
     "WARN-LAYOUT-MIN-EXCEEDS-HEIGHT",
+    "WARN-LAYER-DATA-OUTSIDE-DOMAIN",
     "WARN-LEGEND-OVERLAY-COVERS-MARKS",
     "WARN-OUTLIERS-TORN-UNSUPPORTED",
     "WARN-PATTERN-FALLBACK-FLAT",
@@ -701,6 +712,7 @@ _PLACEMENT_WARNINGS = frozenset(
 )
 
 _WARNING_SINKS: dict[str, Callable[[JsonDict], None]] = {
+    "WARN-LOW-TEXT-CONTRAST": record_engine_ink_contrast,
     "WARN-ANNOTATION-NOTHING-DRAWN": lambda p: record_annotation_nothing_drawn(
         p["chart_id"], p["index"], p["reason"]
     ),
@@ -1029,6 +1041,34 @@ def authored_texts(chart: ResolvedChart) -> dict[str, str | None] | None:
     return {"title": chart.title, "message": chart.message}
 
 
+# Warnings the engine also draws a chart with that Python's detectors
+# (`core/render/warnings/`) report from the resolved board: the engine's copy is dropped.
+REPORTED_BY_DETECTORS = frozenset(
+    {
+        "WARN-AREA-UNSTACKED-READS-AS-STACKED",
+        "WARN-DUAL-AXIS-COMPETING-SCALES",
+        "WARN-PIE-DOMINANT-SEGMENT",
+        "WARN-QUERY-RETURNED-ZERO-ROWS",
+        "WARN-REDUNDANT-ENCODING",
+        "WARN-TOO-MANY-COLOR-CATEGORIES",
+        "WARN-TOO-MANY-X-CATEGORIES",
+    }
+)
+
+
+def is_board_ink_warning(warning: _engine.RenderDiagnostic) -> bool:
+    """The engine's warning that the board ink misses its canvas: it names no chart."""
+    return (
+        warning["code"] == "WARN-LOW-TEXT-CONTRAST"
+        and warning["params"]["key"] == "style.roles.ink"
+    )
+
+
+def has_warning_sink(code: str) -> bool:
+    """Whether a warning the engine draws a chart with has a sink to be recorded in."""
+    return code in _WARNING_SINKS
+
+
 def record_engine_warnings(
     chart_id: str,
     width: float,
@@ -1040,7 +1080,8 @@ def record_engine_warnings(
 ) -> None:
     """Record the warnings the engine drew `chart_id` with, at `width`, into the open
     sinks; `authored` maps a field to its text as written, which a truncation warning
-    reports. Raises `ValueError` for a warning no sink takes."""
+    reports. A warning Python's detectors report from the resolved board is dropped;
+    `ValueError` for any other no sink takes."""
     # Placement warnings come from painted renders only, at the chart's narrowest
     # placement; a sizing probe's geometry was never painted.
     speaks_for_placement = False
@@ -1057,13 +1098,17 @@ def record_engine_warnings(
             record_endpoint_label_gap_overflow(chart_id, None)
         reset_table_align(chart_id)
     for warning in warnings:
+        if warning["code"] in REPORTED_BY_DETECTORS:
+            continue
         if warning["code"] not in _WARNING_SINKS:
             raise ValueError(f"engine emitted unmapped warning {warning['code']}")
         if not record_warnings:
             continue
         if warning["code"] in _PLACEMENT_WARNINGS and not speaks_for_placement:
             continue
-        params = warning["params"]
+        # A whole-board render names a nested chart in its params by board position
+        # (`@rows[0].rows[0]`); the sinks key on the public id the warning is filed under.
+        params = {**warning["params"], "chart_id": chart_id}
         if authored is not None and "authored_field" in params:
             params = {**params, "authored_text": authored[params["authored_field"]]}
         _WARNING_SINKS[warning["code"]](params)

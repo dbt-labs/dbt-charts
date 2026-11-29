@@ -156,7 +156,9 @@ def _first_ink_offset_x(svg: str, authored_path: str) -> float:
     if description := re.match(r"<desc>[^<]*</desc>", rest):
         rest = rest[description.end() :]
     while True:
-        boundary_rect = re.match(r'<rect class="dbt-box-(?:outer|inner)"[^>]*/>', rest)
+        boundary_rect = re.match(
+            r'<rect(?=[^>]*(?<![-\w])class="dbt-box-(?:outer|inner)")[^>]*/>', rest
+        )
         if not boundary_rect:
             break
         rest = rest[boundary_rect.end() :]
@@ -254,7 +256,9 @@ rows:
     assert 'data-authored-kind="chart"' in svg
     # Identity lives on the authored group; the boundary rects are geometry
     # only, so a host resolves both from one `closest('[data-authored-path]')`.
-    boundary_rects = re.findall(r'<rect class="dbt-box-(?:outer|inner)"[^>]*>', svg)
+    boundary_rects = re.findall(
+        r'<rect(?=[^>]*(?<![-\w])class="dbt-box-(?:outer|inner)")[^>]*>', svg
+    )
     assert boundary_rects
     assert not any("data-authored" in rect for rect in boundary_rects)
 
@@ -558,7 +562,7 @@ text: Body copy.
     # translate every authored group now wraps its content in — the block
     # it fronts.
     match = re.search(
-        r'<rect class="dbt-box-inner"[^>]*width="(\d+)"[^>]*/>'
+        r'<rect(?=[^>]*(?<![-\w])class="dbt-box-inner")[^>]*?(?<![-\w])width="(\d+)"[^>]*/>'
         r'<g transform="translate\([^)]*\)">\s*<svg[^>]*width="([\d.]+)"',
         svg,
     )
@@ -1001,7 +1005,9 @@ def _title_ink_and_box(svg: str, kind: str = "title") -> _InkAndBox:
     subtree = group[0]
 
     box = re.search(
-        r'<rect class="dbt-box-outer"[^>]*y="([-\d.]+)"[^>]*height="([\d.]+)"', subtree
+        r'<rect(?=[^>]*(?<![-\w])class="dbt-box-outer")(?=[^>]*(?<![-\w])y="([-\d.]+)")'
+        r'(?=[^>]*(?<![-\w])height="([\d.]+)")',
+        subtree,
     )
     assert box, "no outer selection box on the title group"
     box_top = float(box.group(1))

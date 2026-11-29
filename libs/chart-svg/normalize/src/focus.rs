@@ -9,12 +9,12 @@ use crate::compile::CompileError;
 use crate::deps::Dependencies;
 use crate::index::BoardIndex;
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
-use diagnostic::diag;
+use diagnostic::{diag, refuse, Diagnostic};
 use model_core::Tri;
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
-/// `patch` narrowed to its `chart_focus`, when it names one; whether it was.
+/// `patch` narrowed to its `chart_focus`, when it names one; the key of the chart it kept.
 ///
 /// The chart is named as users see it (`index.public_ids`), as Python's `board.charts` is keyed.
 /// What Python resolves against the board or file that declares a chart is ported for the root
@@ -23,9 +23,9 @@ pub fn focus(
     patch: &mut Patch,
     index: &BoardIndex,
     all: &Dependencies,
-) -> Result<bool, CompileError> {
+) -> Result<Option<String>, CompileError> {
     let Tri::Value(named) = &patch.chart_focus else {
-        return Ok(false);
+        return Ok(None);
     };
     let found = index
         .public_ids
@@ -44,22 +44,22 @@ pub fn focus(
         }
     };
     if index.declared_below.contains(key.as_str()) {
-        return Err(CompileError::internal(
-            "chart_focus on a chart a nested board or another file declares",
-        ));
+        return Err(CompileError::Invalid(vec![Diagnostic::refused(refuse!(
+            "a `chart_focus` on a chart a nested board or another file declares is not supported"
+        ))]));
     }
     let needed = all
         .charts
         .get(key.as_str())
         .ok_or_else(|| CompileError::internal("a focused chart has no dependencies"))?;
     if needed.iter().any(|n| index.variable_boards.contains_key(n)) {
-        return Err(CompileError::internal(
-            "chart_focus on a chart that reads a variable a nested board declares",
-        ));
+        return Err(CompileError::Invalid(vec![Diagnostic::refused(refuse!(
+            "a `chart_focus` on a chart that reads a variable a nested board declares is not supported"
+        ))]));
     }
     patch.body.variables.retain(|name, _| needed.contains(name));
-    patch.body.layout = Some(LayoutAuthored::Rows(vec![LayoutItemAuthored::Chart(key)]));
+    patch.body.layout = Some(LayoutAuthored::Rows(vec![LayoutItemAuthored::Chart(key.clone())]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
-    Ok(true)
+    Ok(Some(key.as_str().to_string()))
 }

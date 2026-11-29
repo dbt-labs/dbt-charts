@@ -306,6 +306,15 @@ def suggest_close_query(
     return _suggest_close_match(query_name, available)
 
 
+def suggest_close_embedded_query(
+    ref: str,
+    available: Sequence[str] = (),
+    **_kwargs: object,  # type-state: object_annotation — hint_generator is called with every field of the code; the rest are heterogeneous and unread
+) -> str | None:
+    """Return a 'Did you mean X?' hint for a `queries.<name>` reference that names no query."""
+    return _suggest_close_match(ref, available)
+
+
 def suggest_close_chart(
     chart: str,
     available: Sequence[str] = (),

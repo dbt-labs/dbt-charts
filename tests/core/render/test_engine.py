@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import TypeAdapter
 
 from dbt_charts import _engine
 from dbt_charts.core.column_types import ColumnType
@@ -622,7 +623,9 @@ def test_the_engine_kpi_prints_the_text_board_to_dict_and_the_terminal_print(
 
 def _with_overlay_weight(weight: str | float) -> ResolvedStyle:
     overlay = _BOARD_RS.placeholder.overlay
-    font = overlay.font.model_copy(update={"weight": weight})
+    # A resolved font carries the weight validated: an authored 700 is 700.0.
+    resolved = TypeAdapter(str | float)
+    font = overlay.font.model_copy(update={"weight": resolved.validate_python(weight)})
     placeholder = _BOARD_RS.placeholder.model_copy(
         update={"overlay": overlay.model_copy(update={"font": font})}
     )
@@ -630,7 +633,7 @@ def _with_overlay_weight(weight: str | float) -> ResolvedStyle:
 
 
 @pytest.mark.parametrize(
-    ("weight", "attr"), [("bold", "bold"), (700, "700"), (500.0, "500.0")]
+    ("weight", "attr"), [("bold", "bold"), (700, "700.0"), (500.0, "500.0")]
 )
 def test_a_placeholder_font_weight_of_any_authored_kind_leaves_every_engine_chart_rendering(
     weight: str | float, attr: str
@@ -2062,3 +2065,25 @@ def test_the_engine_renders_a_bundled_geo_chart_through_the_python_payload(
 ) -> None:
     svg, _ = _native(chart_def, rows, width=600.0, height=400.0)
     assert svg.lstrip().startswith("<svg")
+
+
+def test_a_warning_the_detectors_report_is_dropped_not_unmapped() -> None:
+    from dbt_charts.core.render.engine import record_engine_warnings
+
+    record_engine_warnings(
+        "c",
+        300.0,
+        [{"code": "WARN-REDUNDANT-ENCODING", "params": {"chart_id": "c"}}],
+        None,
+        record_warnings=True,
+        measuring=False,
+    )
+    with pytest.raises(ValueError, match="unmapped warning WARN-NOT-A-CODE"):
+        record_engine_warnings(
+            "c",
+            300.0,
+            [{"code": "WARN-NOT-A-CODE", "params": {"chart_id": "c"}}],
+            None,
+            record_warnings=True,
+            measuring=False,
+        )

@@ -606,35 +606,6 @@ fn theme_and_extends(doc: &Doc) -> Diagnostic {
 fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(py_repr_deep)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        other => py_repr_deep(other),
-    }
-}
-
-fn py_repr_deep(v: &Value) -> String {
-    match v {
-        Value::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(py_repr_deep)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| format!("{}: {}", py_repr(&Value::from(k.as_str())), py_repr_deep(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
         other => py_repr(other),
     }
 }
@@ -664,7 +635,7 @@ fn render(template: &str, c: &Constraint, doc: &Doc) -> Result<String, Unanswera
                 };
                 let value = placeholder(name, c, doc)?;
                 out.push_str(&match repr {
-                    true => py_repr_deep(&value),
+                    true => py_repr(&value),
                     false => text(&value),
                 });
             }

@@ -1,10 +1,31 @@
 //! The stack grammar: a board's `stack` mode on d3-shape's stack, and the series order a stacked
 //! chart piles in.
 
+use board_model::style::bar::StackMode;
 use d3rs::stack::{stack, Offset, Order};
 use serde_json::Value;
 
+use crate::bound::TooltipEntry;
+use diagnostic::{diag, Diagnostic};
+use crate::formats::locale::d3_format;
 use crate::rows::{row_num, row_str};
+
+/// A stack's series as its legend lists them and its hover ranks them (`apply_legend_entry_order`,
+/// `tooltip_order_domain`): a vertical pile from the top down, a horizontal one left first, which is
+/// baseline first.
+pub fn stack_listed(baseline_first: &[String], vertical: bool) -> Vec<&str> {
+    let mut listed: Vec<&str> = baseline_first.iter().map(String::as_str).collect();
+    if vertical {
+        listed.reverse();
+    }
+    listed
+}
+
+/// A color split's bars in series-major paint order, each as `(series, band)`: every band of the first series,
+/// then of the next (`painted_series_bars`). A horizontal bar paints so; a vertical one reorders this to its rows.
+pub fn series_major(series: usize, bands: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..series).flat_map(move |series| (0..bands).map(move |band| (series, band)))
+}
 
 /// A board's `stack` mode on d3-shape's stack, `values[series][column]` with NaN
 /// for no datum, baseline series first, and each datum's `[start, end]` back.
@@ -23,11 +44,259 @@ pub fn grammar_stack(mode: &str, values: &[Vec<f64>]) -> Result<Vec<Vec<[f64; 2]
         "zero" => Ok(zero_stack(values)),
         "normalize" => Ok(normalized(values)),
         "center" => {
-            let columns = values.first().map_or(0, Vec::len);
-            Ok(centered(values, tallest_pile((0..columns).map(|j| values.iter().map(move |series| series[j])))))
+            Ok(centered(values, tallest_of(values)))
         }
         other => Err(format!("stack: unknown mode {other:?}")),
     }
+}
+
+/// The center stack's tallest pile per sign layer, which floats every column to the middle of the
+/// tallest. A chart holding both signs with a corner radius splits into a `>= 0` and a `< 0` layer
+/// (`_layers.py::emit_bar_layer`): each layer is a stack of its own, so each centers on its own tallest
+/// pile. A facet folds the tallest across its panels by building one over all of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CenterStack {
+    pub tallest: [f64; 2],
+    pub split: bool,
+}
+
+impl CenterStack {
+    /// Whether production splits the chart's bars by sign (`sign_layers`): a corner radius over values of both signs.
+    pub fn splits(radius: Option<f64>, values: impl IntoIterator<Item = f64>) -> bool {
+        let (mut up, mut down) = (false, false);
+        for v in values {
+            up |= v > 0.0;
+            down |= v < 0.0;
+        }
+        radius.is_some() && up && down
+    }
+
+    pub fn layer(&self, v: f64) -> usize {
+        usize::from(self.split && v < 0.0)
+    }
+
+    /// The tallest pile per layer across `groups`, each group the `(column, value)` of every row of one
+    /// panel: a pile sums every row of its column, not only the one a cell keeps.
+    pub fn over<K: std::hash::Hash + Eq, C: IntoIterator<Item = (K, f64)>>(groups: impl IntoIterator<Item = C>, split: bool) -> Self {
+        let mut center = Self { tallest: [0.0; 2], split };
+        for rows in groups {
+            let mut columns: std::collections::HashMap<K, Vec<f64>> = std::collections::HashMap::new();
+            for (column, v) in rows {
+                columns.entry(column).or_default().push(v);
+            }
+            for layer in 0..2 {
+                let piles = columns.values().map(|column| column.iter().copied().filter(|&v| center.layer(v) == layer));
+                center.tallest[layer] = center.tallest[layer].max(tallest_pile(piles));
+            }
+        }
+        center
+    }
+}
+
+/// `values[series][column]` (NaN for no datum) centered, each cell on its own sign layer's tallest pile.
+pub fn centered_by_layer(values: &[Vec<f64>], center: &CenterStack) -> Vec<Vec<[f64; 2]>> {
+    let layers: Vec<Vec<Vec<[f64; 2]>>> = (0..=usize::from(center.split))
+        .map(|layer| {
+            let kept: Vec<Vec<f64>> = values.iter().map(|series| series.iter().map(|&v| if center.layer(v) == layer { v } else { f64::NAN }).collect()).collect();
+            centered(&kept, center.tallest[layer])
+        })
+        .collect();
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, series)| series.iter().enumerate().map(|(j, &v)| layers[center.layer(v)][i][j]).collect())
+        .collect()
+}
+
+/// A normalized segment's hover entry, its share of the column (`%: 50%`); `None` for a segment with no share (NaN).
+pub fn share_entry(span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
+    let share = span[1] - span[0];
+    if share.is_nan() {
+        return Ok(None);
+    }
+    let value = d3_format(".0%", share).map_err(diag::err_internal)?;
+    Ok(Some(TooltipEntry { title: "%".into(), value }))
+}
+
+/// A bound stack: the series of one stacked chart piled over its columns (a bar's categories, an area's
+/// x values). The one law bar and area both read, so no family re-derives an offset, a pile or an order.
+///
+/// Rows of one `(series, column)` cell: the last wins the segment (production's `data_map` insert), while
+/// every row adds to the column's totals (`category_totals`) and to the center stack's piles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stack {
+    mode: StackMode,
+    order: Vec<String>,
+    values: Vec<Vec<f64>>,
+    spans: Vec<Vec<[f64; 2]>>,
+    label_spans: Option<Vec<Vec<[f64; 2]>>>,
+    totals: Vec<f64>,
+    positive: Vec<f64>,
+    negative: Vec<f64>,
+    tallest: f64,
+    drawn: Vec<f64>,
+}
+
+impl Stack {
+    /// `rows` as `(slot in order, column, value)`, `order` baseline first. A `center` stack floats on `center`:
+    /// the caller's, folded across a facet's panels or split by sign, else the tallest pile of `rows`
+    /// unsplit. When it splits, value labels keep the one both-signs stack over `rows`
+    /// (`stack_label_spans`). `none` is no stack and refuses by name (`grammar_stack`); a row outside `order`
+    /// or `columns` is a caller bug.
+    pub fn new(mode: StackMode, order: Vec<String>, columns: usize, rows: &[(usize, usize, f64)], center: Option<CenterStack>) -> Result<Self, String> {
+        let mut values = vec![vec![f64::NAN; columns]; order.len()];
+        let (mut totals, mut positive, mut negative) = (vec![0.0; columns], vec![0.0; columns], vec![0.0; columns]);
+        for &(slot, column, value) in rows {
+            values[slot][column] = value;
+            totals[column] += value;
+            positive[column] += value.max(0.0);
+            negative[column] += value.min(0.0);
+        }
+        let all_signs = || CenterStack::over([rows.iter().map(|&(_, column, value)| (column, value))], false);
+        let (spans, label_spans) = match (mode, center) {
+            (StackMode::Center, Some(center)) if center.split => (centered_by_layer(&values, &center), Some(centered_by_layer(&values, &all_signs()))),
+            (StackMode::Center, center) => (centered_by_layer(&values, &center.unwrap_or_else(all_signs)), None),
+            _ => (grammar_stack(mode.as_str(), &values)?, None),
+        };
+        let measured: Vec<(usize, [Option<f64>; 1])> = rows.iter().map(|&(_, column, value)| (column, [Some(value)])).collect();
+        let tallest = crate::plot::stack::max_total(measured.iter().map(|(column, measure)| (*column, measure.as_slice()))).unwrap_or(0.0);
+        let drawn = rows.iter().map(|&(_, _, value)| value).collect();
+        Ok(Self { mode, order, values, spans, label_spans, totals, positive, negative, tallest, drawn })
+    }
+
+    pub fn mode(&self) -> StackMode {
+        self.mode
+    }
+
+    /// A `center` stack floated on each group of columns' own tallest pile, not the tallest of all of them: Vega-Lite
+    /// stacks each panel of an area on its own data, while the scale spans them all.
+    ///
+    /// A value label still reads the span the stack floated on the tallest of all the groups: production places a faceted
+    /// funnel's labels there while its bars stand on their own panel's.
+    pub fn centered_by_group(&mut self, groups: &[std::ops::Range<usize>]) {
+        self.label_spans.get_or_insert_with(|| self.spans.clone());
+        for group in groups {
+            let values: Vec<Vec<f64>> = self.values.iter().map(|series| series[group.clone()].to_vec()).collect();
+            let measured: Vec<(usize, [Option<f64>; 1])> = values.iter().flat_map(|series| series.iter().enumerate().filter(|(_, v)| !v.is_nan()).map(|(column, v)| (column, [Some(*v)]))).collect();
+            let tallest = crate::plot::stack::max_total(measured.iter().map(|(column, measure)| (*column, measure.as_slice()))).unwrap_or(0.0);
+            for (slot, spans) in centered(&values, tallest).into_iter().enumerate() {
+                self.spans[slot][group.clone()].copy_from_slice(&spans);
+            }
+        }
+    }
+
+    /// The series, baseline first.
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    /// The drawn `[start, end]` of a cell: a share under `normalize`, floated under `center`. NaN where
+    /// the cell has no row.
+    pub fn span(&self, slot: usize, column: usize) -> [f64; 2] {
+        self.spans[slot][column]
+    }
+
+    /// Where a value label sits: a split center stack's both-signs span, else the drawn one.
+    pub fn label_span(&self, slot: usize, column: usize) -> [f64; 2] {
+        self.label_spans.as_ref().map_or(self.spans[slot][column], |spans| spans[slot][column])
+    }
+
+    /// The cell's raw value, beside its share under `normalize`. NaN where it has no row.
+    pub fn value(&self, slot: usize, column: usize) -> f64 {
+        self.values[slot][column]
+    }
+
+    /// The column's plain sum of every row, signs netted: the hover's total.
+    pub fn total(&self, column: usize) -> f64 {
+        self.totals[column]
+    }
+
+    /// The hover's group total (`_stack_group_total`): a `zero` pile's signed sum, absent once any column holds a
+    /// negative (`_wide_negative`), and a `normalize` pile's sum of magnitudes. A `center` pile has none. Cells are
+    /// the drawn ones: a null or missing cell adds nothing.
+    pub fn hover_total(&self, column: usize) -> Option<f64> {
+        let cells = || self.values.iter().map(|series| series[column]).filter(|v| !v.is_nan());
+        match self.mode {
+            StackMode::Zero if self.spans.iter().flatten().all(|span| span[0].is_nan() || span[0] >= 0.0) => Some(cells().sum()),
+            StackMode::Normalize => Some(cells().map(f64::abs).sum()),
+            _ => None,
+        }
+    }
+
+    /// The column's `(positive, negative)` piles: the sums of each sign's rows.
+    pub fn pile(&self, column: usize) -> (f64, f64) {
+        (self.positive[column], self.negative[column])
+    }
+
+    /// The tallest positive pile (`plot::stack::max_total`, `stacked_totals_max`): the top a `zero` or
+    /// `center` axis is flush with.
+    pub fn tallest(&self) -> f64 {
+        self.tallest
+    }
+
+    /// The lowest end the stack reaches, the axis's floor (`value_domain_and_ticks`): a `zero` stack's most
+    /// negative pile (`stack_reach`), where `center` and `normalize` piles start at 0.
+    pub fn floor(&self) -> f64 {
+        match self.mode {
+            StackMode::Zero => self.negative.iter().copied().fold(0.0, f64::min),
+            _ => 0.0,
+        }
+    }
+
+    /// Where a rail names each series, baseline first (`_stacked_midpoints`): the midpoint of its segment in the
+    /// last column that carries it, no later than the latest column whose total is at least `RAIL_MEATY_TOTAL` of
+    /// the median total, so a final period still filling in does not drag the rail onto it; else in the last column
+    /// that carries it at all. `None` for a series with no value anywhere. A thin or zero segment inside a full
+    /// column does not move the rail: the cascade nudges its label instead.
+    pub fn rail_anchors(&self) -> Vec<Option<f64>> {
+        let columns = self.totals.len();
+        let mut sorted = self.totals.clone();
+        sorted.sort_by(f64::total_cmp);
+        let limit = match sorted.get(columns / 2) {
+            Some(median) => self.totals.iter().rposition(|&total| total > 0.0 && total >= RAIL_MEATY_TOTAL * median).unwrap_or(columns - 1),
+            None => return vec![None; self.order.len()],
+        };
+        (0..self.order.len())
+            .map(|slot| {
+                let carries = |column: &usize| !self.values[slot][*column].is_nan();
+                let column = (0..=limit).rev().find(carries).or_else(|| (0..columns).rev().find(carries))?;
+                Some(rail_anchor(self.spans[slot][column]))
+            })
+            .collect()
+    }
+
+    /// Every row's value: the numbers the stacked ladder's floor reads (`_resolve_stacked_bar_ticks`).
+    pub fn drawn(&self) -> &[f64] {
+        &self.drawn
+    }
+}
+
+/// A stacked chart's endpoint-rail cascade range, `_stacked_y_domain` (`endpoint_labels.py`): `[0, max column total]`, or
+/// `[0, 1]` normalized, whatever domain is authored. The one copy: layout reads it off the bound rail.
+pub fn stacked_cascade_bounds(normalize: bool, max_col_total: f64) -> (f64, f64) {
+    (0.0, if normalize { 1.0 } else { max_col_total })
+}
+
+fn tallest_of(values: &[Vec<f64>]) -> f64 {
+    let columns = values.first().map_or(0, Vec::len);
+    tallest_pile((0..columns).map(|j| values.iter().map(move |series| series[j])))
+}
+
+/// A histogram series' links over one bin's rows, as the segments it stacks: one `(href, rows)` run per distinct
+/// href. A colored stack keeps the runs in the order their links first appear; a colorless one stacks them in
+/// descending href order (`histogram/bind.rs`).
+pub fn link_runs<H: Ord>(hrefs: impl IntoIterator<Item = H>, colored: bool) -> Vec<(H, usize)> {
+    let mut runs: Vec<(H, usize)> = Vec::new();
+    for href in hrefs {
+        match runs.iter_mut().find(|(run, _)| *run == href) {
+            Some((_, rows)) => *rows += 1,
+            None => runs.push((href, 1)),
+        }
+    }
+    if !colored {
+        runs.sort_by(|a, b| b.0.cmp(&a.0));
+    }
+    runs
 }
 
 /// The largest column sum of magnitudes, an absent (NaN) datum adding nothing: the
@@ -82,6 +351,9 @@ fn normalized(values: &[Vec<f64>]) -> Vec<Vec<[f64; 2]>> {
         })
         .collect()
 }
+
+/// The share of the median column total a column needs to anchor the rail.
+const RAIL_MEATY_TOTAL: f64 = 0.25;
 
 /// Where a rail label anchors on a stacked segment: its midpoint, or the raw zero
 /// stack's midpoint, 0, for a normalized segment with no share (`_stacked_midpoints`:
@@ -188,9 +460,54 @@ pub fn sorted_by_series_order(
     Ok(ordered)
 }
 
+/// A front bar this far past the leader's value (as a share of it) is a crossing.
+const CROSSING_MARGIN: f64 = 0.05;
+/// The share of compared categories that may hold a crossing before the leader stops being clear.
+const CROSSING_CAP: f64 = 0.30;
+
+/// The one series of a two-series chart that is clearly the bigger one, as its
+/// index in `color_domain`. Categories where both series hold a value of one
+/// sign are compared; the leader is larger in magnitude in more of them (an even
+/// split has none), and stays clear while the front series exceeds it by more
+/// than `CROSSING_MARGIN` in at most `CROSSING_CAP` of them.
+pub fn leading_series(color_domain: &[String], data_map: &std::collections::HashMap<(String, String), f64>) -> Option<usize> {
+    let [first, second] = color_domain else { return None };
+    let (mut wins, mut compared) = ([0usize; 2], 0usize);
+    let mut cells: Vec<(f64, f64)> = Vec::new();
+    for ((cat, series), a) in data_map {
+        if series != first {
+            continue;
+        }
+        let Some(b) = data_map.get(&(cat.clone(), second.clone())) else { continue };
+        if a * b <= 0.0 {
+            continue;
+        }
+        cells.push((a.abs(), b.abs()));
+        compared += 1;
+        match a.abs().total_cmp(&b.abs()) {
+            std::cmp::Ordering::Greater => wins[0] += 1,
+            std::cmp::Ordering::Less => wins[1] += 1,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    let leader = match wins[0].cmp(&wins[1]) {
+        std::cmp::Ordering::Greater => 0,
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => return None,
+    };
+    let crossings = cells
+        .iter()
+        .filter(|&&(a, b)| {
+            let (lead, front) = if leader == 0 { (a, b) } else { (b, a) };
+            front > lead * (1.0 + CROSSING_MARGIN)
+        })
+        .count();
+    (crossings <= (CROSSING_CAP * compared as f64).floor() as usize).then_some(leader)
+}
+
 /// A label's stem and trailing number (`P10` is `("p", 10)`, `Tier 3` is `("tier", 3)`); none for a label
 /// that is not one stem and a number.
-fn ranked_number(label: &str) -> Option<(String, u64)> {
+pub(crate) fn ranked_number(label: &str) -> Option<(String, u64)> {
     let split = label.find(|c: char| c.is_ascii_digit())?;
     let (stem, digits) = label.split_at(split);
     let number = digits.parse().ok()?;
@@ -335,6 +652,12 @@ mod grammar_stack_tests {
 
     const NAN: f64 = f64::NAN;
 
+    #[test]
+    fn a_stacked_rail_cascades_over_the_tallest_column_or_the_unit_share() {
+        assert_eq!(stacked_cascade_bounds(false, 150.0), (0.0, 150.0));
+        assert_eq!(stacked_cascade_bounds(true, 150.0), (0.0, 1.0));
+    }
+
     /// One column per entry of `columns`, one series per row: `values[series][column]`.
     fn series_major(columns: &[&[f64]]) -> Vec<Vec<f64>> {
         (0..columns[0].len()).map(|i| columns.iter().map(|column| column[i]).collect()).collect()
@@ -428,5 +751,96 @@ mod grammar_stack_tests {
     fn zero_piles_stack_each_key_in_item_order() {
         let got = zero_piles([("a", 2.0), ("b", 5.0), ("a", 3.0), ("a", -1.0)]);
         assert_eq!(got, vec![(0.0, 2.0), (0.0, 5.0), (2.0, 5.0), (-1.0, 0.0)]);
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+
+    fn order() -> Vec<String> {
+        vec!["a".into(), "b".into()]
+    }
+
+    /// Hand-derived from `grammar_stack` and production's `category_totals` / `stacked_totals_max`.
+    fn stack(cells: &[(usize, usize, f64)], mode: StackMode, center: Option<CenterStack>) -> Stack {
+        Stack::new(mode, order(), 2, cells, center).unwrap()
+    }
+
+    #[test]
+    fn zero_piles_each_column_with_its_totals_and_tallest() {
+        let stack = stack(&[(0, 0, 3.0), (1, 0, 4.0), (0, 1, 2.0), (1, 1, -1.0)], StackMode::Zero, None);
+        assert_eq!(stack.span(0, 0), [0.0, 3.0]);
+        assert_eq!(stack.span(1, 0), [3.0, 7.0]);
+        assert_eq!(stack.span(1, 1), [-1.0, 0.0]);
+        assert_eq!((stack.total(0), stack.total(1)), (7.0, 1.0));
+        assert_eq!(stack.pile(1), (2.0, -1.0));
+        assert_eq!(stack.tallest(), 7.0);
+        assert_eq!(stack_listed(stack.order(), true), ["b", "a"]);
+        assert_eq!(stack_listed(stack.order(), false), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_last_row_of_a_cell_wins_the_segment_while_every_row_adds_to_the_total() {
+        let stack = stack(&[(0, 0, 3.0), (0, 0, 5.0), (1, 0, 1.0)], StackMode::Zero, None);
+        assert_eq!(stack.value(0, 0), 5.0);
+        assert_eq!(stack.span(1, 0), [5.0, 6.0]);
+        assert_eq!(stack.total(0), 9.0);
+        assert_eq!(stack.tallest(), 9.0);
+    }
+
+    #[test]
+    fn the_floor_is_a_zero_stacks_most_negative_pile_and_zero_otherwise() {
+        let cells = [(0, 0, -2.0), (1, 0, -3.0), (0, 1, 4.0), (1, 1, -1.0)];
+        assert_eq!(stack(&cells, StackMode::Zero, None).floor(), -5.0);
+        assert_eq!(stack(&cells, StackMode::Center, None).floor(), 0.0);
+        assert_eq!(stack(&cells, StackMode::Normalize, None).floor(), 0.0);
+    }
+
+    #[test]
+    fn normalize_keeps_the_raw_value_beside_its_share() {
+        let stack = stack(&[(0, 0, 1.0), (1, 0, 3.0)], StackMode::Normalize, None);
+        assert_eq!(stack.span(0, 0), [0.0, 0.25]);
+        assert_eq!(stack.span(1, 0), [0.25, 1.0]);
+        assert_eq!((stack.value(0, 0), stack.value(1, 0)), (1.0, 3.0));
+        assert!(stack.span(0, 1)[1].is_nan() && stack.value(0, 1).is_nan());
+    }
+
+    #[test]
+    fn center_floats_on_the_tallest_pile_of_every_row() {
+        // Column 0 holds a repeated cell: its pile is 4 + 3 + 2, which the last-row-wins matrix would read as 5, centering column 1 at [0, 6] instead.
+        let cells = [(0, 0, 4.0), (0, 0, 3.0), (1, 0, 2.0), (0, 1, 6.0)];
+        let stack = stack(&cells, StackMode::Center, None);
+        assert_eq!(stack.span(0, 1), [1.5, 7.5]);
+    }
+
+    #[test]
+    fn a_sign_split_center_floats_each_layer_on_its_own_tallest_and_labels_keep_both_signs() {
+        let cells = [(0, 0, 4.0), (1, 0, 2.0), (0, 1, 6.0), (1, 1, -2.0)];
+        let joined = stack(&cells, StackMode::Center, None);
+        assert_eq!(joined.span(0, 1), [0.0, 6.0]);
+        assert_eq!(joined.span(0, 0), [1.0, 5.0]);
+        assert_eq!(joined.label_span(0, 0), joined.span(0, 0));
+        let split = CenterStack::over([cells.iter().map(|&(_, column, v)| (column, v))], true);
+        assert_eq!(split.tallest, [6.0, 2.0]);
+        let split = stack(&cells, StackMode::Center, Some(split));
+        assert_eq!(split.span(0, 1), [0.0, 6.0]);
+        assert_eq!(split.span(1, 1), [0.0, 2.0]);
+        assert_eq!(split.label_span(1, 1), joined.span(1, 1));
+        assert_ne!(split.span(1, 1), split.label_span(1, 1));
+    }
+
+    #[test]
+    fn a_folded_center_floats_on_the_tallest_across_panels() {
+        let panel = |rows: &[(usize, f64)]| rows.to_vec();
+        let folded = CenterStack::over([panel(&[(0, 4.0)]), panel(&[(0, 10.0)])], false);
+        assert_eq!(folded.tallest, [10.0, 0.0]);
+        let stack = stack(&[(0, 0, 4.0)], StackMode::Center, Some(folded));
+        assert_eq!(stack.span(0, 0), [3.0, 7.0]);
+    }
+
+    #[test]
+    fn a_nonstack_refuses() {
+        assert!(Stack::new(StackMode::None, order(), 1, &[], None).is_err());
     }
 }

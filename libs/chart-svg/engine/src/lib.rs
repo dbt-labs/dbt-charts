@@ -18,6 +18,7 @@
 //! A failed chart reports its error at each placement, as production does.
 
 mod compose;
+mod custom_card;
 mod facts;
 pub mod host;
 pub mod plan;
@@ -37,7 +38,7 @@ use bind::board::ChartStyles;
 use bind::run::RunResult;
 use board_model::board::Board;
 use board_model::ids::{ChartId, ItemId};
-use diagnostic::Diagnostic;
+use diagnostic::{codes, Diagnostic};
 use layout::geom::Rect;
 use measure::shaped::FontBook;
 
@@ -74,14 +75,18 @@ pub fn render_board(board: &Board, styles: &ChartStyles, run: &RunResult, book: 
 }
 
 fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &FontBook, facts: &mut impl EngineFacts) -> Result<Rendered, Diagnostic> {
+    run.env.template_spent.store(0, std::sync::atomic::Ordering::Relaxed);
     let reads_data = texts::reading_data(board);
-    let filled = texts::filled(board, styles, run, &*facts)?;
+    let texts::Filled { board: filled, templated } = texts::filled(board, styles, run, &*facts)?;
     let board = &filled;
     let mut bound = bind::bind(board, styles, run)?;
     // A chart the slots cannot place, or whose family's plan or draw refuses, is that chart's refusal,
     // as one the bind cannot read is: the rest of the board is laid out and drawn without it.
+    // Each attempt redraws every custom chart, so each starts from what the texts charged.
+    let texts_spent = run.env.template_spent.load(std::sync::atomic::Ordering::Relaxed);
     let (laid, boxes, nodes, drawn) = loop {
-        match lay_out_and_draw(board, styles, &bound, &reads_data, run, book, &*facts) {
+        run.env.template_spent.store(texts_spent, std::sync::atomic::Ordering::Relaxed);
+        match lay_out_and_draw(board, styles, &bound, &reads_data, &templated, run, book, &*facts) {
             Ok(done) => break done,
             Err(refusal) => refuse_chart(board, styles, &mut bound, refusal)?,
         }
@@ -95,7 +100,10 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
         })
         .collect();
     diagnostics.extend(laid.diagnostics.iter().cloned());
-    diagnostics.extend(bound.diagnostics.iter().cloned());
+    // A chart that raised production's error at its card's width draws nothing else, and no warning of its own; a render-time
+    // detector that reads only the resolved chart (`WARN-BAR-CENTERED-NO-BASELINE`) still runs, so a centered stack keeps its.
+    let raised: Vec<&str> = drawn.iter().filter(|d| [&codes::ERR_MULTIPLES_ENDPOINT_LABELS, &codes::ERR_ENDPOINT_LABELS_UNORDERABLE_SORT, &codes::ERR_ENDPOINT_LABELS_NEGATIVE_STACK].iter().any(|code| d.code == code.id)).filter_map(|d| d.params.get("chart_id")?.as_str()).collect();
+    diagnostics.extend(bound.diagnostics.iter().filter(|d| !d.params.get("chart_id").and_then(serde_json::Value::as_str).is_some_and(|id| raised.contains(&id))).cloned());
     diagnostics.extend(drawn);
     Ok(Rendered {
         charts: host::chart_svgs(&nodes),
@@ -106,19 +114,13 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
 
 type Drawn = (layout::board::assemble::Laid, Vec<(ItemId, ChartId, Rect)>, Vec<scene::Node>, Vec<Diagnostic>);
 
-fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<Drawn, Diagnostic> {
-    let slots = slot::plan(board, styles, bound, reads_data, facts)?;
-    let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book))?;
-    // A wrapped title the row's band moves after sizing (quirk class Q2g's law) refuses its chart,
-    // whose error card keeps the board drawn. The band is the one this layout measured, so the
-    // refusal comes before any chart draws: a refusal raised while drawing would lay the row out
-    // again without that chart's title, and the band the chart is drawn in would not be production's.
-    if let Some(placed) = laid.charts().into_iter().find(|placed| placed.deferred && !matches!(bound.charts().get(&placed.item).map(|c| &c.family), Some(Err(_)))) {
-        let refusal = diagnostic::refuse!("a title its untitled wrapper board shifts onto its row's title band is not supported");
-        return Err(slot::scoped(&placed.item, Diagnostic::refused(refusal)));
-    }
+#[allow(clippy::too_many_arguments)]
+fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, templated: &BTreeMap<String, String>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<Drawn, Diagnostic> {
+    let slots = slot::plan(board, styles, bound, reads_data, run, facts)?;
+    let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
+    let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
     let mut boxes = compose::boxes(board, &laid, &slots, bound.drawn());
-    let (nodes, drawn, pie_heights) = compose::board(board, bound, &slots, &laid, run, facts, book)?;
+    let (nodes, drawn, pie_heights) = compose::board(board, bound, &slots, &laid, run, pictures, facts, book)?;
     for (item, _, rect) in &mut boxes {
         if let Some(height) = pie_heights.get(item) {
             rect.height = *height;
@@ -127,15 +129,28 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
     Ok((laid, boxes, nodes, drawn))
 }
 
-/// The refusal tagged with one placement (`slot::scoped`), made that chart's failure; any other error
-/// is the board's.
+/// The error tagged with one placement (`slot::scoped`), made that chart's failure at every placement: production
+/// fails a chart by its id, so once it fails anywhere it fails everywhere. An error with no placement is the board's.
 fn refuse_chart(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, refusal: Diagnostic) -> Result<(), Diagnostic> {
     let placement = match refusal.params.get("placement") {
-        Some(serde_json::Value::String(placement)) if refusal.code == diagnostic::codes::ERR_ENGINE_REFUSED.id => placement.clone(),
+        Some(serde_json::Value::String(placement)) => placement.clone(),
         _ => return Err(refusal),
     };
-    let drawn = bound.drawn().charts(board).map_err(|e| diagnostic::diag::err_internal(format!("{e:?}")))?;
-    let (at, id) = drawn.into_iter().find(|(at, _)| at.to_string() == placement).ok_or_else(|| diagnostic::diag::err_internal(format!("no chart is placed at {placement}")))?;
+    let drawn = bound.drawn().charts(board);
+    let (_, id) = drawn.iter().find(|(at, _)| at.to_string() == placement).ok_or_else(|| diagnostic::diag::err_internal(format!("no chart is placed at {placement}")))?;
+    // The placement only routes the error here; production's error carries none.
+    let mut refusal = refusal;
+    if refusal.code != diagnostic::codes::ERR_ENGINE_REFUSED.id {
+        refusal.params.remove("placement");
+    }
     let failure = bind::board::refusal_failure(styles, id, refusal)?;
-    bound.fail(&at, failure).map_err(|e| diagnostic::diag::err_internal(format!("{e:?}")))
+    for (at, _) in drawn.iter().filter(|(_, chart)| chart == id) {
+        bound.fail(at, failure.clone()).map_err(|e| diagnostic::diag::err_internal(format!("{e:?}")))?;
+        if bind::checks::raised_at_render(&failure.diagnostic) {
+            if let Some(legend) = bind::board::held_legend(board, styles, at, id)? {
+                bound.note_held_legend(at.clone(), legend);
+            }
+        }
+    }
+    Ok(())
 }

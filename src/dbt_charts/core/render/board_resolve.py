@@ -32,6 +32,7 @@ from dbt_charts.core.execute.chart_resolution import resolve_chart_with_runtime_
 from dbt_charts.core.render.board_variables import board_data_provider
 from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
 from dbt_charts.core.render.conditions import item_is_drawn
+from dbt_charts.core.render.engine_cell import note_derived_formats
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.prose import plan_board_prose
 from dbt_charts.core.render.variables_resolve import linked_variable_options
@@ -309,6 +310,7 @@ def build_resolved_board(
             board.regional.week_start,
             board.regional.zone,
             language=board.regional.resolved_language,
+            stated_week_start=board.regional.stated_week_start,
         ),
         board_clock(board.clock(results.rendered_at)),
     ):
@@ -377,7 +379,7 @@ def _build_resolved_board(
         with_category_colors,
     )
     from dbt_charts.core.execute.chart_resolution import with_bound_channels
-    from dbt_charts.core.execute.column_formats import with_dbt_column_formats
+    from dbt_charts.core.execute.column_formats import dbt_column_formats
     from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
 
     board = with_bound_channels(board, results, variables)
@@ -398,7 +400,8 @@ def _build_resolved_board(
             default_view,
         ),
     )
-    board = with_dbt_column_formats(board, results, variables)
+    board, derived_formats = dbt_column_formats(board, results, variables)
+    note_derived_formats(board, derived_formats)
 
     # Each layout placement is resolved at its own final width. One authored
     # chart may appear in several slots whose finalized presentation differs.

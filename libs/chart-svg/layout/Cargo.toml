@@ -20,15 +20,23 @@ indexmap = "2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libm = "0.2.16"
 regex = "1"
+column-types = { path = "../column-types" }
 scene = { path = "../scene" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 md-5 = "0.11.0"
 sha2 = "0.10"
+roxmltree = { version = "0.20", optional = true }
+
+[features]
+test-support = ["dep:roxmltree"]
 
 [dev-dependencies]
 print = { path = "../print" }
 board-model = { path = "../board-model", features = ["fixtures"] }
 bind = { path = "../bind", features = ["test-support"] }
+yaml = { path = "../yaml" }
+roxmltree = "0.20"
+chart-renderer = { path = "../chart-renderer" }
 diagnostic = { path = "../diagnostic", features = ["test-support"] }
 

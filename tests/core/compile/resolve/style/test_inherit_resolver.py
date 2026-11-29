@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from dbt_charts.core.compile.config import get_theme_style, reset_config
 from dbt_charts.core.compile.models.primitives import FontStyle
@@ -437,3 +437,45 @@ def test_inherited_cross_field_invalidity_still_raises() -> None:
         match="log.base is only meaningful with type: log",
     ):
         apply_inherit(merged, graph)
+
+
+def test_container_inheritance_from_the_root_font_takes_the_target_fields() -> None:
+    """A family subtitle patch that sets no font fills it from ``Style.font``, whose
+    root-only ``emoji`` the nested font does not declare."""
+    base = get_theme_style("clarity")
+    title_field = type(base.charts.bar).model_fields["title"]
+    title = TypeAdapter(title_field.rebuild_annotation()).validate_python(
+        {"subtitle": {"max_lines": "all"}}
+    )
+    merged = base.model_copy(
+        update={
+            "charts": base.charts.model_copy(
+                update={"bar": base.charts.bar.model_copy(update={"title": title})}
+            )
+        }
+    )
+
+    result = apply_inherit(merged, get_inherit_graph())
+
+    font = result.charts.bar.title.subtitle.font
+    assert font.family == base.font.family
+    assert font.size == base.font.size
+
+
+def test_container_inheritance_from_a_mark_stroke_takes_the_annotation_fields() -> None:
+    """A set mark stroke fills the band annotation's stroke with the fields an
+    annotation stroke has, leaving the mark's ``cap`` and ``join`` behind."""
+    base = get_theme_style("clarity")
+    rect_field = type(base.charts.marks).model_fields["rect"]
+    rect = TypeAdapter(rect_field.rebuild_annotation()).validate_python(
+        {"stroke": {"color": "#a1b2c3", "width": 2, "cap": "round", "join": "round"}}
+    )
+    marks = base.charts.marks.model_copy(update={"rect": rect})
+    merged = base.model_copy(
+        update={"charts": base.charts.model_copy(update={"marks": marks})}
+    )
+
+    result = apply_inherit(merged, get_inherit_graph())
+
+    stroke = result.annotations.band.marks.rect.stroke
+    assert (stroke.color, stroke.width) == ("#a1b2c3", 2)

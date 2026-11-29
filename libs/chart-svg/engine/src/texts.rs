@@ -14,7 +14,7 @@ use board_model::board::layout::{items, Layout, LayoutItem};
 use board_model::board::{Board, BoardBody};
 use board_model::ids::{BoardId, ItemId};
 use bind::board::ChartStyles;
-use diagnostic::{refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use layout::board::prose::has_template_syntax;
 
 use crate::facts::EngineFacts;
@@ -54,13 +54,43 @@ pub(crate) fn reading_data(board: &Board) -> BTreeMap<ItemId, ReadsData> {
     out
 }
 
+/// A board with its words filled, and the filled words of each drawn title and text whose template builds a
+/// project image path, to the first such path (`layout::board::prose::Pictures::templated`).
+pub(crate) struct Filled {
+    pub board: Board,
+    pub templated: BTreeMap<String, String>,
+}
+
+/// Whether each drawn title's and text's words build a project image path, by the words layout reads them as.
+#[derive(Default)]
+struct Verdicts(BTreeMap<String, Option<String>>);
+
+impl Verdicts {
+    /// The verdict on `authored` filled to `filled`, under `read`, the words layout reads.
+    fn record(&mut self, authored: &str, filled: &str, read: &str) -> Result<(), Diagnostic> {
+        let verdict = layout::board::prose::templated_image(authored, filled);
+        match self.0.get(read) {
+            Some(known) if *known != verdict => Err(diag::err_internal(format!(
+                "two drawn texts fill to the words {read:?}, one writing its project image out and one building it"
+            ))),
+            _ => {
+                self.0.insert(read.to_string(), verdict);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// `board`, with each title and text that carries template syntax replaced by its filled words.
-pub(crate) fn filled(board: &Board, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<Board, Diagnostic> {
+pub(crate) fn filled(board: &Board, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<Filled, Diagnostic> {
+    let drawn = bind::board::drawn_set(board, styles, run)?;
     let mut shown = BTreeSet::new();
-    drawn_boards(&board.body, &ItemId::root(), &bind::board::drawn_set(board, styles, run)?, &mut shown);
+    drawn_boards(&board.body, &ItemId::root(), &drawn, &mut shown);
     let mut board = board.clone();
-    fill(&mut board.body, &shown, styles, run, facts)?;
-    Ok(board)
+    let mut verdicts = Verdicts::default();
+    fill(&mut board.body, &shown, &drawn, styles, run, facts, &mut verdicts)?;
+    let templated = verdicts.0.into_iter().filter_map(|(words, url)| Some((words, url?))).collect();
+    Ok(Filled { board, templated })
 }
 
 /// The id of every board `drawn` draws: `body` unless it is a collapsed section, and the nested
@@ -70,9 +100,8 @@ fn drawn_boards(body: &BoardBody, at: &ItemId, drawn: &DrawnSet, out: &mut BTree
         return;
     }
     out.insert(body.id.clone());
-    let open = drawn.active_tab(&body.id);
     for placement in items(body, at) {
-        if open.is_some_and(|open| placement.pane.first() != Some(&open)) || drawn.is_hidden(&placement.id) {
+        if !drawn.in_open_tab(&body.id, &placement.pane) || drawn.is_hidden(&placement.id) {
             continue;
         }
         if let LayoutItem::Board(nested) = placement.item {
@@ -81,54 +110,71 @@ fn drawn_boards(body: &BoardBody, at: &ItemId, drawn: &DrawnSet, out: &mut BTree
     }
 }
 
-fn fill(body: &mut BoardBody, shown: &BTreeSet<BoardId>, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<(), Diagnostic> {
+fn fill(body: &mut BoardBody, shown: &BTreeSet<BoardId>, drawn: &DrawnSet, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts, verdicts: &mut Verdicts) -> Result<(), Diagnostic> {
+    // Production decides a title and a text by what the author wrote (`if board.title:`; the model
+    // holds no authored empty one), so one a template fills to nothing is still drawn, as an empty
+    // heading or text.
     if !shown.contains(&body.id) {
-        return Ok(());
+        return fill_layout(&mut body.layout, shown, drawn, styles, run, facts, verdicts);
     }
     if let Some(title) = &body.title {
-        if has_template_syntax(title.as_str()) {
-            body.title = Some(nonempty(words(title.as_str(), body, styles, run, facts)?)?.try_into().map_err(|_| refuse!("a filled board title is not a display text"))?);
+        let filled = if has_template_syntax(title.as_str()) { words(title.as_str(), facts.style(body)?, styles, run)? } else { title.as_str().to_string() };
+        verdicts.record(title.as_str(), &filled, &filled)?;
+        if filled != title.as_str() {
+            body.title = Some(filled.try_into().map_err(|_| diag::err_internal("a filled board title is not a display text"))?);
         }
     }
     if let Some(text) = &body.text {
-        if has_template_syntax(text.as_str()) {
-            body.text = Some(nonempty(words(text.as_str(), body, styles, run, facts)?)?.try_into().map_err(|_| refuse!("a filled board text is not markdown"))?);
+        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), facts.style(body)?, styles, run)? } else { text.as_str().to_string() };
+        let linked = bind::links::rewrite_board_links(&filled, run.env.link_context.as_ref());
+        verdicts.record(text.as_str(), &filled, &linked)?;
+        if linked != text.as_str() {
+            body.text = Some(linked.try_into().map_err(|_| diag::err_internal("a filled board text is not markdown"))?);
         }
     }
-    fill_layout(&mut body.layout, shown, styles, run, facts)
+    fill_open_pane(&mut body.layout, &body.id, drawn, styles, run, facts, verdicts)?;
+    fill_layout(&mut body.layout, shown, drawn, styles, run, facts, verdicts)
+}
+
+/// Production resolves the open tab's pane alone, its own text included, and the open pane of a tabs layout written in it.
+fn fill_open_pane(layout: &mut Layout, owner: &BoardId, drawn: &DrawnSet, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts, verdicts: &mut Verdicts) -> Result<(), Diagnostic> {
+    let (Layout::Tabs(tabs), Some(open)) = (layout, drawn.active_tab(owner)) else { return Ok(()) };
+    let pane = owner.pane(open);
+    let tab = &mut tabs[open].body;
+    if let Some(text) = &tab.text {
+        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), facts.pane_style(&pane)?, styles, run)? } else { text.as_str().to_string() };
+        verdicts.record(text.as_str(), &filled, &filled)?;
+        if filled != text.as_str() {
+            tab.text = Some(filled.try_into().map_err(|_| diag::err_internal("a filled tab text is not markdown"))?);
+        }
+    }
+    fill_open_pane(&mut tab.layout, &pane, drawn, styles, run, facts, verdicts)
 }
 
 /// Every nested board a layout holds, a tab pane's included; `fill` passes over the ones not drawn.
-fn fill_layout(layout: &mut Layout, shown: &BTreeSet<BoardId>, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<(), Diagnostic> {
+fn fill_layout(layout: &mut Layout, shown: &BTreeSet<BoardId>, drawn: &DrawnSet, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts, verdicts: &mut Verdicts) -> Result<(), Diagnostic> {
     let items: Vec<&mut LayoutItem> = match layout {
         Layout::Rows(items) | Layout::Cols(items) => items.iter_mut().collect(),
         Layout::Grid(grid) => grid.items.iter_mut().map(|cell| &mut cell.item).collect(),
         Layout::Tabs(tabs) => {
             for tab in tabs.values_mut() {
-                fill_layout(&mut tab.body.layout, shown, styles, run, facts)?;
+                fill_layout(&mut tab.body.layout, shown, drawn, styles, run, facts, verdicts)?;
             }
             Vec::new()
         }
     };
     for item in items {
         if let LayoutItem::Board(nested) = item {
-            fill(&mut nested.body, shown, styles, run, facts)?;
+            fill(&mut nested.body, shown, drawn, styles, run, facts, verdicts)?;
         }
     }
     Ok(())
 }
 
-/// Production draws a title or text by what its author wrote: one that fills to nothing still draws its
-/// heading or header, which an empty one, here the same as none, would not.
-fn nonempty(filled: String) -> Result<String, Diagnostic> {
-    if filled.is_empty() {
-        return Err(Diagnostic::refused(refuse!("a board's title or text whose template fills to nothing is not supported")));
-    }
-    Ok(filled)
-}
-
 /// `text` of `body` rendered against the variables and the results of the queries it reads.
-fn words(text: &str, body: &BoardBody, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<String, Diagnostic> {
+fn words(text: &str, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult) -> Result<String, Diagnostic> {
     let queries = bind::display_text::text_datasets(text, None, styles, run)?;
-    bind::display_text::render_text(text, &run.variables, &queries, &bind::formats::aliases_patch(&facts.style(body)?.formats))
+    let words = bind::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &bind::formats::aliases_patch(&style.formats))?;
+    run.env.charge_text(text, &words)?;
+    Ok(words)
 }

@@ -233,3 +233,15 @@ def test_normalize_stack_pinned_low_end_past_one_is_an_error() -> None:
             [{"x": i % 3, "s": f"s{i % 2}", "val": i + 1} for i in range(6)],
         )
     assert err.value.code.code == "ERR-DOMAIN-OPEN-END-INVERTED"
+
+
+@pytest.mark.parametrize("domain", [["a", "b"], ["2024-01-01", "2024-12-31"]])
+def test_scatter_text_y_domain_is_an_error(domain: list[str]) -> None:
+    with pytest.raises(CompilationError) as err:
+        _axis_y(
+            {"type": "scatter", "style": _domain_style(domain)},
+            [{"x": i, "val": i} for i in range(5)],
+        )
+    assert err.value.code.code == "ERR-AXIS-DOMAIN-NOT-NUMBERS"
+    assert err.value.fields["chart_id"] == "t"
+    assert err.value.fields["domain"] == f"[{domain[0]}, {domain[1]}]"

@@ -195,23 +195,30 @@ pub enum SparkSpec {
 }
 
 /// A block's colors are its `color` and the plain-string colors beside it: the `thresholds` values
-/// and the `background`. Each resolves as a token slot does; a string that is no token stays.
+/// and the `background`. `color` resolves as a token slot does. The plain strings are `str` in
+/// production, whose walk resolves one only when it has a color token's shape: no bare role, and
+/// an unknown word stays rather than refusing.
 impl model_core::TokenBlock for SparkSpec {
     fn resolve_block(
         &mut self,
-        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
-    ) -> Result<(), String> {
+        f: &mut model_core::Resolve<'_>,
+    ) -> Result<(), model_core::ColorRefusal> {
         let Self::Block(block) = self else {
             return Ok(());
         };
-        model_core::TokenSlot::resolve_tokens(&mut block.color, f)?;
-        let mut plain: Vec<&mut String> = block.thresholds.values_mut().flatten().collect();
-        if let model_core::Tri::Value(background) = &mut block.background {
-            plain.push(background);
+        model_core::TokenSlot::resolve_tokens(&mut block.color, f).map_err(|e| e.under("color"))?;
+        for (key, values) in &mut block.thresholds {
+            for text in values.iter_mut().filter(|t| color::is_color_token(t)) {
+                if let Some(resolved) = f(text).map_err(|e| e.under(key).under("thresholds"))? {
+                    *text = resolved;
+                }
+            }
         }
-        for text in plain {
-            if let Some(resolved) = f(text)? {
-                *text = resolved;
+        if let model_core::Tri::Value(text) = &mut block.background {
+            if color::is_color_token(text) {
+                if let Some(resolved) = f(text).map_err(|e| e.under("background"))? {
+                    *text = resolved;
+                }
             }
         }
         Ok(())
@@ -229,8 +236,27 @@ impl Spell for SparkSpec {
 
 impl ReadScalar for SparkSpec {
     fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
-        if matches!(node.kind, model_core::Kind::Map(_)) {
-            return SparkConfig::whole(node, cx).map(|b| Self::Block(Box::new(b)));
+        if let model_core::Kind::Map(block) = &node.kind {
+            let config = SparkConfig::whole(node, cx);
+            // `thresholds` is `dict[int | float, str]`: a key Python's `float()` reads as none fails the block, and the union
+            // reports the literal branch beside the model's own error for each such key.
+            let Some(thresholds) = block.get("thresholds").and_then(|entry| match &entry.value.kind {
+                model_core::Kind::Map(keys) => Some(keys),
+                _ => None,
+            }) else {
+                return config.map(|b| Self::Block(Box::new(b)));
+            };
+            let unread: Vec<&String> = thresholds.keys().filter(|key| d3rs::py_str::py_float(key).is_none()).collect();
+            if unread.is_empty() {
+                return config.map(|b| Self::Block(Box::new(b)));
+            }
+            cx.literal_branch_error(node, SparkType::VALUES);
+            for key in unread {
+                let message = format!("Input should be a valid integer, unable to parse string as an integer (got: {})", diagnostic::py_str_repr(key));
+                let hint = format!("`[key]` expects an integer; received a string: {}.", diagnostic::py_str_repr(key));
+                cx.branch_error(node, &["SparkConfig", "thresholds", key, "[key]"], message, Some(hint));
+            }
+            return None;
         }
         SparkType::read(node, cx).map(Self::Type)
     }
@@ -1250,7 +1276,7 @@ pub struct SupportTableStyle {
     /// Support_table font style overrides. Its `color` also takes `auto`: a
     /// per-series cell paints in its series' dark ink and every other cell in
     /// `neutral_color`; a color paints every cell.
-    #[model(inherit_slot = "Style.charts.font")]
+    #[model(inherit_slot = "Style.charts.font", color_keywords_at(to = "color", with = "crate::palette::is_auto_keyword"))]
     pub font: FontStyle,
     /// Ink for cells that belong to no series (totals, source columns, labels)
     /// when `font.color` is 'auto'.

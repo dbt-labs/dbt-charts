@@ -81,6 +81,8 @@
 //! The first use of a ref decides its entry, and a ref the project declares is in `project` only.
 //! Which of the two a name resolves to is execute's resolver's call, not the plan's.
 
+pub mod links;
+
 use board_model::board::layout::{Layout, LayoutItem};
 use board_model::board::value::Visible;
 use board_model::board::{items, Board, BoardBody};

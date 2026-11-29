@@ -139,8 +139,52 @@ pub struct NamedFont {
 /// The registry pass `cascade::expand` calls after folding each `extends` chain.
 pub mod hook {
     use super::NamedFontPatch;
+    use crate::style::board::EmojiMode;
+    use crate::style::style::StylePatch;
     use indexmap::IndexMap;
     use model_core::{Refused, Tri};
+
+    /// The leaf [`family_ctx`] reads.
+    pub const FAMILY_FROM: &[&str] = &["font.emoji"];
+
+    /// The emoji family the board's `font.emoji` mode puts in every font stack.
+    pub fn family_ctx(style: &StylePatch) -> Option<&'static str> {
+        style.font.emoji.as_ref().and_then(emoji_family)
+    }
+
+    /// `_EMOJI_MODE_TO_FAMILY`: the bundled emoji family `mode` draws with; `system-default` and
+    /// `disabled` add none.
+    pub fn emoji_family(mode: &EmojiMode) -> Option<&'static str> {
+        match mode {
+            EmojiMode::Monochrome => Some("Noto Emoji"),
+            EmojiMode::SystemDefault | EmojiMode::Disabled => None,
+        }
+    }
+
+    /// `insert_emoji_family`: `family` with `emoji` quoted after its primary font, or appended to a
+    /// stack of one font; `None` for a stack that already names it. Commas are read as separators,
+    /// never as part of a quoted name.
+    pub fn family(emoji: &str, family: &str) -> Option<String> {
+        if family.contains(emoji) {
+            return None;
+        }
+        let mut out = String::with_capacity(family.len() + emoji.len() + 4);
+        let (primary, rest) = family.split_once(',').map_or((family, None), |(primary, rest)| (primary, Some(rest)));
+        out.push_str(primary);
+        out.push_str(", '");
+        out.push_str(emoji);
+        out.push('\'');
+        if let Some(rest) = rest {
+            out.push(',');
+            out.push_str(rest);
+        }
+        Some(out)
+    }
+
+    /// `family` as it was before [`family`] put `emoji` in it: the entry a font registry holds as authored.
+    pub fn without_emoji(emoji: &str, family: &str) -> String {
+        family.replacen(&format!(", '{emoji}'"), "", 1)
+    }
 
     /// Python's `_RAMP_LEVELS`: these two entries take a `sizes` ramp, never a `size`.
     const RAMPS: [(&str, &str); 2] = [("heading", "H1-H6"), ("section", "H2-H6")];
@@ -156,12 +200,12 @@ pub mod hook {
                 continue;
             };
             if let Some(Tri::Value(size)) = fonts.get(name).map(|e| &e.size) {
-                refused.push(Refused {
-                    at: "fonts",
-                    why: format!(
+                refused.push(Refused::other(
+                    "fonts",
+                    format!(
                         "The '{name}' font takes sizes ({ramp}), not size, but inherits size {size:?} from '{from}'."
                     ),
-                });
+                ));
             }
         }
     }

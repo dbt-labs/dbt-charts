@@ -127,6 +127,16 @@ fn parse_image_attrs(attrs: Option<&str>) -> (Option<f64>, Option<f64>) {
     (width, height)
 }
 
+/// CPython's `sys.get_int_max_str_digits()` default: `int()` of a longer digit
+/// string, and `str()` of a longer int, raise `ValueError`.
+pub const PY_INT_MAX_STR_DIGITS: usize = 4300;
+
+/// `str(int(digits))`: leading zeros dropped, `"0"` kept.
+fn canonical_decimal(digits: &str) -> String {
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() }
+}
+
 pub struct MarkdownParser;
 
 impl MarkdownParser {
@@ -496,7 +506,7 @@ impl MarkdownParser {
         let mut items: Vec<ListItem> = Vec::new();
         let mut i = start;
         let mut base_indent: Option<usize> = None;
-        let mut start_num = Start::Number(1);
+        let mut start_num = Start::Number("1".to_string());
 
         while let Some(line) = lines.get(i) {
 
@@ -519,9 +529,10 @@ impl MarkdownParser {
                         base_indent = Some(indent);
                         if is_ordered {
                             let digits = ascii_digits(&caps[2]);
-                            start_num = match digits.parse() {
-                                Ok(number) => Start::Number(number),
-                                Err(_) => Start::TooLarge(digits),
+                            start_num = if digits.len() > PY_INT_MAX_STR_DIGITS {
+                                Start::TooLarge(digits)
+                            } else {
+                                Start::Number(canonical_decimal(&digits))
                             };
                         }
                     }
@@ -902,11 +913,12 @@ pub fn parse(text: &str) -> Document {
 }
 
 /// Why [`rewrite_text_images`] gave no text: the resolver refused an image, or the rewritten text
-/// no longer parses to the blocks the destinations' rewrite gives.
+/// no longer parses to the blocks the destinations' rewrite gives, which names the first image it resolved
+/// (else the text's first 40 characters).
 #[derive(Debug, PartialEq)]
 pub enum TextImageError<E> {
     Resolve(E),
-    Reshaped,
+    Reshaped(String),
 }
 
 /// `image_assets.py::rewrite_markdown_text_images`: `text` with each image's destination replaced by
@@ -925,6 +937,7 @@ pub fn rewrite_text_images<E>(
     }
     let mut pieces = String::new();
     let mut cursor = 0;
+    let mut first_resolved: Option<String> = None;
     for (index, candidate) in image_re().captures_iter(text).enumerate() {
         let destination = candidate.get(2).held("the image pattern's destination group");
         let probe = format!("mdsvg-probe-{index}");
@@ -934,11 +947,12 @@ pub fn rewrite_text_images<E>(
         }
         pieces.push_str(&text[cursor..destination.start()]);
         pieces.push_str(&resolve(destination.as_str()).map_err(TextImageError::Resolve)?);
+        first_resolved.get_or_insert_with(|| destination.as_str().to_string());
         cursor = destination.end();
     }
     pieces.push_str(&text[cursor..]);
     if parse(&pieces) != expected {
-        return Err(TextImageError::Reshaped);
+        return Err(TextImageError::Reshaped(first_resolved.unwrap_or_else(|| text.chars().take(40).collect())));
     }
     Ok(pieces)
 }

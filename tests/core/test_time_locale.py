@@ -293,6 +293,34 @@ def test_a_nested_mismatch_names_only_what_the_nested_board_authored() -> None:
     assert "fr-FR" in message and "en-US" not in message
 
 
+_NESTED_UNSTATED_TIME = _NESTED.replace("    time: de-DE\n", "").replace(
+    "    number: de-DE\n", "    number: en-US\n"
+)
+
+
+def test_a_nested_board_may_restate_the_en_us_time_locale_its_root_leaves_unstated() -> (
+    None
+):
+    nested = _NESTED_UNSTATED_TIME.replace(
+        "        number: LOCALE\n", "        time: en-US\n"
+    )
+    assert compile(nested).success
+
+
+def test_a_nested_time_locale_under_an_unstated_root_names_the_locales_not_the_currency() -> (
+    None
+):
+    nested = _NESTED_UNSTATED_TIME.replace(
+        "        number: LOCALE\n", "        time: de-DE\n"
+    )
+    result = compile(nested)
+    assert not result.success
+    assert result.errors[0].code == "ERR-REGIONAL-NESTED-MISMATCH"
+    message = result.errors[0].message
+    assert "locale.time: de-DE" in message and "locale.time: en-US" in message
+    assert "currency" not in message
+
+
 def test_date_variable_labels_use_the_time_locale() -> None:
     regional = Regional(locale=RegionalLocale(time="de-DE"))
     with regional_scope(
@@ -372,3 +400,34 @@ def test_an_authored_week_start_is_a_weekday_name() -> None:
     del missing["week_start"]
     with pytest.raises(ValidationError):
         TimeLocale.model_validate(missing)
+
+
+def test_only_a_board_naming_a_time_locale_states_a_week_start() -> None:
+    assert Regional().stated_week_start is None
+    assert Regional(locale=RegionalLocale(time="en-US")).stated_week_start == 0
+    assert Regional(locale=RegionalLocale(time="de-DE")).stated_week_start == 1
+
+
+def test_the_stated_week_start_reaches_the_render_payload() -> None:
+    from dbt_charts.core.compile.config import get_theme_style
+    from dbt_charts.core.compile.resolve.style.board import (
+        resolve_style_and_context,
+    )
+    from dbt_charts.core.render.engine import board_style_envelope
+    from dbt_charts.core.text.format_d3 import active_stated_week_start
+
+    regional = Regional(locale=RegionalLocale(time="de-DE"))
+    with regional_scope(
+        regional.format_locale,
+        regional.time_locale,
+        regional.week_start,
+        regional.zone,
+        stated_week_start=regional.stated_week_start,
+    ):
+        assert active_stated_week_start() == 1
+    assert active_stated_week_start() is None
+    style, _ = resolve_style_and_context(get_theme_style())
+    envelope = board_style_envelope(
+        style, regional.format_locale, regional.time_locale, "UTC", 1, "en", 1
+    )
+    assert envelope["week_start_stated"] == 1

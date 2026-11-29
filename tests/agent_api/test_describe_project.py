@@ -63,6 +63,22 @@ rows:
   - t
 """
 
+_SCHEMA = """\
+title: Schema
+queries:
+  cols:
+    type: schema
+    source: warehouse
+    schema: analytics
+    table: events
+charts:
+  t:
+    query: cols
+    type: table
+rows:
+  - t
+"""
+
 
 def _project(
     tmp_path: Path,
@@ -122,7 +138,11 @@ def test_incomplete_names_uncompilable_and_undetermined_boards(
     overview = describe_project(project)
 
     assert {i.board: i.reason for i in overview.incomplete} == {
-        "charts/broken.yml": "does not compile",
+        "charts/broken.yml": (
+            "Chart 'x' references unknown query 'nope'. Available queries: none "
+            "configured. Declare the query under `queries:` or fix the typo in "
+            "`query:`."
+        ),
         "charts/templated.yml": "cannot determine tables read by query q",
     }
     assert [t.table for t in overview.tables] == ["analytics.orders"]
@@ -238,3 +258,17 @@ def test_charts_without_a_query_have_none_and_inline_is_flagged(
     assert charts["inl"].inline is True
     assert charts["named"].query == "r"
     assert charts["named"].inline is False
+
+
+def test_a_schema_query_reads_the_table_it_names(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    from dbt_charts.agent_api.describe import describe_project
+
+    project = _project(tmp_path, local_project, {"schema.yml": _SCHEMA})
+
+    overview = describe_project(project)
+
+    assert {t.table: t.boards for t in overview.tables} == {
+        "analytics.events": ["charts/schema.yml"]
+    }

@@ -119,12 +119,13 @@ pub struct OrderedList {
     pub start: Start,
 }
 
-/// The first number of an ordered list. Python counts in unbounded ints; the
-/// parser keeps what fits a `u128` and names what does not, and the renderer
-/// refuses a list it cannot number.
+/// The first number of an ordered list. Python counts in unbounded ints, so
+/// the number is canonical decimal digits; only Python's own 4300-digit
+/// `int()` limit (a `ValueError` in production) is `TooLarge`, which the
+/// renderer refuses by name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {
-    Number(u128),
+    Number(String),
     TooLarge(String),
 }
 
@@ -181,25 +182,6 @@ pub enum AnyBlock {
     Table(Table),
     ImageBlock(ImageBlock),
     RawHtmlBlock(RawHtmlBlock),
-}
-
-/// Whether any block, at any depth, is a raw HTML block. The `allow_raw_html=
-/// True` arm of `renderer.py` (a `foreignObject` of nh3-sanitized markup) is
-/// not ported, so a caller for which raw HTML is meant to render checks this
-/// first and refuses by name.
-pub fn contains_raw_html(blocks: &[AnyBlock]) -> bool {
-    blocks.iter().any(|block| match block {
-        AnyBlock::RawHtmlBlock(_) => true,
-        AnyBlock::Blockquote(quote) => contains_raw_html(&quote.blocks),
-        AnyBlock::UnorderedList(list) => list.items.iter().any(|i| contains_raw_html(&i.children)),
-        AnyBlock::OrderedList(list) => list.items.iter().any(|i| contains_raw_html(&i.children)),
-        AnyBlock::Paragraph(_)
-        | AnyBlock::Heading(_)
-        | AnyBlock::CodeBlock(_)
-        | AnyBlock::HorizontalRule(_)
-        | AnyBlock::Table(_)
-        | AnyBlock::ImageBlock(_) => false,
-    })
 }
 
 /// `file_refs.is_local_image`: whether image destination `url` names a project file, rather than

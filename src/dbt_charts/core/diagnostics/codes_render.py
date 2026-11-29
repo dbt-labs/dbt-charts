@@ -895,10 +895,10 @@ WARN_ENDPOINT_LABEL_GAP_OVERFLOW = REGISTRY.register(
     WarningCode(
         code="WARN-ENDPOINT-LABEL-GAP-OVERFLOW",
         domain="render",
-        title="Endpoint-label rail is too cramped for its intended spacing",
-        message_template="Chart {chart_id!r} packs {series_count} endpoint labels needing {gap_px:.0f}px apart into a plot shorter than that: labels are distributed evenly across the plot instead of at their intended spacing.",
+        title="Endpoint-label rail is too short for every label",
+        message_template='Chart {chart_id!r} has {series_count} endpoint labels needing {gap_px:.0f}px apart in a plot shorter than that: the rail shows the labels that fit and lists the rest under "+N more".',
         fix_template="Give the chart more height, reduce the number of series, or switch to a color legend instead of an endpoint-label rail.",
-        doc="Fires when an endpoint-label rail's intended gap (`font_size * constants.marks.ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER`) cannot fit between the rail's series count and the plot's actual height. This is advisory, not a floor: the rail still renders, with labels distributed evenly across the available plot rather than piled onto the domain edges.",
+        doc="Fires when an endpoint-label rail's intended gap (`font_size * constants.marks.ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER`) cannot fit between the rail's series count and the plot's actual height. This is advisory, not a floor: the rail keeps the labels that fit from the top down, each at its series' end, always keeps the bottom series, and closes with a \"+N more\" entry for the rest.",
         summary="Fired when an endpoint-label rail cannot fit its intended label spacing in the plot's height.",
         docs_topic="charts",
     )
@@ -921,11 +921,11 @@ WARN_ENDPOINT_LABEL_RAIL_OVERFLOW = REGISTRY.register(
     WarningCode(
         code="WARN-ENDPOINT-LABEL-RAIL-OVERFLOW",
         domain="render",
-        title="Endpoint-label rail dropped series that had no room, despite fitting overall",
-        message_template="Chart {chart_id!r}: {dropped_count} of {series_count} endpoint labels could not be placed {gap_px:.0f}px apart and were dropped from the rail rather than piled onto the same spot.",
+        title='Endpoint-label rail listed series that had no room under "+N more", despite fitting overall',
+        message_template='Chart {chart_id!r}: {dropped_count} of {series_count} endpoint labels could not be placed {gap_px:.0f}px apart and are listed under "+N more" rather than piled onto the same spot.',
         fix_template="Unlike a rail that is cramped everywhere, more height reliably helps here: it gives the clustered anchors room to spread apart from whichever series they crowded against. Reducing the series count or switching to a color legend also works.",
-        doc="Fires when an endpoint-label rail's real anchors are clustered such that some labels cannot be placed at the intended gap, even though `(n - 1) * gap` fits the plot height in the best case: that global check only proves the *block* of labels fits somewhere in the domain, not that the anchors' own positions leave room for all of them. Distinct from `WARN-ENDPOINT-LABEL-GAP-OVERFLOW`, which keeps every label and compresses the spacing instead: this fires only when some labels are dropped from the rail entirely.",
-        summary="Fired when an endpoint-label rail cannot place every series at its intended spacing and drops the labels that do not fit.",
+        doc="Fires when an endpoint-label rail's real anchors are clustered such that some labels cannot be placed at the intended gap, even though `(n - 1) * gap` fits the plot height in the best case: that global check only proves the *block* of labels fits somewhere in the domain, not that the anchors' own positions leave room for all of them. Distinct from `WARN-ENDPOINT-LABEL-GAP-OVERFLOW`, which fires when the plot is too short for the labels wherever they stand. Either way the rail keeps the labels that fit and lists the rest under \"+N more\".",
+        summary='Fired when an endpoint-label rail cannot place every series at its intended spacing and lists the labels that do not fit under "+N more".',
         docs_topic="charts",
     )
 )
@@ -958,10 +958,10 @@ WARN_LAYER_DATA_OUTSIDE_DOMAIN = REGISTRY.register(
     WarningCode(
         code="WARN-LAYER-DATA-OUTSIDE-DOMAIN",
         domain="render",
-        title="Layer data falls outside its authored y domain",
-        message_template="Chart {chart_id!r}: layer {layer_col!r} has values from {data_min} to {data_max}, but its `axis_y.scale.domain` is [{lo}, {hi}], so the marks outside the domain are cut off at the plot edge.",
-        fix_template="Widen `axis_y.scale.domain` to cover the data, or filter the rows in the query. To let the marks run past the plot deliberately, set `axis_y.scale.clip: false` on the layer.",
-        doc="Fires on a layer whose authored y domain excludes some of the layer's own values while its clip is on, which is the default. Those marks are clipped at the plot edge, so the data they carry is not visible. Set `axis_y.scale.clip: false` on the layer to let them run past the plot.",
+        title="Data falls outside a pinned y domain",
+        message_template="Chart {chart_id!r}: {layer_col!r} has values from {data_min} to {data_max}, but the pinned y domain spans [{lo}, {hi}], so the marks outside it are cut at the plot edge or not drawn.",
+        fix_template="Widen the pinned y domain to cover the data, or filter the rows in the query. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false` on that layer.",
+        doc="Fires when a pinned y domain excludes some of a series, layer or scatter's values. A line or area is cut where it crosses the plot edge, and a point or its label is not drawn, so the data they carry is not visible. A layer with its own y scale can instead let its marks run past the plot with `axis_y.scale.clip: false`.",
         docs_topic="charts",
     )
 )
@@ -2354,6 +2354,18 @@ WARN_LEGEND_OVERLAY_COVERS_MARKS = REGISTRY.register(
         fix_template="Move the legend to a corner the data leaves empty (`key.legend.position`), or set `overlay` to false to reserve a strip for it.",
         doc="Fires on a line or area chart whose legend is drawn over the plot (`key.legend.position.overlay` true) and whose drawn box meets a line, an area's outline stroke, or a point. A line is not drawn across a missing value, and a filled area under the legend does not count. Other chart types never fire. The legend stays where it is; the warning only reports the overlap.",
         summary="Fired when an overlay legend sits on top of a line or point.",
+        docs_topic="charts",
+    )
+)
+
+ERR_PIE_LABEL_WHERE_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-PIE-LABEL-WHERE-UNSUPPORTED",
+        domain="render",
+        title="A pie label `where` uses syntax the engine does not evaluate",
+        message_template="Chart {chart_id!r}: the slice-label `where` cannot be evaluated: {why}. Rewrite it without that construct.",
+        doc="Fired when a pie slice-label `where` expression has a shape the engine does not evaluate: a construct outside comparisons, boolean operators, `in` and `is none`, a test or filter other than `format`, an attribute or item read on a typed value, or a value the wire cannot carry. The message names the construct.",
+        summary="Fired when a pie label `where` uses syntax the engine does not evaluate.",
         docs_topic="charts",
     )
 )

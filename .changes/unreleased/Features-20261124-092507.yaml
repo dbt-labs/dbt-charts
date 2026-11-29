@@ -1,0 +1,3 @@
+kind: Features
+body: Direct labels that cannot all fit beside a chart show the ones that fit, keep the bottom series, and end with "+N more" instead of printing over each other.
+time: 2026-11-24T09:25:07.694125-08:00

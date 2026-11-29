@@ -86,6 +86,9 @@ def cells(drawn: Drawn) -> list[str]:
     return drawn.placements
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_render_prepares_the_engine_board_once_for_all_its_kpi_cells(
     local_project: Callable[..., FilesystemProject], drawn: Drawn
 ) -> None:
@@ -112,6 +115,9 @@ rows:
     assert drawn == Drawn(1, ["revenue", "orders", "revenue#2"])
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_each_placement_of_a_kpi_is_drawn_under_its_own_key(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -167,10 +173,14 @@ def _refusal() -> _engine.RenderDiagnosticError:
     refusal = _engine.RenderDiagnosticError("refused")
     refusal.code = "ERR-ENGINE-REFUSED"
     refusal.params = {"message": "a KPI shape is not supported"}
+    refusal.cause_params = None
     return refusal
 
 
 @pytest.mark.parametrize("refused_in", ["prepare", "draw"])
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_the_engine_refuses_is_that_charts_error_not_a_python_draw(
     local_project: Callable[..., FilesystemProject],
     monkeypatch: pytest.MonkeyPatch,
@@ -222,6 +232,9 @@ rows:
     assert [e.code for e in rendered.chart_errors] == ["ERR-ENGINE-REFUSED"] * 2
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_painted_by_a_color_scale_is_drawn_in_the_engines_cell(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -303,6 +316,9 @@ def test_a_kpi_whose_scale_palette_the_engine_errors_on_is_that_charts_error_car
     ],
     ids=["two-stop-sequential", "odd-diverging", "even-list-without-a-hinge"],
 )
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_whose_scale_palette_the_engine_draws_is_drawn_in_the_cell(
     local_project: Callable[..., FilesystemProject],
     cells: list[str],
@@ -323,6 +339,9 @@ def test_a_chart_failed_with_its_first_failed_query_its_own_then_its_layers() ->
     assert failed_query({"query": None, "layers": []}, {"a"}) is None
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_with_notes_is_drawn_and_its_wrapper_carries_them(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -346,6 +365,9 @@ rows:
     assert 'data-chart-notes="Booked revenue only"' in rendered.output
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_draws_on_a_stored_board_whose_host_passes_builtin_values(
     tmp_path: Path, cells: list[str]
 ) -> None:
@@ -377,6 +399,9 @@ rows:
     assert cells == ["revenue"]
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_bordered_kpi_cards_fill_is_rounded_to_its_border_radius(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -429,6 +454,9 @@ rows:
     assert [e.code for e in rendered.chart_errors] == ["ERR-KPI-MULTIROW"]
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_written_inline_in_the_layout_is_drawn_under_its_public_id(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -449,6 +477,9 @@ rows:
     assert "4.8" in rendered.output
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_after_a_hidden_placement_of_itself_keys_the_drawn_one_first(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -505,6 +536,9 @@ rows:
     assert 'href="https://charts.example/boards/reports/revenue"' in rendered.output
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_kpi_shown_by_a_query_probe_is_drawn_in_its_cell(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -565,6 +599,9 @@ def python_callouts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy, per-cell chart errors); the router draws a board as a whole"
+)
 def test_a_callout_is_measured_and_drawn_in_the_engines_cell(
     local_project: Callable[..., FilesystemProject],
     cells: list[str],
@@ -772,3 +809,30 @@ rows:
     assert result.status == "ok", result.chart_errors
     assert isinstance(result.data, str)
     assert ">2024-01-05 10:00:00<" in result.data
+
+
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the `cells` spy); the router draws a board as a whole"
+)
+def test_two_inline_kpis_in_sibling_boards_share_a_public_id_and_each_is_drawn(
+    local_project: Callable[..., FilesystemProject], cells: list[str]
+) -> None:
+    rendered = _render(
+        _QUERIES
+        + """\
+rows:
+  - rows:
+      - query: q
+        type: kpi
+        value: revenue
+  - rows:
+      - query: q
+        type: kpi
+        value: revenue
+""",
+        local_project,
+    )
+    assert rendered.chart_errors == []
+    assert cells == ["row0", "row0#2"]
+    assert isinstance(rendered.output, str)
+    assert rendered.output.count("4.8") >= 2

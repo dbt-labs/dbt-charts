@@ -60,6 +60,7 @@ from dbt_charts.core.diagnostics import (
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 from dbt_charts.core.diagnostics.registry import REGISTRY
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
 from dbt_charts.core.execute import ExecutionError
@@ -345,25 +346,46 @@ def plan_for_board(
     only_charts: list[str] | None = None,
     all_queries: bool = False,
     sources: ProjectSourcesConfig | None = None,
+    markdown_metadata_table: bool = False,
+    chart_focus: str | None = None,
 ) -> Planned:
     """The engine's compile of *board* and its plan under the caller's values.
+
+    *chart_focus* is the one chart the caller draws alone: the engine compiles the board narrowed to it
+    (`focus_on_chart`). A chart the engine cannot narrow to (one a nested board declares, or reading a
+    variable one declares) is compiled with the whole board, and the plan stays restricted to it, which
+    the router sends to the current renderer.
 
     *sources* is the registry to compile against when the caller connects (``env_sources``); the
     plan carries it.
 
     Raises ``_engine.CompileError`` when the engine refuses the board and
     ``ExecutionError`` when it refuses the values."""
-    compiled = engine_compile(
-        board.path,
-        board.named,
-        board.content,
-        # A board with no location names no project: the caller's is the one it compiles against.
-        project if board.path is None else None,
-        sources=sources,
-        # Where a pathless board's relative references resolve, as the Python compile anchored
-        # them: at the boards directory.
-        anchor=CHARTS_SUBDIR,
-    )
+
+    def compile_board(focus: str | None) -> _engine.CompiledBoard:
+        return engine_compile(
+            board.path,
+            board.named,
+            board.content,
+            # A board with no location names no project: the caller's is the one it compiles against.
+            project if board.path is None else None,
+            sources=sources,
+            # Where a pathless board's relative references resolve, as the Python compile anchored
+            # them: at the boards directory.
+            anchor=CHARTS_SUBDIR,
+            markdown_metadata_table=markdown_metadata_table,
+            chart_focus=focus,
+        )
+
+    narrowed = chart_focus is not None
+    try:
+        compiled = compile_board(chart_focus)
+    except _engine.CompileError as refusal:
+        if chart_focus is None or any(
+            d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics
+        ):
+            raise
+        compiled, narrowed = compile_board(None), False
     return Planned(
         compiled,
         plan_board(
@@ -376,6 +398,7 @@ def plan_for_board(
             only_charts=only_charts,
             all_queries=all_queries,
         ),
+        None if narrowed else only_charts,
     )
 
 
@@ -579,6 +602,7 @@ def render_dashboard(
     max_rows_per_query: int = NO_ROW_CAP,
     clock: Callable[[], datetime] = utc_now,
     strict_variables: bool = True,
+    markdown_metadata_table: bool = False,
     **render_options: Any,
 ) -> BoardRenderResult:
     """Validate, compile, and render a dbt charts dashboard.
@@ -599,6 +623,9 @@ def render_dashboard(
     otherwise derives from ``board.path`` — pass it when the caller's anchor has its
     own directory-listing semantics.
     ``clock`` is the render's time source, handed to its context.
+    ``markdown_metadata_table`` puts a markdown board's front matter above its body, for
+    the compile this call makes and for the engine's; a caller that passes its own
+    ``compile_result`` passes the same value it compiled that with.
     ``only_charts`` plans only those charts and what they read, for a caller that
     drew a focused board (``compile_result`` narrowed to them); ``chart`` is the
     one-chart case of it.
@@ -695,6 +722,8 @@ def render_dashboard(
             format not in EVERY_TAB_FORMATS,
             only_charts=[chart] if chart is not None else only_charts,
             sources=env_sources(env),
+            markdown_metadata_table=markdown_metadata_table,
+            chart_focus=chart,
         )
 
     alongside: AbstractContextManager[tuple[CompileResult, Callable[[], Planned]]]
@@ -718,7 +747,9 @@ def render_dashboard(
 
         def python_compile() -> CompileResult:
             if board.path is not None:
-                return compile_file(board)
+                return compile_file(
+                    board, markdown_metadata_table=markdown_metadata_table
+                )
             # Pathless in-memory content: no meta.yml cascade to run, so
             # compile the string directly.
             return compile(
@@ -821,6 +852,8 @@ def render_dashboard(
                 False,
                 only_charts=[chart] if chart is not None else only_charts,
                 sources=env_sources(env),
+                markdown_metadata_table=markdown_metadata_table,
+                chart_focus=chart,
             )
             default_view_ctx = dataclasses.replace(
                 ctx, plan=default_planned.plan, compiled=default_planned.compiled

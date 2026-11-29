@@ -67,20 +67,7 @@ fn palette_fault(why: &str, field_path: String, site: Site) -> Option<Diagnostic
             Ok(names) => names,
             Err(e) => return Some(diag::err_internal(e.0).at_path(at)),
         };
-        let hint = match migrate::respell_retired_variant(name) {
-            Some(now) => Some(format!(
-                "{} was retired; use {} instead.",
-                diagnostic::py_str_repr(name),
-                diagnostic::py_str_repr(&now)
-            )),
-            None => diagnostic::hints::close_match(name, &available),
-        };
-        let d = diag::err_palette_unknown(name, name, field_path)
-            .with_sink_param("available", available.into());
-        match hint {
-            Some(hint) => d.with_hint(hint),
-            None => d,
-        }
+        diag::err_palette_unknown(name, name, field_path).with_sink_param("available", available.into())
     } else {
         let (authored, reason) = unusable_name(why)?;
         diag::err_palette_unusable(authored, field_path, reason)
@@ -92,12 +79,12 @@ fn palette_fault(why: &str, field_path: String, site: Site) -> Option<Diagnostic
 /// The color pass runs over an empty palette context, so a theme role is as unknown as a typo.
 fn faults(style: &StylePatch, site: Site, path: impl Fn(&str) -> String) -> Vec<Diagnostic> {
     let mut style = style.clone();
-    let Err(refused) = (cascade::TABLES.resolve_colors)(&mut style, &StylePatch::default()) else {
+    let Err(refused) = (cascade::TABLES.resolve_colors)(&mut style, &StylePatch::default(), None, "", None) else {
         return Vec::new();
     };
     refused
         .iter()
-        .filter_map(|r| palette_fault(&r.why, path(r.at), site))
+        .filter_map(|r| palette_fault(&r.why.to_string(), path(&r.at), site))
         .collect()
 }
 

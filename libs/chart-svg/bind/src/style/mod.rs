@@ -9,7 +9,9 @@
 //! its parent's) each declare their list once.
 
 pub mod axis;
+pub mod axis_color;
 pub mod axis_parts;
+pub mod fonts;
 pub mod legend;
 pub mod marks;
 pub mod title;
@@ -22,14 +24,19 @@ use board_model::style::axis::{
 use board_model::style::bar::{BarChartStyle, BarChartStylePatch};
 use board_model::style::board::ChartTitleStyle;
 use board_model::style::charts::ChartsStyle;
+use board_model::style::geoshape::{GeoshapeChartStyle, GeoshapeChartStylePatch};
 use board_model::style::heatmap::{HeatmapChartStyle, HeatmapChartStylePatch};
 use board_model::style::histogram::{HistogramChartStyle, HistogramChartStylePatch};
+use board_model::rule::Auto;
+use board_model::style::key::KeyType;
 use board_model::style::legend::LegendStyleBase;
+use legend::PositionTier;
 use board_model::style::line::{LineChartStyle, LineChartStylePatch};
+use board_model::style::point_map::{PointMapChartStyle, PointMapChartStylePatch};
 use board_model::style::scatter::{ScatterChartStyle, ScatterChartStylePatch};
 use diagnostic::{diag, Diagnostic};
 use board_model::style::style::Style;
-use model_core::{Patch, Tri};
+use model_core::{Engine, Patch, Tri};
 
 /// The patches one tier sets for the slots a data fact chooses. A family that cannot
 /// carry a slot (a heatmap has no `axis_quantitative`) leaves it `None`.
@@ -41,8 +48,11 @@ pub struct Tier<'a> {
     pub axis_quantitative: Option<&'a Patch<QuantitativeAxisStyle>>,
     pub axis_band: Option<&'a Patch<BandAxisStyle>>,
     pub legend: Option<&'a Patch<LegendStyleBase>>,
+    pub position: PositionTier<'a>,
     /// The tier's authored `key.visible`.
     pub visible: Option<bool>,
+    /// The tier's authored `key.type`; a family that can only draw a legend has none.
+    pub key_type: Option<&'a Engine<KeyType, Auto>>,
     pub title: Option<&'a Patch<ChartTitleStyle>>,
 }
 
@@ -54,7 +64,8 @@ impl Tier<'_> {
     }
 }
 
-/// An authored slot speaks only when set: Python cannot tell an authored `null` from an absent one.
+/// An authored slot speaks only when set (`model_core::IsAuthored`): Python cannot tell an authored `null`
+/// from an absent one.
 pub(crate) fn set<T>(slot: &Tri<T>) -> Option<&T> {
     match slot {
         Tri::Value(patch) => Some(patch),
@@ -73,7 +84,9 @@ macro_rules! tier_of {
                     axis_quantitative: tier_of!(@pq s, $quantitative),
                     axis_band: set(&s.cartesian.axis_band),
                     legend: tier_of!(@pl s, $key),
+                    position: tier_of!(@pp s, $key),
                     visible: tier_of!(@pv s, $key),
+                    key_type: tier_of!(@pt s, $key),
                     title: set(&s.cartesian.titled.title),
                 }
             }
@@ -88,7 +101,9 @@ macro_rules! tier_of {
                     axis_quantitative: tier_of!(@q s, $quantitative),
                     axis_band: s.cartesian.axis_band.as_ref(),
                     legend: tier_of!(@l s, $key),
+                    position: tier_of!(@ps s, $key),
                     visible: tier_of!(@v s, $key),
+                    key_type: tier_of!(@t s, $key),
                     title: s.cartesian.titled.title.as_ref(),
                 }
             }
@@ -107,6 +122,12 @@ macro_rules! tier_of {
     (@k $s:ident, side) => { Some(&$s.keyed.key) };
     (@l $s:ident, $k:ident) => { tier_of!(@k $s, $k).map(|k| &k.legend.base) };
     (@v $s:ident, $k:ident) => { tier_of!(@k $s, $k).and_then(|k| k.visible) };
+    (@pp $s:ident, $k:ident) => { tier_of!(@pk $s, $k).map_or_else(PositionTier::default, |k| PositionTier::of(&k.legend.position)) };
+    (@ps $s:ident, $k:ident) => { tier_of!(@k $s, $k).map_or_else(PositionTier::default, |k| PositionTier::of(&k.legend.position)) };
+    (@pt $s:ident, edge) => { tier_of!(@pk $s, edge).and_then(|k| k.r#type.as_ref()) };
+    (@pt $s:ident, side) => { None };
+    (@t $s:ident, edge) => { tier_of!(@k $s, edge).and_then(|k| k.r#type.as_ref()) };
+    (@t $s:ident, side) => { None };
 }
 
 tier_of!(BarChartStyle, BarChartStylePatch, quantitative: true, key: edge);
@@ -115,6 +136,33 @@ tier_of!(AreaChartStyle, AreaChartStylePatch, quantitative: true, key: edge);
 tier_of!(ScatterChartStyle, ScatterChartStylePatch, quantitative: true, key: side);
 tier_of!(HistogramChartStyle, HistogramChartStylePatch, quantitative: true, key: side);
 tier_of!(HeatmapChartStyle, HeatmapChartStylePatch, quantitative: false, key: side);
+
+/// A geo family carries a legend slot and nothing else the walks read.
+macro_rules! geo_tier_of {
+    ($style:ty, $patch:ty) => {
+        impl<'a> From<&'a $patch> for Tier<'a> {
+            fn from(s: &'a $patch) -> Self {
+                let key = set(&s.geo.keyed.key);
+                Tier {
+                    legend: key.map(|k| &k.legend.base),
+                    position: key.map_or_else(PositionTier::default, |k| PositionTier::of(&k.legend.position)),
+                    visible: key.and_then(|k| k.visible),
+                    ..Tier::default()
+                }
+            }
+        }
+
+        impl<'a> From<&'a $style> for Tier<'a> {
+            fn from(s: &'a $style) -> Self {
+                let key = &s.geo.keyed.key;
+                Tier { legend: Some(&key.legend.base), position: PositionTier::of(&key.legend.position), visible: key.visible, ..Tier::default() }
+            }
+        }
+    };
+}
+
+geo_tier_of!(GeoshapeChartStyle, GeoshapeChartStylePatch);
+geo_tier_of!(PointMapChartStyle, PointMapChartStylePatch);
 
 /// The three tiers a cartesian chart's ladders read, and the board's `charts` whose
 /// total slots end them.
@@ -129,16 +177,19 @@ impl<'a> Tiers<'a> {
     /// family's under `charts`. A family whose slots are not walked yet is refused by name.
     pub fn of(chart: &'a Chart, own: &'a Patch<Style>, charts: &'a ChartsStyle) -> Result<Self, Diagnostic> {
         let (own, family) = match chart {
-            Chart::Bar(_) => (Tier::from(&*own.charts.bar), Tier::from(&*charts.bar)),
+            // A funnel's scope holds its recipe over the bar slot (`engine::styles::funnel_scope`).
+            Chart::Bar(_) | Chart::Funnel(_) => (Tier::from(&*own.charts.bar), Tier::from(&*charts.bar)),
             // `family_slots!` folds a histogram's own style into `charts.bar`.
             Chart::Histogram(_) => (Tier::from(&*own.charts.bar), Tier::from(&*charts.histogram)),
             Chart::Line(_) => (Tier::from(&*own.charts.line), Tier::from(&*charts.line)),
             Chart::Area(_) => (Tier::from(&*own.charts.area), Tier::from(&*charts.area)),
             Chart::Scatter(_) => (Tier::from(&*own.charts.scatter), Tier::from(&*charts.scatter)),
             Chart::Heatmap(_) => (Tier::from(&*own.charts.heatmap), Tier::from(&*charts.heatmap)),
+            Chart::Geoshape(_) | Chart::Map(_) => (Tier::from(&*own.charts.geoshape), Tier::from(&*charts.geoshape)),
+            Chart::PointMap(_) | Chart::BubbleMap(_) => (Tier::from(&*own.charts.point_map), Tier::from(&*charts.point_map)),
             other => {
                 return Err(diag::err_internal(format!(
-                    "the style walks are asked of a {} chart; only cartesian families reach them",
+                    "the style walks are asked of a {} chart; only cartesian and geo families reach them",
                     crate::board::family(other)
                 )))
             }

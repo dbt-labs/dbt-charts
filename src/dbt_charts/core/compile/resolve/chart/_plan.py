@@ -68,6 +68,7 @@ from dbt_charts.core.compile.resolve.style.chart_context import CartesianFamilyC
 from dbt_charts.core.compile.resolve.style.chart_style import over_board_family_color
 from dbt_charts.core.compile.resolve.style.inherit_resolver import merge_unset
 from dbt_charts.core.diagnostics.codes_compile import (
+    ERR_AXIS_DOMAIN_NOT_NUMBERS,
     ERR_DOMAIN_OPEN_END_UNSUPPORTED,
     ERR_SCALE_TYPE_SCATTER_ONLY,
 )
@@ -251,6 +252,7 @@ def plan_cartesian(
     )
     _reject_bent_scale_off_scatter(normalized.id, normalized.type, baked)
     _reject_unfitted_open_domain(normalized.id, normalized.type, baked)
+    _reject_text_scatter_y_domain(normalized.id, normalized.type, baked)
     if horizontal is not None:
         ax, ay, _ = settle_axis_edges(
             baked.x.style, baked.y.style, axis_overrides, horizontal, normalized.id
@@ -306,6 +308,29 @@ def _reject_unfitted_open_domain(
                 axis=axis,
                 chart_type=chart_type,
             )
+
+
+def _reject_text_scatter_y_domain(
+    chart_id: str, chart_type: str, baked: BakedCartesianAxes
+) -> None:
+    """Raise when a scatter's continuous y domain has a text end.
+
+    Vega reads a text end as NaN and draws an axis with no range and no points.
+    """
+    if chart_type != "scatter":
+        return
+    style = baked.y.style
+    continuous = style.scale.continuous if style.scale is not None else None
+    if continuous is None or continuous.domain is None:
+        return
+    ends = (continuous.domain.min, continuous.domain.max)
+    if any(isinstance(end, str) for end in ends):
+        raise CompilationError.from_code(
+            ERR_AXIS_DOMAIN_NOT_NUMBERS,
+            chart_id=chart_id,
+            field_path="axis_y.scale.continuous.domain",
+            domain=f"[{ends[0]}, {ends[1]}]",
+        )
 
 
 _BENT_SCALE_TYPES = frozenset({"pow", "sqrt", "symlog"})

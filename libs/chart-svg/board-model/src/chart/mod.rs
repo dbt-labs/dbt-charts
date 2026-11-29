@@ -74,6 +74,7 @@ pub mod callout;
 pub mod columns;
 pub mod conditional_formatting;
 pub mod custom;
+pub mod custom_template;
 pub mod geoshape;
 pub mod heatmap;
 pub mod kpi;
@@ -305,7 +306,7 @@ impl ChartAuthored {
     pub fn y_columns(&self) -> Option<columns::SlotColumns<'_>> {
         let y = match self {
             Self::Scatter(c) => &c.cartesian.y,
-            Self::Bar(c) | Self::Histogram(c) => &c.cartesian.y,
+            Self::Bar(c) | Self::Histogram(c) | Self::Funnel(c) => &c.cartesian.y,
             Self::Line(c) => &c.cartesian.y,
             Self::Area(c) => &c.cartesian.y,
             Self::Heatmap(c) => &c.cartesian.y,
@@ -702,10 +703,7 @@ impl CartesianChartFields {
         {
             out.push(err("support_table", "Value error, chart.support_table is not supported on charts with a multi-field `y:` list unless every entry is a `per_series:` entry with `by_measure: true`. Collapse `y:` to one field, or use `{per_series: <alias>, by_measure: true}` entries."));
         }
-        let needs_color = entries
-            .iter()
-            .any(|e| matches!(e, PerSeries(p) if p.by_measure != Some(true)));
-        if needs_color && color.is_none_or(|c| c.as_str().is_empty()) {
+        if support.names_series() && color.is_none_or(|c| c.as_str().is_empty()) {
             out.push(err("support_table", "Value error, chart.support_table per_series: entries require the chart to have a color: channel. Add `color: <field>` to the chart."));
         }
         for message in support.shape() {

@@ -4,6 +4,9 @@ use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Error, Fields, GenericArgument, Ident, PathArguments, Result, Type};
 
+/// The fields a named font gives a slot (`NamedFont`): the ones an upper layer's `extends` replaces on the lower layer's slot.
+const FONT_FIELDS: [&str; 9] = ["case", "color", "decoration", "extends", "family", "line_height", "size", "style", "weight"];
+
 /// Type arguments of the last path segment.
 fn args(t: &Type) -> Option<(String, Vec<&Type>)> {
     let Type::Path(p) = t else { return None };
@@ -288,6 +291,7 @@ fn slot_of(
         None => quote!(None),
     };
     let links = a.links.iter().map(|(l, p)| quote!((#l, #p)));
+    let color_keywords_at = a.color_keywords_at.iter().map(|(t, f)| quote!((#t, #f)));
     let links_at = a.links_at.iter().map(|(t, f)| quote!((#t, #f)));
     let fills_at = a.fills_at.iter().map(|(t, v)| quote!((#t, #v)));
     let wrapped = args(ty)
@@ -311,12 +315,17 @@ fn slot_of(
             "`nullable` is for a plain model field: not `Patch`, `Option`, a list or a map, and not with `flatten`, `keys`, `accept` or `absent`",
         ));
     }
+    let color_keywords = match &a.color_keywords {
+        Some(path) => quote!(Some(#path)),
+        None => quote!(None),
+    };
     let min_items = match a.min_items {
         Some(n) => quote!(Some(#n)),
         None => quote!(None),
     };
-    let (local, nested_drop, null_empty, directive, keys, flatten, arm_pattern) = (
+    let (local, cascade, nested_drop, null_empty, directive, keys, flatten, arm_pattern) = (
         a.local,
+        a.cascade,
         a.nested_drop,
         a.nullable,
         a.directive,
@@ -329,9 +338,9 @@ fn slot_of(
             name: #n, ty: #te, doc: #doc, merge: #merge,
             attrs: ::model_core::Attrs {
                 absent: #absent, omit: #omit, default_empty: #default_empty, inherit: #inherit, inherit_slot: #inherit_slot,
-                links: &[#(#links),*], links_at: &[#(#links_at),*], fills_at: &[#(#fills_at),*], local: #local, nested_drop: #nested_drop, nullable: #null_empty,
+                links: &[#(#links),*], links_at: &[#(#links_at),*], fills_at: &[#(#fills_at),*], local: #local, cascade: #cascade, nested_drop: #nested_drop, nullable: #null_empty,
                 fill: #fill, fill_value: #fill_value, accept: #accept, directive: #directive, keys: #keys,
-                flatten: #flatten, role: #role, arm_pattern: #arm_pattern, min_items: #min_items,
+                flatten: #flatten, role: #role, arm_pattern: #arm_pattern, min_items: #min_items, color_keywords: #color_keywords, color_keywords_at: &[#(#color_keywords_at),*],
             },
         }
     };
@@ -489,6 +498,22 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 };
                 quote!(if !::model_core::Empty::is_empty(&upper.#n) { #merge })
             });
+            // A font slot that names a registry font is that font plus its own overrides (production's `merge_reset` on `extends`):
+            // an upper layer that sets `extends` drops the lower layer's font fields, and the fields only this slot declares stay.
+            let font_fields = |names: &[&str]| slots.iter().map(|s| &s.name).filter(|n| names.contains(&n.unraw().to_string().as_str())).collect::<Vec<_>>();
+            let reset = match container.font_slot.as_deref() {
+                // The `extends` sits in the flattened slot, which resets its own fields when it merges; this struct's own font fields follow it.
+                Some(inner) => {
+                    let inner = syn::Ident::new(inner, name.span());
+                    let own = font_fields(&FONT_FIELDS);
+                    quote!(if matches!(upper.#inner.extends, ::model_core::Tri::Value(_)) { #(self.#own = Default::default();)* })
+                }
+                None if ["extends", "family"].iter().all(|key| slots.iter().any(|s| s.name.unraw() == *key)) => {
+                    let fields = font_fields(&FONT_FIELDS);
+                    quote!(if matches!(upper.extends, ::model_core::Tri::Value(_)) { #(self.#fields = Default::default();)* })
+                }
+                None => quote!(),
+            };
             let empties = slots.iter().map(|s| {
                 let n = &s.name;
                 quote!(::model_core::Empty::is_empty(&self.#n))
@@ -578,6 +603,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     /// Fold `upper` onto `self`: unset keeps lower, null sets the
                     /// absent state, a value applies the field's strategy.
                     pub fn merge(&mut self, upper: Self) {
+                        #reset
                         #(#merges)*
                     }
                 }

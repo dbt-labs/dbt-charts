@@ -902,9 +902,8 @@ def _resolve_grid_items(
 ) -> list[LayoutItem]:
     """Resolve grid layout items.
 
-    Auto-calculates col/row positions for items without explicit positioning.
-    Items flow left-to-right, wrapping to the next row when they exceed
-    the column count.
+    Keeps only the authored ``row``/``col``; ``grid_cells`` places the rest
+    over the drawn items, since a hidden item must not take a cell.
 
     Args:
         grid: GridLayout definition
@@ -924,13 +923,6 @@ def _resolve_grid_items(
         List of LayoutItem with grid positioning
     """
     resolved: list[LayoutItem] = []
-    columns = grid.columns
-
-    # Track grid occupancy for auto-positioning
-    # For items without explicit position, place left-to-right, top-to-bottom
-    current_col = 0
-    current_row = 0
-
     for idx, grid_item in enumerate(grid.items):
         item = grid_item.item
         layout_item = _resolve_single_item(
@@ -965,24 +957,8 @@ def _resolve_grid_items(
         col_span = grid_item.col_span or grid_item.width or 1
         row_span = grid_item.row_span or grid_item.height or 1
 
-        # Use explicit position if provided, otherwise auto-calculate
-        if grid_item.col is not None:
-            item_col = grid_item.col
-        else:
-            # Auto-position: check if item fits in current row
-            if current_col + col_span > columns:
-                # Wrap to next row
-                current_col = 0
-                current_row += 1
-            item_col = current_col
-            # Advance position for next item
-            current_col += col_span
-
-        item_row = grid_item.row if grid_item.row is not None else current_row
-
-        # Set grid positioning
-        layout_item.col = item_col
-        layout_item.row = item_row
+        layout_item.col = grid_item.col
+        layout_item.row = grid_item.row
         layout_item.col_span = col_span
         layout_item.row_span = row_span
         if grid_item.notes and not layout_item.notes:

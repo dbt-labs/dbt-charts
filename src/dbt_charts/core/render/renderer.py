@@ -148,8 +148,13 @@ from dbt_charts.core.render.controls import (
     page_runtime,
 )
 from dbt_charts.core.render.converters import to_html, to_pdf, to_png
+from dbt_charts.core.render.dir_context import engine_values
 from dbt_charts.core.render.engine import engine_draws, query_truncations
-from dbt_charts.core.render.engine_cell import EngineBoard, engine_board
+from dbt_charts.core.render.engine_cell import (
+    EngineBoard,
+    engine_board,
+    fk_table_links,
+)
 from dbt_charts.core.render.errors import (
     FormatError,
     MissingRequiredVariablesError,
@@ -615,6 +620,7 @@ def render(
             board.regional.week_start,
             board.regional.zone,
             language=board.regional.resolved_language,
+            stated_week_start=board.regional.stated_week_start,
         ),
         daterange_presets(ctx.plan["variables"]["presets"]),
         overridden_variables(frozenset(overrides)),
@@ -861,6 +867,11 @@ def _render(
     _set_link_context(_link_context)
     render_sinks = contextlib.ExitStack()
     render_sinks.enter_context(engine_draws())
+    fk_column_links, fk_errors = (
+        fk_table_links(board, results, merged_variables)
+        if board.links.auto
+        else ({}, {})
+    )
     render_sinks.enter_context(
         engine_board(
             EngineBoard(
@@ -869,11 +880,15 @@ def _render(
                 results.results,
                 results.errors,
                 frozenset(parsed_variables),
-                frozenset()
+                {}
                 if builtin_variables is None
-                else frozenset(builtin_variables),
+                else engine_values(builtin_variables, board.model_dump_json),
                 ctx.rendered_at,
                 _link_context,
+                only_charts=ctx.only_charts,
+                fk_column_links=fk_column_links,
+                fk_errors=fk_errors,
+                default_view=default_view,
             )
         )
     )

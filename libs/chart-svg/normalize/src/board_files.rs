@@ -38,8 +38,9 @@ pub(crate) fn inline(
         LayoutItemAuthored::Chart(name) if is_board_file(name.as_str()) => {
             if let Some(nested) = read(name.as_str(), &pos, &item_path, chain, external, imports)? {
                 if crate::board_warnings::fragmenting_body(&nested.body) {
-                    imports.prose.insert(pos);
+                    imports.prose.insert(pos.clone());
                 }
+                imports.boards.insert(pos);
                 *item = LayoutItemAuthored::Board(nested);
             }
             Ok(())

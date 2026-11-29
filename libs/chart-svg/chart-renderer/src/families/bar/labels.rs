@@ -1,18 +1,22 @@
 //! Value labels: where they sit, the ink they take and whether they fit.
 
-use crate::common::{LabelAnchor, MarkLabels, VALUE_AXIS_BREATHING_ROOM, format_mark_label};
+use crate::common::{MarkLabels, format_mark_label};
+use board_model::style::marks::LabelAnchor;
 use ::bind::rows::{row_num, row_str};
-use crate::constants::bar::LABEL_FIT_LINE_HEIGHT_MULTIPLIER;
 use crate::families::cartesian::{BandScale};
 use d3rs::scale::Continuous;
 use crate::families::span::RangedBars;
-use crate::annotation::DataMark;
-use crate::pattern::LabelOn;
-use crate::placement::{EPS, LABEL_PAD, Obstacle};
+use ::layout::plot::annotation::DataMark;
+use ::layout::plot::placement::{EPS, Obstacle};
+pub(super) use ::layout::plot::layer_labels::LayerCaptions;
 use crate::vega_fit;
 
 use measure::FontBook;
-use scene::{Attrs, Node, Role, Shape};
+pub(super) use ::layout::plot::bar_labels::category_clearance;
+use ::bind::bound::SpanLabel;
+use ::layout::plot::bar_labels::{LABEL_FIT_PADDING, Outside, other_side_of_the_bar_end, LabelFace, LabelSpot, anchor_value, resolved_position, segment_anchor, horizontal_offset, LabelSide, inside_bar, label_box, label_need, label_node, label_spot, plain_label_place};
+use ::layout::pattern::LabelOn;
+use scene::{Attrs, Node, Role};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -23,10 +27,7 @@ use super::domain::SegmentSpans;
 /// stacked `above` folds to `top` — the label sits inside its own segment, not
 /// past the whole stack.
 pub(super) fn label_position(ml: &MarkLabels, stacked: bool) -> &str {
-    match ml.position.as_deref().unwrap_or("above") {
-        "above" if stacked => "top",
-        position => position,
-    }
+    resolved_position(ml.position.as_deref().unwrap_or("above"), stacked)
 }
 
 /// A horizontal-bar value label's own offset/alignment for its position
@@ -42,13 +43,8 @@ pub(super) fn horizontal_mark_label_offset(
     ml: &MarkLabels,
     stacked: bool,
 ) -> Result<(f64, f64, &'static str), String> {
-    let (default_dx, align) = match label_position(ml, stacked) {
-        "above" | "bottom" => (4.0, "left"),
-        "top" => (-4.0, "right"),
-        "middle" | "middle_aligned" => (0.0, "center"),
-        other => return Err(format!("bar: mark labels position {other:?} is not a position")),
-    };
-    Ok((ml.dx.unwrap_or(default_dx), ml.dy.unwrap_or(0.0), align))
+    let other = label_position(ml, stacked);
+    horizontal_offset(other, (ml.dx, ml.dy)).ok_or_else(|| format!("bar: mark labels position {other:?} is not a position"))
 }
 
 /// One value label's anchor and the tooltip description its datum carries.
@@ -98,55 +94,14 @@ pub(super) struct LabelPoint {
     pub(super) rect: Option<vega_fit::Bounds>,
 }
 
-/// A ranged bar's label under `top` (`_build_bar_span_text_layer`). A row that
-/// starts at zero is a plain bar (a waterfall's totals): its value at the tip,
-/// which sits inside the bar for a rise and below the baseline for a fall. Any
-/// other row prints its signed change, centered on the span, since the label
-/// measures the whole bar (`from_zero ? end : (end + start) / 2`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SpanLabel {
-    FromZero { rises: bool },
-    Change { rises: bool },
-}
-
-impl SpanLabel {
-    pub(super) fn rises(self) -> bool {
-        let (Self::FromZero { rises } | Self::Change { rises }) = self;
-        rises
-    }
-
-    /// The value a span label anchors at (`_build_bar_span_text_layer`): `above`
-    /// at the tip, `bottom` at the start, `middle` halfway, and `top` at the tip of a
-    /// row from zero, else halfway.
-    pub(super) fn anchor(self, position: &str, start: f64, end: f64) -> f64 {
-        match (position, self) {
-            ("above", _) | ("top", Self::FromZero { .. }) => end,
-            ("bottom", _) => start,
-            _ => (start + end) / 2.0,
-        }
-    }
-
-    /// `(magnitude, label)` of a bar from `start` to `end`: the number it
-    /// prints (the change's size, or the end itself from zero) and how it
-    /// reads it.
-    pub(super) fn of(start: f64, end: f64) -> (f64, Self) {
-        let rises = end >= start;
-        if start == 0.0 {
-            (end, Self::FromZero { rises })
-        } else {
-            ((end - start).abs(), Self::Change { rises })
-        }
-    }
-}
-
 /// The text a value label prints for `value` (a ranged bar's `span` reading
 /// leads a change with its sign).
 pub(super) fn label_text(ml: &MarkLabels, is_house: bool, value: f64, span: Option<SpanLabel>) -> Result<String, String> {
     let paint = |v: f64| format_mark_label(ml.format.as_ref(), v, is_house).map_err(|e| format!("bar: {e}"));
     let magnitude = paint(value)?;
-    Ok(match span {
-        Some(SpanLabel::Change { rises }) => format!("{}{magnitude}", if rises { '+' } else { '\u{2212}' }),
-        _ if value != 0.0 && !has_nonzero_digit(&magnitude) => {
+    Ok(match span.and_then(SpanLabel::lead) {
+        Some(sign) => format!("{sign}{magnitude}"),
+        None if value != 0.0 && !has_nonzero_digit(&magnitude) => {
             // Too small for the format's digits: the smallest step it can show as a bound, never a bare zero.
             let first = value.abs().log10().ceil() as i32;
             let mut step = None;
@@ -160,7 +115,7 @@ pub(super) fn label_text(ml: &MarkLabels, is_house: bool, value: f64, span: Opti
             let step = step.ok_or_else(|| format!("bar: no step of the label format paints a nonzero digit for {value}"))?;
             format!("{}{step}", if value > 0.0 { '<' } else { '>' })
         }
-        _ => magnitude,
+        None => magnitude,
     })
 }
 
@@ -219,12 +174,7 @@ impl LabelSpec {
     /// `above`/`top`, half of it for `middle`, the baseline for `bottom`, and
     /// half the layer's mean for `middle_aligned`.
     pub(super) fn anchor(&self, value: f64) -> f64 {
-        match self.position.as_str() {
-            "middle" => value / 2.0,
-            "bottom" => 0.0,
-            "middle_aligned" => self.mean / 2.0,
-            _ => value,
-        }
+        anchor_value(&self.position, value, self.mean)
     }
 
     /// The measure-axis pixel of a non-stacked label, clamped to the plot.
@@ -245,12 +195,7 @@ impl LabelSpec {
                 names.push(("percent_of_previous", value / previous));
             }
         }
-        let own = |e| ::bind::label_template::owned_by("bar", e);
-        let lines = ::bind::label_template::Template::parse(source).map_err(own)?.render(&::bind::label_template::RowScope { row, names: &names }).map_err(own)?;
-        match lines.as_slice() {
-            [line] => Ok(line.clone()),
-            _ => Err(format!("bar: label template {source:?} prints {} lines; a bar label is one line", lines.len())),
-        }
+        ::bind::value_labels::template_line("bar", source, row, &names)
     }
 
     /// `(text, blank)` of `row`'s label. `labels.field` prints that column —
@@ -441,12 +386,8 @@ pub(super) fn segment_sites(
         let (at, value, label_span) = if ranged {
             let (magnitude, label_span) = SpanLabel::of(span.start, span.end);
             (label_span.anchor(&spec.position, span.start, span.end), magnitude, Some(label_span))
-        } else if spec.position == "middle" {
-            ((span.start + span.end) / 2.0, value, None)
-        } else if spec.position == "bottom" {
-            (base, value, None)
         } else {
-            (spec.anchor(tip), value, None)
+            (segment_anchor(&spec.position, (base, tip), spec.mean), value, None)
         };
         let (text, blank) = spec.text(Some(row), value, label_span)?;
         Ok(Some(LabelSite {
@@ -604,7 +545,7 @@ fn anchored_categories(sites: Vec<LabelSite>, values: impl Iterator<Item = (Stri
     let axis = anchor_axis(anchors, b)?;
     let rank: HashMap<&str, usize> = axis.iter().enumerate().map(|(at, c)| (c.as_str(), at)).collect();
     let points: Vec<(String, usize, f64)> = values.filter_map(|(cat, v)| rank.get(cat.as_str()).map(|at| (String::new(), *at, v))).collect();
-    let anchored = crate::common::anchored_points(anchors, &points);
+    let anchored = ::bind::value_labels::anchored_points(anchors, &points);
     Ok(sites.into_iter().filter(|s| rank.get(s.cat.as_str()).is_some_and(|at| anchored.contains(&(String::new(), *at)))).collect())
 }
 
@@ -705,14 +646,11 @@ pub(super) fn value_label_layers(b: &LabelBuild) -> Result<Vec<LabelLayer>, Stri
 fn funnel_stages(b: &LabelBuild) -> Result<(Option<f64>, HashMap<String, f64>), String> {
     let value = |cat: &String| b.rows.iter().find(|row| row_str(row, b.cat_field) == *cat).and_then(|row| row_num(row, b.val_field));
     let values: Vec<Option<f64>> = b.cat_domain.iter().map(value).collect();
-    let first = values.first().ok_or("bar: a funnel has no stages")?.filter(|first| *first != 0.0);
-    let previous = b
-        .cat_domain
-        .iter()
-        .enumerate()
-        .filter_map(|(at, cat)| Some((cat.clone(), values[at.saturating_sub(1)]?)))
-        .filter(|(_, divisor)| *divisor != 0.0)
-        .collect();
+    if values.is_empty() {
+        return Err("bar: a funnel has no stages".into());
+    }
+    let (first, previous) = ::bind::value_labels::stage_divisors(&values);
+    let previous = previous.into_iter().map(|(at, divisor)| (b.cat_domain[at].clone(), divisor)).collect();
     Ok((first, previous))
 }
 
@@ -733,31 +671,6 @@ pub(super) struct LabelLayer {
     pub(super) horizontal: bool,
 }
 
-/// Where a plain bar's label sits relative to its anchor and which ink it takes.
-/// `Out` and `In` carry a pixel direction (`1.0` or `-1.0`) along the measure
-/// axis that follows the bar's own direction, so a negative bar's label never
-/// lands on the wrong side of it; `Bare` stays at its position's own spot.
-#[derive(Clone, Copy)]
-pub(super) enum LabelSide {
-    /// Just past the anchor, in ink.
-    Out(f64),
-    /// Just inside the anchor, over the bar, in the canvas color.
-    In(f64),
-    /// At the position's own spot, with no bar under the text: in ink.
-    Bare,
-}
-
-impl LabelSide {
-    /// The direction the text runs from its anchor.
-    pub(super) fn run(self) -> f64 {
-        match self {
-            LabelSide::Out(dir) => dir,
-            LabelSide::In(dir) => -dir,
-            LabelSide::Bare => 0.0,
-        }
-    }
-}
-
 /// Where `LabelLayer::place` puts one site. `side` is `None` or `Some(Bare)`
 /// where the label sits at its position's own spot; `Bare` paints in ink.
 pub(super) struct LabelPlace {
@@ -768,53 +681,7 @@ pub(super) struct LabelPlace {
     pub(super) ends: Option<(f64, f64)>,
 }
 
-/// The axis group's own half-pixel translate, which moves the category labels
-/// toward the plot.
-pub(super) const AXIS_CRISPNESS_SHIFT: f64 = 0.5;
-
-/// The gap between a bar's end and a label sitting just past it (or just
-/// inside it), and each side of the room a horizontal label needs.
-pub(super) const LABEL_FIT_PADDING: f64 = 4.0;
-
-/// A bar painted shorter than this many drawn units (the board's own SVG
-/// units, not device pixels) draws no visible mark; its label stands in for a
-/// genuine-zero label and treats it like a zero. 1.5 is where a bar edge's
-/// anti-aliasing stops reading as a mark at the board's natural width: a 1px
-/// bar still shows as a faint hairline, a 1.5px one is lost beside the
-/// baseline. A heuristic parameter, not a theme value.
-pub(super) const INVISIBLE_BAR_PX: f64 = 1.5;
-
-/// The least of the canvas a plot spans along the measure axis, which the
-/// invisible-bar pre-test (`zero_label`) assumes before the plot is fitted.
-/// A plot narrower than this drops a sliver's label. A heuristic parameter.
-pub(super) const MIN_PLOT_SHARE: f64 = 0.25;
-
-/// The box a label of measured `width` needs inside its bar, as `(width, height)`: its text plus
-/// padding on each side, one line tall. A label's ground is this box.
-pub(super) fn label_box(width: f64, font_size: f64) -> (f64, f64) {
-    (width + 2.0 * LABEL_FIT_PADDING, LABEL_FIT_LINE_HEIGHT_MULTIPLIER * font_size)
-}
-
-/// The room a label needs inside its bar along the measure axis: its [`label_box`] on that axis.
-pub(super) fn label_need(horizontal: bool, width: f64, font_size: f64) -> f64 {
-    let (box_w, box_h) = label_box(width, font_size);
-    if horizontal { box_w } else { box_h }
-}
-
-/// A plain bar's painted length along the measure axis, in pixels: the zero
-/// baseline (clamped to the plot) to the value's end (clamped likewise).
-pub(super) fn painted_extent(px: &dyn Fn(f64) -> f64, (start, end): (f64, f64), value: f64) -> f64 {
-    let (lo, hi) = (start.min(end), start.max(end));
-    (px(value).clamp(lo, hi) - px(0.0).clamp(lo, hi)).abs()
-}
-
-/// How far the category labels move off the plot so a value label hanging
-/// `overhang` past the plot edge keeps `VALUE_AXIS_BREATHING_ROOM` from them,
-/// when they already sit `base` from that edge. The one clearance law of the
-/// vertical and horizontal arms.
-pub(super) fn category_clearance(overhang: f64, base: f64) -> f64 {
-    (overhang + VALUE_AXIS_BREATHING_ROOM + AXIS_CRISPNESS_SHIFT - base).max(0.0)
-}
+pub(super) use ::layout::plot::bar_labels::zero_label_blank;
 
 /// How far the plain value labels of `layers` hang past the plot edge the
 /// category axis sits on (`edge`), the plot being `ph` tall.
@@ -828,63 +695,6 @@ pub(super) fn label_hang(layers: &[LabelLayer], geom: &LabelGeometry, ph: f64, e
             crate::common::XEdge::Top => -ink.y1,
         })
         .fold(0.0_f64, f64::max)
-}
-
-/// The genuine-zero label's one law: a bar painted at least `INVISIBLE_BAR_PX`
-/// long draws a visible mark, so its zero-label slot stays blank.
-pub(super) fn zero_label_blank(px: &dyn Fn(f64) -> f64, range: (f64, f64), value: f64) -> bool {
-    painted_extent(px, range, value) >= INVISIBLE_BAR_PX
-}
-
-/// One genuine-zero label on a vertical bar: `(extent, side, blank)`.
-pub(super) fn zero_label_at(spec: &LabelSpec, value: f64, linear: &Continuous, plot_h: f64, font_size: f64) -> (f64, Option<LabelSide>, bool) {
-    let px = |v: f64| linear.scale(v);
-    let at = spec.extent(value, px, plot_h);
-    let (extent, side) = plain_label_place(&spec.position, value, at, &px, (plot_h, 0.0), label_need(false, 0.0, font_size), value, false);
-    (extent, side, zero_label_blank(&px, (plot_h, 0.0), value))
-}
-
-/// The one law of a plain bar's value label: where its measure-axis anchor
-/// sits (`at` is the position's own spot, in pixels) and which side of it the
-/// text runs. A `top`/`middle`/`bottom` label that does not fit its painted
-/// extent flips past the bar's own far end, in ink; a negative bar's `top`,
-/// `bottom` and `above` labels follow the bar's direction. `middle_aligned`
-/// floats free of its bar and keeps its spot, in ink wherever its bar does not
-/// reach under the text. Every path that places a plain
-/// bar's label calls this, so one authored layer reads the same on any base.
-pub(super) fn plain_label_place(
-    position: &str,
-    value: f64,
-    at: f64,
-    px: &dyn Fn(f64) -> f64,
-    range: (f64, f64),
-    need: f64,
-    tip: f64,
-    horizontal: bool,
-) -> (f64, Option<LabelSide>) {
-    let upward = (px(1.0) - px(0.0)).signum();
-    let bar_dir = if value < 0.0 { -upward } else { upward };
-    // A horizontal scale reads left to right; a reversed one runs a positive bar leftward, so
-    // that bar takes a negative bar's labels and a negative bar a positive one's.
-    let negative = (value < 0.0) != (horizontal && upward < 0.0);
-    // A vertical `top`/`bottom` label sits `LABEL_FIT_PADDING` in from its end, so it needs that room too.
-    let need = if !horizontal && matches!(position, "top" | "bottom") { need + LABEL_FIT_PADDING } else { need };
-    match position {
-        "top" | "middle" | "bottom" if painted_extent(px, range, value) < need => {
-            let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
-            (px(tip).clamp(lo, hi), Some(LabelSide::Out(bar_dir)))
-        }
-        "top" if negative => (at, Some(LabelSide::In(bar_dir))),
-        "bottom" if negative => (at, Some(LabelSide::In(-bar_dir))),
-        "above" if negative => (at, Some(LabelSide::Out(bar_dir))),
-        "middle_aligned" => {
-            let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
-            let (a, b) = (px(0.0).clamp(lo, hi), px(value).clamp(lo, hi));
-            let covered = a.min(b) <= at - need / 2.0 && at + need / 2.0 <= a.max(b);
-            (at, (!covered).then_some(LabelSide::Bare))
-        }
-        _ => (at, None),
-    }
 }
 
 impl LabelLayer {
@@ -972,7 +782,7 @@ impl LabelLayer {
         let (left, right) = (a.min(b), a.max(b));
         let band = geom.band.bandwidth();
         let thickness = super::marks::capped_thickness((band * funnel.band_width).min(band), funnel.max_size);
-        let fits = right - left >= label_need(true, width, self.font.size) && thickness >= LABEL_FIT_LINE_HEIGHT_MULTIPLIER * self.font.size;
+        let fits = ::layout::plot::bar_labels::funnel_label_fits(right - left, thickness, width, self.font.size);
         if fits {
             LabelPlace { center, extent: (left + right) / 2.0, blank: false, side: None, ends: None }
         } else {
@@ -1051,7 +861,7 @@ impl LabelLayer {
     }
 
     fn ink_of(&self, site: &LabelSite, width: f64, place: &LabelPlace) -> vega_fit::Bounds {
-        let spot = label_spot(&self.spec.ml, &self.style.position, self.style.horizontal_offset, place.center, place.extent, site.span, place.side);
+        let spot = label_spot((self.spec.ml.dx, self.spec.ml.dy), &self.style.position, self.style.horizontal_offset, place.center, place.extent, site.span, place.side);
         let w = if place.blank { 0.0 } else { width };
         vega_fit::text_ink(spot.x, spot.y, w, self.font.size, spot.align(), spot.baseline)
     }
@@ -1120,7 +930,7 @@ pub(super) struct LayerLabelFitItem {
     pub(super) val: f64,
     pub(super) width: f64,
     pub(super) cat: String,
-    pub(super) spot: crate::common::CaptionSpot,
+    pub(super) spot: ::layout::plot::placement::CaptionSpot,
 }
 
 /// A value label's own font: `ml.font` over the chart's defaults.
@@ -1149,100 +959,6 @@ pub(crate) fn label_font(ml: &MarkLabels, board_style: Option<&crate::BoardStyle
         ink,
         board_ink: board_style.and_then(|b| b.ink.clone()),
     })
-}
-
-/// Where a value label's text mark sits, plot-local: the mark's `(x, y)`
-/// before Vega's baseline shift, its baseline, and the SVG `text-anchor`.
-pub(super) struct LabelSpot {
-    pub(super) x: f64,
-    pub(super) y: f64,
-    pub(super) baseline: &'static str,
-    pub(super) anchor: &'static str,
-}
-
-impl LabelSpot {
-    /// `vega_fit::text_ink`'s alignment for this anchor.
-    pub(super) fn align(&self) -> &'static str {
-        match self.anchor {
-            "start" => "left",
-            "end" => "right",
-            _ => "center",
-        }
-    }
-}
-
-/// A span label's spot (`_SPAN_POS_VERTICAL`/`_SPAN_POS_HORIZONTAL`): which way the
-/// bar runs picks the side of the anchor the text sits on, `above` past the tip,
-/// `top` just inside it (centered on a change row), `bottom` inside the start, and
-/// `middle` on the midpoint. An authored `dx`/`dy` replaces the table's offset.
-pub(super) fn span_spot(ml: &MarkLabels, position: &str, horizontal: bool, center: f64, extent: f64, span: SpanLabel) -> LabelSpot {
-    let (rises, from_zero) = (span.rises(), matches!(span, SpanLabel::FromZero { .. }));
-    if horizontal {
-        let (dx, anchor) = match (position, from_zero, rises) {
-            ("above", _, true) | ("bottom", _, true) | ("top", true, false) => (4.0, "start"),
-            ("above", _, false) | ("bottom", _, false) | ("top", true, true) => (-4.0, "end"),
-            _ => (0.0, "middle"),
-        };
-        return LabelSpot { x: extent + ml.dx.unwrap_or(dx), y: center + ml.dy.unwrap_or(0.0), baseline: "middle", anchor };
-    }
-    let (baseline, dy) = match (position, from_zero, rises) {
-        ("above", _, true) | ("bottom", _, true) | ("top", true, false) => ("bottom", -4.0),
-        ("above", _, false) | ("bottom", _, false) | ("top", true, true) => ("top", 4.0),
-        _ => ("middle", 0.0),
-    };
-    LabelSpot { x: center + ml.dx.unwrap_or(0.0), y: extent + ml.dy.unwrap_or(dy), baseline, anchor: "middle" }
-}
-
-/// The position's offset table applied to a point's `(center, extent)`.
-/// `horizontal_offset` is `horizontal_mark_label_offset`'s answer on a
-/// horizontal bar, `None` on a vertical one.
-pub(super) fn label_spot(
-    ml: &MarkLabels,
-    position: &str,
-    horizontal_offset: Option<(f64, f64, &str)>,
-    center: f64,
-    extent: f64,
-    span: Option<SpanLabel>,
-    side: Option<LabelSide>,
-) -> LabelSpot {
-    if let Some(side @ (LabelSide::Out(_) | LabelSide::In(_))) = side {
-        let dir = side.run();
-        let off = dir * LABEL_FIT_PADDING;
-        return if horizontal_offset.is_some() {
-            LabelSpot { x: extent + ml.dx.unwrap_or(off), y: center + ml.dy.unwrap_or(0.0), baseline: "middle", anchor: if dir > 0.0 { "start" } else { "end" } }
-        } else {
-            LabelSpot { x: center + ml.dx.unwrap_or(0.0), y: extent + ml.dy.unwrap_or(off), baseline: if dir < 0.0 { "bottom" } else { "top" }, anchor: "middle" }
-        };
-    }
-    if let Some(span) = span {
-        return span_spot(ml, position, horizontal_offset.is_some(), center, extent, span);
-    }
-    if let Some((dx, dy, align)) = horizontal_offset {
-        let anchor = match align {
-            "left" => "start",
-            "right" => "end",
-            _ => "middle",
-        };
-        return LabelSpot { x: extent + dx, y: center + dy, baseline: "middle", anchor };
-    }
-    // Vertical arm's own measure-axis default (`ml.dy`'s fallback): labels sit
-    // above/below the column's own extent, never side-offset.
-    // `BAR_POS_MAP_VERTICAL`: above and bottom → baseline bottom, dy −4; top →
-    // baseline top, dy 4; middle and middle_aligned → baseline middle, no
-    // default dy (the point is already positioned at its own pixel).
-    // A ranged bar's `top` label reads its row (`_SPAN_POS_VERTICAL`): from
-    // zero it keeps the tip, inside a rise and past a fall; a change centers.
-    let (baseline, map_measure_off) = match position {
-        "above" | "bottom" => ("bottom", -4.0),
-        "top" => ("top", 4.0),
-        _ => ("middle", 0.0),
-    };
-    LabelSpot {
-        x: center + ml.dx.unwrap_or(0.0),
-        y: extent + ml.dy.unwrap_or(map_measure_off),
-        baseline,
-        anchor: "middle",
-    }
 }
 
 /// The resolved look of one value-label layer: everything but the points.
@@ -1280,10 +996,17 @@ impl LabelStyle {
             position: position.to_string(),
             font: label_font(ml, board_style)?,
             font_style: ml.font.as_ref().and_then(|f| f.style.clone()),
-            inside_bar: matches!(position, "top" | "middle" | "bottom" | "middle_aligned"),
+            inside_bar: inside_bar(position),
             horizontal_offset,
         })
     }
+}
+
+/// How far a `middle`-baselined value label drops so its capitals, not its text box, center on the point: half the
+/// face's cap height less the baseline shift `middle` already applies. An authored `labels.dy` replaces it.
+fn optical_middle_drop(fonts: &FontBook, font: &LabelFont) -> Result<f64, String> {
+    let cap = fonts.measurer_at_weight(&font.family, &font.weight)?.cap_height_em().expect("a served face declares its cap height");
+    Ok(measure::optical_middle_drop(cap, font.size))
 }
 
 /// Draw authored bar value labels (`style.mark.labels`) — production's
@@ -1314,10 +1037,11 @@ pub(super) fn mark_labels(
     points: &[LabelPoint],
     layer: usize,
     board_style: Option<&crate::BoardStyle>,
+    fonts: &FontBook,
     plot_left: f64,
     plot_top: f64,
     canvas: &str,
-    under: &[crate::annotation::DataMark],
+    under: &[DataMark],
     strikes: &[Obstacle],
     captions: &mut LayerCaptions,
     link_open: crate::href::LinkOpen,
@@ -1333,14 +1057,16 @@ pub(super) fn mark_labels(
         .filter(|m| matches!(m, DataMark::Tinted(inner, ..) if matches!(**inner, DataMark::Box(_))))
         .flat_map(DataMark::boxes)
         .collect();
+    let optical = optical_middle_drop(fonts, &style.font)?;
+    let outside = Outside { offset: (ml.dx, ml.dy), position: &style.position, horizontal_offset: style.horizontal_offset, font_size: style.font.size };
     let placed = |point: &LabelPoint| {
-        let spot = label_spot(ml, &style.position, style.horizontal_offset, point.center, point.extent, point.span, point.side);
+        let spot = label_spot((ml.dx, ml.dy), &style.position, style.horizontal_offset, point.center, point.extent, point.span, point.side);
         (spot, style.inside_bar && !matches!(point.side, Some(LabelSide::Out(_) | LabelSide::Bare)))
     };
     let swaps = |point: &LabelPoint, follow: bool| match (point.ink, point.span, point.blank, point.inner_segment) {
         (Some(at), None, false, false) => {
             let (spot, over_bar) = placed(point);
-            other_side_of_the_bar_end(ml, &style, &spot, over_bar, point.center, (point.extent, point.ends), at, (&lines, follow), &bars)
+            other_side_of_the_bar_end(&outside, &spot, over_bar, point.center, (point.extent, point.ends), at, (&lines, follow), &bars)
         }
         _ => None,
     };
@@ -1348,7 +1074,7 @@ pub(super) fn mark_labels(
     let own: Vec<_> = points.iter().map(|p| swaps(p, false)).collect();
     let follow = own.iter().any(|s| s.as_ref().is_some_and(|&(.., across)| across));
     for (point, own) in points.iter().zip(own) {
-        let LabelPoint { center, extent: _, ref aria, ref series_fill, blank, side: _, ends, inner_segment, span, ref text, ref href, recede, ink, ref font_color, ref font_weight, ref on, rect } = *point;
+        let LabelPoint { center, extent: _, ref aria, ref series_fill, blank, side, ends, inner_segment, span, ref text, ref href, recede, ink, ref font_color, ref font_weight, ref on, rect } = *point;
         let anchor = link_open.anchor(href.as_deref()).map(|anchor| crate::href::Anchor { recede, ..anchor });
         let (mut spot, mut over_bar) = placed(point);
         let mut ink = ink;
@@ -1356,7 +1082,7 @@ pub(super) fn mark_labels(
             (spot, ink, over_bar) = (swapped, Some(swapped_ink), now_over_bar);
         }
         if let (Some(at), Some(ends), None, false) = (ink, ends, span, blank) {
-            if let Some((stacked_spot, stacked_ink)) = captions.stack(ml, &style, center, ends, inner_segment, at) {
+            if let Some((stacked_spot, stacked_ink)) = captions.stack(&outside, center, ends, inner_segment, at) {
                 (spot, ink, over_bar) = (stacked_spot, Some(stacked_ink), false);
             }
         }
@@ -1379,7 +1105,7 @@ pub(super) fn mark_labels(
                 LabelOn::LightPattern => neutral_outside.clone(),
                 LabelOn::Ink | LabelOn::Canvas | LabelOn::Color => {
                     let at = ink.map_or((spot.x, spot.y), |b| ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0));
-                    knockout_ink(canvas, &neutral_outside, under, at)?
+                    ::layout::plot::bar_labels::knockout_ink(canvas, &neutral_outside, under, at).map_err(|e| e.to_string())?
                 }
             },
             None if over_bar => canvas.to_string(),
@@ -1395,31 +1121,22 @@ pub(super) fn mark_labels(
             };
             let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
             let (w, h) = label_box(ink.x2 - ink.x1, style.font.size);
-            let half = crate::pattern::STACK_EDGE_W / 2.0;
+            let half = ::layout::pattern::STACK_EDGE_W / 2.0;
             let (x1, x2) = ((center.0 - w / 2.0).max(rect.x1 + half), (center.0 + w / 2.0).min(rect.x2 - half));
             let (y1, y2) = ((center.1 - h / 2.0).max(rect.y1 + half), (center.1 + h / 2.0).min(rect.y2 - half));
             let attrs = Attrs::new().set("fill", ground).set("pointer-events", "none");
             let ground_node = Node::rect(Role::Chrome, (plot_left + x1, plot_top + y1, x2 - x1, y2 - y1), attrs);
             labels.push(crate::href::linked(anchor.clone(), ground_node));
         }
-        let at = (plot_left + spot.x, plot_top + spot.y + measure::baseline_shift(spot.baseline, style.font.size));
-        // A stack's total belongs to its column, not to the segment whose description it borrows.
-        let owner = crate::contract::owner_attrs(aria.as_deref());
-        let owner = if stamp_value_label { owner } else { owner.without(&[::layout::contract::SERIES_KEY]) };
-        let attrs = Attrs::new()
-            .set("text-anchor", spot.anchor)
-            .vega("font-family", style.font.family.as_str())
-            .num("font-size", style.font.size)
-            .set("font-weight", font_weight.as_deref().unwrap_or(style.font.weight.as_str()))
-            .set_if(style.font_style.is_some(), "font-style", style.font_style.clone().unwrap_or_default())
-            .set("fill", color.as_str())
-            .extend(::layout::contract::aria_attrs(aria.as_deref(), ::layout::contract::ItemRole::TextMark)?)
-            .extend(owner);
-        let label = if blank { Node::empty_text(Role::Label, at, attrs) } else { Node::text(Role::Label, at, attrs, text.as_str()) };
-        let label = match ink {
-            Some(ink) => label.with_text_bounds(scene::Bounds { x1: plot_left + ink.x1, y1: plot_top + ink.y1, x2: plot_left + ink.x2, y2: plot_top + ink.y2 }),
-            None => label,
-        };
+        if ml.dy.is_none() && spot.baseline == "middle" {
+            spot.y += optical;
+        }
+        let weight = font_weight.as_deref().unwrap_or(style.font.weight.as_str());
+        let face = LabelFace { family: &style.font.family, size: style.font.size, weight, slant: style.font_style.as_deref() };
+        let ink = ink.map(|ink| scene::Bounds { x1: plot_left + ink.x1, y1: plot_top + ink.y1, x2: plot_left + ink.x2, y2: plot_top + ink.y2 });
+        let text = (!blank).then_some(text.as_str());
+        let label = label_node(&spot, (plot_left, plot_top), &face, &color, aria.as_deref(), stamp_value_label, text, ink)?;
+
         labels.push(crate::href::linked(anchor, label));
     }
     if !stamped {
@@ -1433,237 +1150,6 @@ pub(super) fn mark_labels(
     }])
 }
 
-/// Where a label that sits on a layer line or a gridline at text contrast (`lines`) can go instead, with its ink, whether it
-/// is then over the bar, and whether it crossed the bar end it anchors at. First the far side of that bar end: inside the bar when the
-/// label is outside and fits wholly in a bar of `bars`, outside when it is inside and clear of
-/// every bar. Then outside just past the bar's other end (`ends`, `extent`'s end first), clear of
-/// every bar. A label that `follow`s a crossing in its layer takes only the far side of its bar end,
-/// whether or not a line meets it. `None` keeps the label where it is.
-#[allow(clippy::too_many_arguments)]
-fn other_side_of_the_bar_end(
-    ml: &MarkLabels,
-    style: &LabelStyle,
-    spot: &LabelSpot,
-    over_bar: bool,
-    center: f64,
-    (extent, ends): (f64, Option<(f64, f64)>),
-    ink: vega_fit::Bounds,
-    (lines, follow): (&[Obstacle], bool),
-    bars: &[vega_fit::Bounds],
-) -> Option<(LabelSpot, vega_fit::Bounds, bool, bool)> {
-    let blocked = |b: &vega_fit::Bounds| lines.iter().any(|o| o.slack(b) < -EPS);
-    if !follow && !blocked(&ink) {
-        return None;
-    }
-    // The way the text runs from its anchor; a centered label has no side to leave.
-    let run = match (style.horizontal_offset.is_some(), spot.anchor, spot.baseline) {
-        (true, "start", _) | (false, _, "top") => 1.0,
-        (true, "end", _) | (false, _, "bottom") => -1.0,
-        _ => return None,
-    };
-    let far_end = ends.and_then(|(base, tip)| {
-        let (near, far) = if (base - extent).abs() <= (tip - extent).abs() { (base, tip) } else { (tip, base) };
-        (far != near).then(|| (far, LabelSide::Out((far - near).signum())))
-    });
-    let across = (extent, if over_bar { LabelSide::Out(-run) } else { LabelSide::In(run) }, !over_bar, true);
-    let candidates = std::iter::once(across).chain(far_end.filter(|_| !follow).map(|(far, side)| (far, side, false, false)));
-    for (anchor, side, over, crossed) in candidates {
-        let swapped = label_spot(ml, &style.position, style.horizontal_offset, center, anchor, None, Some(side));
-        let at = vega_fit::text_ink(swapped.x, swapped.y, ink.x2 - ink.x1, style.font.size, swapped.align(), swapped.baseline);
-        let settles = if over {
-            bars.iter().any(|b| b.x1 <= at.x1 && b.y1 <= at.y1 && at.x2 <= b.x2 && at.y2 <= b.y2)
-        } else {
-            !bars.iter().any(|b| crate::placement::intersection(&at, b) > 0.0)
-        };
-        if settles && !blocked(&at) {
-            return Some((swapped, at, over, crossed));
-        }
-    }
-    None
-}
-
-/// Calls `visit` on every value label under `nodes`, in paint order.
-fn visit_labels(nodes: &mut [Node], visit: &mut impl FnMut(&mut Node)) {
-    for node in nodes {
-        if matches!(node.shape, Shape::Text { .. }) {
-            if node.role == Role::Label {
-                visit(node);
-            }
-        } else if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
-            visit_labels(children, visit);
-        }
-    }
-}
-
-/// A value label's ink box: the box layout measured for it, else the text's own, set on
-/// the alphabetic baseline its node anchors at. `None` for a label with no text.
-fn label_ink(node: &Node, fonts: &FontBook) -> Result<Option<vega_fit::Bounds>, String> {
-    let Shape::Text { at, bounds, .. } = &node.shape else { unreachable!("visit_labels keeps text nodes") };
-    let Some(text) = node.text_content().filter(|t| !t.is_empty()) else { return Ok(None) };
-    if let Some(b) = bounds {
-        return Ok(Some(vega_fit::Bounds::new(b.x1, b.y1, b.x2, b.y2)));
-    }
-    let family = node.attrs.get("font-family").ok_or("a value label carries its font-family")?;
-    let size = node.attrs.get_num("font-size").ok_or("a value label carries its font-size")?;
-    let align = match node.attrs.get("text-anchor") {
-        Some("start") => "left",
-        Some("end") => "right",
-        _ => "center",
-    };
-    Ok(Some(vega_fit::text_ink(at.0, at.1, fonts.measure_shaped(&text, family, size)?, size, align, "alphabetic")))
-}
-
-/// Where a layer's value label ends up once a bar's label claims its spot.
-#[derive(Clone, Copy, Default)]
-enum Moved {
-    #[default]
-    Stays,
-    By(f64),
-    Dropped,
-}
-
-/// The layers' value labels (ink boxes, plot frame) that the bar labels of the same chart
-/// are placed against: a bar label whose ink meets one stacks with it above the group,
-/// or below it on a bar that falls, the higher label on top, a [`LABEL_PAD`] apart.
-/// A stack that leaves the plot (`0` to `plot_h`) drops the layer's label, never the bar's.
-/// A pair that does not meet does not move.
-#[derive(Default)]
-pub(super) struct LayerCaptions {
-    inks: Vec<Option<vega_fit::Bounds>>,
-    moved: Vec<Moved>,
-    plot_h: f64,
-}
-
-impl LayerCaptions {
-    /// The value labels among `plot[span]` for each of the layers' `spans`.
-    pub(super) fn read(plot: &mut [Node], spans: &[std::ops::Range<usize>], plot_h: f64, fonts: &FontBook) -> Result<Self, String> {
-        let mut inks = Vec::new();
-        for span in spans {
-            let mut failed = None;
-            visit_labels(&mut plot[span.clone()], &mut |node| match label_ink(node, fonts) {
-                Ok(ink) => inks.push(ink),
-                Err(e) => failed = Some(e),
-            });
-            if let Some(e) = failed {
-                return Err(e);
-            }
-        }
-        Ok(LayerCaptions { moved: vec![Moved::Stays; inks.len()], inks, plot_h })
-    }
-
-    /// Moves the labels a bar label stacked with, blanks the ones it dropped.
-    pub(super) fn apply(&self, plot: &mut [Node], spans: &[std::ops::Range<usize>]) {
-        let mut moved = self.moved.iter();
-        for span in spans {
-            visit_labels(&mut plot[span.clone()], &mut |node| {
-                let Shape::Text { at, bounds, runs } = &mut node.shape else { unreachable!("visit_labels keeps text nodes") };
-                match moved.next().expect("read counted the same labels") {
-                    Moved::Stays => {}
-                    Moved::By(dy) => {
-                        at.1 += dy;
-                        if let Some(b) = bounds {
-                            b.y1 += dy;
-                            b.y2 += dy;
-                        }
-                    }
-                    Moved::Dropped => runs.clear(),
-                }
-            });
-        }
-    }
-
-    /// Where a bar label (`ink`, anchored at `center` with its bar's `(base, tip)`) goes
-    /// when it meets a layer label: outside its bar's tip, stacked with that label, and the
-    /// layer label's own move is noted. An `inner_segment`'s label has no outside, so it keeps
-    /// its place and every layer label it meets drops. `None` leaves the bar label where it is.
-    fn stack(&mut self, ml: &MarkLabels, style: &LabelStyle, center: f64, (base, tip): (f64, f64), inner_segment: bool, ink: vega_fit::Bounds) -> Option<(LabelSpot, vega_fit::Bounds)> {
-        let meets = |l: &Option<vega_fit::Bounds>| l.is_some_and(|l| crate::placement::intersection(&ink, &l) > 0.0);
-        if inner_segment {
-            for at in 0..self.inks.len() {
-                if meets(&self.inks[at]) {
-                    self.drop_label(at);
-                }
-            }
-            return None;
-        }
-        let at = self.inks.iter().position(meets)?;
-        let l = self.inks[at].expect("matched above");
-        let dir = (tip - base).signum();
-        if dir == 0.0 {
-            return None;
-        }
-        let spot = label_spot(ml, &style.position, style.horizontal_offset, center, tip, None, Some(LabelSide::Out(dir)));
-        let out = vega_fit::text_ink(spot.x, spot.y, ink.x2 - ink.x1, style.font.size, spot.align(), spot.baseline);
-        let (hb, hl) = (out.y2 - out.y1, l.y2 - l.y1);
-        let bar_on_top = out.y1 + out.y2 <= l.y1 + l.y2;
-        let (hu, hd) = if bar_on_top { (hb, hl) } else { (hl, hb) };
-        let (upper_to, lower_to) = if dir > 0.0 {
-            let upper_to = out.y1.max(l.y1);
-            (upper_to, upper_to + hu + LABEL_PAD)
-        } else {
-            let lower_to = out.y2.min(l.y2) - hd;
-            (lower_to - LABEL_PAD - hu, lower_to)
-        };
-        if upper_to < 0.0 || lower_to + hd > self.plot_h {
-            self.drop_label(at);
-            return None;
-        }
-        let (bar_to, layer_to) = if bar_on_top { (upper_to, lower_to) } else { (lower_to, upper_to) };
-        self.move_to(at, layer_to);
-        let spot = LabelSpot { y: spot.y + bar_to - out.y1, ..spot };
-        Some((spot, vega_fit::Bounds::new(out.x1, bar_to, out.x2, bar_to + hb)))
-    }
-
-    fn drop_label(&mut self, at: usize) {
-        self.moved[at] = Moved::Dropped;
-        self.inks[at] = None;
-    }
-
-    /// Moves layer label `at` so its ink's top is `to`. `apply` moves each node once from where
-    /// it was read, so a label stacked twice keeps the sum of its moves.
-    fn move_to(&mut self, at: usize, to: f64) {
-        let l = self.inks[at].expect("only a drawn label moves");
-        let prior = match self.moved[at] {
-            Moved::By(dy) => dy,
-            _ => 0.0,
-        };
-        self.moved[at] = Moved::By(prior + to - l.y1);
-        self.inks[at] = Some(vega_fit::Bounds::new(l.x1, to, l.x2, to + (l.y2 - l.y1)));
-    }
-}
-
-/// Of the canvas color and `ink`, the one that contrasts more with the color painted at `at`;
-/// the canvas on a tie.
-pub(crate) fn knockout_ink(canvas: &str, ink: &str, under: &[crate::annotation::DataMark], at: (f64, f64)) -> Result<String, String> {
-    let ground = ground_at(canvas, under, at)?;
-    let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, &ground);
-    Ok(if on_ground(ink)? > on_ground(canvas)? { ink } else { canvas }.to_string())
-}
-
-/// The color painted at `at`: the topmost mark of `under` there, else the canvas.
-pub(crate) fn ground_at(canvas: &str, under: &[crate::annotation::DataMark], at: (f64, f64)) -> Result<String, String> {
-    use ::layout::labels_expr::colors::Color;
-    let parsed = Color::parse(canvas).ok_or_else(|| format!("bar: canvas `{canvas}` is not a color"))?;
-    let ground = crate::annotation::rule_gray::color_under(under, parsed, at, 0.0).map_err(|e| e.to_string())?.unwrap_or(parsed);
-    let [r, g, b] = ground.c.map(|v| v.round().clamp(0.0, 255.0) as u8);
-    Ok(format!("#{r:02x}{g:02x}{b:02x}"))
-}
-
-#[cfg(test)]
-mod layer_caption_tests {
-    use super::{LayerCaptions, Moved};
-    use crate::vega_fit::Bounds;
-
-    #[test]
-    fn a_layer_label_stacked_twice_moves_by_the_sum_of_both_stacks() {
-        let mut captions = LayerCaptions { inks: vec![Some(Bounds::new(0.0, 50.0, 20.0, 60.0))], moved: vec![Moved::Stays], plot_h: 100.0 };
-        captions.move_to(0, 40.0);
-        captions.move_to(0, 25.0);
-        let Moved::By(dy) = captions.moved[0] else { panic!("the label moved") };
-        assert_eq!(dy, -25.0, "apply moves from the read position to the last stack's spot");
-        assert_eq!(captions.inks[0].map(|b| (b.y1, b.y2)), Some((25.0, 35.0)));
-    }
-}
 
 #[cfg(test)]
 mod span_label_tests {
@@ -1698,7 +1184,7 @@ mod span_label_tests {
     #[test]
     fn a_span_label_takes_its_baseline_and_offset_from_its_row() {
         let ml = labels();
-        let spot = |span| label_spot(&ml, "top", None, 10.0, 50.0, span, None);
+        let spot = |span| label_spot((ml.dx, ml.dy), "top", None, 10.0, 50.0, span, None);
         let (rise, fall, change) = (
             spot(Some(SpanLabel::FromZero { rises: true })),
             spot(Some(SpanLabel::FromZero { rises: false })),

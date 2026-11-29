@@ -60,10 +60,14 @@ fn json_to_py<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<B
 /// failure to build it is the error raised instead: nothing is swallowed.
 fn coded_error(py: Python<'_>, diagnostic: &Diagnostic) -> PyErr {
     let build = || -> PyResult<PyErr> {
-        let err = RenderDiagnosticError::new_err(diagnostic.to_string());
+        // A re-keyed error reads as its cause does (`str(exc)` is production's `cause` text); `.params` stay the
+        // re-keyed error's, and `.cause_params` are the cause's own, which the message is rendered from.
+        let cause = diagnostic.cause();
+        let err = RenderDiagnosticError::new_err(cause.unwrap_or(diagnostic).to_string());
         let value = err.value(py);
         value.setattr("code", diagnostic.code)?;
         value.setattr("params", json_to_py(py, &diagnostic.params)?)?;
+        value.setattr("cause_params", cause.map(|cause| json_to_py(py, &cause.params)).transpose()?)?;
         Ok(err)
     };
     build().unwrap_or_else(|failure| failure)
@@ -215,7 +219,7 @@ fn rect_perimeter(w: f64, h: f64, rx: f64) -> f64 {
 /// parse fails at compile, not at render.
 #[pyfunction]
 fn check_template(source: &str) -> PyResult<()> {
-    chart_renderer::families::custom::check_template(source).map_err(PyValueError::new_err)
+    custom::template::check_template(source).map_err(PyValueError::new_err)
 }
 
 /// How many distinct `fonts_dir` loads this process has done.

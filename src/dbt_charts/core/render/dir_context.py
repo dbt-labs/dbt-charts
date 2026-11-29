@@ -29,6 +29,7 @@ a runtime sandbox check against an absolute path.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
@@ -475,3 +476,19 @@ def directory_listing(
         .read_text(encoding="utf-8")
     )
     return board_text, listing_variables
+
+
+def engine_values(
+    builtins: VariableValues, board_text: Callable[[], str]
+) -> dict[str, Any]:  # type-state: explicit_any — run values of any kind
+    """*builtins* as the engine reads them: a lazy listing is scanned only when
+    the board's text names it, and then as the list or text it stands for."""
+    lazy = [name for name, value in builtins.items() if isinstance(value, _Lazy)]
+    text = board_text() if lazy else ""
+    return {
+        name: value._get()  # noqa: SLF001
+        if isinstance(value, _Lazy)
+        else value
+        for name, value in builtins.items()
+        if not isinstance(value, _Lazy) or re.search(rf"\b{re.escape(name)}\b", text)
+    }

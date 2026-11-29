@@ -278,6 +278,7 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
             result = ps.render_board(
                 board,
                 compile_result=compiled,
+                markdown_metadata_table=get_project_markdown_metadata_table(project),
                 variables={**url_values, **_picked(frame_key)},
                 strict_variables=False,
                 format="html",

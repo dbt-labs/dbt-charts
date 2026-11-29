@@ -269,7 +269,7 @@ fn unknown_ref(
         .filter(|id| !id.name().is_inline() && id.file() == home)
         .map(|id| id.label(own))
         .collect();
-    let (label, available) = (holder.label(own), available.join(", "));
+    let label = holder.label(own);
     let refusal = match kind {
         Ref::Embed => diag::err_query_embed_unknown(label, name, available),
         Ref::Cache => diag::err_query_cache_ref_unknown(label, name, available),

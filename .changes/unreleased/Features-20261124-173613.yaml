@@ -1,0 +1,3 @@
+kind: Features
+body: A hover card on a chart with many series lists every series and folds only the rows the window has no room for into "+N"; `style.charts.tooltip.max_rows` is retired.
+time: 2026-11-24T17:36:13.01354-08:00

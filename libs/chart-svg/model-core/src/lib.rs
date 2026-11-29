@@ -66,8 +66,9 @@ pub use from_node::{
     scalar_node, shorthand, FromMap, FromNode, InferTag, ReadScalar, Shorthand,
 };
 pub use inherit::{
-    fill_literal, FillDefault, FillFrom, FillTry, InheritError, Refused, TokenBlock, TokenListSlot,
-    TokenSlot,
+    ResolvedFrom,
+    fill_literal, ColorRefusal, FillDefault, FillFrom, FillTry, InheritError, Refused, Resolve,
+    TokenBlock, TokenListSlot, TokenSlot, Why,
 };
 pub use law::{
     bad_item, clash, first_violation, satisfied, set_keys, Clash, Doc, Keyed, State, Unanswerable,
@@ -86,7 +87,7 @@ pub use table::{
     Attrs, Bounds, Condition, Constraint, ConstraintKind, Field, InEngine, Keywords, Merge,
     ModelInfo, ModelKind, Scalar, TypeExpr, Value,
 };
-pub use tri::{first_set, Engine, Tri};
+pub use tri::{first_set, Engine, IsAuthored, Tri};
 pub use yaml::{Entry, Kind, Node, Span, Value as ScalarValue};
 
 /// A spine type with derived twins and a field table.

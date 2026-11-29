@@ -3,14 +3,15 @@
 
 use board_model::facet::FontWeightValue;
 use board_model::primitives::LineLimit;
-use board_model::style::board::{ChartTitleStyle, EmojiMode};
+use board_model::style::board::ChartTitleStyle;
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::fit::fit_lines;
 use measure::shaped::{Font, FontBook};
 use model_core::Engine;
 use scene::{Attrs, Node, Role};
 
+use crate::facet::constants::VEGA_SUBTITLE_PADDING;
 use crate::families::failed::Weight;
 use crate::markdown_style::heading_ramp;
 use crate::tier::WidthTier;
@@ -19,12 +20,13 @@ use crate::tier::WidthTier;
 /// (typography.py:`OBJECT_TITLE_ANCHOR_LEVEL`).
 const OBJECT_TITLE_ANCHOR_LEVEL: i64 = 2;
 
-/// The size, weight and family stack an object title paints in at a card's outer `width`
-/// (typography.py:`chart_title_spec`): an authored size as `int(size)`, else the heading ramp at the
-/// tier's level, the compact weight on a tiny card whose title weight is `auto`, the title slot's
-/// family on a medium or wide one and the chart font's below.
-pub fn chart_title_spec(style: &Style, width: f64) -> Result<(f64, FontWeightValue, String), Diagnostic> {
-    let title = &style.charts.title;
+/// The size, weight and family stack an object title of the chart `title` paints in at a card's
+/// outer `width` (typography.py:`chart_title_spec`): an authored size as `int(size)`, else the heading
+/// ramp at the tier's level; an authored weight, else the compact weight on a tiny card and the board
+/// title's above; an authored family at every tier, else the board title's on a medium or wide card
+/// and the chart font's below. `title` is the chart's walked title, or the board's for a family whose
+/// title is not walked; `style` is the board's.
+pub fn chart_title_spec(style: &Style, title: &ChartTitleStyle, width: f64) -> Result<(f64, FontWeightValue, String), Diagnostic> {
     let tier = WidthTier::of(width);
     let offset = match tier {
         WidthTier::Tiny => title.base.width_offsets.tiny,
@@ -48,9 +50,9 @@ pub fn chart_title_spec(style: &Style, width: f64) -> Result<(f64, FontWeightVal
         (_, Engine::Rule(_)) => style.title.font.weight.clone(),
     };
     let family = match (tier, &title.font.family) {
-        (WidthTier::Medium | WidthTier::Wide, Engine::Value(family)) if !family.as_str().is_empty() => family.as_str().to_string(),
+        (_, Engine::Value(family)) => family.as_str().to_string(),
         (WidthTier::Medium | WidthTier::Wide, Engine::Rule(_)) => style.title.font.family.as_str().to_string(),
-        _ => style.charts.font.family.as_str().to_string(),
+        (WidthTier::Tiny | WidthTier::Narrow, Engine::Rule(_)) => style.font.family.as_str().to_string(),
     };
     Ok((size, weight, family))
 }
@@ -60,14 +62,13 @@ pub fn chart_title_spec(style: &Style, width: f64) -> Result<(f64, FontWeightVal
 /// when the title's `max_lines` does not limit it to one line. The title paints in `width`'s tier, and it
 /// is measured as production's pre-pass measures it, in the plain Inter face and in the painted
 /// weight, taking the wider, and rounded up to a whole pixel.
-pub fn one_line_title_width(style: &Style, title: &str, width: f64, chrome: f64, book: &FontBook) -> Result<f64, Diagnostic> {
-    let slot = &style.charts.title;
+pub fn one_line_title_width(style: &Style, slot: &ChartTitleStyle, title: &str, width: f64, chrome: f64, book: &FontBook) -> Result<f64, Diagnostic> {
     if !slot.base.max_lines.is_one_line() {
         return Ok(0.0);
     }
-    let (size, weight, family) = chart_title_spec(style, width)?;
+    let (size, weight, family) = chart_title_spec(style, slot, width)?;
     let cased = display_text::case::apply_case(title, slot.font.case.as_str()).map_err(diag::err_internal)?;
-    let plain = book.raw_advance(&cased, &Font { family: "Inter Variable", size, weight: 400.0, italic: false }).map_err(diag::err_internal)?;
+    let plain = book.raw_advance(&cased, &Font { family: "Inter Variable", size, weight: Some(400.0), italic: false }).map_err(diag::err_internal)?;
     let painted = book.weighted_advance(&cased, &painted_font(&family, size, &weight, slot.font.style.as_str() == "italic")?).map_err(diag::err_internal)?;
     Ok(plain.max(painted).ceil() + chrome)
 }
@@ -88,13 +89,17 @@ pub struct ChartTitle {
     /// The block's top to the first baseline, and that baseline to the body, as production's sizing
     /// has it (`vega_title_block`): one title line, one subtitle line. A `cols` row aligns by this.
     pub metrics: TitleMetrics,
-    /// What the drawn block takes above the body: `metrics` and a line pitch for each line past the
-    /// first of the title and of the subtitle.
+    /// What the drawn block takes above the body: `metrics`, a line pitch for each line past the
+    /// first of the title and of the subtitle, and Vega's `dy_quirk` terms.
     pub band: TitleMetrics,
     pub size: f64,
     pub weight: FontWeightValue,
-    /// The family stack as the style states it, before the board's emoji mode.
+    /// The family stack as it paints.
     pub family: String,
+    /// The widest drawn line of the title and the subtitle.
+    pub width: f64,
+    /// The gap between the block and the body (`title.position.offset`).
+    pub offset: f64,
     /// `WARN-CHART-TITLE-TRUNCATED` for the title and the subtitle a width cut.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -108,10 +113,28 @@ pub struct ChartSubtitle {
     pub family: String,
 }
 
+/// How far a size's Vega text baseline (`round(0.79 * size)`) sits off its title ascent (`round(0.8 * size)`):
+/// production's `vega_fit::TitleInk::dy_quirk`. It is 0 or -1: the title row sits `-dy_quirk` below the block's top, and the
+/// drawn band takes it from the body's offset: `margin = ink_h + offset - dy_quirk`, where a subtitle adds its
+/// own quirk less the title's to `ink_h`.
+pub fn dy_quirk(size: f64) -> f64 {
+    measure::baseline_shift("top", size) - (size * TITLE_ASCENT_RATIO).round()
+}
+
 /// A Vega text mark's line height past its font size (`vega_fit::TitleInk::LINE_ADVANCE_EXTRA`).
 const LINE_PITCH_EXTRA: f64 = 2.0;
 
 impl ChartTitle {
+    /// The block as Vega's title group inks it (`vega_fit::TitleInk`): what a facet composite stacks
+    /// above its grid. With no title the subtitle is the block's only row.
+    pub fn ink(&self) -> TitleInk {
+        match (self.lines.len(), &self.subtitle) {
+            (0, Some(sub)) => TitleInk::with_lines(sub.size, sub.lines.len(), self.offset, self.width),
+            (lines, Some(sub)) => TitleInk::with_subtitle_lines(self.size, lines, sub.size, sub.lines.len(), self.offset, self.width, 0.0),
+            (lines, None) => TitleInk::with_lines(self.size, lines, self.offset, self.width),
+        }
+    }
+
     /// Each title line with its baseline from the block's top.
     pub fn title_lines(&self) -> impl Iterator<Item = (&str, f64)> {
         let pitch = self.size + LINE_PITCH_EXTRA;
@@ -120,7 +143,8 @@ impl ChartTitle {
 
     /// Each subtitle line with its baseline from the block's top: the subtitle's first row starts
     /// `size + SUBTITLE_PADDING` under the last title row's top, or at the block's top when there is
-    /// no title.
+    /// no title. The first row's top sits `ascent - baseline_shift` (0 or 1 px) below the block's top (Vega's
+    /// `dy_quirk`, `vega_fit::TitleInk`), the leading row being the title, or the subtitle alone.
     pub fn subtitle_lines(&self) -> impl Iterator<Item = (&str, f64)> {
         let title_pitch = self.size + LINE_PITCH_EXTRA;
         let above = match self.lines.len() {
@@ -128,7 +152,8 @@ impl ChartTitle {
             n => (n - 1) as f64 * title_pitch + self.size + SUBTITLE_PADDING,
         };
         self.subtitle.iter().flat_map(move |sub| {
-            let first = above + measure::baseline_shift("top", sub.size);
+            let lead = if self.lines.is_empty() { sub.size } else { self.size };
+            let first = above - dy_quirk(lead) + measure::baseline_shift("top", sub.size);
             sub.lines.iter().enumerate().map(move |(i, line)| (line.as_str(), first + i as f64 * (sub.size + LINE_PITCH_EXTRA)))
         })
     }
@@ -138,10 +163,10 @@ impl ChartTitle {
     /// The block as text nodes from its top left `(x, top)`: the title's lines and the subtitle's, each
     /// face's ink and slant from the chart title slot `style`. The first line of each carries its
     /// `data-authored-kind`, as production stamps the one `role-title-text` group.
-    pub fn nodes(&self, (x, top): (f64, f64), style: &ChartTitleStyle, emoji: &EmojiMode) -> Vec<Node> {
+    pub fn nodes(&self, (x, top): (f64, f64), style: &ChartTitleStyle) -> Vec<Node> {
         let face = |family: &str, size: f64, weight: &FontWeightValue, slant: &str, color: &str| {
             Attrs::new()
-                .vega("font-family", bind::font_stack::with_emoji(family, emoji).as_str())
+                .vega("font-family", family)
                 .num("font-size", size)
                 .set("font-style", if slant == "italic" { "italic" } else { "normal" })
                 .set("font-weight", Weight::of(weight).attr())
@@ -178,35 +203,87 @@ impl ChartTitle {
 /// The wrap and the cut are one measure, in the face each line paints in at its painted size,
 /// kerned: a line prints as many characters as fit its width and is never cut early (`clip` keeps the
 /// longest prefix that fits, `truncate` the longest that fits with its ellipsis).
-/// A size where Vega's `round(0.79 * size)` text baseline and `round(0.8 * size)` ascent part draws
-/// a wrapped or subtitled block on a baseline nothing here is held to, and is refused.
 /// `None` when neither the title nor the subtitle has text, or the title is blank in a wrapping mode.
-pub fn chart_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
+#[allow(clippy::too_many_arguments)]
+pub fn chart_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
+    Ok(titled((Law::Card, Measure::Painted), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, _)| title))
+}
+
+/// A facet's chart title, and the ink its root stacks above the grid. Vega draws a facet's title rows under their
+/// `limit`: the wrap measures in Inter, the cut clips in the row's own face (`vega_title::wrap_title_block`), and
+/// the block reserves each row's raw width capped at that limit, which the card law does not model.
+#[allow(clippy::too_many_arguments)]
+pub fn facet_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<(ChartTitle, TitleInk)>, Diagnostic> {
+    Ok(titled((Law::Facet, Measure::Painted), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, ink)| (title, ink.expect("the facet law inks every title"))))
+}
+
+/// A title over a support strip: production's composed arm wraps and cuts it in plain Inter (`WRAP_MEASURE_FAMILY`) and
+/// draws the lines that leaves unclipped in the painted face, so the band and the truncation warning follow the Inter measure.
+#[allow(clippy::too_many_arguments)]
+pub fn strip_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
+    Ok(titled((Law::Card, Measure::PlainInter), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, _)| title))
+}
+
+/// The face a title's wrap and cut are measured in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Measure {
+    /// The face each line paints in.
+    Painted,
+    /// Inter at its regular weight, whatever the title paints in.
+    PlainInter,
+}
+
+/// Which production law wraps and cuts a title: a card's, or a facet root's.
+enum Law {
+    Card,
+    Facet,
+}
+
+fn titled((law, measure): (Law, Measure), chart_id: &str, text: &str, subtitle: Option<&str>, (style, slot): (&Style, &ChartTitleStyle), (width, avail_w): (f64, f64), book: &FontBook) -> Result<Option<(ChartTitle, Option<TitleInk>)>, Diagnostic> {
     let subtitle = subtitle.filter(|text| !text.is_empty());
     if text.is_empty() && subtitle.is_none() {
         return Ok(None);
     }
-    let slot = &style.charts.title;
-    let (size, weight, family) = chart_title_spec(style, width)?;
+    let (size, weight, family) = chart_title_spec(style, slot, width)?;
     let cased = display_text::case::apply_case(text, slot.font.case.as_str()).map_err(diag::err_internal)?;
-    let title_font = painted_font(&family, size, &weight, slot.font.style.as_str() == "italic")?;
+    let face = |family, size, weight: &FontWeightValue, italic| match measure {
+        Measure::Painted => painted_font(family, size, weight, italic),
+        Measure::PlainInter => Ok(Font { family: "Inter Variable", size, weight: Some(400.0), italic: false }),
+    };
+    let title_font = face(&family, size, &weight, slot.font.style.as_str() == "italic")?;
     let offset = slot.base.position.offset.unwrap_or(DEFAULT_TITLE_OFFSET);
     let fitted = TitleText { text: &cased, font: title_font, max_lines: slot.base.max_lines };
     let sub_face = &slot.base.subtitle;
     let sub_family = sub_face.font.family.as_str();
     let sub_italic = sub_face.font.style.as_str() == "italic";
     let sub_fitted = subtitle
-        .map(|text| Ok::<_, Diagnostic>(TitleText { text, font: painted_font(sub_family, sub_face.font.size, &sub_face.font.weight, sub_italic)?, max_lines: sub_face.max_lines }))
+        .map(|text| Ok::<_, Diagnostic>(TitleText { text, font: face(sub_family, sub_face.font.size, &sub_face.font.weight, sub_italic)?, max_lines: sub_face.max_lines }))
         .transpose()?;
     let fitted = (!text.is_empty()).then_some(fitted);
-    let Some(block) = title_block(chart_id, fitted.as_ref(), sub_fitted.as_ref(), offset, avail_w, book).map_err(diag::err_internal)? else {
-        return Ok(None);
+    let (title_rows, sub_rows, drawn_width, diagnostics, ink) = match law {
+        Law::Card => {
+            let Some(block) = title_block(chart_id, fitted.as_ref(), sub_fitted.as_ref(), offset, avail_w, book).map_err(diag::err_internal)? else {
+                return Ok(None);
+            };
+            (block.title.into_iter().map(|line| line.text).collect::<Vec<_>>(), block.subtitle.into_iter().map(|line| line.text).collect::<Vec<_>>(), block.width, block.diagnostics, None)
+        }
+        Law::Facet => {
+            let face = |font: &measure::shaped::Font| crate::chrome::font::Font { family: Some(font.family.to_string()), size: Some(font.size), ..crate::chrome::font::Font::default() };
+            let vega = crate::chrome::title_style::TitleStyle {
+                font: fitted.as_ref().map_or_else(Default::default, |title| face(&title.font)),
+                position: Some(crate::chrome::title_style::TitlePosition { offset: Some(offset) }),
+                subtitle: sub_fitted.as_ref().map(|sub| crate::chrome::title_style::SubtitleStyle { font: face(&sub.font), max_lines: Some(slot.base.subtitle.max_lines) }),
+                max_lines: Some(slot.base.max_lines),
+            };
+            let cased_title = fitted.as_ref().map(|title| title.text);
+            let block = crate::chrome::vega_title::wrap_title_block(cased_title, subtitle, Some(&vega), size, avail_w, book).map_err(diag::err_internal)?;
+            let Some(ink) = block.ink else { return Ok(None) };
+            let diagnostics = crate::chrome::vega_title::title_truncations(chart_id, (cased_title, block.title_truncated), (subtitle, block.subtitle_truncated));
+            let width = ink.width;
+            (block.title_lines, block.sub_lines, width, diagnostics, Some(ink))
+        }
     };
-    let (lines, sub_lines) = (block.title.len(), block.subtitle.len());
-    let rounds_apart = |size: f64| measure::baseline_shift("top", size) != (size * TITLE_ASCENT_RATIO).round();
-    if (lines > 1 || sub_fitted.is_some()) && (lines > 0 && rounds_apart(size) || sub_fitted.is_some() && rounds_apart(sub_face.font.size)) {
-        return Err(Diagnostic::refused(refuse!("a wrapped or subtitled chart title at a size whose title baseline rounds off its ascent is not supported")));
-    }
+    let (lines, sub_lines) = (title_rows.len(), sub_rows.len());
     // With no title the subtitle is the block's only row: it leads at its own size, with no gap above.
     let (lead, sub_block) = match (lines, &sub_fitted) {
         (0, _) => (sub_face.font.size, 0.0),
@@ -216,34 +293,36 @@ pub fn chart_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &S
     let ascent = (lead * TITLE_ASCENT_RATIO).round_ties_even();
     let metrics = TitleMetrics { ascent, tail: lead + sub_block + offset - ascent };
     let extra = lines.saturating_sub(1) as f64 * (size + LINE_PITCH_EXTRA) + sub_lines.saturating_sub(1) as f64 * (sub_face.font.size + LINE_PITCH_EXTRA);
+    let body_quirk = -dy_quirk(lead) + if lines > 0 && sub_fitted.is_some() { dy_quirk(sub_face.font.size) - dy_quirk(size) } else { 0.0 };
     let subtitle = sub_fitted.as_ref().map(|_| ChartSubtitle {
-        lines: block.subtitle.iter().map(|line| line.text.clone()).collect(),
+        lines: sub_rows,
         size: sub_face.font.size,
         weight: sub_face.font.weight.clone(),
         family: sub_family.to_string(),
     });
-    Ok(Some(ChartTitle {
-        lines: block.title.iter().map(|line| line.text.clone()).collect(),
+    Ok(Some((ChartTitle {
+        lines: title_rows,
         subtitle,
         metrics,
-        band: TitleMetrics { ascent, tail: metrics.tail + extra },
+        band: TitleMetrics { ascent, tail: metrics.tail + extra + body_quirk },
         size,
         weight,
         family,
-        diagnostics: block.diagnostics,
-    }))
+        width: drawn_width,
+        offset,
+        diagnostics,
+    }, ink)))
 }
 
-fn weight_axis(weight: &FontWeightValue) -> Result<f32, Diagnostic> {
-    match weight {
-        FontWeightValue::Number(n) => Ok(*n as f32),
-        FontWeightValue::Name(name) => measure::fonts::css_weight_axis(name).map_err(diag::err_internal)?.ok_or_else(|| Diagnostic::refused(refuse!("a chart title whose font weight names no axis value is not supported"))),
-    }
-}
-
-/// The face a title or subtitle paints in, as the one measure its wrap and its cut read.
+/// The face a title or subtitle paints in, as the one measure its wrap and its cut read. A weight
+/// naming no axis value (`semibold`) measures at the face's default instance: production measures it
+/// unweighted and the browser paints it at its default weight (`font_measure.py:157-160`).
 fn painted_font<'a>(family: &'a str, size: f64, weight: &FontWeightValue, italic: bool) -> Result<Font<'a>, Diagnostic> {
-    Ok(Font { family: measure::stand_in_family(family), size, weight: weight_axis(weight)?, italic })
+    let weight = match weight {
+        FontWeightValue::Number(n) => Some(*n as f32),
+        FontWeightValue::Name(name) => measure::fonts::css_weight_axis(name).map_err(diag::err_internal)?,
+    };
+    Ok(Font { family: measure::stand_in_family(family), size, weight, italic })
 }
 
 /// A title or subtitle as resolved: its text, the face it paints in, its line limit.
@@ -398,7 +477,7 @@ impl Pen {
 }
 
 /// A text's lines in `limit`, and whether a line cap cut it.
-fn fit(t: &TitleText, limit: f64, book: &FontBook) -> Result<(Vec<String>, bool), String> {
+pub fn fit(t: &TitleText, limit: f64, book: &FontBook) -> Result<(Vec<String>, bool), String> {
     if limit <= 0.0 {
         return Ok((vec![t.text.to_string()], false));
     }
@@ -406,6 +485,98 @@ fn fit(t: &TitleText, limit: f64, book: &FontBook) -> Result<(Vec<String>, bool)
         let lines = if t.max_lines.is_one_line() { vec![t.text.to_string()] } else { vec![] };
         return Ok((lines, false));
     }
+    // The cut measures the face at its default instance whatever weight it paints at (`dct render` cuts a
+    // 500- and an 800-weight title at the same character).
+    let t = &TitleText { font: Font { weight: None, ..t.font }, ..*t };
     let fitted = fit_lines(t.text, limit, &|piece| book.run(piece, &t.font).map(|run| run.advance), t.max_lines.max_lines())?;
     Ok((fitted.lines, fitted.cut))
+}
+
+/// Title (and optional subtitle) contribution, stacked above the view per
+/// layout/title.js. `ink_h` is the group's stacked ink height
+/// (`fs` for a lone single-line title; `title_fs + padding + subtitle_fs`
+/// with a subtitle). `dy_quirk` is the title text's own local bounds shift
+/// `round(0.79·fs) − round(0.8·fs)` (0 or −1 depending on font size).
+#[derive(Clone)]
+pub struct TitleInk {
+    pub ink_h: f64,
+    pub dy_quirk: f64,
+    /// Gap between the view ink and the title group (`title.offset`).
+    pub offset: f64,
+    /// Rendered text width — measured, capped at the compiled title
+    /// `limit` (observed in every captured spec as the padded view width,
+    /// e.g. 568 on a 600-wide card with 16px padding); anchored at
+    /// `viewBounds.x1`. That anchoring plus that cap leave it inert on the
+    /// horizontal for every width but the last pixel before the cap — see
+    /// `a_capped_title_reaches_the_right_margin_only_at_its_cap`.
+    pub width: f64,
+}
+
+impl TitleInk {
+    pub fn single(font_size: f64, offset: f64, width: f64) -> Self {
+        TitleInk {
+            ink_h: font_size,
+            dy_quirk: dy_quirk(font_size),
+            offset,
+            width,
+        }
+    }
+
+    /// Each line past the first advances the title block by the Vega text
+    /// mark's default lineHeight, `fontSize + 2` (oracle-probed: a wheel
+    /// spec's origin moves exactly +16 per extra 14px title line and +13
+    /// per extra 11px subtitle line, at any of the probed sizes).
+    pub const LINE_ADVANCE_EXTRA: f64 = 2.0;
+
+    /// `single`, wrapped onto `lines` lines (wrap-two overflow).
+    pub fn with_lines(font_size: f64, lines: usize, offset: f64, width: f64) -> Self {
+        let mut t = Self::single(font_size, offset, width);
+        t.ink_h += (lines.max(1) - 1) as f64 * (font_size + Self::LINE_ADVANCE_EXTRA);
+        t
+    }
+
+    /// Title with a subtitle stacked under it. The group's box top follows
+    /// the title row (so `dy_quirk` stays the title's, as in `single`), and
+    /// its bottom is the subtitle line at
+    /// `title_fs + VEGA_SUBTITLE_PADDING + sub_fs + q(sub)` below that row — so
+    /// the box height carries both quirks: `t + 3 + s + q(s) − q(t)`.
+    /// Oracle: scenegraph origin sweeps over (t, s) ∈ {12,14,17,18} ×
+    /// {11,12,17} all land `margin = ink_h + offset − dy_quirk` exactly.
+    pub fn with_subtitle(
+        font_size: f64,
+        subtitle_font_size: f64,
+        offset: f64,
+        width: f64,
+        subtitle_width: f64,
+    ) -> Self {
+        Self::with_subtitle_lines(font_size, 1, subtitle_font_size, 1, offset, width, subtitle_width)
+    }
+
+    /// `with_subtitle`, with either block wrapped onto multiple lines: each
+    /// extra line advances by its own `fontSize + 2` (see `with_lines`),
+    /// additive across the title and subtitle blocks (oracle-probed).
+    pub fn with_subtitle_lines(
+        font_size: f64,
+        title_lines: usize,
+        subtitle_font_size: f64,
+        subtitle_lines: usize,
+        offset: f64,
+        width: f64,
+        subtitle_width: f64,
+    ) -> Self {
+        let q = dy_quirk;
+        let extra = (title_lines.max(1) - 1) as f64
+            * (font_size + Self::LINE_ADVANCE_EXTRA)
+            + (subtitle_lines.max(1) - 1) as f64
+                * (subtitle_font_size + Self::LINE_ADVANCE_EXTRA);
+        TitleInk {
+            ink_h: font_size + VEGA_SUBTITLE_PADDING + subtitle_font_size
+                + q(subtitle_font_size)
+                - q(font_size)
+                + extra,
+            dy_quirk: q(font_size),
+            offset,
+            width: width.max(subtitle_width),
+        }
+    }
 }

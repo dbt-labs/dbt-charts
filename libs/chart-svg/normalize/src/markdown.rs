@@ -12,15 +12,28 @@ pub(crate) fn is_markdown(path: &ProjectPath) -> bool {
 }
 
 /// The board node of the markdown file `text` at `path`. `named` is whether the user named this
-/// file, which lets a body with a chart fence stand without a `board:` key.
-pub(crate) fn read(text: &str, path: &ProjectPath, named: bool) -> Result<Node, Vec<Diagnostic>> {
+/// file, which lets a body with a chart fence stand without a `board:` key. `metadata_table` puts
+/// the front matter, less `board:`, above the body as a table row (`with_metadata_table`).
+pub(crate) fn read(
+    text: &str,
+    path: &ProjectPath,
+    named: bool,
+    metadata_table: bool,
+) -> Result<Node, Vec<Diagnostic>> {
     let in_boards = path.as_str().split('/').any(|part| part == "charts");
     if !yaml::markdown::is_markdown_board_content(text, in_boards, named) {
         return Err(vec![diag::err_markdown_not_board()]);
     }
-    yaml::markdown::parse_markdown_board(text)
-        .map(|board| board.board)
-        .map_err(|errors| errors.into_iter().map(parse_error).collect())
+    let board = yaml::markdown::parse_markdown_board(text)
+        .and_then(|board| {
+            if metadata_table {
+                yaml::markdown::with_metadata_table(board)
+            } else {
+                Ok(board)
+            }
+        })
+        .map_err(|errors| errors.into_iter().map(parse_error).collect::<Vec<_>>())?;
+    Ok(board.board)
 }
 
 /// A refusal the front-end words as a validation error is Python's `ValueError`, which is

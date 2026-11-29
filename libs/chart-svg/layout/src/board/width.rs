@@ -1,7 +1,9 @@
 //! Board widths: each board's intrinsic width bottom-up, the root container's
 //! width, and every drawn item's width top-down (SL W1–W16, L1–L6).
 
+use crate::board::grid::grid_cells;
 use crate::board::tree::{Content, Dim, Item, Kind, Node};
+use diagnostic::{diag, Diagnostic};
 
 /// What a contributor needs horizontally, as CSS intrinsic sizing: `min` the
 /// width it must have, `preferred` the width it asks for; `None` is absent.
@@ -159,15 +161,14 @@ fn fold(kind: Kind, items: &[&Item], values: &[Option<f64>], gap: f64) -> Option
     match kind {
         Kind::Cols => Some(present.iter().sum::<f64>() + gap * (present.len() - 1) as f64),
         Kind::Grid { columns } => {
-            let demands: Vec<f64> = items
-                .iter()
+            let demands: Vec<f64> = grid_cells(columns, items)
+                .into_iter()
                 .zip(values)
-                .filter_map(|(item, value)| {
+                .filter_map(|(cell, value)| {
                     let width = (*value)?;
-                    let (start, span) = item.place.map_or((0, 1), |place| (place.col.unwrap_or(0), place.col_span));
-                    let covered = (start + span)
+                    let covered = (cell.col + cell.col_span)
                         .min(columns)
-                        .checked_sub(start)
+                        .checked_sub(cell.col)
                         .filter(|&n| n > 0)?;
                     Some((width - gap * (covered - 1) as f64).max(0.0) / covered as f64)
                 })
@@ -211,7 +212,7 @@ pub struct Placed {
 /// for an item not drawn. `rows` give an item its authored width, capped at the
 /// row, else the row; `cols` keep explicit widths and split the rest; `grid`
 /// spans equal tracks; `tabs` give every pane the width beside the tab rail.
-pub fn item_widths(board: &Node, available: f64, card_gap: f64) -> Vec<Option<Placed>> {
+pub fn item_widths(board: &Node, available: f64, card_gap: f64) -> Result<Vec<Option<Placed>>, Diagnostic> {
     let drawn: Vec<&Item> = board.items.iter().filter(|item| item.drawn).collect();
     let gap = board.gap + card_gap;
     let widths: Vec<f64> = match board.kind {
@@ -221,10 +222,10 @@ pub fn item_widths(board: &Node, available: f64, card_gap: f64) -> Vec<Option<Pl
             .collect(),
         Kind::Cols => {
             let content = available - gap * drawn.len().saturating_sub(1) as f64;
-            let specified: Vec<Option<f64>> = drawn
+            let specified = drawn
                 .iter()
-                .map(|item| item.width.map(|w| w.resolve(content)))
-                .collect();
+                .map(|item| item.width.map(|w| cols_item_width(w, available, gap)).transpose())
+                .collect::<Result<Vec<_>, _>>()?;
             cols_widths(&specified, content)
         }
         Kind::Grid { columns } => {
@@ -240,21 +241,40 @@ pub fn item_widths(board: &Node, available: f64, card_gap: f64) -> Vec<Option<Pl
             .map(|item| rows_item_width(item, available - pane_offset))
             .collect(),
     };
-    let mut placed = drawn.iter().zip(widths).map(|(item, width)| {
-        let nested = match &item.content {
-            Content::Board(inner) => Some(item_widths(inner, width - inner.chrome, card_gap)),
-            Content::Chart(_) => None,
-        };
-        Placed {
-            width,
-            board: nested,
-        }
-    });
-    board
+    let mut placed = drawn
+        .iter()
+        .zip(widths)
+        .map(|(item, width)| {
+            let nested = match &item.content {
+                Content::Board(inner) => Some(item_widths(inner, width - inner.chrome, card_gap)?),
+                Content::Chart(_) => None,
+            };
+            Ok(Placed { width, board: nested })
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?
+        .into_iter();
+    Ok(board
         .items
         .iter()
         .map(|item| if item.drawn { placed.next() } else { None })
-        .collect()
+        .collect())
+}
+
+/// A `cols` item's authored width in px. A percentage is a share of the row's
+/// gutter grid, `p * (row + gap) - gap`, so `25%` is the same width whatever the
+/// column count and percentages summing to 100% fill the row; a share no wider
+/// than one gap leaves no card and is an error.
+pub fn cols_item_width(width: Dim, row_width: f64, gap: f64) -> Result<f64, Diagnostic> {
+    let Dim::Percent(percent) = width else { return Ok(width.resolve(row_width)) };
+    let share = width.resolve(row_width + gap);
+    if share <= gap {
+        return Err(diag::err_cols_width_below_gap(format!("{percent}%"), round2(share - gap), round2(row_width), round2(gap)));
+    }
+    Ok(share - gap)
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
 }
 
 /// A rows item's authored width (the item's, else its chart's own `width:`),

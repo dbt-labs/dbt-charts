@@ -1,6 +1,7 @@
 //! What a panel derives from its rows before it draws: the value domain and ticks, the stacks, the category
 //! order and the data map.
 
+use board_model::style::bar::StackMode;
 use ::bind::rows::color_domain_of;
 use crate::common::AxisStyle;
 use ::bind::rows::{ChartSort, SortAggregate, dimension_sort_domain, row_num, row_str};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 use super::facet::color_1to1_with_cat;
-use super::{BAND_LABEL_LEADING, BarResolved, BarStyle, CHROME_PX, NORMALIZE_QUARTILE_TICKS, continuous_max_size};
+use super::{BAND_LABEL_LEADING, BarResolved, BarStyle, CHROME_PX, NORMALIZE_QUARTILE_TICKS};
 
 /// The order a categorical band domain renders in.
 ///
@@ -174,23 +175,12 @@ pub(super) fn niced_rail_domain(ax_y: &AxisStyle, domain_max: f64) -> (f64, Vec<
 /// `fs` here is `series_label.font_size`, not the board's text-mark
 /// default (an authored value-label size is gated to the legacy margins
 /// in `use_top_rail` and never reaches this arm).
-pub(super) struct TopRail {
-    pub(super) height: f64,
-    pub(super) spacing: f64,
-    /// Drawn baseline below the rail's top edge.
-    pub(super) text_dy: f64,
-    /// Text ink above the rail's top edge, if any.
-    pub(super) overhang: f64,
-}
-
-impl TopRail {
-    pub(super) fn new(style: &BarStyle) -> Self {
-        let font_size = style.series_label.font_size;
-        let el = &style.endpoint_labels;
-        let text_dy = el.height / 2.0 + (-0.21 * font_size).round();
-        let overhang = ((0.8 * font_size).round() - text_dy).max(0.0);
-        TopRail { height: el.height, spacing: el.label_offset, text_dy, overhang }
-    }
+pub(super) fn top_rail(style: &BarStyle) -> ::layout::plot::top_rail::RailStrip {
+    ::layout::plot::top_rail::RailStrip::new(
+        style.endpoint_labels.height,
+        style.endpoint_labels.label_offset,
+        style.series_label.font_size,
+    )
 }
 
 /// The rungs an unbaked, uncounted value axis draws once the plot extent
@@ -224,7 +214,13 @@ pub(super) fn unbaked_rungs(
 /// Returns the niced `(low, high)` and the re-filtered ladder, if baked.
 pub(super) fn nice_shared_scale(ax_y: &AxisStyle, floor: f64, max: f64) -> (f64, f64, Option<Vec<f64>>) {
     // d3-scale's `nice` rounds a descending pair as its ascending one, then restores the order.
-    let (lo, hi) = d3rs::ticks::d3_nice(floor.min(max), floor.max(max), 10);
+    // An authored `scale.nice: false` survives the merge and keeps the raw extent.
+    let (raw_lo, raw_hi) = (floor.min(max), floor.max(max));
+    let (lo, hi) = if ax_y.scale.get("nice").and_then(serde_json::Value::as_bool) == Some(false) {
+        (raw_lo, raw_hi)
+    } else {
+        d3rs::ticks::d3_nice(raw_lo, raw_hi, 10)
+    };
     let ticks = (!ax_y.tick_values.is_empty()).then(|| {
         let eps = hi * 1e-9;
         ax_y.tick_values
@@ -266,7 +262,7 @@ pub(super) fn value_domain_and_ticks(
     // the non-stacked, unbaked (no rung) shape — production's own two
     // emitters disagree on purpose. Vertical's `bar_zero` branch
     // (`emitters/bar.py:1083-1096`) always emits an explicit `{"nice":
-    // False, "zero": True}` when `zero_anchor_pinned_floor` finds no rung
+    // False, "zero": True}` when `zero_anchor_floor` finds no rung
     // (empty `tick_values`) — reachable both for an independent-scale
     // facet panel's own per-panel ladder and for a single-chart unbaked
     // right-axis bar whenever `ax_y.ticks.count` is `None`
@@ -555,23 +551,10 @@ pub(super) fn stack_reach(rows: &[serde_json::Map<String, Value>], cat_field: &s
     piles.into_iter().fold((0.0, 0.0), |(lo, hi), (start, end)| (lo.min(start), hi.max(end)))
 }
 
-/// The share of the median column total a column needs to anchor the rail.
-const RAIL_MEATY_TOTAL: f64 = 0.25;
-
-/// Port of `_stacked_midpoints` (features/endpoint_labels.py), default
-/// stack order only (this renderer refuses authored stack orders at the
-/// dispatch gate). Each series anchors at its OWN last column (in rendered
-/// domain order) carrying a value; the cumulative offset is column-local —
-/// a series stacks on whichever series precede it in that same column — so
-/// every anchor column is snapshotted independently. A series with no value
-/// anywhere anchors zero-height at the domain's last column (its label must
-/// still appear: the rail replaces the legend). The anchor is the middle of
-/// the series' span in `stack_spans`, a share under normalize.
-///
-/// A final period that is still filling in (all its segments thin) must not drag the rail onto it, so
-/// every series anchors no later than the latest column whose TOTAL is at least `RAIL_MEATY_TOTAL` of
-/// the median column total. A thin or zero segment inside a full column does not move the rail: its label
-/// stays at that column and the cascade nudges it. When no column qualifies (all empty), the last column.
+/// Port of `_stacked_midpoints` (features/endpoint_labels.py), default stack order only (this renderer refuses
+/// authored stack orders at the dispatch gate): [`::bind::stack::Stack::rail_anchors`], each series at its own last
+/// column carrying a value. A series with no value anywhere anchors zero-height at the domain's last column (its
+/// label must still appear: the rail replaces the legend).
 pub(super) fn stacked_rail_anchors(
     cat_domain: &[String],
     series_order: &[String],
@@ -585,38 +568,40 @@ pub(super) fn stacked_rail_anchors(
     if cat_domain.is_empty() {
         return Ok(Vec::new());
     }
-    // A series with no datum in a column stacks as a zero there.
-    let filled: HashMap<(String, String), f64> = cat_domain
+    let mode = match (normalize, center) {
+        (true, _) => StackMode::Normalize,
+        (false, Some(_)) => StackMode::Center,
+        (false, None) => StackMode::Zero,
+    };
+    let cells = |filled: bool| -> Vec<(usize, usize, f64)> {
+        let mut cells = Vec::new();
+        for (slot, series) in series_order.iter().enumerate() {
+            for (column, cat) in cat_domain.iter().enumerate() {
+                match data_map.get(&(cat.clone(), series.clone())) {
+                    Some(value) => cells.push((slot, column, *value)),
+                    None if filled => cells.push((slot, column, 0.0)),
+                    None => {}
+                }
+            }
+        }
+        cells
+    };
+    let stack = ::bind::stack::Stack::new(mode, series_order.to_vec(), cat_domain.len(), &cells(false), center.copied())?;
+    let anchors = stack.rail_anchors();
+    // A series with no datum stacks as a zero in the last column.
+    let filled = match anchors.iter().any(Option::is_none) {
+        true => Some(::bind::stack::Stack::new(mode, series_order.to_vec(), cat_domain.len(), &cells(true), center.copied())?),
+        false => None,
+    };
+    Ok(series_order
         .iter()
-        .flat_map(|cat| series_order.iter().map(move |series| (cat.clone(), series.clone())))
-        .map(|key| {
-            let value = data_map.get(&key).copied().unwrap_or(0.0);
-            (key, value)
+        .enumerate()
+        .zip(anchors)
+        .map(|((slot, series), anchor)| {
+            let anchor = anchor.unwrap_or_else(|| ::bind::stack::rail_anchor(filled.as_ref().expect("a series with no datum has the filled stack").span(slot, cat_domain.len() - 1)));
+            (series.clone(), anchor)
         })
-        .collect();
-    let spans = stack_spans(cat_domain, series_order, &filled, normalize, center)?;
-    let carries = |cat: &String, series: &String| data_map.contains_key(&(cat.clone(), series.clone()));
-    let totals: Vec<f64> = cat_domain
-        .iter()
-        .map(|cat| series_order.iter().filter_map(|series| data_map.get(&(cat.clone(), series.clone()))).sum())
-        .collect();
-    let mut sorted = totals.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = sorted[sorted.len() / 2];
-    let anchor_limit = totals.iter().rposition(|&total| total > 0.0 && total >= RAIL_MEATY_TOTAL * median).unwrap_or(cat_domain.len() - 1);
-    series_order
-        .iter()
-        .map(|series| {
-            let anchor = cat_domain[..=anchor_limit]
-                .iter()
-                .rposition(|c| carries(c, series))
-                .or_else(|| cat_domain.iter().rposition(|c| carries(c, series)))
-                .unwrap_or(cat_domain.len() - 1);
-            let key = (cat_domain[anchor].clone(), series.clone());
-            let span = spans.get(&key).ok_or_else(|| format!("stacked rail: no segment span for series {:?} in column {:?}", key.1, key.0))?;
-            Ok((series.clone(), ::bind::stack::rail_anchor([span.start, span.end])))
-        })
-        .collect()
+        .collect())
 }
 
 /// A grouped bar's rail anchors (`endpoint_labels.py`'s non-stacked branch): each series at its own last
@@ -681,7 +666,7 @@ impl BarResolved {
             *piles.entry(key).or_insert(0.0) += y.max(0.0);
         }
         let tallest = piles.values().copied().reduce(f64::max)?;
-        let top = crate::annotation::widen_y((tallest, tallest), &self.annotations, crate::annotation::YAxis::Base, None, false).1;
+        let top = ::layout::plot::annotation::widen_y((tallest, tallest), &self.annotations, ::layout::plot::annotation::YAxis::Base, None, false).1;
         let headroom = self.style.axis_y.scale.get("headroom").and_then(Value::as_f64).unwrap_or(0.0);
         (top > 0.0).then(|| if headroom != 0.0 { top * (1.0 + headroom) } else { top })
     }
@@ -694,51 +679,15 @@ pub(super) fn tallest_total(totals: &HashMap<String, f64>) -> f64 {
     totals.values().copied().fold(0.0, f64::max)
 }
 
-/// The `center` stack (`bind::stack::centered`): each category's pile of `|v|` floats to
-/// the middle of the tallest, which is all this carries. A chart holding both signs with a corner radius
-/// splits into a `>= 0` and a `< 0` layer (`_layers.py::emit_bar_layer`); each
-/// layer is a stack of its own, so each centers on its own tallest pile. A
-/// `middle` value label is no bar layer: its stack covers both signs at once.
-#[derive(Clone, Copy)]
-pub(crate) struct CenterStack {
-    pub(super) tallest: [f64; 2],
-    pub(super) split: bool,
-}
+pub(crate) use ::bind::stack::CenterStack;
 
-impl CenterStack {
-    /// Whether production splits the chart's bars by sign (`sign_layers`).
-    pub(super) fn splits(radius: Option<f64>, rows: &[serde_json::Map<String, Value>], val_field: &str) -> bool {
-        let signed = |keep: fn(f64) -> bool| rows.iter().any(|row| row_num(row, val_field).is_some_and(keep));
-        radius.is_some() && signed(|v| v > 0.0) && signed(|v| v < 0.0)
-    }
-
-    pub(super) fn layer(&self, v: f64) -> usize {
-        usize::from(self.split && v < 0.0)
-    }
-
-    /// The tallest pile per layer across `groups`, each group the rows of one
-    /// panel (a facet's stack is computed across every panel).
-    pub(super) fn over<'a>(
-        groups: impl IntoIterator<Item = &'a [serde_json::Map<String, Value>]>,
-        cat_field: &str,
-        val_field: &str,
-        split: bool,
-    ) -> Self {
-        let mut stack = Self { tallest: [0.0; 2], split };
-        for rows in groups {
-            let mut columns: HashMap<String, Vec<f64>> = HashMap::new();
-            for row in rows {
-                if let Some(v) = row_num(row, val_field) {
-                    columns.entry(row_str(row, cat_field)).or_default().push(v);
-                }
-            }
-            for layer in 0..2 {
-                let piles = columns.values().map(|column| column.iter().copied().filter(|&v| stack.layer(v) == layer));
-                stack.tallest[layer] = stack.tallest[layer].max(::bind::stack::tallest_pile(piles));
-            }
-        }
-        stack
-    }
+/// Every row's `(category, value)` with a value: the rows `CenterStack::over` piles.
+pub(super) fn cat_values<'a>(
+    rows: &'a [serde_json::Map<String, Value>],
+    cat_field: &'a str,
+    val_field: &'a str,
+) -> impl Iterator<Item = (String, f64)> + 'a {
+    rows.iter().filter_map(move |row| Some((row_str(row, cat_field), row_num(row, val_field)?)))
 }
 
 /// The spans a stack's value labels anchor on when they are not the bars' own:
@@ -1178,7 +1127,7 @@ pub(super) fn horizontal_min_height(r: &BarResolved, n_categories: usize, names_
     let ax_x = &r.style.axis_x;
     let font_size = ax_x.labels.font.size.ok_or("bar: axis_x.labels.font.size absent (theme required)")?;
     let min_gap = ax_x.labels.min_gap.ok_or("bar: axis_x.labels.min_gap absent (theme required)")?;
-    let mark_size = r.style.mark.size.unwrap_or_else(|| continuous_max_size(&r.style.mark));
+    let mark_size = r.style.mark.size.unwrap_or_else(|| ::bind::plot::bar_width::max_size(r.style.mark.max_size));
     let band_step = mark_size.max(font_size + 2.0 * BAND_LABEL_LEADING) + min_gap;
     Ok(CHROME_PX + n_categories as f64 * band_step)
 }
@@ -1251,24 +1200,17 @@ pub(super) fn stack_spans(
                 .collect()
         })
         .collect();
-    // A centered stack split by sign is one stack per sign layer, each floated on its own tallest pile.
-    let layers: Vec<Vec<Vec<[f64; 2]>>> = match center {
-        Some(center) => (0..=usize::from(center.split))
-            .map(|layer| {
-                let kept: Vec<Vec<f64>> = values
-                    .iter()
-                    .map(|series| series.iter().map(|&v| if center.layer(v) == layer { v } else { f64::NAN }).collect())
-                    .collect();
-                ::bind::stack::centered(&kept, center.tallest[layer])
-            })
-            .collect(),
-        None => vec![::bind::stack::grammar_stack(if normalize { "normalize" } else { "zero" }, &values)?],
+    let laid = match center {
+        Some(center) => ::bind::stack::centered_by_layer(&values, center),
+        None => ::bind::stack::grammar_stack(if normalize { "normalize" } else { "zero" }, &values)?,
     };
     let mut spans = SegmentSpans::new();
     for (si, series) in series_order.iter().enumerate() {
         for (ci, cat) in cat_domain.iter().enumerate() {
-            let Some(&value) = data_map.get(&(cat.clone(), series.clone())) else { continue };
-            let [start, end] = layers[center.map_or(0, |center| center.layer(value))][si][ci];
+            if !data_map.contains_key(&(cat.clone(), series.clone())) {
+                continue;
+            }
+            let [start, end] = laid[si][ci];
             spans.insert((cat.clone(), series.clone()), SegmentSpan { slot: None, start, end });
         }
     }

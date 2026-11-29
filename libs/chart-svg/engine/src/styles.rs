@@ -7,8 +7,9 @@
 
 use bind::board::{ChartStyles, DetailsFacts, TabsFacts};
 use diagnostic::{diag, Diagnostic};
-use board_model::ids::ChartId;
+use board_model::ids::{ChartId, ItemId};
 use normalize::CompiledBoard;
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use board_model::style::style::Style;
@@ -30,24 +31,53 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
             Ok((id.clone(), names.clone()))
         })
         .collect::<Result<_, Diagnostic>>()?;
-    let mut styles = ChartStyles { chart_variables, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, ..ChartStyles::default() };
+    let queries = &compiled.structure.queries;
+    let variable_queries = queries.keys().filter(|id| !normalize::deps::query_variables(id, queries).is_empty()).cloned().collect();
+    let mut styles = ChartStyles { theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), ..ChartStyles::default() };
     // Every placement in one scope shares one copy of its style.
-    let mut scopes: BTreeMap<Option<&str>, Arc<Resolved<Style>>> = BTreeMap::new();
+    let mut scopes: BTreeMap<(Option<&str>, bool), Arc<Resolved<Style>>> = BTreeMap::new();
     for at in layout.charts.keys() {
         let placed = compiled.placed.get(at.as_str()).ok_or_else(|| missing("placed style", at.as_str()))?;
         let own = compiled.placed_own.get(at.as_str()).ok_or_else(|| missing("own style", at.as_str()))?;
-        styles.placed.insert(at.clone(), (*placed.total).clone());
-        styles.own.insert(at.clone(), own.clone());
         let nested = compiled.nested.iter().filter(|(key, _)| at.as_str().strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('.')));
         let scope = nested.max_by_key(|(key, _)| key.len()).map(|(key, _)| key.as_str());
-        let shared = scopes.entry(scope).or_insert_with(|| Arc::new(scope.map_or(&compiled.style, |key| &compiled.nested[key]).clone()));
-        styles.scope.insert(at.clone(), shared.clone());
+        let name = layout.charts.get(at).ok_or_else(|| missing("chart", at.as_str()))?;
+        let family = compiled.structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref()).map(|chart| chart.family());
+        let funnel = family == Some("funnel");
+        let scope_style = scope.map_or(&compiled.style, |key| &compiled.nested[key]);
+        let shared = match scopes.entry((scope, funnel)) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(slot) => slot.insert(Arc::new(if funnel { funnel_scope(scope_style)? } else { scope_style.clone() })),
+        };
+        let donut = family == Some("donut");
+        let folded = match shared.total.charts.donut.as_ref().filter(|_| donut) {
+            Some(recipe) => donut_total(placed, recipe, own)?,
+            None => placed.clone(),
+        };
+        let total = family_titled(&folded, family)?;
+        styles.placed.insert(at.clone(), total);
+        styles.own.insert(at.clone(), own.clone());
+        let scope = compiled.placed_scope.get(at.as_str()).map_or_else(|| shared.clone(), |scoped| Arc::new(scoped.clone()));
+        styles.scope.insert(at.clone(), scope);
+        if let Some(ink) = bind::derived::board_ink(&scope_style.total).filter(|ink| bind::derived::charts_draw_in_ink(scope_style, ink)) {
+            styles.chart_inks.insert(at.clone(), ink.to_string());
+        }
+    }
+    let boards = std::iter::once((ItemId::root(), &compiled.style)).chain(layout.board_ids.keys().filter_map(|at| compiled.nested.get(at.as_str()).map(|scope| (at.clone(), scope))));
+    for (at, scope) in boards {
+        if let Some(ink) = bind::derived::board_ink(&scope.total).filter(|ink| bind::derived::draws_in_ink(scope, ink)) {
+            styles.board_inks.insert(at, ink.to_string());
+        }
     }
     for (at, facts) in &layout.chart_facts {
         if let Some(slot) = facts.rhythm_slot {
             styles.rhythm.insert(at.clone(), slot);
         }
     }
+    styles.authored = compiled.authored.clone();
+    styles.imported_boards = layout.imported_boards.clone();
+    styles.imported_charts = compiled.structure.imported_charts.clone();
+    styles.imported_variables = compiled.structure.imported_variables.clone();
     styles.tabs = layout.tabs.iter().map(|(at, t)| (at.clone(), TabsFacts { variable: t.variable.clone(), slugs: t.slugs.clone() })).collect();
     for key in compiled.structure.policies.keys() {
         let id = normalize::sql::query_id(key, &compiled.structure.file).map_err(|e| diag::err_internal(format!("the root's query {key}: {e:?}")))?;
@@ -59,4 +89,38 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
     }
     styles.details = layout.details.iter().map(|(at, d)| (at.clone(), DetailsFacts { variable: d.variable.clone(), expanded: d.expanded })).collect();
     Ok(styles)
+}
+
+/// A funnel's scope: its bar family with the scope's funnel recipe on top (`funnel_context`), so every family-tier read
+/// sees the recipe.
+fn funnel_scope(scope: &Resolved<Style>) -> Result<Resolved<Style>, Diagnostic> {
+    let mut layer = <Style as model_core::Leaf>::Patch::default();
+    layer.charts.bar = Box::new(scope.total.charts.funnel.clone().unwrap_or_default());
+    scope.apply(&layer).map_err(|e| diag::err_internal(format!("a funnel's recipe folds over its scope's bar: {e:?}")))
+}
+
+/// `board_family_style` for a donut: its scope's `charts.donut` (which holds the scope's `charts.pie`
+/// copied in, `family_reaches_recipe`) over the placement's `charts.pie` (`donut_over_pie`), then the
+/// chart's own `style:` over that again (`merge_unset(board_pie, primary)`).
+fn donut_total(placed: &Resolved<Style>, recipe: &model_core::Patch<board_model::style::pie::PieChartStyle>, own: &<Style as model_core::Leaf>::Patch) -> Result<Resolved<Style>, Diagnostic> {
+    let mut layer = <Style as model_core::Leaf>::Patch::default();
+    layer.charts.pie = Box::new(recipe.clone());
+    let fold = |e: model_core::CascadeError| diag::err_internal(format!("a donut's style folds over its placement's: {e:?}"));
+    placed.apply(&layer).and_then(|over_pie| over_pie.apply(own)).map_err(fold)
+}
+
+/// A pie's or table's title style is the family's own `title` patch, with the chart's, over the board's
+/// `charts.title` (`merge_chart_style`'s `_FAMILY_THEN_LOCAL_FIELDS`), leaf by leaf: the title slot every
+/// stage reads is `charts.title`.
+fn family_titled(folded: &Resolved<Style>, family: Option<&str>) -> Result<Style, Diagnostic> {
+    let title = match family { Some("pie" | "donut") => folded.total.charts.pie.titled.title.as_ref(),
+        Some("table") => folded.total.charts.table.titled.title.as_ref(),
+        _ => None,
+    };
+    let Some(title) = title else { return Ok((*folded.total).clone()) };
+    let mut layer = <Style as model_core::Leaf>::Patch::default();
+    layer.charts.title = title.clone();
+    let titled = folded.apply(&layer).map_err(|e| diag::err_internal(format!(
+            "a {family:?} chart's title style folds over the board's: {e:?}")))?;
+    Ok((*titled.total).clone())
 }

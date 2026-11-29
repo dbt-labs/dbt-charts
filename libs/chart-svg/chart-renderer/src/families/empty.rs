@@ -7,10 +7,13 @@
 //! ported here only once its empty drawing is; every other family refuses by
 //! name, never draws its ordinary chart over nothing.
 
+use ::board_model::style::legend::LegendEdge;
+use ::layout::chrome::font::Font;
+use ::layout::chrome::title_style::TitleStyle;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::common::{AxisStyle, Font, TitleStyle};
+use crate::common::AxisStyle;
 use crate::contract::stamp_view_root;
 use diagnostic::Diagnostic;
 use crate::families::bar;
@@ -20,7 +23,8 @@ use crate::families::layers::{
     claim_layers, merged_legend_title, LayerScale, OverlayBarLayer, OverlayLayer, OverlayLineLayer, OverlayScatterLayer,
 };
 use crate::families::legend::{legend_title_text, LegendConfig, LegendEntry, LegendSymbol};
-use crate::frame::{ChartFrame, FrameTitle};
+use ::layout::chrome::frame::ChartFrame;
+use crate::frame::FrameTitle;
 use measure::FontBook;
 use crate::Payload;
 
@@ -63,8 +67,8 @@ pub fn render(chart_type: &str, payload: &Payload, fonts: &FontBook) -> Result<S
     })
 }
 
-fn is_top_oriented(position: &crate::families::legend::LegendPosition) -> bool {
-    position.edge == "top" || (position.overlay && matches!(position.edge.as_str(), "left" | "right"))
+fn is_top_oriented(position: &::bind::legend_position::Placement) -> bool {
+    position.edge == LegendEdge::Top || (position.overlay && matches!(position.edge, LegendEdge::Left | LegendEdge::Right))
 }
 
 fn wide_measures(payload: &Payload) -> bool {
@@ -292,7 +296,7 @@ pub(crate) fn require_font<'a>(family: &str, what: &str, font: &'a Font) -> Resu
 pub(crate) fn require_title_theme<'a>(
     family: &str,
     axis: &str,
-    title: &'a crate::common::AxisTitle,
+    title: &'a ::layout::chrome::axis_style::AxisTitleStyle,
 ) -> Result<(f64, &'a str, f64), String> {
     let (size, name) = require_font(family, &format!("{axis}.title"), &title.font)?;
     let pad = title.padding.ok_or_else(|| format!("{family}: {axis}.title.padding absent (theme required)"))?;
@@ -482,7 +486,7 @@ impl Head {
             series
                 .iter()
                 .map(|name| {
-                    let fill = crate::common::series_color(name, &series, series_palette, None, &crate::pattern::PatternPlan::default())?.into_color();
+                    let fill = crate::common::series_color(name, &series, series_palette, None, &::layout::pattern::PatternPlan::default())?.into_color();
                     Ok((::bind::wide::wide_series_display(name, &labels), fill))
                 })
                 .collect::<Result<_, String>>()?

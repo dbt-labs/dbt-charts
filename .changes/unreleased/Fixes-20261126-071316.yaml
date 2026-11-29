@@ -1,0 +1,3 @@
+kind: Fixes
+body: A `labels.expr` the expression compiler rejects now raises a named error that quotes the expression, instead of an internal error.
+time: 2026-11-26T07:13:16.698986467Z

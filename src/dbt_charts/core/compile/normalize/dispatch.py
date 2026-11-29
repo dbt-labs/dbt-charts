@@ -623,8 +623,12 @@ def _board_regional(board: AuthoredBoard, parent: Regional | None) -> Regional:
 
 
 def _compared(field: str) -> str:
-    """A nested board's `language` is the one its root's time locale may name."""
-    return "resolved_language" if field == "language" else field
+    """A nested board's `language` is the one its root's time locale may name, and
+    its unstated `locale.time` is en-US."""
+    aliases = {"language": "resolved_language", "locale.time": "locale.resolved_time"}
+    return aliases.get(
+        field, field
+    )  # type-state: silent_fallback — a field with no alias compares as itself
 
 
 def _board_links(board: AuthoredBoard, parent: BoardLinks | None) -> BoardLinks:

@@ -37,17 +37,16 @@ use crate::index::{BoardIndex, FactsError, LayoutFacts};
 use crate::lint::lint;
 use crate::meta::merged_patch;
 use crate::query_lints::query_lints;
-use crate::scope::{cascade_diagnostics, install, nested_styles, ScopeError};
+use crate::scope::{cascade_diagnostics, install, nested_styles, ScopeError, StyleAt};
 use crate::sources::{SourceRegistry, SourceUse};
 use crate::sql::{analyze_queries, QueryFacts};
-use board_model::board::theme::{built_in_theme, is_built_in, BASE_THEME};
+use board_model::board::theme::{built_in_theme, is_built_in, resolve_over_theme, BASE_THEME};
 use board_model::board::{Board, HtmlPolicy};
 use board_model::cache::CacheLayer;
-use board_model::cascade;
 use board_model::chart::ChartAuthored;
 use board_model::ids::{ChartId, ItemId, QueryId};
 use board_model::names::ThemeName;
-use board_model::nested::{board_family_reaches_fonts, family_reaches_recipe};
+use board_model::nested::family_reaches_recipe;
 use board_model::sql_analysis::SqlAnalysis;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
@@ -104,6 +103,8 @@ pub struct Structure {
     /// it refuses the board.
     pub diagnostics: Vec<Diagnostic>,
     pub index: BoardIndex,
+    /// Each custom chart's template, with its channels and options checked against its header.
+    pub templates: BTreeMap<ChartId, board_model::chart::custom_template::CustomTemplate>,
     /// Where migration wrote into the board file (key paths).
     pub(crate) migrated: Vec<Vec<String>>,
     /// The variables each chart and declared variable depends on, before any `chart_focus`.
@@ -122,6 +123,8 @@ pub struct Structure {
     pub validate_only: Vec<Diagnostic>,
     /// The variables a `variables:` ref brought in from another file.
     pub imported_variables: BTreeSet<String>,
+    /// The charts a `charts:` ref brought in from another file, by their name in this board.
+    pub imported_charts: BTreeSet<String>,
     /// Every file read to get here.
     pub files: BTreeSet<ProjectPath>,
 }
@@ -382,6 +385,12 @@ pub struct HostInputs<'a> {
     /// The user named the board file directly, not by walking a directory. Only a markdown board
     /// reads it: a named file with a chart fence is a board without a `board:` key.
     pub named: bool,
+    /// The project's `markdown_metadata_table` setting: a markdown board's front matter, less
+    /// the `board:` key, is the first `text:` row of its layout.
+    pub markdown_metadata_table: bool,
+    /// The chart the host renders alone (Python's `focus_on_chart`), as if the board authored
+    /// `chart_focus:`; it replaces a focus the board authors, as Python's focus after the compile does.
+    pub chart_focus: Option<&'a str>,
 }
 
 /// A board folded over its `meta.yml` chain and `extends:` and hoisted: what every later pass starts from.
@@ -404,6 +413,7 @@ struct Folded<'a> {
     own_variables: Vec<Diagnostic>,
     /// Variables a `variables:` ref brought in: another file's to judge, not this one's.
     imported_variables: BTreeSet<String>,
+    imported_charts: BTreeSet<String>,
     index: BoardIndex,
     /// Where migration wrote into the document: restated checks judge only what the user wrote.
     migrated: Vec<Vec<String>>,
@@ -412,6 +422,7 @@ struct Folded<'a> {
     as_written: yaml::Node,
     /// The placed boards that are long prose, by position.
     prose_imports: BTreeSet<ItemId>,
+    imported_boards: BTreeSet<ItemId>,
     inline_sources: BTreeMap<String, serde_json::Value>,
 }
 
@@ -439,6 +450,7 @@ fn fold<'a>(
         today,
         sources,
         named,
+        markdown_metadata_table,
         ..
     } = *host;
     let files = Recording {
@@ -450,7 +462,7 @@ fn fold<'a>(
         .ok_or_else(|| CompileError::Missing(path.clone()))?;
     let markdown = crate::markdown::is_markdown(path);
     let node = if markdown {
-        crate::markdown::read(&text, path, named)
+        crate::markdown::read(&text, path, named, markdown_metadata_table)
     } else {
         yaml::parse_node(&text)
     }
@@ -575,11 +587,13 @@ fn fold<'a>(
         own_format_names,
         own_variables,
         imported_variables: imports.variables,
+        imported_charts: imports.charts.keys().cloned().collect(),
         index,
         migrated: migrated_paths,
         text,
         as_written,
         prose_imports: imports.prose,
+        imported_boards: imports.boards,
         inline_sources,
     })
 }
@@ -608,6 +622,7 @@ fn structure_found(
         today,
         cache_root,
         source_caches,
+        chart_focus,
         ..
     } = *host;
     let Folded {
@@ -623,11 +638,13 @@ fn structure_found(
         own_format_names,
         own_variables,
         imported_variables,
-        index,
+        imported_charts,
+        mut index,
         migrated,
         text,
         as_written,
         prose_imports,
+        imported_boards,
         inline_sources,
     } = fold(files, path, host, true, gathered)?;
     fill_queries(&mut patch)?;
@@ -641,7 +658,7 @@ fn structure_found(
         None => fill::html_policy_ceiling(&files)?,
     };
     let requested = patch.body.html_policy;
-    fill_nested(&mut patch, ceiling)?;
+    index.input_auto_detected = fill_nested(&mut patch, ceiling)?;
     diagnostics.extend(
         requested
             .zip(patch.body.html_policy)
@@ -652,6 +669,7 @@ fn structure_found(
     patch.body.id = own_id;
     let mut layout = LayoutFacts::of_patch(&patch, path, &files, today)?;
     layout.prose_imports.extend(prose_imports);
+    layout.imported_boards = imported_boards;
     let deps = dependencies(&patch, path, &queries, &index);
     if let Some(cycle) = deps.cycle() {
         return Err(CompileError::Invalid(vec![diag::err_variable_cycle(
@@ -662,6 +680,10 @@ fn structure_found(
     let unknown = crate::undeclared_variables::check(&patch, &queries, &index, &declared, &layout)?;
     if !unknown.is_empty() {
         return Err(CompileError::Invalid(unknown));
+    }
+    if let Some(named) = chart_focus {
+        let named = board_model::ids::ChartId::try_from(named).map_err(|e| CompileError::internal(&e))?;
+        patch.chart_focus = Tri::Value(named);
     }
     let focused = matches!(patch.chart_focus, Tri::Value(_));
     let facts = crate::board_warnings::Facts {
@@ -680,7 +702,13 @@ fn structure_found(
         &facts,
     ));
     diagnostics.extend(source_zone_warnings(&patch, sources));
-    if focus(&mut patch, &index, &deps)? {
+    if let Some(kept) = focus(&mut patch, &index, &deps)? {
+        // Python allocates the single-series rhythm before it narrows: the chart keeps the slot it held.
+        let held = layout
+            .charts
+            .iter()
+            .find(|(_, name)| **name == kept)
+            .map(|(at, _)| layout.chart_facts.get(at).and_then(|facts| facts.rhythm_slot));
         // The focused board is rows of one chart, so its facts are read again; the root keeps the
         // id and heading level the board as written gave it, which Python stored before narrowing.
         let root = ItemId::root();
@@ -689,6 +717,11 @@ fn structure_found(
             layout.structural_title_level.remove(&root),
         );
         layout = LayoutFacts::of_patch(&patch, path, &files, today)?;
+        if let Some(slot) = held {
+            for facts in layout.chart_facts.values_mut() {
+                facts.rhythm_slot = slot;
+            }
+        }
         layout.board_ids.extend(id.map(|id| (root.clone(), id)));
         layout
             .structural_title_level
@@ -707,7 +740,7 @@ fn structure_found(
     }
     diagnostics.extend(found.warnings);
     fill_ids(&mut patch, &layout)?;
-    crate::custom::check(&patch.body.charts, &index.public_ids, &files)?;
+    let templates = crate::custom::check(&patch.body.charts, &index.public_ids, &files)?;
     let query_findings = query_lints(&patch, path, &layout.charts, &queries, &meta_lint);
     let mut diagnostics: Vec<Diagnostic> = notices
         .into_iter()
@@ -736,6 +769,7 @@ fn structure_found(
         policies,
         diagnostics,
         index,
+        templates,
         deps,
         file: path.clone(),
         source: crate::locate::Source {
@@ -748,6 +782,7 @@ fn structure_found(
         validate_only: found.validate_only,
         migrated,
         imported_variables,
+        imported_charts,
         files: read,
     })
 }
@@ -809,6 +844,14 @@ pub struct CompiledBoard {
     /// authored none). For render cascades that rank the chart's own above its family's and the
     /// board's, which the folded `placed` total cannot tell apart.
     pub placed_own: BTreeMap<String, <Style as Leaf>::Patch>,
+    /// The scope each placement whose chart paints its own fill sits in, keyed like `placed`: its scope's
+    /// style with its family's `charts.<slot>` tier on the chart's canvas, what a layer's own style lays
+    /// over. Every other placement's scope is its board's (`style` or `nested`).
+    pub placed_scope: BTreeMap<String, Resolved<Style>>,
+    /// What each nested board's own `style:` authors, by its position: nothing for a board that writes
+    /// none. The patch alone, never the style it inherits from the boards above, so a reader tells a
+    /// leaf the board set from one it took from its parent through `IsAuthored`.
+    pub authored: BTreeMap<String, <Style as Leaf>::Patch>,
     /// Each defined chart's style at the root scope, by the name it is defined under: what the
     /// built [`Board`] holds in the chart's `style`.
     pub charts: BTreeMap<String, Resolved<Style>>,
@@ -817,12 +860,15 @@ pub struct CompiledBoard {
     /// failed chart holds its scope's style in `placed`, `placed_own` and `charts`, so every other
     /// reader sees a whole board; the host hands these to render as the chart's error.
     pub chart_failures: IndexMap<ChartId, Diagnostic>,
+    /// The effective theme's own background: what the root board's background composites over.
+    pub theme_background: String,
 }
 
 impl CompiledBoard {
     /// The total [`Board`]: the folded patch with every constant fill run, the root's resolved
-    /// style in place of its authored layers, and each chart's `visible:` on its placements. An
-    /// `Err` names each leaf the passes before it left unset, by authored path.
+    /// style in place of its authored layers, each chart's `visible:` on its placements, and no
+    /// authored empty title or text (`drop_empty_prose`). An `Err` names each leaf the passes
+    /// before it left unset, by authored path.
     pub fn board(&self) -> Result<Board, model_core::Unset> {
         let mut patch = self.structure.patch.clone();
         patch.body.style = Tri::Value(Box::new((*self.style.inherited).clone()));
@@ -836,6 +882,7 @@ impl CompiledBoard {
         }
         let mut board = Board::try_from(patch)?;
         board_model::board::layout::place_visible(&mut board.body.layout, &board.body.charts);
+        board_model::board::layout::drop_empty_prose(&mut board.body);
         Ok(board)
     }
 }
@@ -893,6 +940,7 @@ fn compile_found(
     }
     let mut structure = structure_found(files, path, host, gathered)?;
     let style = root_style(&structure, default_theme)?;
+    let theme_background = theme_background(&structure, default_theme, &style)?;
     let theme = structure
         .themes
         .last()
@@ -964,14 +1012,23 @@ fn compile_found(
             d.params.remove("chart_id");
             d
         }));
+    let on_canvas = crate::canvas::resolve(
+        &structure,
+        |name| chart_failures.keys().any(|id| id.as_str() == name),
+        &theme_background,
+        crate::canvas::Styles { root: style, nested, placed, placed_own, charts, placed_scope: BTreeMap::new() },
+    )?;
     Ok(CompiledBoard {
         structure,
-        style,
-        nested,
-        placed,
-        placed_own,
-        charts,
+        style: on_canvas.root,
+        nested: on_canvas.nested,
+        placed: on_canvas.placed,
+        placed_own: on_canvas.placed_own,
+        placed_scope: on_canvas.placed_scope,
+        authored: scopes.authored,
+        charts: on_canvas.charts,
         chart_failures,
+        theme_background,
     })
 }
 
@@ -989,6 +1046,28 @@ pub(crate) fn public_id(index: &BoardIndex, key: &str) -> Result<String, Compile
         })
 }
 
+/// The `charts.bar` layer a funnel's style folds into its scope as (`_funnel_patch`): the scope's funnel recipe, then
+/// the support-table rule, then the chart's own `style:`. A funnel always has the recipe; any other chart is its own
+/// `style:` alone ([`ChartAuthored::style_overlay`]).
+pub(crate) fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
+    let ChartAuthored::Funnel(funnel) = chart else {
+        return chart.style_overlay();
+    };
+    let mut bar = scope.total.charts.funnel.clone().unwrap_or_default();
+    if matches!(funnel.cartesian.support_table, Tri::Value(_)) {
+        // The table prints the numbers, so the marks leave theirs off; the chart's own style can turn them back on.
+        let mut table = <board_model::style::bar::BarChartStyle as Leaf>::Patch::default();
+        table.marks.bar.labels.labels.base.visible = Some(model_core::Engine::Value(board_model::style::marks::LabelVisible::Off));
+        table.marks.bar.ribbons.labels.visible = Some(false);
+        bar.merge(table);
+    }
+    bar.merge(model_core::ToPatch::to_patch(funnel.style.clone()));
+    type ChartsPatch = <board_model::style::charts::ChartsStyle as Leaf>::Patch;
+    type StylePatch = <Style as Leaf>::Patch;
+    let charts = ChartsPatch { bar: Box::new(bar), ..Default::default() };
+    Some(StylePatch { charts: Box::new(charts), ..Default::default() })
+}
+
 /// A chart's own `style:` folded over `scope`: the scope itself when the chart authored none. A
 /// color token no palette resolves is `ERR-COLOR-TOKEN` (`validate/chart_color_tokens.py`; Python
 /// reports it from `dct validate` only, the engine refuses it here, before render).
@@ -998,11 +1077,11 @@ fn fold_chart(
     chart: &ChartAuthored,
     scope: &Resolved<Style>,
 ) -> Result<Resolved<Style>, CompileError> {
-    let Some(layer) = chart.style_overlay() else {
+    let Some(layer) = chart_layer(chart, scope) else {
         return Ok(scope.clone());
     };
     let refuse = |e: CascadeError| match public_id(index, name) {
-        Ok(id) => CompileError::Invalid(cascade_diagnostics(&format!("chart '{id}'"), &e)),
+        Ok(id) => CompileError::Invalid(cascade_diagnostics(StyleAt::Chart(&format!("chart '{id}'")), &e)),
         Err(internal) => internal,
     };
     scope.resolved_layer(&layer).map_err(refuse)?;
@@ -1054,7 +1133,7 @@ fn fail_chart(
 }
 
 /// The innermost nested scope holding the position `pos`, among the scopes' positions `keys`.
-fn innermost<'a>(keys: impl Iterator<Item = &'a String>, pos: &str) -> Option<&'a String> {
+pub(crate) fn innermost<'a>(keys: impl Iterator<Item = &'a String>, pos: &str) -> Option<&'a String> {
     keys.filter(|key| {
         pos.strip_prefix(key.as_str())
             .is_some_and(|r| r.starts_with('.'))
@@ -1088,10 +1167,10 @@ fn placed_styles(
             fold_or_fail(name, &structure.index, chart, scope, failures)?,
         );
         let failed = failures.keys().any(|id| id.as_str() == name);
-        let layer = match chart.style_overlay() {
+        let layer = match chart_layer(chart, scope) {
             Some(_) if failed => Default::default(),
             Some(layer) => scope.resolved_layer(&layer).map_err(|e| {
-                CompileError::Invalid(cascade_diagnostics(&format!("charts.{name}.style"), &e))
+                CompileError::Invalid(cascade_diagnostics(StyleAt::Chart(&format!("charts.{name}.style")), &e))
             })?,
             None => Default::default(),
         };
@@ -1110,8 +1189,12 @@ fn chart_styles(
     failures: &mut IndexMap<ChartId, Diagnostic>,
 ) -> Result<BTreeMap<String, Resolved<Style>>, CompileError> {
     let mut at_root: BTreeMap<&str, &Resolved<Style>> = BTreeMap::new();
+    // The scope of each chart's first placement, which its own tier folds over when no root cell holds it.
+    let mut first_scope: BTreeMap<&str, &Resolved<Style>> = BTreeMap::new();
     for (pos, name) in &structure.layout.charts {
-        if innermost(nested.keys(), pos.as_str()).is_none() {
+        let key = innermost(nested.keys(), pos.as_str());
+        first_scope.entry(name.as_str()).or_insert_with(|| key.and_then(|key| nested.get(key)).unwrap_or(root));
+        if key.is_none() {
             if let Some(style) = placed.get(pos.as_str()) {
                 at_root.entry(name.as_str()).or_insert(style);
             }
@@ -1122,7 +1205,7 @@ fn chart_styles(
         if let Some(chart) = chart {
             let style = match at_root.get(name.as_str()) {
                 Some(style) => (*style).clone(),
-                None => fold_or_fail(name, &structure.index, chart, root, failures)?,
+                None => fold_or_fail(name, &structure.index, chart, first_scope.get(name.as_str()).copied().unwrap_or(root), failures)?,
             };
             out.insert(name.clone(), style);
         }
@@ -1134,29 +1217,39 @@ fn chart_styles(
 /// through the generated cascade. Its color tokens bind to the theme under the board's own
 /// `palettes:` and `roles:` (so `single_series[N]` indexes the theme's list, never the board's).
 fn root_style(structure: &Structure, default_theme: &str) -> Result<Resolved<Style>, CompileError> {
-    let theme = structure
-        .themes
-        .last()
-        .map_or(default_theme, String::as_str);
+    let own = match &structure.patch.body.style {
+        Tri::Value(own) => Some(&**own),
+        Tri::Unset | Tri::Null => None,
+    };
+    theme_style(effective_theme(structure, default_theme), own)
+}
+
+fn effective_theme<'a>(structure: &'a Structure, default_theme: &'a str) -> &'a str {
+    structure.themes.last().map_or(default_theme, String::as_str)
+}
+
+/// The theme's style with `own` folded over it, resolved.
+fn theme_style(theme: &str, own: Option<&<Style as Leaf>::Patch>) -> Result<Resolved<Style>, CompileError> {
     let built_in = built_in_theme(theme).map_err(|e| CompileError::internal(e.to_string()))?;
     let Tri::Value(base) = &built_in.style else {
         return Err(CompileError::internal(format!(
             "theme {theme} has no style"
         )));
     };
-    let mut folded = (**base).clone();
-    let mut context = folded.clone();
-    if let Tri::Value(own) = &structure.patch.body.style {
-        let mut own = (**own).clone();
-        family_reaches_recipe(&mut own);
-        context.palettes.extend(own.palettes.clone());
-        context.roles.extend(own.roles.clone());
-        board_model::palette::adopt_board_palette(&mut context, &own);
-        board_family_reaches_fonts(&mut own, &folded);
-        folded.merge(own);
+    let mut own = own.cloned().unwrap_or_default();
+    family_reaches_recipe(&mut own);
+    resolve_over_theme(theme, base, own)
+        .map_err(|e| CompileError::Invalid(cascade_diagnostics(StyleAt::Board("style"), &e)))
+}
+
+/// The effective theme's own background, the bottom of every canvas: the root's total when the board
+/// writes none, else the theme resolved alone (`base_background`, `resolve_style`).
+fn theme_background(structure: &Structure, default_theme: &str, root: &Resolved<Style>) -> Result<String, CompileError> {
+    let authors_background = matches!(&structure.patch.body.style, Tri::Value(own) if own.background.is_some());
+    if !authors_background {
+        return Ok(root.total.background.as_str().to_string());
     }
-    Resolved::base_in(&cascade::TABLES, folded, &context)
-        .map_err(|e| CompileError::Invalid(cascade_diagnostics("style", &e)))
+    Ok(theme_style(effective_theme(structure, default_theme), None)?.total.background.as_str().to_string())
 }
 
 /// The warnings for a source that cannot honor the board's `regional.time_zone`.

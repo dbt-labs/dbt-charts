@@ -32,6 +32,16 @@ fn color_variants() -> &'static ColorVariants {
     })
 }
 
+/// `LABEL_INK_MIN_CONTRAST`: the least contrast a value label's ink keeps against the fill it is drawn over.
+pub fn label_ink_min_contrast() -> f64 {
+    color_variants().label_ink_min_contrast
+}
+
+/// `TEXT_MIN_RATIO` and `LARGE_TEXT_MIN_RATIO` in `core/constants/contrast.py`: the WCAG AA floors a board's text is
+/// checked against at render time (`WARN-LOW-TEXT-CONTRAST`).
+pub const TEXT_MIN_RATIO: f64 = 4.5;
+pub const LARGE_TEXT_MIN_RATIO: f64 = 3.0;
+
 /// The engine constants in `core/constants/color.py` and
 /// `LABEL_INK_MIN_CONTRAST` in `core/constants/contrast.py`, embedded as
 /// `data/color_variants.json`. Not theme values: no board or config authors
@@ -92,7 +102,11 @@ fn color_token_re() -> &'static Regex {
 /// `core/colors.py::is_color_token`: the shape gate for a palette token —
 /// `palette.slot` or `role[N]`, then an optional trailing variant word.
 pub fn is_color_token(value: &str) -> bool {
-    color_token_re().is_match(value)
+    // Every token leads with a letter and holds a `.slot` or a `[N]`: most strings a style holds (hex colors, plain words) fail
+    // one of the two without the pattern running.
+    value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && value.bytes().any(|b| b == b'.' || b == b'[')
+        && color_token_re().is_match(value)
 }
 
 fn bare_identifier_re() -> &'static Regex {
@@ -151,19 +165,22 @@ pub fn is_deferred_color_reference(value: &str) -> bool {
     is_color_token(value) || bare_identifier_re().is_match(value)
 }
 
-fn identifier_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_-]*\n?$").unwrap())
-}
-
 /// `is_unknown_color_name`: a bare identifier that names no color. A leading underscore marks an
 /// internal column reference and is never flagged.
 pub fn is_unknown_color_name(value: &str) -> bool {
-    let lower = value.to_lowercase();
-    identifier_re().is_match(value)
-        && !value.starts_with('_')
-        && !matches!(lower.as_str(), "transparent" | "none" | "currentcolor" | "by_tone")
+    if !is_identifier(value) || value.starts_with('_') {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    !matches!(lower.as_str(), "transparent" | "none" | "currentcolor" | "by_tone")
         && css_named_color_to_hex(&lower).is_none()
+}
+
+/// `^[A-Za-z_][A-Za-z0-9_-]*\n?$`: a letter or underscore, then letters, digits, `_` or `-`, then at most one newline.
+fn is_identifier(value: &str) -> bool {
+    let body = value.strip_suffix('\n').unwrap_or(value).as_bytes();
+    body.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && body.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
 }
 
 /// `float(token)`, rejecting nan/inf. `float()` strips surrounding
@@ -543,6 +560,30 @@ pub fn wcag_contrast(hex_a: &str, hex_b: &str) -> Result<f64, String> {
     Ok((l1 + 0.05) / (l2 + 0.05))
 }
 
+/// `opacity_for_contrast`: the opacity at which `ink` over `canvas` reaches `target` contrast, so every ink has one apparent
+/// strength; an ink that never reaches `target` stays opaque.
+pub fn opacity_for_contrast(ink: &str, canvas: &str, target: f64) -> Result<f64, String> {
+    let (r, g, b, _) = parse_css_color(ink)?;
+    let under = parse_css_color(canvas)?;
+    let contrast = |opacity: f64| {
+        let painted = composite_over((r, g, b, opacity), under);
+        wcag_contrast(&rgb01_to_hex(painted.0, painted.1, painted.2), canvas)
+    };
+    if contrast(1.0)? <= target {
+        return Ok(1.0);
+    }
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..12 {
+        let middle = (low + high) / 2.0;
+        if contrast(middle)? < target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok((high * 1000.0).round_ties_even() / 1000.0)
+}
+
 /// `_ink_on_fill` (`render/layouts.py`): `ink` when it reads at 4.5:1 on the
 /// opaque `fill_canvas`, else black or white, whichever contrasts more. An
 /// ink that does not parse or paints nothing is returned as it is.
@@ -794,6 +835,18 @@ pub fn mark_ink(color: &str, canvas: &str, ink: Option<&str>) -> Result<String, 
 #[cfg(test)]
 mod tests {
 
+    /// Recorded from production's `opacity_for_contrast` (`colors.py`).
+    #[test]
+    fn an_ink_lands_at_the_target_contrast_and_a_pale_one_stays_opaque() {
+        for (ink, canvas, target, want) in [
+            ("#284980", "#ffffff", 1.5, 0.239),
+            ("#a16723", "#ffffff", 1.3, 0.207),
+            ("#ffffff", "#1a1a1a", 1.4, 0.116),
+            ("#eeeeee", "#ffffff", 1.5, 1.0),
+        ] {
+            assert_eq!(opacity_for_contrast(ink, canvas, target).unwrap(), want, "{ink} on {canvas}");
+        }
+    }
     #[test]
     fn readable_ink_on_fill_keeps_ink_that_already_reads() {
         assert_eq!(super::readable_ink_on_fill("#ffffff", "#1a1a1a", 4.5).unwrap(), "#ffffff");
@@ -1003,6 +1056,17 @@ mod tests {
         assert!(wcag_contrast(&dark, "#ffffff").unwrap() > wcag_contrast(&light, "#ffffff").unwrap());
     }
 
+    /// Recorded from `colors.opacity_for_contrast` over a white canvas at the contrast of `#e5e5e5`, and a dark one at `#333333`'s.
+    #[test]
+    fn opacity_for_contrast_matches_the_python_solve() {
+        let target = wcag_contrast("#e5e5e5", "#ffffff").unwrap();
+        for (ink, want) in [("#3366cc", 0.167), ("#cc3333", 0.155), ("#ffee00", 1.0), ("#222222", 0.115)] {
+            assert_eq!(opacity_for_contrast(ink, "#ffffff", target).unwrap(), want, "{ink}");
+        }
+        let dark = wcag_contrast("#333333", "#1a1a1a").unwrap();
+        assert_eq!(opacity_for_contrast("#3366cc", "#1a1a1a", dark).unwrap(), 0.323);
+    }
+
     #[test]
     fn ensure_readable_ink_nudges_toward_the_higher_contrast_pole() {
         assert_eq!(
@@ -1142,6 +1206,28 @@ mod tests {
         }
         for token in ["category.blue.darker", "a.b.c", "category[2].dark.dark"] {
             assert!(!is_color_token(token), "{token}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+
+    const SAMPLES: &[&str] = &[
+        "", "#fff", "#ffffff", "#ffffffff", "red", "Red", "RED", "transparent", "none", "currentcolor", "by_tone", "_col", "col-umn",
+        "dbt-grays.8", "dbt-grays.8.dark", "chrome[10]", "chrome[10].light", "chrome[x]", "chrome[]", "a.b", "a.", ".a", "[1]", "1a.b",
+        "ink", "accent", "info.solid-hover", "single_series[2]", "theme.background", "theme.series", "rgb(1, 2, 3)", "oklch(0.5 0.1 20)",
+        "red\n", "red\n\n", "\n", "a.b\n", "a[1]\n", "a.b.dark\n", "é", "aé", "a b", "a-b_c9", "9a", "-a", "a-", "A_",
+    ];
+
+    /// The pre-checks and the hand-written identifier scan agree with the patterns they stand in front of.
+    #[test]
+    fn the_fast_paths_agree_with_the_patterns() {
+        let ident = Regex::new(r"^[A-Za-z_][A-Za-z0-9_-]*\n?$").unwrap();
+        for s in SAMPLES {
+            assert_eq!(is_color_token(s), color_token_re().is_match(s), "token {s:?}");
+            assert_eq!(is_identifier(s), ident.is_match(s), "identifier {s:?}");
         }
     }
 }

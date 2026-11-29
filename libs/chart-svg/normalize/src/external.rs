@@ -645,6 +645,8 @@ pub struct Imports {
     /// The positions of placed boards that are long prose, which the adjacent-text-rows warning
     /// counts toward a run without reporting them as authored rows.
     pub prose: BTreeSet<board_model::ids::ItemId>,
+    /// The positions of every placed board file: nothing at or below one has a path in this file.
+    pub boards: BTreeSet<board_model::ids::ItemId>,
     /// The `variables:` entries a ref stands in for; a variable name is unique to its board tree.
     pub variables: BTreeSet<String>,
     /// Each placed board file that declares charts or queries, with where it was placed.

@@ -20,6 +20,7 @@ from dbt_charts.core.diagnostics import (
     WARN_BAR_GROUPED_SERIES_COINCIDE,
     WARN_DIRECT_OVERLAY_COLLIDES,
     WARN_FACET_PANEL_WIDTH_BELOW_MINIMUM,
+    WARN_LAYER_DATA_OUTSIDE_DOMAIN,
     WARN_LAYOUT_MIN_EXCEEDS_HEIGHT,
     WARN_LEGEND_OVERLAY_COVERS_MARKS,
     WARN_OUTLIERS_TORN_UNSUPPORTED,
@@ -37,6 +38,7 @@ from dbt_charts.core.render.warnings import (
     bar_grouped_series_coincide,
     direct_overlay_collides,
     facet_panel_width_below_minimum,
+    layer_data_outside_domain,
     layout_min_exceeds_height,
     legend_overlay_covers_marks,
     outliers_torn_unsupported,
@@ -295,6 +297,40 @@ def test_outliers_torn_unsupported_names_the_cap_variant() -> None:
     )
     assert diagnostic.code == WARN_OUTLIERS_TORN_UNSUPPORTED.code
     assert diagnostic.fix is not None and "torn_with_cap" in diagnostic.fix
+
+
+def test_a_mark_cut_by_a_shared_pinned_domain_anchors_on_that_domain() -> None:
+    params = {
+        "layer_col": "trend",
+        "data_min": 2.0,
+        "data_max": 9.5,
+        "lo": 0.0,
+        "hi": 8.0,
+    }
+    diagnostic = _only(
+        layer_data_outside_domain.detect(_ctx(WARN_LAYER_DATA_OUTSIDE_DOMAIN, params))
+    )
+    assert diagnostic.path == "charts.c1.style.axis_y.scale.continuous.domain"
+    assert "9.5" in diagnostic.message and "[0.0, 8.0]" in diagnostic.message
+
+
+def test_a_chart_cut_in_several_groups_warns_once_over_the_whole_range() -> None:
+    ctx = _ctx(
+        WARN_LAYER_DATA_OUTSIDE_DOMAIN,
+        {"layer_col": "trend", "data_min": 3.0, "data_max": 9.5, "lo": 0.0, "hi": 8.0},
+    )
+    ctx.geometry_warnings["c1"][WARN_LAYER_DATA_OUTSIDE_DOMAIN.code].append(
+        {
+            "chart_id": "c1",
+            "layer_col": "trend",
+            "data_min": 1.0,
+            "data_max": 8.5,
+            "lo": 0.0,
+            "hi": 8.0,
+        }
+    )
+    diagnostic = _only(layer_data_outside_domain.detect(ctx))
+    assert "from 1.0 to 9.5" in diagnostic.message
 
 
 def test_colliding_series_names_name_the_series_and_recommend_auto() -> None:

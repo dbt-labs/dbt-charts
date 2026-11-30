@@ -1105,6 +1105,7 @@ def render_board_svg(
             margins,
             embed_fonts,
             stalest_cache_hit(results),
+            error_collector,
         )
         if engine_svg is not None:
             return engine_svg

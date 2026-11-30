@@ -1,0 +1,3 @@
+kind: Fixes
+body: A layered bar chart on a very narrow card draws its bars as production does.
+time: 2026-11-29T11:48:35.051492646Z

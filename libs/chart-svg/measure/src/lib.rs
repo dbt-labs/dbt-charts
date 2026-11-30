@@ -15,6 +15,7 @@ pub mod east_asian_width;
 pub mod font_files;
 pub mod fit;
 pub mod fonts;
+pub mod italic;
 pub mod reservation;
 pub mod weighted;
 pub mod shaped;
@@ -359,17 +360,7 @@ impl FontBook {
         let i = self
             .face_for(family_list)
             .ok_or_else(|| format!("text: no font face resolved for {family_list:?}"))?;
-        let face = self.parsed_face(i);
-        let em = face.units_per_em() as f64;
-        Ok(text
-            .chars()
-            .map(|c| match face.glyph_index(c) {
-                Some(g) => face
-                    .glyph_bounding_box(g)
-                    .map_or(0.0, |b| (b.y_max as f64 / em * size).max(0.0)),
-                None => size,
-            })
-            .fold(0.0, f64::max))
+        Ok(ink_ascent_in(self.parsed_face(i), text, size))
     }
 
     fn measure_line_at_weight(
@@ -505,6 +496,17 @@ impl FontBook {
             size,
         ))
     }
+}
+
+/// [`FontBook::ink_ascent`] over an already parsed face: the one law the shaped book reads too.
+pub fn ink_ascent_in(face: &ttf_parser::Face, text: &str, size: f64) -> f64 {
+    let em = face.units_per_em() as f64;
+    text.chars()
+        .map(|c| match face.glyph_index(c) {
+            Some(g) => face.glyph_bounding_box(g).map_or(0.0, |b| (b.y_max as f64 / em * size).max(0.0)),
+            None => size,
+        })
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]

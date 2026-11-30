@@ -103,7 +103,7 @@ pub fn authored_time_format(axis: &AxisStyle, grain: Option<TimeUnit>) -> Result
 /// A date scale's domain in days, widened by `scale.padding` pixels over a
 /// range `plot_w` wide; Dates keep whole milliseconds.
 pub fn padded_day_domain(domain: (f64, f64), plot_w: f64, pad: f64) -> (f64, f64) {
-    let (lo, hi) = crate::vega_fit::pad_domain(domain, plot_w, pad, d3rs::scale::Transform::Identity);
+    let (lo, hi) = d3rs::zoom::pad_domain(domain, plot_w, pad, d3rs::scale::Transform::Identity);
     let whole_ms = |day: f64| (day * MS_PER_DAY + 1e-3).trunc() / MS_PER_DAY;
     (whole_ms(lo), whole_ms(hi))
 }

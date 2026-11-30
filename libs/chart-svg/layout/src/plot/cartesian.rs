@@ -39,6 +39,7 @@ use crate::time_labels::{build_all_temporal_labels, band_interval_axis, LabelPer
 use crate::plot::bar_labels::{category_clearance, clear_of_floating_legend, label_reach, BREATHING_ROOM};
 use crate::plot::annotation;
 use crate::plot::bars;
+use crate::plot::off_chart::OffChart;
 use crate::plot::rules::{floor_span, Rules};
 use crate::plot::tear::{self, snap, Law, LineTear, Tear};
 use crate::plot::band_axis::{BandAxis, BandGeometry, BandLabels, BandPlan, Overlap, Periods, CRISP};
@@ -60,6 +61,9 @@ use crate::plot::time_cadence::Crowding;
 use crate::plot::value_axis::{direction, AxisTitle, GutterRule, LabelExpr, Mirror, Placement, Side, ValueAxis, ValueLabels};
 use crate::board::band::TitleShift;
 use crate::title::{chart_title, strip_title, ChartTitle, TitleMetrics};
+
+/// How tall a capital stands, in em: a wrapped name centers its ink on its band by it (`horizontal.rs`).
+pub(crate) const CAP_HEIGHT_EM: f64 = 0.73;
 
 /// Vega's default `labelLimit`, which an `auto` `max_width` stands for.
 const LABEL_LIMIT: f64 = 180.0;
@@ -215,6 +219,9 @@ pub(crate) struct Planned {
     pub(crate) labels: Ink,
     /// The ink of each label a `style.conditional` rule colors, by its rung's place; empty where none is.
     pub(crate) label_inks: Vec<Option<String>>,
+    /// A category axis' labels painted as production paints a name: one text, a `tspan` per row, the full name on hover where it was cut. Each label's
+    /// full name by its rung's place, `None` where it fits; `None` for every other axis, whose rows are texts of their own.
+    pub(crate) names: Option<Vec<Option<String>>>,
     pub(crate) title: Option<Ink>,
     pub(crate) placement: Placement,
     pub(crate) caption: String,
@@ -283,6 +290,15 @@ pub(crate) struct PlannedTime {
     rows_down: bool,
     /// Each label's own color where a `style.conditional` rule on the x column paints it, parallel to `placement.labels`.
     fills: Vec<Option<String>>,
+}
+
+impl Planned {
+    /// The labels a quantitative axis paints (what `axis_items` draws), or `None` for a band, point or time axis.
+    fn painted_labels(&self) -> Option<impl Iterator<Item = &str>> {
+        ["linear scale", "log scale", "sqrt scale"].iter().any(|scale| self.caption.contains(scale)).then(|| {
+            self.placement.rungs.iter().filter(|rung| rung.visible || self.paints_every_label || !self.drops_overlapped).map(|rung| rung.text.as_str())
+        })
+    }
 }
 
 pub(crate) enum XPlanned {
@@ -366,6 +382,23 @@ pub fn plot_height(frame: &bound::Frame, growth: f64, card_padding: f64, width: 
 }
 
 impl PlotPlan {
+    /// How much taller a rail concat's sizing render is than the height it was planned at: production's `_correct_concat_overshoot`
+    /// decides how far pane 0 may shrink from a probe whose title wraps at the padded card's width, then the real title wraps at the
+    /// narrower width the rail leaves it, and every line the narrower wrap adds is chrome the shrink never saw (`fontSize + 2` each).
+    /// The paint at the slot's decided height does not repeat it.
+    pub fn rail_probe_growth(&self, texts: (Option<&str>, Option<&str>), heading: Option<&Heading>, width: f64, book: &FontBook) -> Result<f64, Diagnostic> {
+        let (Some(_), Some((real, _)), Some(wide)) = (&self.rail, &self.heading, heading_title(texts, heading, width, book)?) else { return Ok(0.0) };
+        Ok((real.band.height() - wide.band.height()).max(0.0))
+    }
+
+    /// The ink a mirror's ghost rules take: the labels' of the value axis, which a horizontal bar stands along x.
+    pub fn ghost_ink(&self) -> &str {
+        match (&self.x, self.horizontal) {
+            (XPlanned::Value(x), true) => &x.labels.color,
+            _ => &self.y.labels.color,
+        }
+    }
+
     /// The canvas the plan draws: the cell, or a padded plot's grown canvas.
     pub fn canvas(&self) -> Size {
         self.size
@@ -423,7 +456,7 @@ pub(crate) fn caption(channel: &str, title: Option<&str>, scale: &Scale, ghost: 
     if let ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } = &scale.kind {
         let spoken = match (parts.and_then(|parts| parts.format.as_deref()), domain.grain()) {
             (Some(spec), None) => domain.text().iter().map(|text| ::bind::formats::locale::category_label_text(text, Some(spec), board_model::style::font::LetterCase::None)).collect::<Result<_, _>>()?,
-            _ => domain.text().to_vec(),
+            _ => domain.listed(),
         };
         return Ok(axis_description(channel, title, "discrete", &discrete_description(domain.keys().len(), &spoken)));
     }
@@ -521,6 +554,9 @@ pub(crate) struct Parts {
     mirror_relabel: Option<bind::bound::MirrorRelabel>,
     /// The axis stands on the mirror's own edge ([`Mirror::Swapped`]): a facet panel's in-cell axis beside a left primary.
     mirror_swapped: bool,
+    /// A horizontal bar's category labels are hidden: the axis paints and reserves nothing for them, though its bands are
+    /// sized by the face they would wear.
+    labels_hidden: bool,
 }
 
 /// What production does with an authored `labels.angle` on an axis.
@@ -660,6 +696,7 @@ pub(crate) fn parts(style: &AxisStyle, band: bool, title: Option<&str>, reads: A
         mirror: style.mirror,
         mirror_relabel: style.mirror_relabel.clone(),
         mirror_swapped: false,
+        labels_hidden: false,
         block: 0.0,
         measures_raw: false,
         labels_above: style.labels_above,
@@ -812,8 +849,8 @@ fn time_rail_w(plot: &bound::Plane, rail: Option<&endpoint_rail::Measured>) -> f
 /// points and its days (`scatter_axis.rs:675, 908-934`).
 #[allow(clippy::too_many_arguments)]
 fn time_axis<'a>(domain: &'a TimeDomain, style: &'a AxisStyle, parts: &'a Parts, cell: Size, crowd_width: f64, edge_width: f64, env: &Env<'a>, words: &'a TimeWords, points: bool, estimated: bool, spans_buckets: bool, rail_w: f64) -> Result<TimeAxis<'a>, Diagnostic> {
-    if parts.expr.is_some() {
-        return Err(Diagnostic::refused(refuse!("a time x axis with a `labels.expr` is not supported")));
+    if parts.expr.is_some() && points && domain.clock_extent().is_some() {
+        return Err(Diagnostic::refused(refuse!("a scatter's time axis over times of day with a `labels.expr` is not supported")));
     }
     let time = style.crowding.as_ref().ok_or_else(|| diag::err_internal("bind hands a temporal x axis its crowding style"))?;
     let inset = env.x_inset.ok_or_else(|| diag::err_internal("a time x axis is planned with its edge pad stated"))?;
@@ -856,14 +893,14 @@ fn time_axis<'a>(domain: &'a TimeDomain, style: &'a AxisStyle, parts: &'a Parts,
         clock: Clock { hours24: time.hours24, outer_width: clock_width, available_width: clock_width - rail_w, day_labels, words: &words.clock, points: !points, edge_points: true, authored_values: time.values.is_some() },
         spans_buckets,
         listed: words.listed.as_deref(),
+        expr: parts.expr.as_deref(),
     };
-    if parts.authored_tilt.is_some() && (domain.unit.is_none() || domain.grain_drop.is_some()) {
+    let axis = TimeAxis::angled(domain, labels, env.book, parts.authored_tilt)?.aligned(parts.authored_align).on_top(parts.edge == Edge::Top);
+    // Production tilts a one-row clock axis's and a dropped grain's labels at any turn; a stacked or multi-day clock reads another ladder.
+    let bare = domain.unit.is_none();
+    if parts.authored_tilt.is_some_and(|angle| angle != 0.0) && bare && !axis.is_single_row_clock() {
         return Err(Diagnostic::refused(refuse!("a time x axis with an authored angle and no grain is not supported")));
     }
-    if parts.authored_align.is_some() && parts.authored_tilt.is_some() {
-        return Err(Diagnostic::refused(refuse!("a time x axis with an authored angle and alignment is not supported")));
-    }
-    let axis = TimeAxis::angled(domain, labels, env.book, parts.authored_tilt)?.aligned(parts.authored_align);
     Ok(match (&parts.title, &parts.title_text) {
         (Some(ink), Some(text)) => axis.titled(AxisTitle { text, font: ink.font(), padding: parts.title_padding, wraps: parts.wraps_title }, parts.offset),
         _ => axis,
@@ -960,7 +997,11 @@ impl XAxis<'_> {
             XAxis::Time(axis) => {
                 let mut gutter = axis.place(size)?.gutter;
                 if !axis.is_bare() {
-                    gutter.bottom += offset;
+                    if axis.is_above() {
+                        gutter.top += offset;
+                    } else {
+                        gutter.bottom += offset;
+                    }
                 }
                 Ok(gutter)
             }
@@ -995,8 +1036,9 @@ fn date_labels(domain: &[String], (grain, authored): (TimeUnit, Option<&str>), s
         crowding.values.as_deref(),
         fiscal,
         authored,
-        // A bar's cadence measures the plot its card leaves, estimated before the fit settles; the other date axes keep the card's usable share.
-        if kind == DateAxis::Band { edge_width } else { width * crowding.usable_ratio },
+        kind != DateAxis::Plateau,
+        // A bar's and a step line's cadence measures the plot its card leaves, estimated before the fit settles; the other date axes keep the card's usable share.
+        if matches!(kind, DateAxis::Band | DateAxis::Plateau) { edge_width } else { width * crowding.usable_ratio },
         width,
         Some(crowding.usable_ratio),
         expr.as_ref(),
@@ -1008,7 +1050,7 @@ fn date_labels(domain: &[String], (grain, authored): (TimeUnit, Option<&str>), s
     .map_err(diag::err_internal)?;
     // Labels named over a calendar period coarser than the bands stand mid-period between boundary ticks, unless
     // the author pinned them or authored a format (`interval_labels_allowed`).
-    let (centered, thinnable) = (kind == DateAxis::Band, kind != DateAxis::Plateau);
+    let centered = kind == DateAxis::Band;
     let pinned = !centered || crowding.tick_cadence.is_some() || crowding.ticks_count.is_some() || crowding.values.is_some() || expr.is_some();
     if let (LabelUnit::Calendar(format_tu), true, false, true, true) = (unit, ladder.ticks_restored, pinned, style.labels.is_some(), authored.is_none()) {
         let periods = LabelPeriods { format_tu, visibility_tu: ladder.visibility_tu, thinned: ladder.year_step > 1 };
@@ -1019,12 +1061,6 @@ fn date_labels(domain: &[String], (grain, authored): (TimeUnit, Option<&str>), s
             let column_centers = Some(owners.iter().map(|owner| owner.map(|k| (intervals.label_spans[k].0 + intervals.label_spans[k].1) / 2.0)).collect());
             return Ok(DatedLabels { texts, periods: Some(DatedPeriods { centers, bands: domain.len() }), ticks: Some(intervals.ticks), marks: true, blanks: false, angle: 0.0, parity: false, keep: crate::plot::support_table::first_bucket_of_each_label(&owners), column_centers });
         }
-    }
-    // A ladder that skips bands, or `labels.values`, leaves the other bands unlabeled in place; once a bar's labels grow
-    // sparser than its buckets, ticks show under the painted ones.
-    // Only a bar's band and a point scale's thinning is ported; a plateau's (a step line's) and a heatmap's refuse.
-    if ladder.labels.len() != domain.len() && crowding.values.is_none() && !thinnable {
-        return Err(Diagnostic::refused(refuse!("a date band x axis whose labels skip bands is not supported")));
     }
     // Unthinned, every bucket of a point scale speaks (`build_all_temporal_labels`); the opener gate applies once thinned.
     let speaking = match (unit, kind == DateAxis::Point, ladder.visibility_tu == grain && ladder.year_step == 1 && ladder.angle.is_none() && expr.is_none() && crowding.values.is_none()) {
@@ -1082,8 +1118,8 @@ struct DatedPeriods {
 /// The label of each band of a date y axis over `domain`, as production's vertical ladder speaks it over a chart
 /// `height` tall (`heatmap/layout.rs::y_date_labels`, `resolve_vertical_temporal_labels`). The ladder reads the
 /// chart-wide `labels.overlap` and usable ratio, which the x axis (`x_style`) carries (`charts.axis` is their one
-/// home), and the y axis's own `min_gap`. A column draws one label row beside every band, so a ladder that skips
-/// bands, runs a second row, or leaves its labels to Vega's greedy overlap pass is refused.
+/// home), and the y axis's own `min_gap`. A band the ladder skips speaks nothing, a second row (a year under its month) joins the label with `LINE_SEP`, and a ladder that leaves its
+/// labels to Vega's greedy overlap pass is refused.
 pub(crate) fn date_labels_y(domain: &[String], (grain, authored): (TimeUnit, Option<&str>), x_style: &AxisStyle, y_style: &AxisStyle, parts: &Parts, height: f64) -> Result<Vec<String>, Diagnostic> {
     let crowding = x_style.crowding.as_ref().ok_or_else(|| diag::err_internal("a date band axis's x axis carries its crowding"))?;
     let labels = y_style.labels.as_ref().ok_or_else(|| diag::err_internal("a date y axis draws its labels"))?;
@@ -1098,14 +1134,10 @@ pub(crate) fn date_labels_y(domain: &[String], (grain, authored): (TimeUnit, Opt
     if !ladder.fits && crowding.skip {
         return Err(Diagnostic::refused(refuse!("a date band y axis whose labels overlap is not supported")));
     }
-    // Production folds a steep authored angle's rows (`fold_steep`); `parts` refuses an authored angle before this reads it.
-    if ladder.labels.iter().any(|label| !label.row2.is_empty()) {
-        return Err(Diagnostic::refused(refuse!("a date band y axis with two-row labels is not supported")));
-    }
     // A band the ladder skips speaks nothing.
     let mut spoken = vec![String::new(); domain.len()];
     for label in ladder.labels {
-        *spoken.get_mut(label.domain_idx).ok_or_else(|| diag::err_internal("a date label names a band of its domain"))? = label.row1;
+        *spoken.get_mut(label.domain_idx).ok_or_else(|| diag::err_internal("a date label names a band of its domain"))? = rows(&label);
     }
     Ok(spoken)
 }
@@ -1113,7 +1145,7 @@ pub(crate) fn date_labels_y(domain: &[String], (grain, authored): (TimeUnit, Opt
 /// What a band axis stands over.
 pub(crate) enum Bands<'a> {
     /// A plot's band or point scale.
-    Scale { plot: &'a bound::Plane, scale: &'a Scale },
+    Scale { plot: &'a bound::Plane, scale: &'a Scale, wrapped: bool },
     /// A heatmap's cell grid, whose bands abut: `text` names them, and an x axis's labels draw at the angle
     /// an earlier layout decided (`frozen`) rather than the ladder's. `grain` makes `text` the ISO starts of
     /// a dated x axis's buckets, which the calendar ladder labels. `within` names the bands of `text` a narrowed panel holds, in its
@@ -1131,6 +1163,7 @@ pub(crate) enum Bands<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Parts, side: Side, (card, edge_width): (f64, f64), flip: bool, env: &'a Env) -> Result<BandPlan<'a>, Diagnostic> {
     let scale_bands = matches!(bands, Bands::Scale { .. });
+    let wrapped = matches!(bands, Bands::Scale { wrapped: true, .. });
     let kind = match &bands {
         Bands::Scale { scale, .. } => match scale.kind {
             ScaleKind::Band(_) => DateAxis::Band,
@@ -1142,12 +1175,14 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
     let crisp = kind == DateAxis::Band;
     let pad_over = if let Bands::Grid { pad_over, .. } = &bands { *pad_over } else { None };
     let (text, grain, geometry, grid, frozen, fiscal, format, within) = match bands {
-        Bands::Scale { plot, scale } => match &scale.kind {
+        Bands::Scale { plot, scale, .. } => match &scale.kind {
             ScaleKind::Band(domain) => {
                 let Some(bars) = &plot.mark_style().bars else {
                     return Err(diag::err_internal("a band axis on a plot with no bar mark"));
                 };
-                (domain.text(), domain.grain(), BandGeometry { padding_inner: bars.padding_inner, padding_outer: bars.padding_outer, align: 0.5, round: false, lone_at_edge: false, at_start: false }, false, None, domain.fiscal_start(), domain.label_format(), None)
+                // Production lays a point scale of dates' labels flat, every one of them, at the authored angle (`time_x.rs`: `parity` off).
+                let frozen = bars.point.is_some().then(|| parts.authored_tilt.unwrap_or(0.0));
+                (domain.text(), domain.grain(), BandGeometry { padding_inner: bars.padding_inner, padding_outer: bars.padding_outer, align: 0.5, round: false, lone_at_edge: false, at_start: false }, false, frozen, domain.fiscal_start(), domain.label_format(), None)
             }
             ScaleKind::Point { domain, padding, as_band, .. } => {
                 let lines = matches!(plot.layers(), [layer, ..] if matches!(layer.mark, Mark::Lines(_)));
@@ -1184,7 +1219,17 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
     }
     let below = matches!(side, Side::Bottom | Side::Top);
     // A grid's caller has spoken its own bands: the date ladder keeps some and rewrites those.
-    let spoken = if scale_bands && grain.is_none() { parts.band_texts(if below { "x" } else { "y" }, text)? } else { text.to_vec() };
+    let mut spoken = if scale_bands && grain.is_none() { parts.band_texts(if below { "x" } else { "y" }, text)? } else { text.to_vec() };
+    let shown = spoken.clone();
+    if wrapped {
+        let font = parts.labels.font();
+        let fits = |name: &str| Ok(env.book.raw_advance(name, &font)? <= parts.limit);
+        let cut = |name: &str| env.book.truncate(name, &font, parts.limit);
+        for name in &mut spoken {
+            let rows = crate::plot::rail::two_line_label(name, &fits, &cut, true).map_err(diag::err_internal)?;
+            *name = rows.expect("a name that may be cut always has a layout").join(&LINE_SEP.to_string());
+        }
+    }
     let text_raw = text;
     let text = spoken.as_slice();
     if style.grid.is_some() && !grid {
@@ -1205,10 +1250,12 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
         parts.offset + parts.padding
     } else if flip {
         // The widest label plus its breathing room (`VALUE_AXIS_BREATHING_ROOM`), past the tick.
-        parts.offset + tick + parts.own_side_padding(pad_over.unwrap_or(text), env.book)? + parts.block
+        parts.offset + tick + parts.own_side_padding(&pad_over.unwrap_or(text).iter().flat_map(|name| name.split(LINE_SEP)).map(str::to_string).collect::<Vec<_>>(), env.book)? + parts.block
     } else {
         parts.offset + tick + parts.padding + parts.block
     };
+    // A hidden axis draws no label, and no row's ink reaches past the plot.
+    let (text, text_raw) = if parts.labels_hidden { (&[][..], &[][..]) } else { (text, text_raw) };
     let labels = BandLabels { text, font: parts.labels.font(), overlap, limit: parts.limit, tilt_width, offset, beside: if side == Side::Right { parts.block } else { 0.0 }, periods: periods.map(|periods| Periods { centers: &periods.centers, bands: periods.bands }), parity: parity.then_some(parts.min_gap), align: parts.authored_align };
     let raw = if parts.measures_raw { text_raw } else { text };
     let axis = BandAxis::new_over(&labels, raw, env.book).map_err(diag::err_internal)?;
@@ -1220,7 +1267,7 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
         (Some(ink), Some(text)) => Some(AxisTitle { text, font: ink.font(), padding: parts.title_padding, wraps: parts.wraps_title }),
         _ => None,
     };
-    Ok(BandPlan { axis, geometry, book: env.book, title, font: parts.labels.font(), side, offset, flip, boundaries: ticks, crisp, blanks, keep, column_centers, wraps_title: parts.wraps_title })
+    Ok(BandPlan { axis, geometry, book: env.book, title, font: parts.labels.font(), side, offset, flip, boundaries: ticks, crisp, blanks, keep, column_centers, wraps_title: parts.wraps_title, two_rows: None, shown, limit: parts.limit })
 }
 
 /// The y axis: a value axis over a linear scale, or a band axis over a point scale.
@@ -1294,6 +1341,9 @@ fn marks_overhang(plot: &bound::Plane, panel: usize, marks: Option<Metrics>, siz
 /// several series).
 fn layer_ink(plot: &bound::Plane, size: Size, for_legend: bool) -> Result<Insets, Diagnostic> {
     let mut ink = Insets { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
+    // A scatter's own-axis layers are cut at the plot clip, yet production fits its plot around where they stand (the marks of a clipped layer
+    // over a scatter join the fit).
+    let over_points = matches!(plot.layers().first().map(|base| &base.mark), Some(Mark::Points { .. }));
     for (index, layer) in plot.layers().iter().enumerate().skip(1) {
         let (shared, scale) = match plot.layer_scale(index, 0).ok_or_else(|| diag::err_internal("a layer ink of a layer the plot lacks"))? {
             bound::LayerScale::Shared(scale) => (true, scale),
@@ -1305,10 +1355,10 @@ fn layer_ink(plot: &bound::Plane, size: Size, for_legend: bool) -> Result<Insets
         let stroked = matches!(&layer.mark, Mark::BarLayer(bars) if bars.bars.outline.as_ref().is_some_and(|(color, width)| color != "none" && *width > 0.0));
         let split = layer.panels.iter().flatten().map(|datum| datum.series).collect::<std::collections::BTreeSet<_>>().len() > 1;
         let (reach, spans) = match &layer.mark {
-            Mark::Lines(_) if !shared && (!for_legend || split) => (lines::layer_reach(plot, index, size.width)?, false),
-            Mark::Dots(style) if !shared && !for_legend => (d3rs::vega_symbol::VegaSymbol::radius(style.size) + style.ring.as_ref().map_or(0.0, |ring| ring.stroke_width), false),
-            Mark::BarLayer(bars) if (!shared && (!for_legend || bars.bars.radius > 0.0)) || (shared && !(bars.clip || bars.bars.ranged) && (!for_legend || (bars.bars.radius > 0.0 && stroked))) => (bars.bars.outline.as_ref().filter(|(color, _)| color != "none").map_or(0.0, |(_, width)| *width), true),
-            Mark::Areas(area) if shared && !area.clip && !for_legend => (0.0, true),
+            Mark::Lines(style) if !shared && (!style.clip || split || over_points) && (!for_legend || (split && !over_points)) => (lines::layer_reach(plot, index, size.width)?, false),
+            Mark::Dots(style) if !shared && (!style.clip || over_points) && !for_legend => (d3rs::vega_symbol::VegaSymbol::radius(style.size) + style.ring.as_ref().map_or(0.0, |ring| ring.stroke_width), false),
+            Mark::BarLayer(bars) if (!shared && !bars.clip && (!for_legend || bars.bars.radius > 0.0)) || (shared && !(bars.clip || bars.bars.ranged) && (!for_legend || (bars.bars.radius > 0.0 && stroked))) => (bars.bars.outline.as_ref().filter(|(color, _)| color != "none").map_or(0.0, |(_, width)| *width), true),
+            Mark::Areas(area) if !area.clip && !for_legend => (if shared { 0.0 } else { lines::edge_width(&area.edge) }, true),
             _ => continue,
         };
         for datum in layer.panels.iter().flatten().filter(|datum| datum.defined) {
@@ -1330,9 +1380,9 @@ fn layer_ink(plot: &bound::Plane, size: Size, for_legend: bool) -> Result<Insets
 }
 
 /// The axes' reach a side legend clears: `axis`, and the line's stroke past the plot's edges.
-fn legend_axes(plot: &bound::Plane, marks: Option<Metrics>, axis: Insets, size: Size) -> Result<Insets, Diagnostic> {
+fn legend_axes(plot: &bound::Plane, marks: Option<Metrics>, axis: Insets, size: Size, left_strip: bool) -> Result<Insets, Diagnostic> {
     let Some(metrics) = marks else { return Ok(axis) };
-    let (left, right) = lines::stroke_overhang(plot, 0, metrics, size)?;
+    let (left, right) = lines::stroke_overhang(plot, 0, metrics, size, left_strip)?;
     Ok(Insets { left: axis.left.max(left), right: axis.right.max(right), ..axis })
 }
 
@@ -1355,7 +1405,7 @@ fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics
     let point_inks = points::label_inks(plot, 0, size, (book, chart_id))?;
 
     let labels = label_reach(inks.iter().map(|(_, ink)| ink).chain(&line_inks).chain(&point_inks), size);
-    let y_placed = y.place_cleared(size, y_clearance(plot, y, &inks)?)?;
+    let y_placed = y.place_cleared(size, y_clearance(plot, y, &inks, size.height)?)?;
     // Over a top axis nothing paints under the plot, so the lowest value label hangs past it (`vertical.rs`' `value_label_hang`).
     let hang = if matches!(x, XAxis::Band(band) if band.side == Side::Top) { y_placed.rungs.iter().map(|rung| rung.space.y2 - size.height).fold(0.0, f64::max) } else { 0.0 };
     let y = Insets { bottom: y_placed.gutter.bottom.max(hang), ..y_placed.gutter };
@@ -1384,22 +1434,24 @@ fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics
     let bare = axes;
     let axes = widest(axes, rules);
     let reach = if text_clears_rules(plot) { bare } else { axes };
-    let (axes, text_right) = match (marks, annotated) {
-        (Some(metrics), Some(canvas)) => (widest(axes, lines::annotation_ink(plot, 0, metrics, size, annotation::Reach::of(axes), (book, chart_id, canvas))?), 0.0),
-        (None, Some(canvas)) if text_placed_by_plot(plot) => {
-            let (overhang, text_x2) = annotation::text_reach(plot, size, annotation::Reach::of(reach), (book, chart_id, canvas))?;
-            (widest(axes, overhang), text_x2 - size.width)
+    let (axes, text_right, text_top) = match (marks, annotated) {
+        (Some(metrics), Some(canvas)) => {
+            let (ink, text_top) = lines::annotation_ink(plot, 0, metrics, size, annotation::Reach::of(axes), (book, chart_id, canvas))?;
+            (widest(axes, ink), 0.0, text_top)
         }
-        _ => (axes, 0.0),
+        (None, Some(canvas)) if text_placed_by_plot(plot) => {
+            let (overhang, text_x2, text_top) = annotation::text_reach(plot, size, annotation::Reach::of(reach), (book, chart_id, canvas))?;
+            (widest(axes, overhang), text_x2 - size.width, text_top)
+        }
+        _ => (axes, 0.0, 0.0),
     };
     let Some(legend) = legend else { return Ok(axes) };
-    if legend.on_top_edge() && plot.annotations(0).iter().any(|annotation| annotation.text.is_some()) {
-        return Err(Diagnostic::refused(refuse!("a top legend on a chart with annotation text is not supported")));
-    }
-    let beside = legend_axes(plot, marks, y, size)?;
+    let left_strip = legend.edge() == Some(board_model::style::legend::LegendEdge::Left);
+    // A left strip clears the stroke of an area on a band x too (`left_legend_x1`).
+    let beside = legend_axes(plot, if left_strip { marks.or(labeled) } else { marks }, y, size, left_strip)?;
     // A side legend stands beyond the annotation text too (`legendParams`' `xBounds` takes `text_x2`).
     let beside = Insets { right: beside.right.max(bars::across_reach(plot, size)?.1).max(text_right), ..beside };
-    legend.widen(axes, size, beside, bars::top_reach(plot, size, cell)?.max(legend_own.top), x_bottom, book)
+    legend.widen(axes, size, beside, bars::top_reach(plot, size, cell)?.max(legend_own.top).max(x.top).max(text_top), x_bottom, book)
 }
 
 /// The tear of a ranged bar's value axis over a plot of `at`, which rests on the edge on whichever axis the value runs.
@@ -1443,8 +1495,9 @@ fn x_clearance(plot: &bound::Plane, x: &XAxis, labels: Insets) -> f64 {
 /// How far a horizontal bar's category labels move left of the plot, clear of the value labels `inks` hanging past its
 /// left edge (`horizontal.rs`: `side_clear`, [`category_clearance`]): each hanging label clears its own row's
 /// category, whose width counts where the labels align on the plot's side; nothing where no label hangs.
-fn y_clearance(plot: &bound::Plane, y: &YAxis, inks: &[(Option<usize>, scene::Bounds)]) -> Result<f64, Diagnostic> {
+fn y_clearance(plot: &bound::Plane, y: &YAxis, inks: &[(Option<usize>, scene::Bounds)], height: f64) -> Result<f64, Diagnostic> {
     let YAxis::Band(band) = y else { return Ok(0.0) };
+    let band = band.at(height);
     if plot.orient() != Orient::Horizontal || plot.mark_style().bars.is_none() || band.side != Side::Left {
         return Ok(0.0);
     }
@@ -1458,7 +1511,8 @@ fn y_clearance(plot: &bound::Plane, y: &YAxis, inks: &[(Option<usize>, scene::Bo
             true => {
                 let slot = slot.ok_or_else(|| diag::err_internal("a horizontal bar's value label stands on no band"))?;
                 let text = domain.text().get(slot).ok_or_else(|| diag::err_internal("a value label on a band the axis does not label"))?;
-                band.book.raw_advance(text, &band.font).map_err(diag::err_internal)?
+                // Production clears the full name's width, capped at the label limit, whether it wraps or is cut.
+                band.book.raw_advance(text, &band.font).map_err(diag::err_internal)?.min(band.limit)
             }
             false => 0.0,
         };
@@ -1494,7 +1548,9 @@ fn legends_in(plot: &bound::Plane, env: &Env, side: Option<board_model::style::l
         (None, _) => None,
         (Some(_), Some(Mark::Bins)) => Some(format!("hist_grad-{}", placed_scope(env.chart_id, env.placement))),
         (Some(_), Some(Mark::Points { .. })) => Some(format!("scatter_grad-{}", placed_scope(env.chart_id, env.placement))),
-        (Some(_), _) => return Err(diag::err_internal("a color bar on a plot that is no histogram or scatter")),
+        // A bar's own color bar is the first of its numeric legends, named as a layer's is (`numeric_legends_of`).
+        (Some(_), Some(Mark::Bars)) => Some(format!("layer_grad-{}-0", placed_scope(env.chart_id, env.placement))),
+        (Some(_), _) => return Err(diag::err_internal("a color bar on a plot that is no histogram, scatter or bar")),
     };
     let layer_id = format!("layer_grad-{}", placed_scope(env.chart_id, env.placement));
     Legends::of(plot, &plot.naming().authored, side, env.book, card, room, (gradient_id.as_deref(), &layer_id, env.chart_id))
@@ -1623,7 +1679,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         (None, Some(Mark::Areas(_)), None) => Some(Metrics::of_plot(plot, cell.width)?),
         _ => line_metrics,
     };
-    if plot.naming().asks_top_strip && plot.legends().is_empty() {
+    if plot.naming().asks_top_strip && plot.legends().is_empty() && plot.layer_gradients().is_empty() {
         return Err(Diagnostic::refused("a plot with a top legend strip is not supported"));
     }
     let top_rail = TopRail::of(plot, cell.width)?;
@@ -1642,7 +1698,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     // A horizontal bar draws its measure (`axis_y`) along the bottom and its categories (`axis_x`)
     // beside the plot, on the side `axis_y.position` names; a category label aligned on that side
     // starts at the measured gutter's edge.
-    let (along, beside, authored_align) = if horizontal {
+    let (along, beside, authored_align, labels_hidden) = if horizontal {
         // Bind stands the category's edge on `axis_y` (`axis_x.position` places the categories) and leaves `axis_x` on the bottom.
         if styles.x.side != Edge::Bottom {
             return Err(diag::err_internal("a horizontal bar's category axis is bound off the bottom edge"));
@@ -1656,12 +1712,14 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         if panel.is_some_and(|at| at.row_title) {
             beside.title = None;
         }
-        let labels = beside.labels.as_mut().ok_or_else(crate::plot::bars::hidden_category_labels)?;
-        if matches!(labels.align, Engine::Value(TextAlign::Center)) {
+        let labels_hidden = beside.labels.is_none();
+        let mut labels = crate::plot::bars::category_labels(&beside)?.clone();
+        if !labels_hidden && matches!(labels.align, Engine::Value(TextAlign::Center)) {
             return Err(Diagnostic::refused(refuse!("a horizontal bar whose category labels align `center` is not supported")));
         }
         let authored = std::mem::replace(&mut labels.align, Engine::Rule(Auto::Auto));
-        (along, beside, authored)
+        beside.labels = Some(labels);
+        (along, beside, authored, labels_hidden)
     } else {
         let mut beside = styles.y[0].clone();
         if panel.is_some_and(|at| at.left_primary) {
@@ -1671,7 +1729,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
                 labels.align = Engine::Rule(Auto::Auto);
             }
         }
-        (styles.x.clone(), beside, Engine::Rule(Auto::Auto))
+        (styles.x.clone(), beside, Engine::Rule(Auto::Auto), false)
     };
     let base_y = &plot.y()[panel.map_or(0, |at| plot.y_scale(&plot.layers()[0], at.index))];
     let x_at = plot.x_scale(panel.map_or(0, |at| at.index));
@@ -1688,6 +1746,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let along = if silent { AxisStyle { labels: beside.labels.clone(), ..along } } else { along };
     let (mut x_parts, mut y_parts) = (parts(&along, is_band(x_scale) || bar_time || matches!(x_scale.kind, ScaleKind::Padded(_)), x_scale.title.as_deref(), AuthoredAngle::of(x_scale, false).max_over(plot.layers().iter().any(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_))), bar_time, x_scale))?, parts(&beside, is_band(y_scale), y_scale.title.as_deref().filter(|_| beside.title.is_some()), AuthoredAngle::of(y_scale, histogram).beside())?);
     y_parts.mirror_swapped = !horizontal && panel.is_some_and(|at| at.left_primary);
+    if labels_hidden {
+        y_parts.labels_hidden = true;
+        y_parts.padding = 0.0;
+    }
     let title_warning = wrap_title(&mut y_parts, if horizontal { "x_label" } else { "y_label" }, false, panel.map_or((cell.height, 1.0), |panel| panel.title_extent), env)?;
     // A facet's panels do not carry their plan's warnings to the report, and every panel's title is the one chart's: it warns once.
     let title_warning = match (panel, title_warning) {
@@ -1699,7 +1761,14 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     };
     // A bottom title wraps in the card's width too, and may overhang a narrower plot; a facet's is the composer's.
     let x_title_warning = if panel.is_none() { wrap_title(&mut x_parts, if horizontal { "y_label" } else { "x_label" }, true, (cell.width, 1.0), env)? } else { None };
-    let title_warning = title_warning.or(hidden_title_warning(&beside, if horizontal { "x_label" } else { "y_label" }, panel.map_or((cell.height, 1.0), |panel| panel.title_extent), env)?);
+    let hidden_warning = hidden_title_warning(&beside, if horizontal { "x_label" } else { "y_label" }, panel.map_or((cell.height, 1.0), |panel| panel.title_extent), env)?;
+    let title_warning = match (panel, hidden_warning) {
+        (Some(_), Some(warning)) => {
+            diagnostic::warn(warning);
+            title_warning
+        }
+        (_, warning) => title_warning.or(warning),
+    };
     let x_title_warning = x_title_warning.or(if panel.is_none() { hidden_title_warning(&along, if horizontal { "y_label" } else { "x_label" }, (cell.width, 1.0), env)? } else { None });
     if title_warning.is_some() && x_parts.title_text.as_deref().is_some_and(|text| text.contains('\n')) {
         return Err(Diagnostic::refused(refuse!("a chart whose side axis title is cut above a bottom axis title that wraps is not supported")));
@@ -1719,8 +1788,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     // An authored expression drops the flip gutter production measures, as it drops an own-side align, so Vega's own
     // shaped measure sizes the labels.
     // A category axis moved to the right by a reversed value axis starts its labels past the padding, whatever the baked alignment.
-    let flip = horizontal && !beside.moved && y_parts.labels_own_side(&authored_align, false);
-    if y_parts.offset != 0.0 && !horizontal {
+    let flip = horizontal && !labels_hidden && !beside.moved && y_parts.labels_own_side(&authored_align, false);
+    // Production moves a vertical bar's value axis, labels and title out by `ticks.offset` over a category or time x; a scatter, line, area,
+    // histogram or bar over a number x draws its y axis on the plot's edge whatever it says.
+    if beside.offset != 0.0 && !horizontal && !matches!(x_scale.kind, ScaleKind::Linear(_) | ScaleKind::Padded(_)) && plot.layers().iter().any(|layer| matches!(layer.mark, Mark::Bars | Mark::BarLayer(_))) {
         return Err(Diagnostic::refused(refuse!("a y axis with a `ticks.offset` is not supported")));
     }
     // Production rises a y label whose tick is on the plot's bottom edge off its gridline (`YEdges::baseline`)
@@ -1737,20 +1808,27 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let reads_rise = !stubs || rail.is_none();
     let y_axis = match &y_scale.kind {
         ScaleKind::Band(domain) if horizontal => {
-            // Production wraps a category wider than the label limit onto two lines where the band holds them.
             let font = y_parts.labels.font();
-            for text in &y_parts.band_texts("y", domain.text())? {
-                if env.book.raw_advance(text, &font).map_err(diag::err_internal)? > y_parts.limit {
-                    return Err(Diagnostic::refused(refuse!("a horizontal bar category label wider than its `labels.max_width` is not supported")));
+            let wide = if y_parts.labels_hidden { false } else {
+                let mut wide = false;
+                for text in y_parts.band_texts("y", domain.text())? {
+                    wide |= env.book.raw_advance(&text, &font).map_err(diag::err_internal)? > y_parts.limit;
                 }
-            }
+                wide
+            };
             let side = match y_parts.edge {
                 Edge::Left => Side::Left,
                 Edge::Right if beside.moved => Side::RightAway,
                 Edge::Right => Side::Right,
                 Edge::Top | Edge::Bottom => unreachable!("a category axis stands on the left or right edge"),
             };
-            YAxis::Band(band_axis(Bands::Scale { plot, scale: y_scale }, &beside, &y_parts, side, (cell.width, cell.width), flip, env)?)
+            let mut one = band_axis(Bands::Scale { plot, scale: y_scale, wrapped: false }, &beside, &y_parts, side, (cell.width, cell.width), flip, env)?;
+            // Production wraps a name wider than the label limit onto a second row wherever the band step holds two rows, and cuts it on one row elsewhere.
+            if wide {
+                let rows = band_axis(Bands::Scale { plot, scale: y_scale, wrapped: true }, &beside, &y_parts, side, (cell.width, cell.width), flip, env)?;
+                one.two_rows = Some((Box::new(rows), crate::text::line_height(font.size)));
+            }
+            YAxis::Band(one)
         }
         ScaleKind::Point { .. } => {
             let side = match y_parts.edge {
@@ -1758,7 +1836,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
                 Edge::Right => Side::RightAway,
                 Edge::Top | Edge::Bottom => unreachable!("a y axis stands on the left or right edge"),
             };
-            YAxis::Band(band_axis(Bands::Scale { plot, scale: y_scale }, &beside, &y_parts, side, (cell.width, cell.width), false, env)?)
+            YAxis::Band(band_axis(Bands::Scale { plot, scale: y_scale, wrapped: false }, &beside, &y_parts, side, (cell.width, cell.width), false, env)?)
         }
         ScaleKind::Linear(value) => {
             // A `labels.expr` drops an align that would keep the labels at the gutter (`align_kept`): only a baked `left` stays.
@@ -1787,11 +1865,11 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     if rail.is_some() && y_parts.edge != Edge::Left {
         return Err(Diagnostic::refused(refuse!("an endpoint rail beside a y axis that is not on the left is not supported")));
     }
-    if panel.is_none() && x_parts.edge == Edge::Top && !matches!(x_scale.kind, ScaleKind::Band(_)) {
+    // A band axis stands on the top edge, and so does a number or time axis under anything but an area (points, a line, a histogram); an area
+    // and the other scales keep the bottom edge's laws, which no top edge is ported to.
+    let top_ported = matches!(x_scale.kind, ScaleKind::Band(_)) || (matches!(x_scale.kind, ScaleKind::Linear(_) | ScaleKind::Time(_)) && !plot.layers().iter().any(|layer| matches!(layer.mark, Mark::Areas(_))));
+    if panel.is_none() && x_parts.edge == Edge::Top && !top_ported {
         return Err(Diagnostic::refused(refuse!("an x axis on the top edge is not supported")));
-    }
-    if panel.is_some() && x_parts.title.is_some() && matches!(x_scale.kind, ScaleKind::Time(_)) {
-        return Err(Diagnostic::refused(refuse!("a time x axis with a title in a facet panel is not supported")));
     }
     // A clipped edge period is judged against the plot production estimates before its fit settles: the card
     // less its padding and the value axis's gutter.
@@ -1818,7 +1896,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         (ScaleKind::Band(_) | ScaleKind::Point { .. } | ScaleKind::Plateau { .. }, _) => {
             let crowding = panel.map_or(cell.width, |panel| panel.decision_width);
             let side = if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom };
-            XAxis::Band(band_axis(Bands::Scale { plot, scale: x_scale }, &along, &x_parts, side, (crowding, edge_of(cell.width)?), false, env)?)
+            XAxis::Band(band_axis(Bands::Scale { plot, scale: x_scale, wrapped: false }, &along, &x_parts, side, (crowding, if panel.is_some() { (crowding - y_estimate()?).max(1.0) } else { edge_of(crowding)? }), false, env)?)
         }
         _ => {
             // A facet's area is no line plot, yet its panel keeps the same edge pad off a number x.
@@ -1861,6 +1939,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         Some(_) => None,
         None => heading_block((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, (padding.left, padding.top - lift), padding.right + rail.as_ref().map_or(0.0, |rail| rail.pane_w + rail.offset()), env.book)?,
     };
+    // A colored bar with one bar per category draws its legend beside the strip as production does only on the top edge.
+    if matches!(plot.layers()[0].mark, Mark::Bars) && plot.support().is_some() && !horizontal && !plot.legends().is_empty() && !plot.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some() || bars.stack.is_some()) && legend.as_ref().is_some_and(|legends| legends.top_strip().is_none()) {
+        return Err(Diagnostic::refused(refuse!("a bar with `color:` and a legend off the top edge over a `support_table:` is not supported")));
+    }
     let strip = plot.support().filter(|_| !horizontal).map(|support| StripPlan::of(plot, support, env.strip_hidden, y_parts.padding, y_parts.edge == Edge::Right, XAxisInk { label_padding: x_parts.padding, label_size: x_parts.labels.size, title: x_parts.title.as_ref().map(|title| (x_parts.title_padding, title.size)) })).transpose()?;
     let area = body(
         Rect { x: 0.0, y: 0.0, width: cell.width, height: cell.height },
@@ -1890,7 +1972,11 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let x_at = |width: f64| -> Result<XAxis, Diagnostic> {
         match (&x_scale.kind, &words) {
             (ScaleKind::Time(domain), Some(words)) => Ok(XAxis::Time(time_axis(domain, &along, &x_parts, Size { width, height: cell.height }, width, time_edge(cell.width, width)?, env, words, points, bar_time, spans_buckets, time_rail_w(plot, rail.as_ref()))?)),
-            _ => Ok(XAxis::Band(band_axis(Bands::Scale { plot, scale: x_scale }, &along, &x_parts, Side::Bottom, (width, edge_of(width)?), false, env)?)),
+            (ScaleKind::Linear(_), _) => {
+                let inset = line_metrics.map_or(0.0, |metrics| metrics.pad);
+                Ok(XAxis::Value(axis(x_first, &x_parts, true, env)?.shaped_parity(horizontal).inset(inset).torn(LineTear::bar(plot))))
+            }
+            _ => Ok(XAxis::Band(band_axis(Bands::Scale { plot, scale: x_scale, wrapped: false }, &along, &x_parts, Side::Bottom, (width, edge_of(width)?), false, env)?)),
         }
     };
     let padded = match (&strip, pinned) {
@@ -1899,13 +1985,15 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             let x = x_at(view.width)?;
             let (label_block, (left, right), (columns, keep)) = match &x {
                 // A band axis group's crisp half-pixel translate reaches its labels' ink; a point-scale axis group (a line's text x) carries none.
-                XAxis::Band(band) => (band.axis.block_height(), if matches!(x_scale.kind, ScaleKind::Band(_)) { band.crisp_overhang(view.width) } else { (0.0, 0.0) }, (strip.band_columns(view.width, band.column_centers.as_deref())?, strip.carrying(band.keep.clone()))),
+                XAxis::Band(band) => (band.axis.block_height(), if matches!(x_scale.kind, ScaleKind::Band(_)) { band.crisp_overhang(view.width) } else { (0.0, 0.0) }, (strip.band_columns(view.width, band.column_centers.as_deref(), 0.0)?, strip.carrying(band.keep.clone()))),
                 XAxis::Time(axis) => {
                     let placement = axis.place(view)?;
                     let edge_half = along.grid.iter().map(|rule| rule.width).chain(x_parts.ticks.iter().map(|ticks| ticks.line.width)).fold(0.0, f64::max) / 2.0;
                     (x_parts.labels.size, axis.strip_overhang(&placement, view.width)?, axis.strip_columns(&placement, &strip.days()?, view.width, edge_half, plot.layers().first().is_some_and(|layer| layer.mark == Mark::Bars))?)
                 }
-                XAxis::Value(_) | XAxis::Silent => return Err(diag::err_internal("a strip's x axis is a band or a time axis")),
+                // A numeric x's cells stand at their values, none hanging past the plot.
+                XAxis::Value(_) => (x_parts.labels.size, (0.0, 0.0), (strip.band_columns(view.width, None, line_metrics.map_or(0.0, |metrics| metrics.pad))?, strip.carrying(None))),
+                XAxis::Silent => return Err(diag::err_internal("a strip's x axis is a band or a time axis")),
             };
             let axes = axes_with(&y_axis, &x, view)?;
             // A top legend stands above the strip, which production anchors to the plot: its band adds to the strip's top ink.
@@ -1913,7 +2001,8 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             // A side legend stands past the strip's own ink as well (the stub column reaches beyond the axis labels it starts from).
             let bare = ink_with(&y_axis, &x, view, None, annotated, Rules::of(plot, view)?.ink(view))?;
             let legend_right = (axes.right - bare.right).max(0.0);
-            Ok(AxisPass { axes: Insets { left: axes.left.max(left), right: axes.right.max(right) - legend_right, top: axes.top - legend_top, ..axes }, label_block, columns, keep, legend_top, legend_right })
+            let legend_bottom = (axes.bottom - bare.bottom).max(0.0);
+            Ok(AxisPass { axes: Insets { left: axes.left.max(left), right: axes.right.max(right) - legend_right, top: axes.top - legend_top, bottom: axes.bottom - legend_bottom }, label_block, columns, keep, legend_top, legend_right, legend_bottom })
         })?),
         (Some(_), Some(_)) => return Err(diag::err_internal("a plot with a support strip is laid out at a pinned box")),
         (None, _) => match (&columns, pinned) {
@@ -2008,16 +2097,31 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let y_axis = drawn_y.unwrap_or(y_axis);
     // Only a bar's legend is refit: the line family never calls `limited_labels`, so its strip keeps the resolver's columns.
     // A horizontal bar beside a support block: the renderer asks the legend for the fitted pane less the card's padding and the
-    // category gutter again (the gutter holds the block's footprint), `horizontal.rs`'s `legend_span`; any other bar's room is the plot's width
-    // and the layer axes' gutter on the side the base axis is not on: `vertical.rs`'s `legend_span` takes off the base axis's reach alone, so a
-    // top row may run past the plot over a layer axis.
+    // category gutter again (the gutter holds the block's footprint); with no block, for the card less its padding and the category
+    // gutter (`horizontal.rs`'s `legend_span`). A vertical bar's room is the plot's width and the layer axes' gutter on the side the base
+    // axis is not on: `vertical.rs`'s `legend_span` takes off the base axis's reach alone, so a top row may run past the plot over a
+    // layer axis.
+    // Production wraps a legend over a strip against a span narrower than the card's by 76 to 119px (8 entries on a 348px card wrap 5 a row, not 6); no strip, axis or plot measure of the card falls in that window, so the law is not found.
+    // Nor is a legend that wraps there once the span narrows by the upper bound of that window.
+    let legend_crowds = legend.as_ref().and_then(Legends::strip_width).is_some_and(|width| width > cell.width - padding.left - padding.right - 119.0);
+    if strip.is_some() && legend.as_ref().and_then(Legends::top_strip).is_some() && legend_crowds || strip.is_some() && legend.as_ref().and_then(Legends::top_strip).is_some_and(|top| top.wrapped().is_some()) {
+        return Err(Diagnostic::refused(refuse!("a bar with a legend that wraps over a `support_table:` is not supported")));
+    }
     if room.is_none() && matches!(plot.layers()[0].mark, Mark::Bars) {
         let budget = if horizontal && y_parts.block > 0.0 {
             plot_box.width - padding.left - padding.right - y_axis.place_drawn(plot_box.size())?.gutter.left
+        } else if horizontal {
+            // A top or bottom row runs from the plot's left edge to the card's right padding, so its room is what the category gutter leaves
+            // (`horizontal.rs`'s `legend_span`: `view_w - pad_r - (pad_l + ax_off + gutter + cat_title_extra)`).
+            let base = y_axis.place(plot_box.size())?.gutter;
+            cell.width - padding.left - padding.right - base.left - base.right
         } else {
             let base = y_axis.place(plot_box.size())?.gutter;
             let layers = layer_axes.iter().try_fold(Insets::ZERO, |layers, axis| Ok::<_, Diagnostic>(widest(layers, axis.place(plot_box.size())?.gutter)))?;
-            plot_box.width + if base.left > 0.0 { layers.right } else { layers.left }
+            // The card's width less its padding and the axes' gutters, which the plot box then rounds down and
+            // an axis offset narrows: production's span takes neither off (`vertical.rs`'s `legend_span`).
+            let slack = (cell.width - padding.left - padding.right - plot_box.width - base.left - base.right - layers.left - layers.right).max(0.0);
+            plot_box.width + slack + if base.left > 0.0 { layers.right } else { layers.left }
         };
         if legend.as_ref().and_then(Legends::strip_width).is_some_and(|width| width > budget) {
             return lay_out(chart, heading, cell, pinned, panel, held_width, env, Some(budget));
@@ -2057,9 +2161,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             placement,
             labels: parts.labels.clone(),
             label_inks: match &scale.kind {
-                ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } => domain.label_inks().to_vec(),
+                ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => domain.label_inks().to_vec(),
                 _ => Vec::new(),
             },
+            names: None,
             title: parts.title.clone(),
             boundaries: None,
             parity: false,
@@ -2067,7 +2172,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     };
     let x = match &x_axis {
         XAxis::Silent => {
-            let empty = Placement { rungs: Vec::new(), gutter: Insets::ZERO, title: None, ghost: None };
+            let empty = Placement { rungs: Vec::new(), gutter: Insets::ZERO, title: None, ghost: None, mirror: Vec::new() };
             XPlanned::Value(Planned { silent: true, ..planned(empty, &x_parts, x_final, &along, "X", 0.0)? })
         }
         XAxis::Value(axis) => XPlanned::Value(planned(place_x(axis, at, x_parts.offset)?, &x_parts, x_final, &along, "X", 0.0)?),
@@ -2108,8 +2213,15 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             XPlanned::Time(PlannedTime { grid: along.grid.clone(), stubs, stub_xs, offset: x_parts.offset, labels: x_parts.labels.clone(), fills, placement, ticks, caption: time_caption(domain, x_parts.title_text.as_deref(), env.x_inset.filter(|_| points || matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. }))).map(|inset| (inset, at.width)), spans_buckets)?, title: x_parts.title.clone(), title_field: if horizontal { "y_label" } else { "x_label" }, above: x_parts.edge == Edge::Top, rows_down: matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))) })
         }
     };
-    let y_clear = y_clearance(plot, &y_axis, &bars::value_label_inks(plot, panel.map_or(0, |panel| panel.index), at, cell, env.book)?)?;
+    let y_clear = y_clearance(plot, &y_axis, &bars::value_label_inks(plot, panel.map_or(0, |panel| panel.index), at, cell, env.book)?, at.height)?;
     let mut y = planned(place_y(plot, &y_axis, at, panel, y_clear)?, &y_parts, y_scale, &beside, "Y", y_parts.angle)?;
+    if let YAxis::Band(band) = &y_axis {
+        // A name wider than the label limit is painted as production paints one: its rows one text, a cut one carrying its full name on hover.
+        if band.two_rows.is_some() {
+            let band = band.at(at.height);
+            y.names = Some((0..band.shown.len()).map(|slot| Some(&band.shown[slot]).filter(|name| band.axis.drawn_text(slot).replace(LINE_SEP, " ") != **name).cloned()).collect());
+        }
+    }
     // The stubs stand off the plot as far as the labels do. A plot not in a panel with nothing to stand off has none, which
     // is what lets its horizontal rules join the stubs.
     let stand_off = Some(y_stand_off(plot, &y_axis, at, panel)?).filter(|off| panel.is_some() || *off != 0.0);
@@ -2135,32 +2247,70 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         None => annotation::Reach::default(),
     };
     // A side legend stands beyond the annotation text (`legendParams`' `xBounds` takes `text_x2`).
-    let text_right = match annotated {
-        Some(canvas) if text_placed_by_plot(plot) => annotation::text_reach(plot, at, ink, (env.book, env.chart_id, canvas))?.1 - at.width,
-        _ => 0.0,
+    let (text_right, text_top) = match annotated {
+        Some(canvas) if text_placed_by_plot(plot) => {
+            let (_, text_x2, text_top) = annotation::text_reach(plot, at, ink, (env.book, env.chart_id, canvas))?;
+            (text_x2 - at.width, text_top)
+        }
+        Some(canvas) => match line_metrics {
+            Some(metrics) => (0.0, lines::annotation_ink(plot, panel.map_or(0, |panel| panel.index), metrics, at, ink, (env.book, env.chart_id, canvas))?.1),
+            None => (0.0, 0.0),
+        },
+        None => (0.0, 0.0),
     };
-    let beside = legend_axes(plot, line_metrics, gutter, at)?;
+    let left_strip = legend_side == Some(board_model::style::legend::LegendEdge::Left);
+    let beside = legend_axes(plot, if left_strip { line_metrics.or(labeled) } else { line_metrics }, gutter, at, left_strip)?;
     let strip_right = padded.as_ref().filter(|_| strip.is_some()).map_or(0.0, |padded| padded.strip_right);
     // As in the fit, a horizontal bar's outline past the domain's end clears a right legend too.
     let beside = Insets { right: beside.right.max(text_right).max(strip_right).max(bars::across_reach(plot, at)?.1), ..beside };
     let legend = legend
-        .map(|legend| legend.at_plot(at, beside, env.book))
-        .transpose()?
-        .map(|legend| Ok::<_, Diagnostic>((legend.origin(env.chart_id, at, beside, bars::top_reach(plot, at, cell)?.max(layer_ink(plot, at, true)?.top), x_below?)?, legend)))
+        .map(|legend| {
+            let marks_top = bars::top_reach(plot, at, cell)?.max(layer_ink(plot, at, true)?.top).max(x_axis.gutter(at, x_parts.offset, 0.0)?.top).max(text_top);
+            let x_bottom = x_below.clone()?;
+            let legend = legend.at_plot(at, beside, (marks_top, x_bottom), env.book)?;
+            // Production sizes the slot of a plot by a probe that runs before its legend slides, so the error card of a legend that cannot
+            // slide stands in a box the engine's failed chart is not given, and a scatter's error is wrapped in `ERR-ENGINE-REFUSED`.
+            let origin = match legend.origin(env.chart_id, at, beside, marks_top, x_bottom) {
+                Err(error) if error.code == diagnostic::codes::ERR_LEGEND_ALIGN_UNSUPPORTED.id => return Err(Diagnostic::refused(refuse!("a plot whose legend cannot slide along its edge is not supported"))),
+                origin => origin?,
+            };
+            Ok::<_, Diagnostic>((origin, legend))
+        })
         .transpose()?
         // A top legend stands above a strip that floats over the plot.
         .map(|(origin, legend)| {
             let above_strip = padded.as_ref().filter(|_| strip.as_ref().is_some_and(|strip| !strip.hidden() && strip.floats_above())).map_or(0.0, |padded| padded.strip_top);
-            (legend, (origin.0, if legend_side == Some(board_model::style::legend::LegendEdge::Top) { origin.1 - above_strip } else { origin.1 }))
+            let below_strip = padded.as_ref().filter(|_| strip.as_ref().is_some_and(|strip| !strip.hidden() && !strip.floats_above())).map_or(0.0, |padded| padded.strip_below_axes);
+            let shifted = match legend_side {
+                Some(board_model::style::legend::LegendEdge::Top) => origin.1 - above_strip,
+                Some(board_model::style::legend::LegendEdge::Bottom) => origin.1 + below_strip,
+                _ => origin.1,
+            };
+            (legend, (origin.0, shifted))
         });
     // Production warns of a scatter's point axis alone: a bar's band axis and a nominal-x line keep the
     // tilt of crowded labels and draw their collision unremarked.
     let mut warnings = match (&x_axis, &x_scale.kind) {
         (XAxis::Band(band), ScaleKind::Point { field, .. }) if points => band.axis.collision(env.chart_id, field).into_iter().collect(),
+        // A line's, area's or scatter's time axis warns when the skip and tilt ladder ran out; a bar's keeps its collision unremarked.
+        (XAxis::Time(axis), ScaleKind::Time(domain)) if !matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)) => axis.collision(env.chart_id, &domain.field).into_iter().collect(),
         _ => Vec::new(),
     };
+    // A facet's panels do not carry their plan's warnings to the report, and every panel's axis is the one chart's: the first says it once.
+    if let Some(at) = panel {
+        if at.index == 0 {
+            warnings.iter().filter(|warning| warning.code == diagnostic::codes::WARN_AXIS_LABEL_COLLISION.id).cloned().for_each(diagnostic::warn);
+        }
+    }
     warnings.extend(title_warning);
     warnings.extend(x_title_warning);
+    if panel.is_none() {
+        let axes = std::iter::once(&y).chain(layer_ys.iter()).chain(match &x {
+            XPlanned::Value(x) => Some(x),
+            XPlanned::Time(_) => None,
+        });
+        warnings.extend(crate::axis_unit::mismatches(env.chart_id, chart.title.as_deref(), chart.subtitle.as_deref(), axes.filter_map(Planned::painted_labels)));
+    }
     // Production's histogram resolver never consults the width tier, so a histogram neither folds nor warns.
     if panel.is_none() && !histogram {
         warnings.extend(crate::plot::legend::width_fallback(plot, cell.width, env.chart_id));
@@ -2176,7 +2326,10 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             let bounds = plot.naming().rail.as_ref().and_then(|rail| rail.cascade).unwrap_or_else(|| rail::cascade_bounds(authored, data));
             // What the card leaves below the plot inside its padding.
             let room_below = cell.height - padding.bottom - (plot_box.y + plot_box.height);
-            let group = rail.group(env.chart_id, (&axis.domain, LineTear::of(plot, panel.map_or(0, |at| at.index))), at.height, bounds, room_below, env.book)?;
+            // The rail's placement warns through the sink; the plan carries those findings to the report with its own.
+            let (group, rail_warnings) = diagnostic::collect(|| rail.group(env.chart_id, (&axis.domain, LineTear::of(plot, panel.map_or(0, |at| at.index))), at.height, bounds, room_below, env.book));
+            let group = group?;
+            warnings.extend(rail_warnings);
             Some(RailPlanned { group, offset: concat.rail_x_rel, canvas_w: concat.canvas_w })
         }
         _ => None,
@@ -2207,11 +2360,13 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         Some((legends, origin)) => {
             let titles: &[Node] = block.as_ref().map_or(&[], |(_, nodes)| nodes);
             let inset = Inset::below_titles(titles, padding.top, size.width - padding.right, size.height - padding.bottom);
-            let clear = legends.clear((plot_box.x + origin.0, plot_box.y + origin.1), inset, env.book)?;
-            if clear.is_some() && !(legends.ahead_of_plot() || legends.after_plot()) {
-                return Err(diag::err_internal("a legend that draws in the plot's group holds a view"));
+            if legends.ahead_of_plot() || legends.after_plot() {
+                legends.clear((plot_box.x + origin.0, plot_box.y + origin.1), inset, env.book)?
+            } else {
+                // A legend drawn in the plot's group carries its control in the group's coordinates, after its own nodes.
+                let inset = Inset { top: inset.top - plot_box.y, right: inset.right - plot_box.x, bottom: inset.bottom - plot_box.y };
+                legends.clear(*origin, inset, env.book)?
             }
-            clear
         }
         None => None,
     };
@@ -2308,21 +2463,21 @@ fn runs_out(axis: &Planned, width: f64) -> (f64, f64) {
 
 /// The lines of a grid, each stamped with its opacity (`opacity: 1` too) or, unstamped, only where it dims.
 fn gridlines(line: &Line, vertical: bool, extent: f64, positions: impl Iterator<Item = f64>, tear: Option<&Tear>, stamped: bool, (out_left, out_right): (f64, f64)) -> Result<Vec<Node>, Diagnostic> {
-    if line.dash.is_some() {
-        return Err(Diagnostic::refused(refuse!("a dashed grid is not supported")));
-    }
     Ok(positions
         .map(|position| {
             let mut attrs = Attrs::new().set("stroke", line.color.as_str()).num("stroke-width", line.width);
+            if let Some(dash) = &line.dash {
+                attrs = attrs.set("stroke-dasharray", crate::dash::svg_value(dash, false));
+            }
             if stamped || line.opacity != 1.0 {
                 attrs = attrs.num("opacity", line.opacity);
             }
             let at = snap(position);
             if vertical {
                 let (from, to) = tear.and_then(|tear| tear.crossing(at)).unwrap_or((CRISP, extent + CRISP));
-                Node::line(Role::Grid, (at, from), (at, to), attrs)
+                crate::dash::line(Role::Grid, (at, from), (at, to), attrs)
             } else {
-                Node::line(Role::Grid, (CRISP - out_left, at), (extent + CRISP + out_right, at), attrs)
+                crate::dash::line(Role::Grid, (CRISP - out_left, at), (extent + CRISP + out_right, at), attrs)
             }
         })
         .collect())
@@ -2399,7 +2554,7 @@ fn stub_end(height: f64, offset: f64, ticks: &Ticks) -> f64 {
 }
 
 /// A value label of `planned` anchored at `at` in plot coordinates.
-fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: Align, baseline: Baseline, text: &str, hidden: bool) -> Vec<Node> {
+fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: Align, baseline: Baseline, text: &str, hidden: bool, full: Option<&str>) -> Vec<Node> {
     let size = planned.labels.font().size;
     let attrs = match ink {
         Some(color) => Ink { color: color.to_string(), ..planned.labels.clone() }.attrs(Some(anchor(align))),
@@ -2414,6 +2569,12 @@ fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: A
             .with_transform(Transform::Rotate { deg: planned.angle, about: None })
             .translate(0.0, vega_baseline(0.0, baseline, size))];
     }
+    // A category's name wraps onto rows of one text, centered on its band by their ink (`horizontal.rs`: `cat_paint`).
+    if planned.names.is_some() {
+        let rows = crate::text::line_count(text);
+        let y = if rows == 1 { vega_baseline(y, baseline, size) } else { y + CAP_HEIGHT_EM * size / 2.0 - crate::text::line_height(size) * (rows - 1) as f64 / 2.0 } + CRISP;
+        return vec![crate::text::lines_label_node(Role::Label, (x, y), attrs, &[text.to_string()], full, x, crate::text::line_height(size))];
+    }
     // A dated band's label names its year on a second row: production paints each row as a text of its own, a
     // row height below the one before (`BandXAxis::paint`: `rows_at`).
     text.split(LINE_SEP)
@@ -2426,7 +2587,7 @@ fn label_node(planned: &Planned, ink: Option<&str>, (x, y): (f64, f64), align: A
 /// the axis stands on, the stub at a horizontal rule's value that rule continued (`line/layout.rs`: the y tick
 /// marks, `y_tick_eff`). With the edge they start from, which the horizontal rules join. A tick of no length
 /// draws nothing and joins nothing. A mirror axis's ghost draws its own stubs through this, on the opposite edge.
-fn y_stubs(planned: &Planned, ticks: &Ticks, edge: Edge, plot: Size, rules: &Rules, stand_off: Option<f64>) -> Result<Option<(Vec<Node>, f64)>, Diagnostic> {
+fn y_stubs(planned: &Planned, ticks: &Ticks, edge: Edge, plot: Size, rules: Option<&Rules>, stand_off: Option<f64>) -> Result<Option<(Vec<Node>, f64)>, Diagnostic> {
     if ticks.length <= 0.0 {
         return Ok(None);
     }
@@ -2436,7 +2597,7 @@ fn y_stubs(planned: &Planned, ticks: &Ticks, edge: Edge, plot: Size, rules: &Rul
         Edge::Top | Edge::Bottom => return Err(diag::err_internal("a y axis stands on the left or right edge")),
     };
     let rows = planned.placement.rungs.iter().map(|rung| snap(rung.y));
-    let thresholds = if stand_off.is_none() { rules.horizontal_thresholds() } else { Vec::new() };
+    let thresholds = rules.filter(|_| stand_off.is_none()).map_or_else(Vec::new, Rules::horizontal_thresholds);
     Ok(Some((value_stubs((&ticks.line.color, ticks.line.width), rows, at, outward, ticks.length, &thresholds), at)))
 }
 
@@ -2447,7 +2608,7 @@ fn y_stubs(planned: &Planned, ticks: &Ticks, edge: Edge, plot: Size, rules: &Rul
 fn ghost_group(planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks, Edge)>, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
     let (Some(ghost), Some(caption)) = (&planned.placement.ghost, &planned.mirror_caption) else { return Ok(None) };
     let opposite = |edge| if edge == Edge::Left { Edge::Right } else { Edge::Left };
-    let stubs = ticks.map(|(ticks, edge)| y_stubs(planned, ticks, opposite(edge), plot, rules, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default();
+    let stubs = ticks.map(|(ticks, edge)| y_stubs(planned, ticks, opposite(edge), plot, Some(rules), None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default();
     let items = stubs
         .into_iter()
         .chain(ghost
@@ -2467,7 +2628,7 @@ fn ghost_group(planned: &Planned, plot: Size, rises: bool, ticks: Option<(&Ticks
             } else {
                 label.y
             };
-            label_node(planned, None, (ghost.x, y), ghost.align, baseline, label.text.as_str(), false)
+            label_node(planned, None, (ghost.x, y), ghost.align, baseline, label.text.as_str(), false, None)
         }))
         .collect();
     let origin = if ghost.align == Align::Left { plot.width + CRISP } else { CRISP };
@@ -2512,7 +2673,7 @@ pub(crate) fn axis_items(planned: &Planned, authored: Option<&str>, (plot_height
         } else {
             rung.y
         };
-        items.extend(label_node(planned, ink, (rung.x, y), rung.align, baseline, rung.text.as_str(), hidden));
+        items.extend(label_node(planned, ink, (rung.x, y), rung.align, baseline, rung.text.as_str(), hidden, planned.names.as_ref().and_then(|names| names.get(at)).and_then(Option::as_deref)));
     }
     if let (Some(title), Some(ink)) = (&planned.placement.title, &planned.title) {
         // A turned title is anchored on its own x and y, with no baseline shift.
@@ -2541,6 +2702,24 @@ pub(crate) fn x_axis_group(plan: &PlotPlan, floor: (f64, f64), rules: &Rules) ->
     }
 }
 
+/// A value x axis's mirror as a group of its own on the plot's opposite edge: the primary's tick stubs and its shown labels,
+/// relabeled by the mirror's own format, with no title (`mirror_axis.py`).
+pub(crate) fn x_mirror_group(plan: &PlotPlan, rules: &Rules) -> Result<Option<Node>, Diagnostic> {
+    let XPlanned::Value(planned) = &plan.x else { return Ok(None) };
+    let Some(caption) = &planned.mirror_caption else { return Ok(None) };
+    let height = plan.plot.height;
+    let stubs = planned.ticks.as_ref().map(|ticks| {
+        if planned.above {
+            tick_stubs(planned.tick_xs(), ticks, rules, (height, height), stub_end(height, 0.0, ticks))
+        } else {
+            tick_stubs(planned.tick_xs(), ticks, rules, (0.0, height), -ticks.length + CRISP)
+        }
+    });
+    let labels = planned.placement.mirror.iter().filter(|rung| !rung.text.is_empty()).flat_map(|rung| label_node(planned, None, (rung.x, rung.y), rung.align, rung.baseline, rung.text.as_str(), false, None));
+    let items = stubs.into_iter().flatten().chain(labels).collect();
+    Ok(Some(axis_frame("x-axis", caption, (CRISP, CRISP), items)))
+}
+
 /// Where the x axis's gridlines stand in the plot and how far below it they run (the axis's offset), or
 /// `None` with no grid: a facet cell's ink counts them (`bboxFull` counts a cell's axis-grid child).
 pub(crate) fn x_grid_reach(plan: &PlotPlan) -> Option<(Vec<f64>, f64)> {
@@ -2560,8 +2739,9 @@ pub(crate) type PlotBody = (Vec<Node>, usize, Option<Node>, Vec<String>, Vec<Vec
 pub(crate) fn plot_body(
     plot: &bound::Plane,
     plan: &PlotPlan,
-    paint: impl Fn(&bound::Plane, Size) -> Result<Painted, Diagnostic>,
+    paint: impl Fn(&bound::Plane, Size, Option<&mut OffChart>) -> Result<Painted, Diagnostic>,
     x_axis: bool,
+    off: Option<&mut OffChart>,
 ) -> Result<PlotBody, Diagnostic> {
     let plot = if plan.without_rail { plot.without_rail()? } else { plot };
     let at = plan.plot.size();
@@ -2600,6 +2780,16 @@ pub(crate) fn plot_body(
     if let Some(line) = &plan.y.grid {
         inner.push(grid_out(line, at.width, gridded(&plan.y, false).into_iter(), runs_out(&plan.y, at.width))?);
     }
+    let tear_node = |torn: &Tear| {
+        let ink = &plot.axis_styles().x.grid_ink;
+        let attrs = Attrs::new().set("class", "torn-baseline").set("fill", "none").set("stroke", ink.color.as_str()).num("stroke-width", ink.width);
+        Node::path(Role::Grid, torn.path(), attrs)
+    };
+    // Production draws a ranged bar's tear among a second value axis' rules: ahead of the layers' grids, not after them.
+    let tear_first = !plan.layer_ys.is_empty() && torn.is_none();
+    if let (true, Some(bar_tear)) = (tear_first, bar_torn.as_ref()) {
+        inner.push(tear_node(bar_tear));
+    }
     // A bar's and a scatter's layer grids are groups of their own; a line's are bare lines in the plot's group.
     for layer in &plan.layer_ys {
         if let Some(line) = &layer.grid {
@@ -2610,10 +2800,8 @@ pub(crate) fn plot_body(
             }
         }
     }
-    if let Some(torn) = torn.as_ref().or(bar_torn.as_ref()) {
-        let ink = &plot.axis_styles().x.grid_ink;
-        let attrs = Attrs::new().set("class", "torn-baseline").set("fill", "none").set("stroke", ink.color.as_str()).num("stroke-width", ink.width);
-        inner.push(Node::path(Role::Grid, torn.path(), attrs));
+    if let Some(torn) = torn.as_ref().or(bar_torn.as_ref().filter(|_| !tear_first)) {
+        inner.push(tear_node(torn));
     }
     let mut rules = Rules::of(plot, at)?;
     let (stops, grid_width, tick_width) = match &plan.x {
@@ -2621,7 +2809,7 @@ pub(crate) fn plot_body(
         XPlanned::Time(planned) => (planned.ticks.clone(), planned.grid.as_ref(), planned.stubs.as_ref()),
     };
     let floor = floor_span(at.width, grid_width.map(|line| line.width), tick_width.map(|ticks| ticks.line.width), stops.iter().map(|stop| snap(*stop)));
-    let base_stubs = plan.y_ticks.as_ref().map(|(ticks, edge, stand_off)| y_stubs(&plan.y, ticks, *edge, at, &rules, *stand_off)).transpose()?.flatten();
+    let base_stubs = plan.y_ticks.as_ref().map(|(ticks, edge, stand_off)| y_stubs(&plan.y, ticks, *edge, at, Some(&rules), *stand_off)).transpose()?.flatten();
     let floor = match (&base_stubs, plan.y_ticks.as_ref()) {
         (Some((_, edge)), Some((_, _, None))) => join_rule_to_edges(floor, &[*edge]),
         _ => floor,
@@ -2635,7 +2823,7 @@ pub(crate) fn plot_body(
     } else {
         floor
     };
-    let Painted { mut marks, y_first, rules_at, nested_rules, labels, late, names, foreground, diagnostics: _, defs, line_slots } = paint(plot, at)?;
+    let Painted { mut marks, y_first, rules_at, nested_rules, labels, late, names, mut foreground, diagnostics: _, defs, line_slots } = paint(plot, at, off)?;
     // The layers' own rules follow their marks, which come after the base's rules: nothing they shift lies before them.
     let (color, width) = plot.axis_styles().y[0].threshold.as_ref().map_or((String::new(), 0.0), |line| (line.color.clone(), line.width));
     for nested in nested_rules.iter().rev() {
@@ -2646,7 +2834,7 @@ pub(crate) fn plot_body(
         marks.insert(nested.at, hidden_mark_group("rule", &format!("layer_{}_marks", nested.layer), vec![Node::line(Role::Rule, (span.0, nested.y), (span.1, nested.y), attrs)]));
     }
     rules = rules.with_nested(nested_rules.iter().map(|nested| (nested.y, color.clone(), width)));
-    let drawn = rules.nodes(at, floor);
+    let drawn = rules.nodes(at, floor)?;
     let mut rules_spliced = (usize::MAX, 0);
     if rules.under() {
         rules_spliced = (rules_at, drawn.len());
@@ -2663,6 +2851,7 @@ pub(crate) fn plot_body(
     let mut y_axis = axis_group(&plan.y, "y-axis", (!plan.faceted).then_some(y_label), (at.height, at.height), plan.rises, &rules, base_stubs.map(|(nodes, _)| nodes).unwrap_or_default(), true)?;
     let ghost = ghost_group(&plan.y, at, plan.rises, plan.y_ticks.as_ref().filter(|(.., stand_off)| stand_off.is_none()).map(|(ticks, edge, _)| (ticks, *edge)), &rules)?;
     let x_axis = x_axis.then(|| x_axis_group(plan, (at.height, at.height), &rules)).transpose()?.flatten();
+    let x_mirror = if x_axis.is_some() { x_mirror_group(plan, &rules)? } else { None };
     // A line's series named inside the plot keep off the grids, marks, annotations and the y axis' tick labels; the value
     // labels placed next keep off the names. The tick labels box as production boxes them (`text_ink_rows`): a font-size
     // tall box per row at the rung's row, which rises an edge label. Both a name and a value label keep off them; the axis nodes carry no ink of their own. An above-gridline label draws at the rounded row, so its box stands at most half a pixel off production's.
@@ -2721,14 +2910,14 @@ pub(crate) fn plot_body(
         // A tick level with a dropped value reads as that value: it takes the label's ink.
         for (text, ink) in told {
             scene::for_each_mut(std::slice::from_mut(&mut y_axis), &mut |node| {
-                if node.role == Role::Axis && node.text_content().as_deref() == Some(text.as_str()) {
+                if node.role == Role::Label && node.text_content().as_deref() == Some(text.as_str()) {
                     node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", ink.as_str());
                 }
             });
         }
     }
     // Only the first axis of the chart edits the label of a title the base draws none of.
-    let layer_axes = plan.layer_ys.iter().enumerate().map(|(at_layer, layer)| axis_group(layer, "y-axis", (at_layer == 0 && plan.y.placement.title.is_none() && !plan.faceted).then_some(y_label), (at.height, at.height), false, &rules, plan.layer_ticks[at_layer].as_ref().map(|(ticks, edge)| y_stubs(layer, ticks, *edge, at, &rules, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default(), true)).collect::<Result<Vec<_>, _>>()?;
+    let layer_axes = plan.layer_ys.iter().enumerate().map(|(at_layer, layer)| axis_group(layer, "y-axis", (at_layer == 0 && plan.y.placement.title.is_none() && !plan.faceted).then_some(y_label), (at.height, at.height), false, &rules, plan.layer_ticks[at_layer].as_ref().map(|(ticks, edge)| y_stubs(layer, ticks, *edge, at, None, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default(), true)).collect::<Result<Vec<_>, _>>()?;
     // A bar's layer axes follow its value axis ahead of the category axis; a line's and a scatter's follow both.
     let (before_x, after_x) = if matches!(plot.layers()[0].mark, Mark::Bars) { (layer_axes, Vec::new()) } else { (Vec::new(), layer_axes) };
     let ghost = ghost.into_iter().chain(before_x);
@@ -2737,9 +2926,15 @@ pub(crate) fn plot_body(
         marks.push(y_axis);
         marks.extend(ghost);
         marks.extend(x_axis);
+        marks.extend(x_mirror);
         index
     } else {
         marks.extend(x_axis);
+        marks.extend(x_mirror);
+        // A point plot's annotations stand between its axes: production paints them right after the x axis, so a rule on the plot edge covers its ticks.
+        if matches!(plot.layers()[0].mark, Mark::Points { .. }) {
+            marks.append(&mut foreground);
+        }
         let index = marks.len();
         marks.push(y_axis);
         marks.extend(ghost);
@@ -2767,13 +2962,46 @@ pub struct Drawn {
 pub fn draw(
     plot: &bound::Plane,
     plan: &PlotPlan,
-    paint: impl Fn(&bound::Plane, Size) -> Result<Painted, Diagnostic>,
+    paint: impl Fn(&bound::Plane, Size, Option<&mut OffChart>) -> Result<Painted, Diagnostic>,
+    book: &FontBook,
 ) -> Result<Drawn, Diagnostic> {
     let plot = if plan.without_rail { plot.without_rail()? } else { plot };
     let Size { width, height } = plan.size;
     // The concat's own corrected width is the canvas the rail draws, which the slot does not hold to the pixel.
     let width = plan.rail.as_ref().map_or(width, |rail| rail.canvas_w);
-    let (mut inner, _, defs, unnamed, drawn_slots) = plot_body(plot, plan, paint, true)?;
+    // A bar past the axis maximum is cut at the card's top edge: the header that stands over it lifts onto a band before the bars tear.
+    // A row on the plot's top (a top axis's labels, a top support table) sits over every category's bar, so each cut bar's label drops.
+    let row_above = plot.support().is_some_and(|strip| matches!(strip.style.position, Engine::Value(board_model::style::table::SupportTablePosition::Top)))
+        || match &plan.x {
+            XPlanned::Value(planned) => planned.above && !planned.silent,
+            XPlanned::Time(planned) => planned.above && !planned.placement.labels.is_empty(),
+        };
+    let mut off = plot.mark_style().bars.as_ref().and_then(|bars| bars.off_chart.as_deref()).map(|style| OffChart::new(style, -plan.plot.y, &plan.canvas, row_above));
+    let mut head: Vec<Node> = Vec::new();
+    if let Some(off) = off.as_mut() {
+        head.extend(plan.heading.iter().flat_map(|(_, nodes)| nodes.iter().cloned()));
+        let origin = (plan.plot.x, plan.plot.y);
+        if let Some((legend, at)) = &plan.legend {
+            let nodes = legend.nodes((origin.0 + at.0, origin.1 + at.1), &plan.canvas);
+            if legend.floats() {
+                off.keep_clear_of(&nodes, origin, book)?;
+            } else if legend.ahead_of_plot() && !legend.after_plot() {
+                head.extend(nodes);
+            }
+        }
+        off.lift(&mut head, origin, plan.plot.width, &["role-title-text", "role-title-subtitle"], book)?;
+    }
+    let (mut inner, _, defs, unnamed, drawn_slots) = plot_body(plot, plan, paint, true, off.as_mut())?;
+    // The texts above the plot that a cut bar crosses, the axes' and a strip's, are backed with the band across that bar.
+    let mut strip = plan.strip.clone();
+    if let Some(off) = off.as_mut() {
+        let (plot_x, plot_y) = (plan.plot.x, plan.plot.y);
+        let outer = Transform::Translate { x: plot_x, y: plot_y }.affine();
+        for axis in inner.iter_mut().filter(|node| matches!(node.attrs.get("data-dct-role"), Some("x-axis" | "y-axis"))) {
+            off.back(std::slice::from_mut(axis), outer, (plot_x, plot_y), book)?;
+        }
+        off.back(&mut strip, scene::Affine::IDENTITY, (plot_x, plot_y), book)?;
+    }
     let legend = plan.legend.as_ref().map(|(legend, origin)| {
         let (dx, dy) = legend.corner_shift(Size { width: plan.plot.width, height: plan.plot.height }, || annotation::DataMark::plot_marks(&inner));
         (legend, (origin.0 + dx, origin.1 + dy))
@@ -2784,7 +3012,9 @@ pub fn draw(
     }
     let mut children = vec![Node::rect(Role::Chrome, (0.0, 0.0, width, height), Attrs::new().set("fill", plan.background.as_str()))];
     children.extend(defs);
-    if let Some((_, nodes)) = &plan.heading {
+    if off.is_some() {
+        children.extend(head);
+    } else if let Some((_, nodes)) = &plan.heading {
         children.extend(nodes.iter().cloned());
     }
     let mut warnings = Vec::new();
@@ -2800,20 +3030,30 @@ pub fn draw(
         }
         // A bar's strip and a top strip are drawn ahead of the plot group, at the card's coordinates.
         if legend.ahead_of_plot() && !legend.after_plot() {
-            children.extend(legend.nodes((plan.plot.x + origin.0, plan.plot.y + origin.1), &plan.canvas));
+            // A cut bar's header took the legend's nodes already.
+            if off.is_none() {
+                children.extend(legend.nodes((plan.plot.x + origin.0, plan.plot.y + origin.1), &plan.canvas));
+            }
             children.extend(plan.clear.clone());
         } else if !legend.after_plot() {
             inner.extend(legend.nodes(*origin, &plan.canvas));
+            inner.extend(plan.clear.clone());
         }
     }
     children.extend(plan.top_labels.iter().cloned());
-    children.push(Node::group(Role::Chrome, Attrs::new(), crate::contract::tick_stubs_under_marks(inner)).translate(plan.plot.x, plan.plot.y));
+    // A layer on a value axis of its own wraps the plot in a unit of its own: its tick stubs lead the gridlines, not follow them.
+    let stubbed = crate::contract::tick_stubs_under_marks(inner);
+    let stubbed = if plot.y().len() > plot.layer_scales_from() { crate::contract::tick_stubs_first(stubbed) } else { stubbed };
+    children.push(Node::group(Role::Chrome, Attrs::new(), stubbed).translate(plan.plot.x, plan.plot.y));
+    if let Some(off) = off.as_mut() {
+        children.extend(off.front());
+    }
     // A floating legend and a bottom strip are drawn after the plot group, at the card's coordinates.
     if let Some((legend, origin)) = legend.as_ref().filter(|(legend, _)| legend.after_plot()) {
         children.extend(legend.nodes((plan.plot.x + origin.0, plan.plot.y + origin.1), &plan.canvas));
         children.extend(plan.clear.clone());
     }
-    children.extend(plan.strip.iter().cloned());
+    children.extend(strip);
     if let Some(rail) = &plan.rail {
         children.push(rail.group.clone().translate(plan.plot.x + rail.offset, plan.plot.y));
     }

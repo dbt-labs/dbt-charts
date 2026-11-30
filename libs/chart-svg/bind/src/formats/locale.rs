@@ -337,6 +337,20 @@ pub fn d3_format(spec: &str, value: f64) -> Result<String, String> {
     d3rs::format::format(&active_number_locale().locale, spec, value)
 }
 
+/// Whether `values` printed through `digit_spec` reach more than one number of fractional digits: the gate on which
+/// production bakes a column's decimal pad table (`axis_cascade.py`'s `frac_depths`).
+pub fn mixed_fraction_depths(digit_spec: &str, values: &[f64]) -> Result<bool, String> {
+    let mut first = None;
+    for &value in values {
+        let text = d3_format(digit_spec, value)?;
+        let depth = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        if *first.get_or_insert(depth) != depth {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The spec Vega's axes and legends print ticks `step` apart with
 /// ([`d3rs::format::vega_precision_fixed`]): `,f` at d3's default precision where it is NaN.
 pub fn vega_tick_spec(step: f64) -> String {
@@ -411,7 +425,18 @@ pub fn category_label_text(text: &str, spec: Option<&str>, case: board_model::st
     if let Some(spec) = spec.filter(|_| crate::x_errors::reads_as_number(&serde_json::Value::String(text.to_string()))) {
         let trimmed = text.trim();
         let number = if trimmed.is_empty() { 0.0 } else { trimmed.parse::<f64>().expect("`reads_as_number` parsed it") };
-        painted = d3_format(spec, number).map_err(diagnostic::diag::err_internal)?;
+        // The natives paint their own unit and carry no d3 spec (`bytes` in the board's locale, `duration` in the house words).
+        painted = match spec {
+            "bytes" => {
+                let (number, unit) = d3rs::native::bytes(number, d3_format).map_err(diagnostic::diag::err_internal)?;
+                format!("{number}{unit}")
+            }
+            "duration" => {
+                let (number, unit) = d3rs::native::predefined_native("duration", number).map_err(diagnostic::diag::err_internal)?.expect("duration is an engine native");
+                format!("{number}{unit}")
+            }
+            _ => d3_format(spec, number).map_err(diagnostic::diag::err_internal)?,
+        };
     }
     match case {
         board_model::style::font::LetterCase::Upper | board_model::style::font::LetterCase::Lower => display_text::case::apply_case(&painted, case.as_str()).map_err(diagnostic::diag::err_internal),
@@ -476,6 +501,13 @@ mod tests {
     fn grouping_sizes_must_be_positive() {
         let err = wire_with(|w| w["grouping"] = json!([3, 0])).unwrap_err().to_string();
         assert!(err.contains("grouping"), "{err}");
+    }
+
+    #[test]
+    fn a_number_like_category_paints_through_a_native_format() {
+        let none = board_model::style::font::LetterCase::None;
+        assert_eq!(category_label_text("120", Some("duration"), none).unwrap(), "2m");
+        assert_eq!(category_label_text("2048", Some("bytes"), none).unwrap(), "2.05 kB");
     }
 
     #[test]

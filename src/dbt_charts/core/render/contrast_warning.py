@@ -56,6 +56,8 @@ _REMEDY_KEYS: dict[ContrastKind, str] = {
     "ink": "style.roles.ink",
 }
 
+_KEY_KINDS: dict[str, ContrastKind] = {key: kind for kind, key in _REMEDY_KEYS.items()}
+
 _ELEMENT_NAMES: dict[ContrastKind, str] = {
     "text_heading": "Heading",
     "text_body": "Body text",
@@ -252,20 +254,23 @@ def check_ink_contrast(
         sinks[-1].append(record)
 
 
-def record_engine_ink_contrast(params: JsonDict) -> None:
-    """Record the board-ink warning the engine drew, as `check_ink_contrast` does."""
+def record_engine_contrast(params: JsonDict) -> None:
+    """Record the contrast warning of a board's own text the engine drew: the board ink, or a
+    text block's heading or body ink (`check_text_contrast`'s records, named by the key that
+    governs the ink)."""
     if not (sinks := _sinks.get()):
         return
     record = ContrastRecord(
-        kind="ink",
+        kind=_KEY_KINDS[params["key"]],
         ink=params["ink"],
         background=params["background"],
         ratio=params["ratio"],
         floor=params["floor"],
-        large_text=False,
+        large_text=params["size"] == "large",
         path=params["path"],
     )
-    if record not in sinks[-1]:
+    # `check_ink_contrast` records a scope's ink once per pair; each text block records its own.
+    if record.kind != "ink" or record not in sinks[-1]:
         sinks[-1].append(record)
 
 

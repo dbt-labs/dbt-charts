@@ -102,6 +102,15 @@ def test_bent_scale_off_a_scatter_is_a_compile_error(
     assert "charts/axis-scales" in message
 
 
+@pytest.mark.parametrize("axis", ["axis_x", "axis_y"])
+def test_log_scale_on_a_histogram_is_a_compile_error(axis: str) -> None:
+    with pytest.raises(CompilationError) as exc_info:
+        _resolve("histogram", axis, "log")
+    assert exc_info.value.code is not None
+    assert exc_info.value.code.code == "ERR-HISTOGRAM-LOG-SCALE-NOT-SUPPORTED"
+    assert exc_info.value.fields == {"chart_id": "c", "axis": axis}
+
+
 @pytest.mark.parametrize("scale_type", ["pow", "sqrt", "symlog"])
 @pytest.mark.parametrize("axis", ["axis_x", "axis_y"])
 def test_bent_scale_on_a_scatter_compiles(axis: str, scale_type: str) -> None:

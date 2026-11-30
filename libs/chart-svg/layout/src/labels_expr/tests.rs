@@ -105,7 +105,7 @@ fn only_real_throws_and_unknown_names_fail() {
     assert!(matches!(Expr::parse("1 +"), Err(EvalError::Unknown(_))));
     assert!(matches!(Expr::parse("/a/s"), Err(EvalError::Unknown(_))), "Vega's lexer takes only the g, i, m, u and y flags");
     assert!(matches!(Expr::parse("length(5)"), Err(EvalError::Unknown(_))), "`5.length` is not JavaScript");
-    assert!(matches!(lines("item.x", Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))));
+    assert!(matches!(lines("item.x", Val::Null, "", 0.0), Err(EvalError::Limit(_))));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn every_name_in_vegas_function_table_is_accounted_for() {
         let called = funcs::call(name, &args(), &Val::Undefined);
         match support {
             Support::Evaluated | Support::Impure => {
-                assert!(!matches!(called, Err(EvalError::Unmodeled(_))), "{name} is listed as evaluated but is not");
+                assert!(!matches!(called, Err(EvalError::Limit(_))), "{name} is listed as evaluated but is not");
             }
             Support::Throws => assert!(matches!(called, Err(EvalError::Throws(_))), "{name} must throw outside an event handler"),
         }
@@ -183,7 +183,7 @@ fn data_functions_read_the_charts_source() {
         assert_eq!(text("indata('source_0', 'a', 2)", ""), "1");
         assert_eq!(text("indata('source_0', 'a', 3)", ""), "", "a value the source lacks counts as undefined");
         assert_eq!(text("length(data('nope'))", ""), "0");
-        assert!(matches!(lines("data('data_0')", Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))), "Vega-Lite derives its other datasets");
+        assert!(matches!(lines("data('data_0')", Val::Null, "", 0.0), Err(EvalError::Limit(_))), "Vega-Lite derives its other datasets");
         assert!(matches!(lines("indata('nope', 'a', 1)", Val::Null, "", 0.0), Err(EvalError::Unknown(_))), "an unknown dataset fails the compiler");
     });
 }
@@ -232,8 +232,8 @@ fn a_label_item_carries_its_axis_layout_and_what_its_last_evaluation_left() {
     assert_eq!(expr.eval_lines(&tick, &EvalEnv::new(NOW_MS)).unwrap(), ["6 150 undefined undefined 11"], "the same plot is the same evaluation");
     set_plot(300.0, 100.0);
     assert_eq!(expr.eval_lines(&tick, &EvalEnv::new(NOW_MS)).unwrap(), ["6 75 left 6 150 undefined undefined 11 11"], "the position is current; the anchor and text are the last evaluation's");
-    assert!(matches!(Expr::parse("item.bounds").unwrap().on("y").eval_lines(&tick, &EvalEnv::new(NOW_MS)), Err(EvalError::Unmodeled(_))));
-    assert!(matches!(Expr::parse("item.x").unwrap().on("x").eval_lines(&tick, &EvalEnv::new(NOW_MS)), Err(EvalError::Unmodeled(_))), "an axis nobody laid out");
+    assert!(matches!(Expr::parse("item.bounds").unwrap().on("y").eval_lines(&tick, &EvalEnv::new(NOW_MS)), Err(EvalError::Limit(_))));
+    assert!(matches!(Expr::parse("item.x").unwrap().on("x").eval_lines(&tick, &EvalEnv::new(NOW_MS)), Err(EvalError::Limit(_))), "an axis nobody laid out");
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn an_expression_deeper_than_the_bound_is_refused_not_a_stack_overflow() {
         .join()
         .expect("deep nesting is a refusal, not a stack overflow");
     for found in results {
-        assert!(matches!(found, Some(EvalError::Unmodeled(ref m)) if m.contains("nested past 100 levels")), "{found:?}");
+        assert!(matches!(found, Some(EvalError::Limit(ref m)) if m.contains("nested past 100 levels")), "{found:?}");
     }
     assert!(Expr::parse(&format!("{}1{}", "(".repeat(99), ")".repeat(99))).is_ok());
     assert_eq!(text(&format!("datum.label{}", "+''".repeat(90)), "ab"), "ab");
@@ -269,14 +269,14 @@ fn an_expression_deeper_than_the_bound_is_refused_not_a_stack_overflow() {
 fn a_regexp_that_backtracks_is_answered_or_refused_never_called_a_miss() {
     let test = |n: usize| text(&format!(r"test(/(a|a)*\bb/, '{} b') + ''", "a".repeat(n)), "");
     assert_eq!(test(20), "true", "V8 answers it; so must a miss that is only slow");
-    assert!(matches!(lines(&format!(r"test(/(a|a)*\bb/, '{} b') + ''", "a".repeat(32)), Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))));
+    assert!(matches!(lines(&format!(r"test(/(a|a)*\bb/, '{} b') + ''", "a".repeat(32)), Val::Null, "", 0.0), Err(EvalError::Limit(_))));
 }
 
 
 #[test]
 fn a_regexp_with_deeply_nested_groups_is_refused_not_a_stack_overflow() {
     let nested = |n: usize| format!("test(/{}a{}/, 'a') + ''", "(".repeat(n), ")".repeat(n));
-    assert!(matches!(Expr::parse(&nested(20_000)), Err(EvalError::Unmodeled(_))));
+    assert!(matches!(Expr::parse(&nested(20_000)), Err(EvalError::Limit(_))));
     assert_eq!(text(&nested(50), ""), "true");
 }
 
@@ -286,8 +286,8 @@ fn pad_and_sequence_stop_where_javascript_does_not_where_the_heap_would() {
     assert!(matches!(lines("pad('', 1e300, 'x')", Val::Null, "", 0.0), Err(EvalError::Throws(m)) if m == "Invalid string length"));
     assert_eq!(text("length(pad('', 20000000, 'x')) + ''", ""), "20000000", "a long pad is a valid string, not a truncated one");
     assert_eq!(text("pad('a', NaN, 'x')", ""), "a");
-    assert!(matches!(lines("sequence(20000000)", Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))));
-    assert!(matches!(lines("timeSequence('seconds', 0, 1e12)", Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))));
+    assert!(matches!(lines("sequence(20000000)", Val::Null, "", 0.0), Err(EvalError::Limit(_))));
+    assert!(matches!(lines("timeSequence('seconds', 0, 1e12)", Val::Null, "", 0.0), Err(EvalError::Limit(_))));
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn inverting_a_time_scale_past_what_a_date_holds_is_an_invalid_date() {
 fn a_channel_scale_the_chart_does_not_register_is_refused_not_read_as_empty() {
     with_view(|| {
         for src in ["range('color')[0]", "scale('size', 3)", "bandwidth('xOffset')", "domain('color')", "copy('shape')"] {
-            assert!(matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))), "{src}");
+            assert!(matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Limit(_))), "{src}");
         }
         assert_eq!(text("scale('nope', 1)", ""), "", "a name no chart has is genuinely undefined");
     });
@@ -384,7 +384,7 @@ fn too_long(src: &str) -> bool {
 }
 
 fn was_declined(src: &str) -> bool {
-    matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Unmodeled(_)))
+    matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Limit(_)))
 }
 
 /// A million units and a few megabytes stand in for V8's string and the evaluation budget, so every builder's
@@ -577,7 +577,7 @@ fn random_expressions_never_panic_or_exhaust_memory_or_stack() {
 #[test]
 fn a_regular_expression_too_large_to_compile_is_refused_not_built() {
     for src in ["test(regexp(pad('', 4001, 'a')), 'a')", "test(regexp('(?:a{1000}){1000}'), 'a')", "test(regexp(pad('', 2000000, '\\\\b')), 'a')"] {
-        assert!(matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Unmodeled(_))), "{src}");
+        assert!(matches!(lines(src, Val::Null, "", 0.0), Err(EvalError::Limit(_))), "{src}");
     }
     assert_eq!(text("test(regexp(pad('', 3000, 'a')), pad('', 3000, 'a')) + ''", ""), "true");
 }
@@ -780,7 +780,7 @@ fn call_charged(name: &str, args: &[Val]) -> Result<Val, EvalError> {
 fn merge_of_a_string_charges_each_entry_it_builds() {
     let _small = super::val::small_limits(1_000_000, 8 << 20);
     let text = Val::string("a".repeat(60_000)).unwrap();
-    assert!(matches!(call_charged("merge", &[text]), Err(EvalError::Unmodeled(_))));
+    assert!(matches!(call_charged("merge", &[text]), Err(EvalError::Limit(_))));
 }
 
 #[test]
@@ -788,7 +788,7 @@ fn pluck_of_an_array_charges_each_value_it_reads() {
     let _small = super::val::small_limits(1_000_000, 8 << 20);
     let items = Val::Array((0..60_000).map(|i| Val::Num(f64::from(i))).collect());
     for key in [Val::string("a".into()).unwrap(), Val::Array(vec![Val::string("a".into()).unwrap(), Val::string("b".into()).unwrap()])] {
-        assert!(matches!(call_charged("pluck", &[items.clone(), key]), Err(EvalError::Unmodeled(_))));
+        assert!(matches!(call_charged("pluck", &[items.clone(), key]), Err(EvalError::Limit(_))));
     }
 }
 

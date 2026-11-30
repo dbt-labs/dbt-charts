@@ -359,7 +359,11 @@ def _compile_scoped(resolved: ProjectPath, chart: str | None) -> _engine.Compile
     """*resolved* compiled narrowed to *chart*; the whole board when the engine cannot narrow
     to it (a chart a nested board declares), which the plan then scopes."""
     try:
-        return engine_compile(resolved, True, chart_focus=chart)
+        return engine_compile(
+            resolved,
+            True,
+            focus=None if chart is None else _engine.Focus.Chart(chart),
+        )
     except _engine.CompileError as refusal:
         if chart is None or any(
             d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics

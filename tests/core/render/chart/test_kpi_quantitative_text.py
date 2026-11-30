@@ -27,7 +27,6 @@ from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
 )
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
 
 _BOARD_STYLE = resolve_chart_style_context(get_theme_style())
 
@@ -179,55 +178,6 @@ class TestKpiTonePrecedence:
 
 
 # ---------------------------------------------------------------------------
-# Temporal value formatting (dbt-labs/dbt-charts#15)
-# ---------------------------------------------------------------------------
-
-
-class TestKpiTemporalFormat:
-    """A date-valued KPI must honor its ``format:`` the same way a table cell
-    does — ``date_short`` formats the value, and an unformatted date defaults
-    to ``date_short`` too, matching table's default.
-
-    ``style.value.format`` can be a cascade result shared across every KPI on
-    the board (a theme/board-level default merged with this chart's own
-    patch, indistinguishable from each other once merged), so a numeric spec
-    that doesn't fit this chart's temporal value degrades to ``date_short``
-    instead of erroring the whole render. A ``style.support.format`` mismatch
-    raises, the same as an equivalent mistake would on a table column. A genuinely broken strftime directive raises on
-    either slot.
-    """
-
-    def test_strftime_alias_applies_to_date_value(self):
-        # An inline `%`-spec directly under `format:` is compile-rejected on
-        # this slot (`_TIME_CAPABLE_FIELDS` doesn't cover KPI value/support);
-        # a `style.formats` alias (validated with `time_format=True`) is the
-        # only author-reachable route to a strftime spec here, and resolves
-        # through the same `resolve_format` call `kpi_value_text` makes.
-        from dbt_charts.core.render.chart.kpi_value import kpi_value_text
-
-        text = kpi_value_text(
-            "2026-11-15", "my_date", "t", formats={"my_date": "%Y/%m"}
-        )
-        assert text == "2026/11"
-
-    def test_negative_value_with_spaced_prefix_places_sign_after_prefix(self):
-        """A KPI has no anchor-row concept -- unlike a table's `symbol_mode."""
-        from dbt_charts.core.compile.models.primitives import FormatConfig
-        from dbt_charts.core.render.chart.kpi_value import kpi_value_text
-
-        text = kpi_value_text(
-            -500, FormatConfig(spec=",.0f", prefix="EUR "), "chart_id", None
-        )
-        assert text == "EUR −500"
-
-    def test_invalid_strftime_alias_raises(self):
-        from dbt_charts.core.render.chart.kpi_value import kpi_value_text
-
-        with pytest.raises(ChartDataError, match="unknown directive"):
-            kpi_value_text("2026-11-15", "bad_date", "t", formats={"bad_date": "%v"})
-
-
-# ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
 
@@ -296,16 +246,6 @@ class TestKpiNewFieldsRoundTripThroughSerializers:
         assert out["support"]["label"] == "vs LQ"
         assert out["support"]["glyph"] == "▲"
         assert "tone" not in out["support"]
-
-    def test_yaml_emit_preserves_all_kpi_fields(self):
-        from dbt_charts.core.render.board_to_dict import CHART_FIELDS
-
-        assert "tone" not in CHART_FIELDS, "tone should have moved to style.support"
-        for field in ("value", "label", "glyph", "support"):
-            assert field in CHART_FIELDS, f"CHART_FIELDS missing {field!r}"
-        # value_color and glyph_color are removed from the authoring surface.
-        assert "value_color" not in CHART_FIELDS
-        assert "glyph_color" not in CHART_FIELDS
 
 
 class TestKpiVariantDispatch:

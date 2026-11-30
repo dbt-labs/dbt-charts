@@ -100,7 +100,7 @@ impl Scale {
         match *self {
             Scale::Utc { lo, hi, pad } => {
                 // A time scale's domain holds `Date`s, which keep whole milliseconds.
-                let (lo, hi) = vega_fit::pad_domain((lo, hi), pw, pad, d3rs::scale::Transform::Identity);
+                let (lo, hi) = d3rs::zoom::pad_domain((lo, hi), pw, pad, d3rs::scale::Transform::Identity);
                 let whole_ms = |day: f64| (day * 864e5).trunc() / 864e5;
                 (whole_ms(lo), whole_ms(hi))
             }

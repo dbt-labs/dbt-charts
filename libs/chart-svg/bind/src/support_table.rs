@@ -18,7 +18,7 @@ use model_core::Engine;
 use crate::bound::{Key, Scale, ScaleKind, Series, SeriesKey};
 use crate::families::cartesian::{unsupported, Prelude};
 use crate::kpi::declared_column_format;
-use crate::style::axis::AxisLadder;
+use crate::style::axis::{AxisLadder, AxisName};
 use board_model::board::Board;
 use board_model::facet::Color;
 use board_model::style::font::NamedFont;
@@ -906,9 +906,6 @@ fn authored_format(spec: &board_model::primitives::FormatSpec) -> Result<Authore
 /// An entry's label as plain text; a template needs `queries.<name>` by query id, which no chart text reads yet.
 fn label_text(label: Option<&board_model::facet::DisplayText>) -> Result<Option<String>, Diagnostic> {
     let Some(text) = label.map(|t| t.as_str()) else { return Ok(None) };
-    if text.contains("{{") || text.contains("{%") || text.contains("{#") {
-        return Err(unsupported(refuse!("a support table entry with a templated `label:` is not supported")));
-    }
     Ok(Some(text.to_string()))
 }
 
@@ -1027,11 +1024,11 @@ pub(crate) fn key_text(key: &Key) -> String {
 
 /// The x domain and the series list a strip is indexed by: the texts the rows group by, and a
 /// `color:` field's series values (a measure or layer series names no row). A category axis has one
-/// column per category and a time axis one per distinct date the rows name, in date order; every other x
+/// column per category and a time axis one per distinct date the rows name, in date order; a line's numeric x one per distinct value, in numeric order; every other x
 /// refuses by name.
-pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, Value>], x_field: &str) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
+pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, Value>], x_field: &str, numeric_x: bool) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
     let domain = match &x.kind {
-        ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } => {
+        ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => {
             let keys: Vec<String> = domain.keys().iter().map(key_text).collect();
             keys
         }
@@ -1048,8 +1045,20 @@ pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, V
             domain.axis.sort_by_instant(&mut texts);
             texts
         }
-        ScaleKind::Plateau { .. } => return Err(unsupported(refuse!("a support table under a line with `curve: step` over a band x is not supported"))),
-        ScaleKind::Linear(_) | ScaleKind::Padded(_) => return Err(unsupported(refuse!("a support table on an x that is not a category or time axis is not supported"))),
+        ScaleKind::Linear(_) | ScaleKind::Padded(_) if !numeric_x => return Err(unsupported(refuse!("a support table on an x that is not a category or time axis is not supported"))),
+        // A numeric x has one column per distinct value, in numeric order.
+        ScaleKind::Linear(_) | ScaleKind::Padded(_) => {
+            let mut values: Vec<(f64, String)> = Vec::new();
+            for row in rows {
+                let (Some(cell), Some(value)) = (row.get(x_field).filter(|cell| !cell.is_null()), crate::rows::row_num(row, x_field)) else { continue };
+                let text = value_to_key(cell);
+                if !values.iter().any(|(_, seen)| *seen == text) {
+                    values.push((value, text));
+                }
+            }
+            values.sort_by(|a, b| a.0.total_cmp(&b.0));
+            values.into_iter().map(|(_, text)| text).collect()
+        }
     };
     let series_order = series
         .iter()
@@ -1110,6 +1119,11 @@ pub struct Site<'a> {
     pub fonts: &'a IndexMap<String, NamedFont>,
     /// A funnel's table adds a row between each pair of stages: the change from the one above (`ribbon_rows`).
     pub ribbon_rows: bool,
+    /// Whether a numeric x carries columns of its own (a line's does; a bar's continuous x is refused).
+    pub numeric_x: bool,
+    /// A funnel's measure-axis label ink (`axis_y.labels.font.color`, as production reads it): an `auto` cell ink takes it
+    /// over the table's `neutral_color` (`bake_neutral_ink`'s `stage_ink`). `None` on any other chart.
+    pub stage_ink: Option<&'a str>,
 }
 
 /// `resolve_support_table_position`: an unset `position:` is `top` over a horizontal category axis and the side the
@@ -1178,10 +1192,10 @@ pub fn bind(table: &SupportTableSpec, style: &SupportTableStyle, site: Site<'_>,
         }
         None => rows,
     };
-    let (domain, plotted) = axis_keys(x, series, rows, p.x_field)?;
+    let (domain, plotted) = axis_keys(x, series, rows, p.x_field, site.numeric_x)?;
     // Production inherits the chart's own `axis_y` format alone, and only for a single y column.
-    let measure_format = AxisLadder::own_axis_y_format(&p.tiers);
-    let declared = |column: &str| declared_column_format(board, Some(query), column, p.formats(), false);
+    let measure_format = AxisLadder::own_axis_format(AxisName::Y, &p.tiers);
+    let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(), false);
     let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats())?;
     // Production reads the order only for a `per_series:` entry, which names its chart's one `y` column.
     let series_order = match (order, color_field, y) {
@@ -1190,7 +1204,7 @@ pub fn bind(table: &SupportTableSpec, style: &SupportTableStyle, site: Site<'_>,
         _ => plotted,
     };
     let body = strip(&config, rows, p.x_field, &domain, color_field, &series_order, (is_ordered(x), site.ribbon_rows))?;
-    let (cells, label) = bake_neutral_ink(style.font.color.as_ref(), style.label.font.color.as_ref(), style.neutral_color.as_ref());
+    let (cells, label) = bake_neutral_ink(style.font.color.as_ref(), style.label.font.color.as_ref(), site.stage_ink.unwrap_or(style.neutral_color.as_ref()));
     let ink = |ink: &str| Color::try_from(ink.to_string()).map_err(diag::err_internal);
     let mut style = style.clone();
     style.position = Engine::Value(position);

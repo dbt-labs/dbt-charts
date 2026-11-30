@@ -16,11 +16,16 @@ from dbt_charts import _engine
 from dbt_charts.agent_api.project_session import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
+from dbt_charts.core.diagnostics import codes_execute
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.chart import session
-from dbt_charts.core.render.engine_cell import failed_query
+from dbt_charts.core.render.engine_cell import (
+    failed_query,
+    failure_wire,
+    unwired_fields,
+)
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -162,7 +167,8 @@ rows:
 """,
         local_project,
     )
-    assert cells == ["revenue"]
+    # The engine draws the whole board, the failed chart as its error card, so no chart is drawn as a cell.
+    assert cells == []
     assert [e.code for e in rendered.chart_errors] != []
     assert all(e.code != "ERR-ENGINE-REFUSED" for e in rendered.chart_errors), (
         rendered.chart_errors
@@ -429,6 +435,9 @@ rows:
     assert re.search(r'<rect [^>]*rx="6"[^>]*fill="#F6F0E6"', rendered.output)
 
 
+@pytest.mark.legacy_render(
+    "asserts the per-cell engine path ran (the cells spy); the router draws a board as a whole, and `test_engine_router.py` pins this error there"
+)
 def test_a_kpi_whose_rows_it_cannot_take_is_that_charts_own_error(
     local_project: Callable[..., FilesystemProject], cells: list[str]
 ) -> None:
@@ -836,3 +845,87 @@ rows:
     assert cells == ["row0", "row0#2"]
     assert isinstance(rendered.output, str)
     assert rendered.output.count("4.8") >= 2
+
+
+def _warehouse_error(code: Any, **fields: Any) -> Any:
+    from dbt_charts.core.execute.query_result import QueryError
+
+    return QueryError.from_code(code, **fields)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _warehouse_error(
+            codes_execute.ERR_BINDER_UNKNOWN_RELATION,
+            detail="Catalog Error: Table with name missing does not exist!",
+        ),
+        lambda: _warehouse_error(
+            codes_execute.ERR_BINDER_UNKNOWN_COLUMN, detail="Binder Error: no column x"
+        ),
+        lambda: _warehouse_error(
+            codes_execute.ERR_WAREHOUSE_RUNTIME, detail="Conversion Error: bad cast"
+        ),
+        lambda: _warehouse_error(
+            codes_execute.ERR_UNPARSEABLE_SQL,
+            cause="`AS` is a reserved word here",
+            sql_line=1,
+            sql_start_col=1,
+            sql_end_col=3,
+            sql_line_text="AS x",
+        ),
+    ],
+    ids=["relation", "column", "runtime", "unparseable-sql"],
+)
+def test_a_warehouse_error_goes_to_the_engine_with_its_text_in_the_templates_fields(
+    build: Callable[[], Any],
+) -> None:
+    error = build()
+    assert unwired_fields(error) is None
+    wire = failure_wire("q", error)
+    assert error.code.message_template.format(**wire["fields"]) == str(error)
+
+
+def test_an_error_whose_text_the_host_extended_is_not_the_engines_to_word() -> None:
+    from dbt_charts.core.execute.query_result import QueryError
+
+    plain = QueryError.from_code(
+        codes_execute.ERR_BINDER_UNKNOWN_RELATION, detail="Table 'T' does not exist"
+    )
+    assert unwired_fields(plain) is None
+    noted = QueryError.from_code(
+        codes_execute.ERR_BINDER_UNKNOWN_RELATION, detail="Table 'T' does not exist"
+    )
+    noted.args = (f"{noted} Run `dct query wh --table T` to see its columns.",)
+    assert unwired_fields(noted) == "carries text its template does not word"
+
+
+def test_a_file_source_error_goes_to_the_engine_with_its_operation_over_the_classified_code() -> (
+    None
+):
+    from dbt_charts.core.diagnostics.base import Operation
+    from dbt_charts.core.diagnostics.execution import QueryError
+    from dbt_charts.core.execute.query_result import handle_adapter_error
+
+    raw = QueryError(
+        'Binder Error: Referenced column "x" not found',
+        code=codes_execute.ERR_BINDER_UNKNOWN_COLUMN,
+    )
+    error = handle_adapter_error(Operation.FILE_SOURCE, raw).error
+    assert error is not None
+    assert str(error).startswith("File-source execution failed: Binder Error")
+    assert unwired_fields(error) is None
+    wire = failure_wire("q", error)
+    assert wire["code"] == "ERR-BINDER-UNKNOWN-COLUMN"
+    assert wire["operation"] == "file_source"
+    assert wire["fields"] == {"detail": str(raw)}
+
+
+def test_a_file_source_failure_with_no_code_is_the_internal_codes_own_text() -> None:
+    from dbt_charts.core.diagnostics.base import Operation
+    from dbt_charts.core.execute.query_result import handle_adapter_error
+
+    error = handle_adapter_error(Operation.FILE_SOURCE, FileNotFoundError("gone")).error
+    assert error is not None and error.operation is None
+    assert unwired_fields(error) is None
+    assert "operation" not in failure_wire("q", error)

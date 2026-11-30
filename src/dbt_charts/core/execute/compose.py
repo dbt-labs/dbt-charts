@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
+from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.query.normalized import (
     SqlQuery,
 )
@@ -21,7 +21,7 @@ from dbt_charts.core.compile.sql_guard import validate_select_only, validate_set
 from dbt_charts.core.compile.template.parameterized import (
     render_parameterized_with_queries,
 )
-from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.dbt_jinja import dbt_macro_kind, has_dbt_jinja
 from dbt_charts.core.execute.dbt_utils import (
@@ -50,7 +50,7 @@ from dbt_charts.core.execute.sql_translate import (
     engine_dialect,
     render_in_dialect,
 )
-from dbt_charts.core.text.time_zones import UTC, TimeZoneName
+from dbt_charts.core.text.time_zones import TimeZoneName
 
 if TYPE_CHECKING:
     from dbt_charts.core.compile.models.source import ResolvedSourceConfig
@@ -342,29 +342,30 @@ def compose_file_source(
             semantic=None,
         )
     except DbtChartsError as exc:
-        return handle_adapter_error("File-source execution", exc)
+        return handle_adapter_error(Operation.FILE_SOURCE, exc)
 
 
 def compose_pydantic(
     query: SqlQuery,
     variables: VariableValues | None,
     params: QueryParams,
-    board: Board | None,
+    queries: QueryRegistry | None,
+    time_zone: TimeZoneName,
     source_config: ResolvedSourceConfig,
     render_dialect: SQLDialect,
     *,
     refs: DbtRefResolver,
     project: Project,
 ) -> ResolvedQuery | QueryResult:
-    """``compose_sql`` over a compiled ``SqlQuery`` and its board."""
+    """``compose_sql`` over a compiled ``SqlQuery``."""
     return compose_sql(
         query.sql,
         setup_sql=query.setup_sql,
         dialect=query.dialect,
         strict=not query.lenient_variables,
         limit=resolve_effective_row_limit(query.limit),
-        queries=board.queries if board is not None else None,
-        time_zone=board.regional.time_zone if board is not None else UTC,
+        queries=queries,
+        time_zone=time_zone,
         variables=variables,
         params=params,
         source_config=source_config,
@@ -376,7 +377,7 @@ def compose_pydantic(
 
 def file_source_dialect_refusal(dialect: str) -> QueryResult:
     return handle_adapter_error(
-        "File-source execution",
+        Operation.FILE_SOURCE,
         dialect_unsupported(
             dialect,
             "duckdb",

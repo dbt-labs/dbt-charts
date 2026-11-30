@@ -574,8 +574,10 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, field: &Field) -> Option<Cap
         return Some(spots[k].1);
     }
     let g = r.gutter?;
-    let b = ink(&g.spot);
-    (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && slack_of(&b) >= -EPS).then_some(g.spot)
+    // A label in a right axis' gutter keeps the ordinary offset from its marker: the gutter's edge may stand nearer than that.
+    let spot = if g.spot.align == "left" { CaptionSpot { dx: g.spot.dx.max(out(4.0)), ..g.spot } } else { g.spot };
+    let b = ink(&spot);
+    (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && slack_of(&b) >= -EPS).then_some(spot)
 }
 
 #[cfg(test)]
@@ -884,6 +886,15 @@ mod tests {
         assert_ne!(blocked_top.dx, g.spot.dx, "a spot in the plot beats the gutter");
         let walled = place(at_edge(g), &mut field(vec![walls_off_the_plot()], path())).expect("placed");
         assert_eq!(walled.dx, g.spot.dx, "with the plot walled off the label reads in the gutter");
+    }
+
+    #[test]
+    fn a_gutter_label_keeps_the_usual_offset_from_its_marker_when_the_gutter_stands_nearer() {
+        // The gutter's plot side is 2 from the datum, nearer than the 4 a right label stands at; the wall ends at the datum.
+        let near = Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 2.0, dy: 0.0 }, x: (197.0, 257.0) };
+        let wall = Obstacle::mark(Bounds::new(140.0, 50.0, 195.0, 150.0));
+        let placed = place(at_edge(near), &mut field(vec![wall], vec![vec![(195.0, 100.0)]])).expect("placed in the gutter");
+        assert_eq!((placed.align, placed.dx), ("left", 4.0));
     }
 
     #[test]

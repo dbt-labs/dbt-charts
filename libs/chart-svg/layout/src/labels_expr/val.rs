@@ -31,8 +31,10 @@ pub enum EvalError {
     Throws(String),
     /// Vega's compiler rejects the expression: an unknown function, signal, or a syntax error.
     Unknown(String),
-    /// Vega state bound to the view that this engine does not model (`item.bounds`, `item.mark.items`, a derived
-    /// dataset, ...): the `refuse!` message that names it.
+    /// A cap of this evaluator, or Vega state bound to the view that it does not model (`item.bounds`, a derived dataset, ...): what
+    /// the expression did, which `ERR-LABELS-EXPR-LIMIT` completes ("<what> is not supported").
+    Limit(String),
+    /// The board zone's clock cannot name an instant a `Date` reads: the refusal that says why.
     Unmodeled(String),
 }
 
@@ -155,7 +157,7 @@ pub fn random() -> f64 {
 }
 
 fn over_budget() -> EvalError {
-    EvalError::Unmodeled(diagnostic::refuse!("labels.expr using more than {V8_EVAL_BUDGET} bytes of memory in one evaluation is not supported"))
+    EvalError::Limit(format!("labels.expr using more than {V8_EVAL_BUDGET} bytes of memory in one evaluation"))
 }
 
 /// Fails if `bytes` more would pass the evaluation's budget, before anything is allocated for them.

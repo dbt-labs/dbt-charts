@@ -143,4 +143,10 @@ pub trait Family {
     type Decisions: Clone;
 
     fn layout(&self, constraints: &Constraints<Self::Decisions>, book: &FontBook) -> Result<Layout<Self::Decisions>, Diagnostic>;
+
+    /// The warnings of a card drawn at a height other than its natural one: the natural pass's, unless a family judges some at the
+    /// height it draws at, which `drawn`, the fill pass's, then holds.
+    fn settled(natural: Vec<Diagnostic>, _drawn: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        natural
+    }
 }

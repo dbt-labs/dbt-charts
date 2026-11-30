@@ -71,7 +71,7 @@ pub mod variables;
 
 pub use compile::{
     compile, compile_index, compile_or_refuse, compile_structure, wire_located, CompileError,
-    CompiledBoard, HostInputs, Refusal, Structure,
+    CompiledBoard, Focus, HostInputs, Refusal, Structure,
 };
 pub use extends::{fold_extends, FoldError, Folded, MetaLint, Notice};
 pub use files::{refs, MemoryFiles, ProjectFiles, ReadError, Ref};

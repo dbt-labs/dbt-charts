@@ -24,6 +24,7 @@ from dbt_charts.core.execute.plan import (
     ExecContext,
     base_column_formats,
     make_context,
+    query_keys,
     render_with_range_filters,
     text_listings,
     utc_now,
@@ -50,8 +51,8 @@ class Run:
         board_slug: str | None = None,
         variables: VariableValues | None = None,
     ) -> None:
+        self.board = board
         self.ctx: ExecContext = make_context(
-            board,
             plan_of(board, env, clock(), variables, all_queries=True),
             env,
             use_cache,
@@ -66,7 +67,7 @@ class Run:
         if not variables:
             return self.ctx
         planned = plan_of(
-            self.ctx.board,
+            self.board,
             self.ctx.env,
             self.ctx.rendered_at,
             variables,
@@ -83,7 +84,7 @@ class Run:
     ) -> QueryResults:
         ctx = self.under(variables)
         # Chart and variable query names are Python's; a plan holds each under its own key.
-        keys = [plan_key(ctx.plan, ctx.board, name) or name for name in names]
+        keys = [plan_key(ctx.plan, query_keys(ctx), name) or name for name in names]
         return execute(
             ctx,
             keys,
@@ -122,16 +123,12 @@ class Run:
         use_cache: bool | None = None,
     ) -> list[dict[str, Any]]:
         if isinstance(chart, str):
-            if chart not in self.ctx.board.charts:
+            if chart not in self.board.charts:
                 raise ExecutionError(f"Chart '{chart}' not found")
-            chart = self.ctx.board.charts[chart]
+            chart = self.board.charts[chart]
         if chart.query_name is None:
             return []
         return self.execute_query(chart.query_name, variables, use_cache)
-
-    @property
-    def board(self) -> Board:
-        return self.ctx.board
 
     @property
     def rendered_at(self) -> datetime:
@@ -156,7 +153,7 @@ class Run:
         self, query_name: str, variables: VariableValues | None
     ) -> Any:
         ctx = self.under(variables)
-        key = plan_key(ctx.plan, ctx.board, query_name.removeprefix("queries."))
+        key = plan_key(ctx.plan, query_keys(ctx), query_name.removeprefix("queries."))
         return render_with_range_filters(ctx, query_name if key is None else key)
 
     def base_column_formats(self, source: str | None) -> RawTableFormats:

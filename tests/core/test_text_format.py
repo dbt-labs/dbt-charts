@@ -8,22 +8,16 @@ from .._results import rows_result
 
 """Tests for text render output format."""
 
-import dataclasses
-import json
 from datetime import date, datetime
 from unittest.mock import MagicMock
 
 from dbt_charts.core.compile.compiler import CompileResult
-from dbt_charts.core.compile.models.board.normalized import Board, Layout, LayoutItem
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.style.context import ChartStyleContext
 from dbt_charts.core.execute.query_results import QueryResults
 
 from .._lookup import render_via
 from .._run import Run
 from .._scripted_env import ScriptedBackend, scripted_env
-from ._board_utils import _default_chart_style_context, _default_resolved_style
+from ._document_boards import authored_chart, board_from_yaml, board_of
 from ._svg_render import PINNED_RENDER_TIME
 
 
@@ -71,23 +65,12 @@ def _make_compiled_executor(compile_result: CompileResult, data: list[dict]) -> 
     )
 
 
-def _make_board(
-    charts: list[Chart],
-    title: str = "Test Board",
-    chart_style_context: ChartStyleContext | None = None,
-) -> Board:
-    """Create a Board with chart items in a rows layout."""
-    items = [
-        LayoutItem(type="chart", chart=chart, width=600, height=300) for chart in charts
-    ]
-    return Board(
-        id="test-board",
-        title=title,
-        layout=Layout(type="rows", items=items, width=600, height=600),
-        resolved_style=_default_resolved_style(),
-        chart_style_context=chart_style_context or _default_chart_style_context(),
-        level=1,
-    )
+_make_board = board_of
+
+
+@pytest.fixture
+def make_chart():
+    return authored_chart
 
 
 class TestTextFormat:
@@ -248,34 +231,11 @@ rows:
 
     def test_titleless_childless_container_heading_dropped(self, make_chart):
         """An empty, titleless layout container contributes no heading at all."""
-        empty_row = Board(
-            id="row0",
-            title="",
-            layout=Layout(type="rows", items=[], width=600, height=100),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=2,
-        )
-        outer = Board(
-            id="outer",
-            title="Outer Dashboard",
-            layout=Layout(
-                type="rows",
-                items=[
-                    LayoutItem(type="board", board=empty_row, width=600, height=100)
-                ],
-                width=600,
-                height=600,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=1,
-        )
+        outer = board_from_yaml("title: Outer Dashboard\nrows:\n  - rows: []\n")
         executor = _make_executor([{"x": 1}])
 
         result = render_via(executor, outer, format="text").output
 
-        assert "row0" not in result
         assert result == "# Outer Dashboard"
 
     def test_titleless_container_with_only_container_children_heading_dropped(
@@ -284,87 +244,25 @@ rows:
         """A titleless row whose only children are containers (not direct
         chart/KPI/table items) drops its own heading, but its content
         children still render at their own depth."""
-        data = [{"month": "Jan", "revenue": 100}]
-        chart = make_chart("bar", x="month", y="revenue")
-        col = Board(
-            id="row1_col0",
-            title="",
-            layout=Layout(
-                type="rows",
-                items=[LayoutItem(type="chart", chart=chart, width=300, height=300)],
-                width=300,
-                height=300,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=3,
+        outer = board_from_yaml(
+            "title: Outer Dashboard\nsource: test\ncharts:\n  test_bar:\n    type: bar\n"
+            "    query: {sql: SELECT 1}\n    x: month\n    y: revenue\n"
+            "rows:\n  - cols:\n      - rows:\n          - test_bar\n"
         )
-        row = Board(
-            id="row1",
-            title="",
-            layout=Layout(
-                type="cols",
-                items=[LayoutItem(type="board", board=col, width=300, height=300)],
-                width=600,
-                height=300,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=2,
-        )
-        outer = Board(
-            id="outer",
-            title="Outer Dashboard",
-            layout=Layout(
-                type="rows",
-                items=[LayoutItem(type="board", board=row, width=600, height=300)],
-                width=600,
-                height=600,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=1,
-        )
-        executor = _make_executor(data)
+        executor = _make_executor([{"month": "Jan", "revenue": 100}])
 
         result = render_via(executor, outer, format="text").output
 
-        assert "row1" not in result
         assert "\n## test_bar (bar)\n" in result
 
     def test_nested_board(self, make_chart):
         """Nested boards use deeper heading levels."""
-        data = [{"x": 1, "y": 2}]
-        chart = make_chart("bar")
-        inner_board = Board(
-            id="inner",
-            title="Inner Section",
-            layout=Layout(
-                type="rows",
-                items=[LayoutItem(type="chart", chart=chart, width=600, height=300)],
-                width=600,
-                height=300,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=2,
+        outer_board = board_from_yaml(
+            "title: Outer Dashboard\nsource: test\ncharts:\n  test_bar:\n    type: bar\n"
+            "    query: {sql: SELECT 1}\n    x: x\n    y: y\n"
+            "rows:\n  - title: Inner Section\n    rows:\n      - test_bar\n"
         )
-        outer_board = Board(
-            id="outer",
-            title="Outer Dashboard",
-            layout=Layout(
-                type="rows",
-                items=[
-                    LayoutItem(type="board", board=inner_board, width=600, height=300)
-                ],
-                width=600,
-                height=600,
-            ),
-            resolved_style=_default_resolved_style(),
-            chart_style_context=_default_chart_style_context(),
-            level=1,
-        )
-        executor = _make_executor(data)
+        executor = _make_executor([{"x": 1, "y": 2}])
 
         result = render_via(executor, outer_board, format="text").output
 
@@ -441,9 +339,7 @@ rows:
             value="revenue",
             x=None,
             y=None,
-            query=SqlQuery(
-                sql="SELECT 1", source="test_profile", formats={"delta": "percent"}
-            ),
+            query={"sql": "SELECT 1", "formats": {"delta": "percent"}},
             support={"value": "delta", "label": "vs last month"},
         )
         result = render_via(
@@ -744,6 +640,7 @@ class TestTextFormatFormattingCorrectness:
         and `currency_compact` carry the analytic one into every slot."""
         kpi = make_chart(
             "kpi",
+            id="plain",
             value="amount",
             x=None,
             y=None,
@@ -751,6 +648,7 @@ class TestTextFormatFormattingCorrectness:
         )
         money = make_chart(
             "kpi",
+            id="money",
             value="amount",
             x=None,
             y=None,
@@ -807,14 +705,11 @@ class TestTextFormatFormattingCorrectness:
 
     def test_board_owned_format_alias_applies_to_kpi(self, make_chart):
         """A board's own style.formats alias resolves in text, not just SVG."""
-        ctx = dataclasses.replace(
-            _default_chart_style_context(), formats={"myfmt": "$,.0f"}
-        )
         data = [{"revenue": 4200}]
         chart = make_chart(
             "kpi", value="revenue", x=None, y=None, style={"value": {"format": "myfmt"}}
         )
-        board = _make_board([chart], chart_style_context=ctx)
+        board = _make_board([chart], style={"formats": {"myfmt": "$,.0f"}})
         executor = _make_executor(data)
 
         result = render_via(executor, board, format="text").output
@@ -1064,56 +959,33 @@ rows:
         board = _make_board([chart])
         executor = _make_executor(data)
 
-        result = render_via(executor, board, format="text").output
+        rendered = render_via(executor, board, format="text")
 
-        assert "ERR-PERCENT-RANGE" in result
-        assert "[chart error:" in result
+        assert "ERR-PERCENT-RANGE" in rendered.output
+        assert "[chart error:" in rendered.output
+        assert [e.code for e in rendered.chart_errors] == ["ERR-PERCENT-RANGE"]
 
-    def test_json_format_unaffected_by_percent_range_kpi(self, make_chart):
-        """--format json still serializes a percent-range-triggering KPI's data.
+    def test_an_error_the_text_names_for_an_unknown_chart_fails_the_render(
+        self, make_chart, monkeypatch
+    ):
+        """A text error with no chart to carry it is never dropped: the render fails."""
+        from dbt_charts.core.render import engine_router
 
-        Formatting (which can raise ERR-PERCENT-RANGE) runs only on the text
-        path -- board_to_dict's shared output for json/yaml/data must stay
-        exactly what it was before text formatting existed.
-        """
-        data = [{"ratio": 27.6}]
-        chart = make_chart(
-            "kpi", value="ratio", x=None, y=None, style={"value": {"format": "percent"}}
-        )
-        board = _make_board([chart])
-        executor = _make_executor(data)
-
-        result = render_via(executor, board, format="json").output
-
-        payload = json.loads(result)
-        item = payload["items"][0]
-        assert "_error" not in item
-        assert item["data"] == data
-        assert "kpi_text" not in item
-
-    def test_json_format_unaffected_by_percent_range_cartesian(self, make_chart):
-        """--format json still serializes a percent-range-triggering bar's data."""
-        data = [
-            {"month": "Jan", "ratio": 27.6},
-            {"month": "Feb", "ratio": 31.2},
-        ]
+        monkeypatch.setattr(engine_router, "failure_diagnostic", lambda *_: None)
         chart = make_chart(
             "bar",
             x="month",
             y="ratio",
             style={"axis_y": {"labels": {"format": "percent"}}},
         )
-        board = _make_board([chart])
-        executor = _make_executor(data)
+        rendered = render_via(
+            _make_executor([{"month": "Jan", "ratio": 27.6}]),
+            _make_board([chart]),
+            format="text",
+        )
 
-        result = render_via(executor, board, format="json").output
-
-        payload = json.loads(result)
-        item = payload["items"][0]
-        assert "_error" not in item
-        assert item["data"] == data
-        assert "y_range_display" not in item
-        assert "format_aliases" not in item
+        assert rendered.board_error is not None
+        assert rendered.board_error.code == "ERR-INTERNAL"
 
     def test_kpi_headline_glyph_appears_in_text(self, make_chart):
         """An authored headline glyph shows in text, matching the KPI card's draw order."""
@@ -1243,9 +1115,9 @@ class TestTextDataFormat:
     def test_text_data_groups_shared_query_once(self, make_chart):
         """Two charts sharing a query name get the rows dumped exactly once."""
         data = [{"month": "Jan", "revenue": 100}]
-        chart1 = make_chart("bar", id="c1", x="month", y="revenue", query_name="q")
-        chart2 = make_chart("line", id="c2", x="month", y="revenue", query_name="q")
-        board = _make_board([chart1, chart2])
+        chart1 = make_chart("bar", id="c1", x="month", y="revenue", query="q")
+        chart2 = make_chart("line", id="c2", x="month", y="revenue", query="q")
+        board = _make_board([chart1, chart2], queries={"q": {"sql": "SELECT 1"}})
         executor = _make_executor(data)
 
         result = render_via(executor, board, format="text-data").output
@@ -1377,22 +1249,25 @@ queries:
 """
 
 
-def _data_summary_for_bar(data: list[dict]) -> str:
+def _data_summary_for_bar(data: list[dict], y_kind: str = "number") -> str:
     from dbt_charts.core.render.text_format import _data_summary
 
-    return _data_summary({"x": "x", "y": "y"}, data, {})
+    return _data_summary(
+        {"x": "x", "y": "y"}, data, {}, None, (), {"x": "number", "y": y_kind}
+    )
 
 
 class TestTextSummaryFidelity:
     def test_wide_chart_summarizes_each_measure(self) -> None:
         from dbt_charts.core.render.text_format import _data_summary
 
-        chart = {"x": "month", "y": "value", "wide_measures": ["a", "b"]}
+        chart = {"x": "month", "y": ["a", "b"]}
         data = [
             {"month": "2024-01", "a": 1, "b": 10},
             {"month": "2024-02", "a": 3, "b": 20},
         ]
-        summary = _data_summary(chart, data, {})
+        kinds = {"month": "text", "a": "number", "b": "number"}
+        summary = _data_summary(chart, data, {}, None, (), kinds)
         assert "a: 1–3" in summary
         assert "b: 10–20" in summary
 
@@ -1507,7 +1382,7 @@ rows:
     def test_bool_measure_has_no_range(self) -> None:
         data = [{"x": 1, "y": True}, {"x": 2, "y": False}]
 
-        assert "y:" not in _data_summary_for_bar(data)
+        assert "y:" not in _data_summary_for_bar(data, "other")
 
     def test_board_text_and_text_blocks_are_in_the_summary(self) -> None:
         output = _render_yaml_text(
@@ -1708,37 +1583,53 @@ rows:
 
 
 def test_kpi_with_no_rows_reads_as_no_results(make_chart):
-    from dbt_charts.core.render.board_to_dict import _render_chart_item
-
     chart = make_chart("kpi", value="revenue", x=None, y=None)
-    collected = []
-    item = _render_chart_item(
-        chart,
-        _make_executor([]),
-        {},
-        _default_chart_style_context(),
-        collected,
-        filter_variables=frozenset(),
-        link_open="page",
-        filters_of=lambda _chart: [],
-        include_text_format=True,
+
+    result = render_via(_make_executor([]), _make_board([chart]), format="text").output
+
+    assert "- value: \u2014" in result
+    assert "- support: No results" in result
+
+
+def test_kpi_with_no_rows_names_the_filters_in_its_text():
+    from dbt_charts.core.compile import compile as compile_board
+
+    result = compile_board(
+        """\
+variables:
+  region:
+    input: select
+    options:
+      static:
+        - EMEA
+        - APAC
+    default: EMEA
+queries:
+  q:
+    sql: SELECT 1 WHERE region = '{{ region }}'
+    source: s
+charts:
+  card:
+    query: q
+    type: kpi
+    value: revenue
+rows:
+  - card
+"""
     )
-    assert collected == []
-    assert item["kpi_text"] == {"value": "\u2014", "support": "No results"}
+    assert result.board is not None, result.errors
+    from dbt_charts.core.render import render
 
+    run = _make_compiled_executor(result, [])
+    output = render(
+        result.board,
+        run.under({"region": "APAC"}),
+        run.ledger,
+        format="text",
+        variables={"region": "APAC"},
+    ).output
 
-def test_kpi_with_no_rows_names_the_filters_in_its_text(make_chart):
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-
-    chart = make_chart("kpi", value="revenue")
-    resolved = resolve(
-        chart,
-        [{"revenue": 1.0}],
-        chart_style_context=_default_chart_style_context(),
-    )
-    parts = _kpi_text_parts(resolved, None, None, [("Region", "EMEA")])
-    assert parts["support"] == "No results \u00b7 Region: EMEA"
+    assert "- support: No results \u00b7 Region: APAC" in output
 
 
 class TestSqueezedTablePageSize:
@@ -1771,3 +1662,55 @@ rows:
         drawn = re.search(r"fits (\d+) of the 20 rows", output)
         assert drawn, output
         assert f"60 rows, {drawn[1]} a page" in output
+
+
+def test_a_query_a_code_fence_spells_is_text_not_a_reference() -> None:
+    output = _render_yaml_text(
+        """\
+text: |
+  Build it from a base query:
+
+  ```sql
+  SELECT * FROM {{ queries.absent }}
+  ```
+queries:
+  q:
+    sql: SELECT 1 AS n
+    source: s
+charts:
+  c:
+    query: q
+    type: table
+rows:
+  - c
+""",
+        [{"n": 1}],
+    )
+
+    assert "FROM {{ queries.absent }}" in output
+
+
+def test_text_data_prints_a_timestamp_and_a_decimal_as_the_host_writes_them() -> None:
+    from datetime import datetime
+    from decimal import Decimal
+
+    output = _render_yaml_text(
+        """\
+queries:
+  q:
+    sql: SELECT 1
+    source: s
+charts:
+  c:
+    query: q
+    type: bar
+    x: at
+    y: amount
+rows:
+  - c
+""",
+        [{"at": datetime(2026, 1, 2), "amount": Decimal("19584.000000")}],
+        "text-data",
+    )
+
+    assert "| 2026-01-02 00:00:00 | 19584.000000 |" in output

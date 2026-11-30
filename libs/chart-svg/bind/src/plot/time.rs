@@ -10,7 +10,7 @@ use board_model::chart::CartesianChartFields;
 use board_model::query::Query;
 use column_types::Dataset;
 use serde_json::{Map, Value};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, refuse, Diagnostic, ModelPath};
 
 use crate::bound::{BandDomain, GrainDrop, Key, Month, TimeDomain};
 use crate::layers::Layer;
@@ -118,7 +118,7 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
         }
     };
     let buckets = keys.iter().map(|key| axis.read(key).cloned().map_err(unreadable)).collect::<Result<_, _>>()?;
-    Ok(Some(TimeDomain { axis, unit, grain_drop: input.grain_drop.filter(|_| unit.is_some()), buckets, fiscal_start: input.fiscal_start, label_format: None, header_format: None, label_rules: None, anchored: Vec::new(), reach: Vec::new(), pinned: None }))
+    Ok(Some(TimeDomain { field: input.x_field.to_string(), axis, unit, grain_drop: input.grain_drop.filter(|_| unit.is_some()), buckets, fiscal_start: input.fiscal_start, label_format: None, header_format: None, label_rules: None, anchored: Vec::new(), reach: Vec::new(), header_unit: None, pinned: None }))
 }
 
 /// The x-axis leaves of a `family` chart that `axis_x` sets, read over the chart's own, its family's and the board's tiers.
@@ -150,7 +150,7 @@ pub type XLaw = (XResolution, HashMap<String, String>);
 /// `curve: step` over a chart with one measure, which flips a calendar-bucketed date to an ordinal band
 /// (`step_band.is_band_step`).
 pub fn x_law(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<XLaw, Diagnostic> {
-    let (law_rows, rewritten) = rewritten_rows(dataset, x_field)?;
+    let (law_rows, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
     let law = resolve_cartesian_x_type(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, &[]).map_err(Diagnostic::refused)?;
     Ok((law, rewritten))
 }
@@ -158,9 +158,43 @@ pub fn x_law(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadd
 /// [`x_law`] as a bar resolves it (`bar.rs::x_resolution`, `resolve_filled_x`): the ordinal calendar gap fill runs
 /// before the verdict is read again, so the verdict is the one over the filled rows.
 pub fn x_filled(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<(FilledX, HashMap<String, String>), Diagnostic> {
-    let (law_rows, rewritten) = rewritten_rows(dataset, x_field)?;
+    let (law_rows, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
     let filled = resolve_filled_x(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, &[]).map_err(Diagnostic::refused)?;
     Ok((filled, rewritten))
+}
+
+/// The bare local-time accessors a label expression reads `datum.value` through; their `utc` siblings share no word boundary
+/// with these (`local_time_label_expr_on_bucketed_axis.py::_LOCAL_TIME_ACCESSOR_RE`).
+static LOCAL_TIME_ACCESSOR: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?P<accessor>timeFormat|year|quarter|month|date|day|hours|week|dayofyear)\s*\(").expect("a valid pattern"));
+static QUOTED_STRING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"'[^']*'|"[^"]*""#).expect("a valid pattern"));
+
+/// `WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS` (`render/warnings/local_time_label_expr_on_bucketed_axis.py`): a label
+/// expression on a calendar-bucketed x that reads `datum.value` in local time, where that value is a UTC-midnight date (a
+/// time scale) or a date-only ISO string (a band: `timeFormat` also needs a `toDate(`, else it renders `0NaN` in every
+/// zone). A horizontal bar never draws a time scale; a step line or area over a calendar grain reads as a band (`band_step`). The grain is the axis's, else the scaffold's where the budget dropped it.
+pub fn local_time_label_expr(chart_id: &str, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, dataset: &Dataset, (horizontal, band_step): (bool, bool)) -> Result<Option<Diagnostic>, Diagnostic> {
+    let Some(expr) = x_ladder.labels_expr() else { return Ok(None) };
+    let stripped = QUOTED_STRING.replace_all(expr, "");
+    let Some(accessor) = LOCAL_TIME_ACCESSOR.captures(&stripped).map(|c| c["accessor"].to_string()) else { return Ok(None) };
+    let resolution = x_filled(dataset, x_field, family, x_ladder, band_step)?.0.resolution;
+    let time_scale = resolution.vl_type == VegaType::Temporal && !horizontal;
+    let unit = match resolution.grain {
+        XGrain::Calendar(unit) => unit,
+        XGrain::None if resolution.vl_type == VegaType::Temporal && !x_ladder.time_unit_set() => match resolution.fill_grain {
+            XGrain::Calendar(unit) => unit,
+            XGrain::None | XGrain::Part(_) => return Ok(None),
+        },
+        XGrain::None | XGrain::Part(_) => return Ok(None),
+    };
+    if !time_scale {
+        let bare_time_format = accessor == "timeFormat" && !stripped.contains("toDate(");
+        if bare_time_format || !dataset.rows.iter().any(|row| row.get(x_field).is_some_and(|v| !v.is_null())) {
+            return Ok(None);
+        }
+    }
+    let path = ["charts", chart_id, "style", "axis_x", "labels", "expr"].map(String::from).to_vec();
+    Ok(Some(diag::warn_local_time_label_expr_on_bucketed_axis(chart_id, accessor, crate::x_errors::tu_name(unit)).at_path(ModelPath(path)).with_field(x_field)))
 }
 
 /// The calendar bucketing of a date x the x-type law reads as an ordinal axis (an authored `type: ordinal`): its
@@ -338,7 +372,11 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
 /// The rows with each year or labeled bucket of `x_field` at its ISO start, and that rewrite by raw text.
 type Rewritten<'a> = (Cow<'a, [Map<String, Value>]>, HashMap<String, String>);
 
-fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str) -> Result<Rewritten<'a>, Diagnostic> {
+/// A forced `nominal` x keeps its rows as written: production normalizes labeled buckets only otherwise.
+fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str, x_ladder: &AxisLadder<'_>) -> Result<Rewritten<'a>, Diagnostic> {
+    if x_ladder.x_type() == Some("nominal") {
+        return Ok((Cow::Borrowed(&dataset.rows[..]), HashMap::new()));
+    }
     let law_rows = normalize_labeled_temporal(&dataset.schema, &dataset.rows, x_field).map_err(Diagnostic::refused)?;
     let rewritten = dataset
         .rows
@@ -435,6 +473,10 @@ pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: 
     let grain_drop = (law.grain == XGrain::None).then_some(if x_ladder.time_unit_none() { GrainDrop::AuthoredNone } else { GrainDrop::ScaffoldBudget });
     let input = TimeInput { chart_id, family, x_field, time_unit, grain_drop, fill_gaps: false, fiscal_start: x_ladder.fiscal_start(), rewritten: rewritten.clone() };
     let mut domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
+    // A bar's tooltip detects its own grain over the rows' dates, which an authored `time_unit` does not change.
+    if family == "bar" && x_ladder.time_unit().is_some_and(|unit| unit != "none") {
+        domain.header_unit = Some(detect(&distinct)?);
+    }
     // Without a `labels.format`, the board's redefinition of the grain's `date_<grain>` name labels the axis
     // (`axis_time_format`); a line's datum date header takes it alone (`grain_format`); a scatter's keeps the grain's own text.
     let redefined = |unit: Option<TimeUnit>| redefined_grain_format(unit, formats);
@@ -512,6 +554,9 @@ impl TimeDomain {
     /// The grain a tooltip header names: the scaffold budget's drop leaves it to the header's own detection, an
     /// authored `time_unit: none` takes it away.
     pub fn header_grain(&self) -> Option<TimeUnit> {
+        if let Some(detected) = self.header_unit {
+            return detected;
+        }
         self.unit.filter(|_| self.grain_drop != Some(GrainDrop::AuthoredNone))
     }
 
@@ -544,6 +589,16 @@ impl TimeDomain {
             return None;
         }
         Some(ClockExtent { first: instants[0], last: instants[instants.len() - 1], absolute })
+    }
+
+    /// [`Self::clock_extent`] as the axis ladders it: an authored domain's span stands for the data's (`SubdaySource::extent` reads
+    /// the scale's own domain), where the tooltip header still reads the rows.
+    pub fn axis_clock_extent(&self) -> Option<ClockExtent> {
+        let extent = self.clock_extent()?;
+        Some(match self.pinned {
+            Some((lo, hi)) => ClockExtent { first: (lo * MS_PER_DAY).round() as i64, last: (hi * MS_PER_DAY).round() as i64, ..extent },
+            None => extent,
+        })
     }
 
     /// The tooltip header of a grainless axis over timed rows (`ClockHeader::of`): `None` for a grained axis, rows
@@ -597,7 +652,7 @@ impl ClockHeader {
 }
 
 /// `detect_time_unit` over the distinct x texts.
-fn detect(x: &[String]) -> Result<Option<TimeUnit>, Diagnostic> {
+pub fn detect(x: &[String]) -> Result<Option<TimeUnit>, Diagnostic> {
     let cells: Vec<Value> = x.iter().map(|text| Value::String(text.clone())).collect();
     crate::x_type::detect(&cells.iter().collect::<Vec<_>>()).map_err(Diagnostic::refused)
 }

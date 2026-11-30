@@ -158,7 +158,7 @@ impl LinearX {
             self.zero,
             self.nice,
             self.fit.then_some((self.tick_count, self.min_step)),
-            |pair| vega_fit::pad_domain(pair, pw, self.pad, self.transform),
+            |pair| d3rs::zoom::pad_domain(pair, pw, self.pad, self.transform),
         )
     }
 
@@ -689,7 +689,7 @@ impl LogAxis {
         let base = ax.log_base();
         let (lo, hi) = match ax.authored_continuous_domain() {
             Some((lo, hi)) => {
-                let padded = vega_fit::pad_domain((lo, hi), extent, pad, d3rs::scale::Transform::Log { base });
+                let padded = d3rs::zoom::pad_domain((lo, hi), extent, pad, d3rs::scale::Transform::Log { base });
                 if ax.scale.get("nice").and_then(Value::as_bool) == Some(true) {
                     ax.log_nice(padded)
                 } else {
@@ -697,7 +697,7 @@ impl LogAxis {
                 }
             }
             None => {
-                let (lo, hi) = vega_fit::pad_domain((data_min, data_max), extent, pad, d3rs::scale::Transform::Log { base });
+                let (lo, hi) = d3rs::zoom::pad_domain((data_min, data_max), extent, pad, d3rs::scale::Transform::Log { base });
                 if ax.scale.get("nice").and_then(Value::as_bool) == Some(false) {
                     (lo, hi)
                 } else {

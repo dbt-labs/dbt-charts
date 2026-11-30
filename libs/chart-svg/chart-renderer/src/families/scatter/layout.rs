@@ -3120,7 +3120,7 @@ pub(super) struct Fitted {
 pub(super) fn authored_y_domain(ax_y: &AxisStyle, plot_h: f64) -> Option<(f64, f64)> {
     let (lo, hi) = ax_y.coerced_continuous_domain()?;
     let pad = ax_y.scale.get("padding").and_then(Value::as_f64).unwrap_or(0.0);
-    let (lo, hi) = vega_fit::pad_domain((lo, hi), plot_h, pad, ax_y.transform());
+    let (lo, hi) = d3rs::zoom::pad_domain((lo, hi), plot_h, pad, ax_y.transform());
     Some(crate::families::cartesian::authored_domain_pair(ax_y, lo, hi))
 }
 
@@ -3165,7 +3165,7 @@ pub(super) fn unauthored_measure_domain(ax: &AxisStyle, data_lo: f64, data_hi: f
     let pad = ax.scale.get("padding").and_then(Value::as_f64).unwrap_or(0.0);
     let (lo, hi) = if ax.is_zero_false() { (data_lo, data_hi) } else { (data_lo.min(0.0), data_hi.max(0.0)) };
     let (lo, hi) = (ax.domain_min.unwrap_or(lo), ax.domain_max.unwrap_or(hi));
-    let (lo, hi) = vega_fit::pad_domain((lo, hi), extent, pad, ax.transform());
+    let (lo, hi) = d3rs::zoom::pad_domain((lo, hi), extent, pad, ax.transform());
     let rounds = ax.scale.get("nice").and_then(Value::as_bool).unwrap_or(layered || !ax.has_baked_edge());
     if !rounds || hi <= lo {
         (lo, hi)

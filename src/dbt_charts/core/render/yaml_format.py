@@ -1,93 +1,77 @@
-"""YAML render output format — resolved board YAML.
+"""YAML render output format: the board as re-compilable board YAML.
 
-Maps the dict produced by board_to_dict back to valid board YAML.
-The output can be re-compiled and rendered without a database connection.
+The engine writes the board as a document (`_engine.Format.Yaml`); this reads that tree and lays it out as board YAML whose
+queries are inline `values` rows, so the output can be fed back to the compiler and rendered without a warehouse. The host's
+part is only the spelling of the YAML.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import yaml
 
-from dbt_charts.core.compile.models.board.normalized import (
-    Board,
-    VariableValues,
-)
-from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
-from dbt_charts.core.render.board_to_dict import (
-    NO_ROW_CAP,
-    board_to_dict,
-    chart_to_dict,
-    clean_value,
-    kept_rows_phrase,
-)
+from dbt_charts.core.render.rows_cap import kept_rows_phrase
+
+Json = dict[str, Any]  # type-state: explicit_any — a parsed JSON document, read by key
 
 
 def _board_to_yaml_dict(
-    board_dict: dict[str, Any],
+    board: Json,
     truncation_notes: list[str],
-) -> dict[str, Any]:
-    """Convert a board_to_dict result into valid board YAML.
+    declared: set[str],
+) -> Json:
+    """The board YAML of one board of the document.
+
+    A chart placed more than once is declared where it is first placed and only named
+    after: every board of a file shares one set of chart names.
 
     Row-cap truncations can't live inside the document (an extra query key
     would break the round-trip re-compile contract), so they're reported as
     note strings appended to ``truncation_notes`` and emitted as comments.
     """
-    result: dict[str, Any] = {}
+    result: Json = {}
 
-    if board_dict.get("title"):
-        result["title"] = board_dict["title"]
+    if board.get("title"):
+        result["title"] = board["title"]
 
-    # Collect queries and charts from items
-    queries: dict[str, Any] = {}
-    charts: dict[str, Any] = {}
+    queries: Json = {}
+    charts: Json = {}
     layout_refs: list[Any] = []
 
-    for item in board_dict.get("items", []):
-        if item["type"] == "chart":
-            # A chart whose data failed carries no "chart" key at all. Emit it
-            # as a callout so the diagnostic survives into the document and the
-            # round-trip still re-compiles — a callout takes no `query`, which
-            # is what the failed chart no longer has.
-            if "_error" in item:
-                err = item["_error"]
-                chart_id = item["id"]
-                charts[chart_id] = {
-                    "type": "callout",
-                    "message": f"{err['code']}: {err['message']}",
-                    "style": {"tone": "negative"},
-                }
-                layout_refs.append(chart_id)
-                continue
-
-            chart = item["chart"]
-            chart_id = chart.get("id", "chart")
-            # None for a chart with no query at all (a callout). Emitting a
-            # `query:` for it — and a fabricated values entry to point at —
-            # makes the document fail to re-compile: the authored callout
-            # surface forbids `query`.
-            query_name = chart.get("query_name")
-
-            if query_name:
-                # Query: inline data via rows
-                data = item.get("data", [])
-                queries[query_name] = {"type": "values", "rows": clean_value(data)}
-                truncated = item.get("rows_truncated")
-                if truncated:
-                    truncation_notes.append(
-                        f"query {query_name} shows {kept_rows_phrase(truncated)}"
-                    )
-
-            # Chart definition
-            charts[chart_id] = chart_to_dict(item, query_name)
+    for item in board["items"]:
+        if item["type"] == "board":
+            layout_refs.append(
+                _board_to_yaml_dict(item["board"], truncation_notes, declared)
+            )
+            continue
+        chart_id = item["id"]
+        if chart_id in declared:
             layout_refs.append(chart_id)
-
-        elif item["type"] == "board":
-            # Nested board — inline as a sub-board in layout
-            nested = _board_to_yaml_dict(item["board"], truncation_notes)
-            layout_refs.append(nested)
+            continue
+        declared.add(chart_id)
+        # A chart that failed carries its error and no chart. Emit it as a callout so the
+        # diagnostic survives into the document and the round-trip still re-compiles: a
+        # callout takes no `query`, which is what the failed chart no longer has.
+        if "error" in item:
+            error = item["error"]
+            charts[chart_id] = {
+                "type": "callout",
+                "message": f"{error['code']}: {error['message']}",
+                "style": {"tone": "negative"},
+            }
+        else:
+            chart = item["chart"]
+            charts[chart_id] = chart
+            if "query" in chart:
+                queries[chart["query"]] = {"type": "values", "rows": item["data"]}
+                if "rows_truncated" in item:
+                    truncation_notes.append(
+                        f"query {chart['query']} shows "
+                        f"{kept_rows_phrase(item['rows_truncated'])}"
+                    )
+        layout_refs.append(chart_id)
 
     if queries:
         result["queries"] = queries
@@ -95,36 +79,45 @@ def _board_to_yaml_dict(
         result["charts"] = charts
     if layout_refs:
         result["rows"] = layout_refs
-
-    # Variables
-    if board_dict.get("variables"):
-        result["variables"] = clean_value(board_dict["variables"])
-
     return result
 
 
-def render_board_yaml(
-    board: Board,
-    results: ResolveDataProvider,
-    variables: VariableValues,
-    error_collector: list[Diagnostic] | None = None,
-    max_rows_per_query: int = NO_ROW_CAP,
-) -> str:
-    """Render a compiled board to resolved board YAML.
+def _variable_yaml(shown: Json, queries: Json) -> Json:
+    """A variable as the board declares it: its options as authored, a query's rows declared beside the
+    board's own queries, and its input only where the options or the default do not already say it (a
+    restated input is a warning)."""
+    variable: Json = {}
+    if "options" in shown:
+        variable["options"] = shown["options"]
+        if "options_rows" in shown:
+            name = variable["options"]["query"].removeprefix("queries.")
+            queries[name] = {"type": "values", "rows": shown["options_rows"]}
+    elif not isinstance(shown.get("default"), bool):
+        variable["input"] = shown["input"]
+    if "default" in shown:
+        variable["default"] = shown["default"]
+    return variable
 
-    Walks the layout tree, executes queries, resolves charts, and produces
-    valid board YAML where queries use `values:` with inline data rows.
-    The output can be fed back into `compile()` as valid input. A row cap
-    truncates the inline rows; every truncation is declared in a comment
-    header so the document is explicitly partial, never silently so.
-    """
-    board_dict = board_to_dict(
-        board, results, variables, error_collector, max_rows_per_query
-    )
+
+def board_yaml(document: str) -> str:
+    """The engine's board document as valid board YAML, each row-cap truncation declared in a
+    comment header so the output is explicitly partial, never silently so."""
+    tree = json.loads(document)
     truncation_notes: list[str] = []
-    yaml_dict = _board_to_yaml_dict(board_dict, truncation_notes)
-    document = yaml.safe_dump(
+    yaml_dict = _board_to_yaml_dict(tree, truncation_notes, set())
+    declared: Json = tree.get(
+        "variables", {}
+    )  # type-state: silent_fallback — the document omits an empty variables block
+    queries = yaml_dict.setdefault("queries", {})
+    variables = {
+        name: _variable_yaml(shown, queries) for name, shown in declared.items()
+    }
+    if not queries:
+        del yaml_dict["queries"]
+    if variables:
+        yaml_dict["variables"] = variables
+    body = yaml.safe_dump(
         yaml_dict, default_flow_style=False, sort_keys=False, allow_unicode=True
     )
     header = "".join(f"# rows truncated: {note}\n" for note in truncation_notes)
-    return header + document
+    return header + body

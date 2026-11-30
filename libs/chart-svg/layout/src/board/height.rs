@@ -82,6 +82,9 @@ pub struct Boxed {
     /// Whether an ancestor's row made the board this item sits in taller than the layout it measured: production sets the slot height
     /// through the tree (`_fix_slot_heights_in_tree`), and a card it does not re-render, a KPI, keeps its own height inside it.
     pub grown: bool,
+    /// How far above its drawn place sizing's frame puts it: sizing stacks a row of KPIs at the cards' static height, though the row draws at
+    /// what its cards need, so what follows it is drawn lower than sizing places it.
+    pub sized_dy: f64,
     pub board: Option<Vec<Option<Boxed>>>,
 }
 
@@ -288,7 +291,7 @@ fn finish(board: &Node, measured: &mut Measured, card_gap: f64) {
             finish(inner, planned, card_gap);
             slot.content = planned.height + details_chrome(inner);
         }
-        slot.content += slot.shift.body_dy;
+        slot.content += grown_by_shift(item, slot);
     }
     measured.layout = layout_extent(board, measured, gap);
     measured.height = board.band + measured.layout + board.chrome_height;
@@ -463,6 +466,16 @@ fn unshifted_content(d: &Drawn) -> f64 {
 fn held_shift(item: &Item, slot: &Slot) -> f64 {
     match (&item.content, &slot.board) {
         (Content::Board(inner), _) if inner.title != Title::Wraps => 0.0,
+        (Content::Chart(_), _) => grown_by_shift(item, slot),
+        _ => slot.shift.body_dy,
+    }
+}
+
+/// How much a chart's cell grows by its `cols` row's title shift: its body's `body_dy`, less the `title_dy` a plot takes inside its own
+/// height, where production draws the plot's title lower and its body shorter in the same cell.
+fn grown_by_shift(item: &Item, slot: &Slot) -> f64 {
+    match &item.content {
+        Content::Chart(chart) if chart.absorbs => slot.shift.body_dy - slot.shift.title_dy,
         _ => slot.shift.body_dy,
     }
 }
@@ -509,6 +522,17 @@ fn holds_only_tables(item: &Item) -> bool {
     let mut tables = Vec::new();
     collect(item, &mut tables);
     !tables.is_empty() && tables.iter().all(|&t| t)
+}
+
+/// The static height of the tallest KPI in an item that holds KPIs alone (`style.charts.kpi.default_height`).
+fn kpi_estimate(item: &Item) -> Option<f64> {
+    fn tallest(item: &Item) -> Option<f64> {
+        match &item.content {
+            Content::Chart(chart) => chart.estimate,
+            Content::Board(inner) => inner.items.iter().try_fold(0.0_f64, |tallest_so_far, item| Some(tallest_so_far.max(tallest(item)?))),
+        }
+    }
+    if holds_only_kpis(item) { tallest(item) } else { None }
 }
 
 /// Whether every chart in the item, at any depth, is a KPI, and there is at least one.
@@ -615,10 +639,15 @@ fn place(
         return vec![None; board.items.len()];
     }
     let mut row_height = 0.0;
+    let mut sized_dys = vec![0.0; items.len()];
     let rects = match board.kind {
-        Kind::Rows => rows_boxes(board, &items, room, gap),
+        Kind::Rows => {
+            let (rects, dys) = rows_boxes(board, &items, room, gap);
+            sized_dys = dys;
+            rects
+        }
         Kind::Cols => {
-            let (rects, row) = cols_boxes(board, &items, room, gap);
+            let (rects, row) = cols_boxes(board, &items, room, gap, authored_above);
             row_height = row;
             rects
         }
@@ -645,7 +674,7 @@ fn place(
     let row_shift = items.iter().map(|d| d.slot.shift.body_dy).fold(0.0, f64::max);
     let kpi_row = items.iter().all(|d| d.item.height.is_none() && holds_only_kpis(d.item));
     let mut boxed: Vec<Option<Boxed>> = vec![None; board.items.len()];
-    for (d, rect) in items.iter().zip(rects) {
+    for ((d, rect), sized_dy) in items.iter().zip(rects).zip(sized_dys) {
         let authored_here = authored_above || d.item.height.is_some();
         let nested = match (&d.item.content, &d.slot.board) {
             (Content::Board(inner), Some(inner_measured)) => {
@@ -683,20 +712,26 @@ fn place(
             }
             _ => None,
         };
+        // A KPI under an authored height is boxed at its family's static height, though its card draws at its own.
+        let box_height = match &d.item.content {
+            Content::Chart(chart) if chart.kpi && authored_above && board.kind == Kind::Rows => rect.height.min(chart.estimate.expect("a KPI's slot carries its static height")),
+            _ => rect.height,
+        };
         boxed[d.at] = Some(Boxed {
             x: rect.x,
             y: rect.y,
             width: rect.width,
-            height: rect.height,
+            height: box_height,
             shift: d.slot.shift,
             // A row of KPIs alone, none with an authored height, grows their containers and leaves each card at its own height;
             // beside anything else the row aligns and a card fills the cell.
             stretch: match (&d.item.content, board.kind) {
                 (Content::Chart(chart), Kind::Cols) if chart.content_sized && !kpi_row => 0.0,
-                (Content::Chart(_), Kind::Cols) => (row_height - row_shift - (d.slot.content - d.slot.shift.body_dy)).max(0.0),
+                (Content::Chart(_), Kind::Cols) => (row_height - row_shift - (d.slot.content - grown_by_shift(d.item, d.slot))).max(0.0),
                 _ => 0.0,
             },
             grown: grown_above,
+            sized_dy,
             board: nested,
         });
     }
@@ -746,11 +781,13 @@ fn drawn_cost(d: &Drawn) -> f64 {
 /// what is left, scaling down in proportion when it is short, and, when the
 /// board fills its box, sharing what is spare among those that can use it in
 /// proportion to their content.
-fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> Vec<Rect> {
+fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>, Vec<f64>) {
     let n = items.len();
     let room = room - gap * (n - 1) as f64;
     let specified = rows_specified(items, room);
-    let pinned: f64 = specified.iter().flatten().sum();
+    // Production divides the room by sizing's heights, where a row of KPIs counts its cards' static height though it draws at what its
+    // cards need: what it draws past that overflows the stack.
+    let pinned: f64 = items.iter().zip(&specified).filter_map(|(d, s)| s.map(|height| kpi_estimate(d.item).map_or(height, |estimate| height.min(estimate)))).sum();
     let remaining = (room - pinned).max(0.0);
     let auto_total: f64 = items
         .iter()
@@ -783,21 +820,29 @@ fn rows_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> Vec<Rect> {
         }
     }
     let mut y = 0.0;
-    items
+    let mut sized_dy = 0.0;
+    let mut dys = Vec::with_capacity(n);
+    let rects = items
         .iter()
+        .zip(&specified)
         .zip(heights)
-        .map(|(d, height)| {
+        .map(|((d, s), height)| {
             let rect = Rect::new(0.0, y, d.slot.width, height);
             y += height + gap;
+            dys.push(sized_dy);
+            if let (Some(drawn), Some(estimate)) = (s, kpi_estimate(d.item)) {
+                sized_dy -= (drawn - drawn.min(estimate)).max(0.0);
+            }
             rect
         })
-        .collect()
+        .collect();
+    (rects, dys)
 }
 
 /// Cols share one row height: the tallest authored height wins and overflows
 /// the room; otherwise the tallest content, capped at the room, or all of it
 /// when the board fills.
-fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>, f64) {
+fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64, authored_above: bool) -> (Vec<Rect>, f64) {
     let demand = cols_demand(items, room, |d| d.slot.content);
     let grown = grown_row(items, room);
     // Production's row law keeps a zero row when nothing asks for height (`sizing.py`), but a nested
@@ -815,7 +860,10 @@ fn cols_boxes(board: &Node, items: &[Drawn], room: f64, gap: f64) -> (Vec<Rect>,
     let rects = items
         .iter()
         .map(|d| {
-            let height = if holds_only_content_sized(d.item) {
+            // Under an authored height production leaves a nested board of KPIs alone at its cards' own height.
+            let height = if authored_above && matches!(d.item.content, Content::Board(_)) && holds_only_kpis(d.item) {
+                d.slot.content.min(row)
+            } else if holds_only_content_sized(d.item) {
                 row
             } else {
                 cell

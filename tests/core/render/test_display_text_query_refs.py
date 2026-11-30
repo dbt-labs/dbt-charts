@@ -18,7 +18,6 @@ from dbt_charts.core.render.board_resolve import (
     build_resolved_board,
     build_resolved_board_static,
 )
-from dbt_charts.core.render.board_to_dict import board_to_dict
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -313,15 +312,13 @@ rows:
     assert "Chart 'c' label references unknown query 'nope'" in result.errors[0].message
 
 
-def test_board_to_dict_carries_resolved_titles(
+def test_the_text_render_carries_resolved_titles(
     local_project: Callable[..., Project],
 ) -> None:
-    executor = _executor(_FULL, local_project)
-    out = board_to_dict(executor.board, executor, {})
-    assert out["title"] == "Q3 revenue $4.21m"
-    chart_titles = [item["chart"].get("title") for item in out["items"]]
-    assert "2 regions" in chart_titles
-    assert "Plan 4.2%" in chart_titles
+    out = _render(_FULL, local_project, "text").output
+    assert "# Q3 revenue $4.21m" in out
+    assert "## 2 regions (bar)" in out
+    assert "## Plan 4.2% (" in out
 
 
 def test_static_skeleton_keeps_raw_titles() -> None:

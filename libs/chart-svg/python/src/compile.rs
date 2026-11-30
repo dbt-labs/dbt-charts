@@ -177,7 +177,25 @@ enum Board<'a> {
     Text(&'a str),
 }
 
-/// `compile(files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql, named, markdown_metadata_table, chart_focus, text, anchor)`.
+/// What the host renders alone, if not the whole board: one chart, or one top-level layout item (a markdown fence).
+/// The compile narrows to it.
+#[pyclass(frozen, from_py_object, name = "Focus", module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub enum PyFocus {
+    Chart { name: String },
+    Item { index: usize },
+}
+
+impl PyFocus {
+    fn as_focus(&self) -> normalize::Focus<'_> {
+        match self {
+            Self::Chart { name } => normalize::Focus::Chart(name),
+            Self::Item { index } => normalize::Focus::Item(*index),
+        }
+    }
+}
+
+/// `compile(files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql, named, markdown_metadata_table, focus, text, anchor)`.
 ///
 /// `path` is `None` for a board with no project location, whose `text` is then required (and
 /// refused beside a path): it inherits no `meta.yml` and resolves no relative reference, unless
@@ -192,7 +210,7 @@ enum Board<'a> {
 /// `today` is `YYYY-MM-DD`. `sql` is the host's analyzer (`analyze_all(requests) -> outcomes`);
 /// without one a SQL query is refused. The GIL is released while compiling.
 #[pyfunction]
-#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, markdown_metadata_table=false, chart_focus=None, text=None, anchor=None))]
+#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, markdown_metadata_table=false, focus=None, text=None, anchor=None))]
 #[allow(clippy::too_many_arguments)]
 fn compile(
     py: Python<'_>,
@@ -210,7 +228,7 @@ fn compile(
     sql: Option<Py<PyAny>>,
     named: bool,
     markdown_metadata_table: bool,
-    chart_focus: Option<&str>,
+    focus: Option<PyFocus>,
     text: Option<&str>,
     anchor: Option<&str>,
 ) -> PyResult<CompiledBoard> {
@@ -265,7 +283,7 @@ fn compile(
             source_caches: &source_caches,
             named,
             markdown_metadata_table,
-            chart_focus,
+            focus: focus.as_ref().map(PyFocus::as_focus),
         };
         match &board {
             Board::At(path) => normalize::compile_or_refuse(&files, path, &host),
@@ -330,7 +348,7 @@ fn index(
             source_caches: &no_source_caches,
             named: false,
             markdown_metadata_table: false,
-            chart_focus: None,
+            focus: None,
         };
         normalize::compile_index(&files, &path, &host)
     });
@@ -348,6 +366,7 @@ fn index(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index, m)?)?;
     m.add_class::<CompiledBoard>()?;
+    m.add_class::<PyFocus>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add("CompileError", m.py().get_type::<CompileError>())?;
     Ok(())

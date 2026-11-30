@@ -34,16 +34,19 @@ const KEY_NAME_X: f64 = 14.0;
 const KEY_ENTRY_GAP: f64 = 16.0;
 const MIDDLE_DROP: f64 = 0.35;
 
-pub(super) fn refuse_shape(r: &ScatterResolved, overlays: &[OverlayLayer], shape: &Shape) -> Result<(), String> {
+pub(super) fn refuse_shape(r: &ScatterResolved, overlays: &[OverlayLayer], shape: &Shape) -> Result<(), Diagnostic> {
     let point = &r.style.point_mark;
     if r.style.frame == super::Frame::Full {
-        return match (&r.style.series_symbols, point.halo) {
-            (None, None) => Ok(()),
-            _ => Err(diagnostic::refuse!("scatter: `series_symbols` or `marks.point.halo` without `frame: range` is not supported")),
+        let what = match (&r.style.series_symbols, point.halo) {
+            (None, None) => return Ok(()),
+            (Some(_), None) => "`style.series_symbols`",
+            (None, Some(_)) => "`marks.point.halo`",
+            (Some(_), Some(_)) => "`style.series_symbols` and `marks.point.halo`",
         };
+        return Err(diagnostic::diag::err_scatter_frame_required(r.id.as_str(), what));
     }
     let axes = [("axis_x", &r.style.axis_x, "bottom"), ("axis_y", &r.style.axis_y, "left")];
-    let undrawn_axis = axes.iter().find_map(|&(name, ax, side)| undrawn_axis_key(ax, side).map(|key| format!("`{name}.{key}`")));
+    let undrawn_axis = axes.iter().find_map(|&(name, ax, side)| undrawn_axis_key(ax, side).map(|key| (name, key)));
     let unframed = [
         (!overlays.is_empty(), "`layers:`"),
         (r.multiples.is_some(), "`multiples:`"),
@@ -61,10 +64,10 @@ pub(super) fn refuse_shape(r: &ScatterResolved, overlays: &[OverlayLayer], shape
         (r.style.axis_y.mirror_requested("scatter")?, "`axis_y.mirror`"),
     ];
     if let Some((_, what)) = unframed.iter().find(|(hit, _)| *hit) {
-        return Err(diagnostic::refuse!("scatter: `frame: range` with {what} is not supported"));
+        return Err(diagnostic::diag::err_scatter_frame_shape(r.id.as_str(), *what));
     }
     match undrawn_axis {
-        Some(what) => Err(diagnostic::refuse!("scatter: `frame: range` with {what} is not supported")),
+        Some((name, key)) => Err(diagnostic::diag::err_scatter_frame_axis(r.id.as_str(), name, key)),
         None => Ok(()),
     }
 }
@@ -100,8 +103,8 @@ fn undrawn_axis_key(ax: &AxisStyle, side: &str) -> Option<&'static str> {
 /// The domain of a framed axis over the values `(lo, hi)`: d3's `nice` at count 10 over them,
 /// joined to zero unless the axis turns zero off. An authored pair must contain the values and
 /// already end on ticks.
-fn frame_domain(id: &str, name: &str, ax: &AxisStyle, (lo, hi): (f64, f64)) -> Result<(f64, f64), String> {
-    let refuse = |why: &str| Err(format!("chart {id}: `frame: range` needs a scale that ends on ticks, and {name} {why}"));
+fn frame_domain(id: &str, name: &str, ax: &AxisStyle, (lo, hi): (f64, f64)) -> Result<(f64, f64), Diagnostic> {
+    let refuse = |why: &str| Err(diagnostic::diag::err_scatter_frame_scale(id, name, why));
     let scale_num = |key: &str| ax.scale.get(key).and_then(Value::as_f64).filter(|v| *v != 0.0);
     if scale_num("padding").is_some() {
         return refuse("`scale.padding` pads it");
@@ -134,12 +137,11 @@ struct FramedAxis<'a> {
 }
 
 impl<'a> FramedAxis<'a> {
-    fn new(r: &ScatterResolved, ax: &'a AxisStyle, name: &str, (field, label): (&str, Option<&str>), values: &[f64]) -> Result<Self, String> {
+    fn new(r: &ScatterResolved, ax: &'a AxisStyle, name: &str, (field, label): (&str, Option<&str>), values: &[f64]) -> Result<Self, Diagnostic> {
         let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
         let domain = frame_domain(&r.id, name, ax, extent)?;
         if domain.0 == domain.1 {
-            let id = &r.id;
-            return Err(diagnostic::refuse!("scatter chart {id}: `frame: range` is not supported when {name} holds one value"));
+            return Err(diagnostic::diag::err_scatter_frame_one_value(r.id.as_str(), name));
         }
         Ok(FramedAxis {
             ax,
@@ -272,7 +274,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
     let x = FramedAxis::new(r, &r.style.axis_x, "axis_x", (&r.x, r.x_label.as_deref()), &reading(axis_rows, &r.x)?)?;
     let y = FramedAxis::new(r, &r.style.axis_y, "axis_y", (&r.y, r.y_label.as_deref()), &reading(axis_rows, &r.y)?)?;
     let point = &r.style.point_mark;
-    let halo = point.halo.ok_or_else(|| diagnostic::refuse!("scatter: `frame: range` with `marks.point.halo` unset is not supported (it rings every point in the canvas)"))?;
+    let halo = point.halo.ok_or_else(|| diagnostic::diag::err_scatter_frame_halo(r.id.as_str()))?;
     let radius = crate::common::symbol_radius(point.size);
     let category_scale = r.color.as_deref().and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
     let authored_symbols = r.style.series_symbols.as_deref().filter(|symbols| !symbols.is_empty());
@@ -280,20 +282,20 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
     let multi = bound.color_domain.len() > 1 || (category_scale.is_some() && authored_symbols.is_some() && !bound.color_domain.is_empty());
     let symbols = match (authored_symbols, multi) {
         (Some(symbols), true) => symbols,
-        (_, true) => return Err("scatter: a framed chart with several series needs `series_symbols`".into()),
+        (_, true) => return Err(diagnostic::diag::err_scatter_frame_symbols(r.id.as_str(), "has several series and no `series_symbols`")),
         (_, false) => &[],
     };
     // The board's color slot, so a value keeps its symbol across charts; with no plan, the rank by
     // average y, which orders the colors too so a series' color and symbol share a slot.
     let ranked = super::ranked_by_y(r, &bound.color_domain, r.whole_rows.as_deref().unwrap_or(&payload.rows));
     let own_order = ranked.as_deref().unwrap_or(&bound.color_domain);
-    let symbol_of = |name: &str| -> Result<SeriesSymbol, String> {
+    let symbol_of = |name: &str| -> Result<SeriesSymbol, Diagnostic> {
         let slot = match category_scale {
             Some(scale) => ::bind::category_colors::slot_for(scale, name, usize::MAX)?,
             None => own_order.iter().position(|d| d == name).ok_or_else(|| format!("internal error — {name:?} not in this chart's own color domain"))?,
         };
         symbols.get(slot).copied().ok_or_else(|| {
-            diagnostic::refuse!("scatter: a series past `series_symbols` is not supported ({name:?} takes slot {slot} of {} symbols)", symbols.len())
+            diagnostic::diag::err_scatter_frame_symbols(r.id.as_str(), format!("has a series that takes slot {slot} of {} `series_symbols`", symbols.len()))
         })
     };
     let ink_of = |s: &str| -> Result<String, String> {
@@ -314,7 +316,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
     let key_font = &r.legend.label.font;
     let key: Vec<(SeriesSymbol, &String, f64)> = if multi && r.legend.visible {
         if r.legend.position.edge != LegendEdge::Top {
-            return Err(diagnostic::refuse!("scatter: `frame: range` with a legend off the top edge is not supported").into());
+            return Err(diagnostic::diag::err_scatter_frame_key(r.id.as_str(), "a legend off the top edge"));
         }
         let legend = &r.legend;
         let undrawn = [
@@ -328,7 +330,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
             (legend.limit.is_some_and(|n| (n as usize) < bound.color_domain.len()), "limit"),
         ];
         if let Some((_, key)) = undrawn.iter().find(|(hit, _)| *hit) {
-            return Err(diagnostic::refuse!("scatter: `frame: range` with `legend.{key}` is not supported").into());
+            return Err(diagnostic::diag::err_scatter_frame_key(r.id.as_str(), format!("`legend.{key}`")));
         }
         let order = super::legend_entry_order(&r.legend, &bound.color_domain, None, ranked.as_deref())?;
         order
@@ -343,7 +345,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
     };
     if let Some(cap) = r.legend.label.max_width {
         if key.iter().any(|(_, _, w)| *w > cap) {
-            return Err(diagnostic::refuse!("scatter: `frame: range` with `legend.label.max_width` is not supported (a key name is wider than it)").into());
+            return Err(diagnostic::diag::err_scatter_frame_key(r.id.as_str(), "`legend.label.max_width` under a name wider than it"));
         }
     }
     let (title_font, key_size) = (&y.ax.title.font, key_font.size_or(11.0));
@@ -361,7 +363,7 @@ pub(super) fn layout(bound: &Bound, payload: &Payload, measure: &Measure) -> Res
     let title_w = if y.title_shown() { title_font.measure_weighted(fonts, &y.title, title_font.size_or(11.0))? } else { 0.0 };
     if key_w.max(title_w) > frame.avail_w() {
         let (what, w) = if key_w > title_w { ("the key", key_w) } else { ("the y-axis title", title_w) };
-        return Err(diagnostic::refuse!("scatter: `frame: range` with {what} wider than its card is not supported ({w:.0} px of {:.0})", frame.avail_w()).into());
+        return Err(diagnostic::diag::err_scatter_frame_key(r.id.as_str(), format!("{what} wider than its card ({w:.0} px of {:.0})", frame.avail_w())));
     }
     let title = FrameTitle::new(r.title.as_deref(), r.subtitle.as_deref(), r.style.title_font.as_ref(), r.title_style.as_ref(), frame.avail_w(), fonts)?;
     let mut diagnostics = title.truncations(&r.id);

@@ -46,3 +46,4 @@ pub mod time_format;
 pub mod topojson;
 pub mod vega_schemes;
 pub mod vega_symbol;
+pub mod zoom;

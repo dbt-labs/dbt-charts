@@ -153,12 +153,11 @@ rows:
 """
 
 
-def test_a_dbt_columns_format_reaches_the_engine_for_a_kpi_and_refuses_a_chart_axis(
+def test_a_dbt_columns_format_reaches_the_engine_for_a_kpi_and_a_chart_axis(
     tmp_path: Path,
 ) -> None:
     """The lineage-derived format is a query format the engine reads: a kpi cell prints
-    it, and a cartesian chart's axis, which the engine refuses a query-declared format
-    for, is drawn by the current renderer."""
+    it, and a cartesian chart's axis reads it as the axis format's column rung."""
     engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
     before = engine_router.routing_counts()
     meta = {"format": "currency"}
@@ -167,8 +166,8 @@ def test_a_dbt_columns_format_reaches_the_engine_for_a_kpi_and_refuses_a_chart_a
     assert ">$</tspan>" in kpi and "3,580,245" in kpi
     assert "3,580,245" not in _svg(tmp_path, "", meta={}, template=_KPI_BOARD)
     after = engine_router.routing_counts()
-    assert after["fallback"] == before["fallback"] + 1
-    assert after["engine"] == before["engine"] + 2
+    assert after["fallback"] == before["fallback"]
+    assert after["engine"] == before["engine"] + 3
 
 
 _MIXED_BOARD = """
@@ -206,15 +205,14 @@ rows:
 """
 
 
-def test_a_kpi_beside_a_refused_chart_still_prints_the_derived_format(
+def test_a_kpi_beside_a_bar_prints_the_derived_format(
     tmp_path: Path,
 ) -> None:
-    """The board falls back for its bar, and the kpi's cell, drawn by the engine either way,
-    takes the same derived format."""
+    """The engine draws the board's bar and its kpi's cell, both under the same derived format."""
     engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
     before = engine_router.routing_counts()["fallback"]
     svg = _svg(tmp_path, "", meta={"format": "currency"}, template=_MIXED_BOARD)
-    assert engine_router.routing_counts()["fallback"] == before + 1
+    assert engine_router.routing_counts()["fallback"] == before
     assert ">$</tspan>" in svg and "3,580,245" in svg
 
 
@@ -353,7 +351,7 @@ def _two_boards(
         all_queries=True,
         sources=env_sources(env),
     )
-    return tree, make_context(tree, plan, env)
+    return tree, make_context(plan, env)
 
 
 def test_a_name_only_a_nested_board_defines_fails_the_chart_in_every_placement(

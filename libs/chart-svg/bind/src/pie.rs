@@ -47,7 +47,7 @@ use column_types::{ColumnTypes, Dataset};
 use crate::label_template::{Scope, Template, Where, WhereError};
 use board_model::variable_value::{Atom, VariableValue};
 use d3rs::js_math::js_number_string;
-use crate::bound::{PieLink, TablePosition, CategoryExcess, Dominant, Empty, Failure, Family, Href, Listed, Pie, PieCenter, EmptyCard, PieLabel, PieLabeled, PieSlice, PieTable, SlicePatch, Table};
+use crate::bound::{SetterLink, TablePosition, CategoryExcess, Dominant, Empty, Failure, Family, Href, Listed, Pie, PieCenter, EmptyCard, PieLabel, PieLabeled, PieSlice, PieTable, SlicePatch, Table};
 use board_model::chart::conditional_formatting::Predicate;
 use board_model::style::axis::AxisLabelFontConditional;
 use board_model::style::marks::FontStyleConditional;
@@ -228,7 +228,7 @@ pub fn bind_pie(
     let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
     let aliases = crate::formats::aliases(&placed.style.formats);
     let formats = Formats::new(Some(&aliases));
-    let declared = declared_column_format(board, query, theta, formats, false)?;
+    let declared = declared_column_format(board, query, &[theta], formats, false)?;
     let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, None, &vote)?;
     let locale = active_number_locale();
     let extra = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.radial.labels.field_labels, board, query, rows, formats, placed.public_id) {
@@ -357,7 +357,7 @@ pub fn bind_pie(
         Some(caption) => Some(center(placed, donut, caption, declared.as_ref(), total, &vote, &locale)?),
         None => None,
     };
-    let link = link.zip(setter).map(|((template, _), (name, _))| PieLink {
+    let link = link.zip(setter).map(|((template, _), (name, _))| SetterLink {
         template: template.to_string(),
         held: held_value(run, name),
         recede_contrast: Some(&placed.style.charts.hover_emphasis).filter(|hover| hover.visible).map(|hover| hover.recede_contrast),
@@ -414,7 +414,7 @@ fn series_text(atom: &Atom) -> String {
 }
 
 /// The variable `name`'s held value as a link writes it, `None` when it holds nothing. A list or a date range is no series.
-fn held_value(run: &RunResult, name: &str) -> Option<String> {
+pub(crate) fn held_value(run: &RunResult, name: &str) -> Option<String> {
     match run.variables.get(name)? {
         VariableValue::One(atom) => Some(series_text(atom)).filter(|text| !text.is_empty()),
         VariableValue::Unset | VariableValue::Multiselect(_) | VariableValue::Daterange { .. } | VariableValue::EmptyRange => None,
@@ -425,7 +425,7 @@ fn held_value(run: &RunResult, name: &str) -> Option<String> {
 /// each series at its option's palette slot. Without a visible hover emphasis there is no way to show an entry
 /// unheld, and a color scale that does not seat every option cannot swatch them.
 #[allow(clippy::too_many_arguments)]
-fn legend_variable(placed: &Placed, board: &Board, run: &RunResult, color: Option<&str>, setter: Option<(&str, &str)>, magnitude_colored: bool, scale: Option<&CategoryColorScale>, rows: &[Map<String, Value>]) -> Result<Option<Variable>, Diagnostic> {
+pub(crate) fn legend_variable(placed: &Placed, board: &Board, run: &RunResult, color: Option<&str>, setter: Option<(&str, &str)>, magnitude_colored: bool, scale: Option<&CategoryColorScale>, rows: &[Map<String, Value>]) -> Result<Option<Variable>, Diagnostic> {
     let (Some(color), Some((name, _))) = (color, setter) else { return Ok(None) };
     let hover = &placed.style.charts.hover_emphasis;
     let Some(variable) = crate::links::choice_variable(&board.body, name).filter(|_| !magnitude_colored && hover.visible) else { return Ok(None) };

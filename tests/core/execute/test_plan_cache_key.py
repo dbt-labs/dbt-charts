@@ -42,6 +42,7 @@ def plan_with(declaration: dict[str, object]) -> QueryPlan:
         "week_start": 1,
         "fiscal_year_start_month": 1,
         "prefetch": [],
+        "default_view": [],
         "queries": {
             "q": {
                 "type": "sql",
@@ -70,7 +71,7 @@ def key_of(declaration: dict[str, object]) -> tuple[str, str, str]:
         engine_compile(None, content="title: hand built\n", project=env.project),
         plan_with(declaration),
     )
-    ctx = make_context(board, planned, env)
+    ctx = make_context(planned, env)
     return cache_key(ctx, "q", lambda: None)
 
 
@@ -157,6 +158,6 @@ def test_values_queries_differing_only_by_a_date_literal_key_apart() -> None:
             engine_compile(None, content="title: hand built\n", project=env.project),
             plan,
         )
-        return cache_key(make_context(board, planned, env), "q", lambda: None)
+        return cache_key(make_context(planned, env), "q", lambda: None)
 
     assert key("date") != key("string")

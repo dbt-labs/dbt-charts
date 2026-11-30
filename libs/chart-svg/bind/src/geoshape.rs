@@ -304,7 +304,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
     // row dropped when the value is the lookup column itself; else the native one is the value row then the lookup row.
     let aliases = crate::formats::aliases(&placed.style.formats);
     let formats = Formats::new(Some(&aliases));
-    let declared = declared_column_format(board, query, value_field, formats, false)?;
+    let declared = declared_column_format(board, query, &[value_field], formats, false)?;
     let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
     let tooltip_over = |values: &[f64]| column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, None, values);
     let describe = |affixed: bool, row: Option<&Map<String, Value>>, value: String| -> Result<String, Diagnostic> {
@@ -438,7 +438,7 @@ fn gradient_key(placed: &Placed, base: LegendStyleBase, title: &str, scale: &Con
     // (`apply_geo_choropleth_legend_endpoint_labels`); a nice scale keeps Vega's ticks. (Production's third case, `nice` unset
     // under a hidden legend, draws no legend.)
     let ends = authored_ends(&base).or_else(|| ((target.min.is_some() && target.max.is_some()) || target.nice == Some(false)).then(|| vec![scale.lo, scale.hi]));
-    Ok(Some(MapKey::Gradient(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false })))
+    Ok(Some(MapKey::Gradient(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false, format: None })))
 }
 
 /// The geoshape's legend: the board's `charts.key.legend` with the family's patch walked over it (production's `merge_legend`).

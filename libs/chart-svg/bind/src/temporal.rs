@@ -1380,6 +1380,32 @@ pub fn closest_pair<T: Clone>(days: &[(f64, T)]) -> Option<(T, T)> {
     (1..days.len()).min_by(|&i, &j| (days[i].0 - days[i - 1].0).total_cmp(&(days[j].0 - days[j - 1].0))).map(|at| (days[at - 1].1.clone(), days[at].1.clone()))
 }
 
+/// The board time locale's short month name (`%b`).
+pub fn month_abbr(m: u8) -> Result<String, String> {
+    Ok(crate::time_locale::active_time_locale()?.short_months[(m - 1) as usize].clone())
+}
+
+/// The single row Vega-Lite paints at a date under a time unit with no label expression: the grain's own default format, every
+/// bucket labeled (`type_inference.py`; pinned in `test_vl_probe.py::vl_default_temporal_format_by_grain`).
+pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, String> {
+    match tu {
+        TimeUnit::Year => Ok(format!("{y:04}")),
+        TimeUnit::YearQuarter => display_text::language::tr(
+            "time.year_quarter",
+            None,
+            &[("year", &format!("{y:04}")), ("n", &((m - 1) / 3 + 1).to_string())],
+        ),
+        TimeUnit::YearMonth => Ok(format!("{} {y:04}", month_abbr(m)?)),
+        TimeUnit::YearMonthDate => Ok(format!("{} {d:02}, {y:04}", month_abbr(m)?)),
+        // A week bucket starts on a Sunday, and Vega-Lite names it `%Y W%U`.
+        TimeUnit::YearWeek => {
+            let day = d3rs::calendar::days_from_civil(y, m, d);
+            let (y, m, d) = d3rs::calendar::civil_from_days(day - (day + 4).rem_euclid(7));
+            Ok(crate::time_format::AuthoredTimeFormat::parse("vega-lite", Some("%Y W%U"))?.expect("%Y W%U is a time format").text(y, m, d))
+        }
+    }
+}
+
 #[cfg(test)]
 mod bucket_tests {
     use super::*;

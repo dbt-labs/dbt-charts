@@ -18,7 +18,7 @@ from dbt_charts.core.diagnostics.codes_render import (
     WARN_POINT_MAP_OUT_OF_PROJECTION,
 )
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import layout_sizing, render
+from dbt_charts.core.render import engine_router, layout_sizing, render
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
 from dbt_charts.core.render.render_result import RenderResult
 
@@ -184,13 +184,18 @@ def test_an_unreachable_geo_source_fails_the_chart() -> None:
     def unreachable(url: str) -> bytes:
         raise OSError("connection refused")
 
+    before = engine_router.routing_counts()
     with geometry_fetcher_scope(unreachable):
         result = _render(
             _POPULATION,
             "type: map\n    geo:\n      source: https://example.test/none.json\n"
             "    projection: mercator\n    lookup: state_code\n    value: pop",
         )
+    after = engine_router.routing_counts()
 
+    # The engine drew the failure card itself: a fallback would draw the same error.
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
     (error,) = result.chart_errors
     assert error.code == ERR_GEO_SOURCE_UNAVAILABLE.code
     assert "https://example.test/none.json" in error.message
@@ -297,3 +302,59 @@ def test_a_point_map_beside_a_chart_in_a_cols_row_paints_in_the_png(
     pixels = list(map_half.getdata())
     inked = sum(pixel != (255, 255, 255) for pixel in pixels)
     assert inked > min_inked_share * len(pixels)
+
+
+_SHARED = {
+    "own": [
+        "type: geoshape",
+        "geo: us-states",
+        "lookup: state_code",
+        "value: pop",
+        "projection: mercator",
+    ],
+    "inherits": [
+        "type: geoshape",
+        "geo: us-states",
+        "lookup: state_code",
+        "value: pop",
+    ],
+    "basemap": [
+        "type: point_map",
+        "latitude: lat",
+        "longitude: lng",
+        "basemap:",
+        "  source: us-states",
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("own", "inherits"),
+        ("inherits", "own"),
+        ("own", "basemap"),
+        ("basemap", "own"),
+    ],
+)
+def test_maps_sharing_a_registered_source_draw_whether_or_not_they_author_a_projection(
+    first: str, second: str
+) -> None:
+    """One registry entry serves every chart naming the source, in either order."""
+
+    def chart(name: str, kind: str) -> str:
+        lines = "".join(f"    {line}\n" for line in _SHARED[kind])
+        return f"  {name}:\n    query: q\n{lines}"
+
+    board = (
+        "title: T\nqueries:\n  q:\n    type: values\n    rows:\n"
+        '      - {state_code: "9", pop: 742, lat: 40.7, lng: -74.0}\n'
+        '      - {state_code: "23", pop: 44, lat: 34.0, lng: -118.2}\n'
+        f"charts:\n{chart('a', first)}{chart('b', second)}cols:\n  - a\n  - b\n"
+    )
+    before = engine_router.routing_counts()
+    result = render_board_svg_result(board)
+    after = engine_router.routing_counts()
+    assert not result.chart_errors
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]

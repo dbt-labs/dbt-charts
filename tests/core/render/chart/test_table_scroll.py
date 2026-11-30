@@ -298,9 +298,7 @@ def test_an_image_or_pdf_export_fits_the_table_instead_of_scrolling(
     result = compile_board(_board("      column_layout: {freeze: 1}\n"))
     assert result.board is not None
     env = build_exec_env(local_project(Path.cwd()))
-    ctx = make_context(
-        result.board, plan_of(result.board, env, utc_now(), all_queries=True), env
-    )
+    ctx = make_context(plan_of(result.board, env, utc_now(), all_queries=True), env)
     rendered = renderer_module.render(result.board, ctx, Ledger(), format=fmt)
     assert not rendered.chart_errors
     (svg,) = converted
@@ -357,7 +355,6 @@ def test_an_export_sizes_the_slot_for_the_fitted_table(
         compiled = compile_board(yaml_text)
         assert compiled.board is not None
         ctx = make_context(
-            compiled.board,
             plan_of(compiled.board, env, utc_now(), all_queries=True),
             env,
         )

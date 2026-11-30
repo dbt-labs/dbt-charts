@@ -997,6 +997,14 @@ pub fn unknown_palette_message(name: &str, authored: &str) -> String {
     }
 }
 
+/// `warned_palette_name` with `recommended_palette_for`: the base of `authored` and the house palette recommended in its place,
+/// when the base is a discouraged ramp (a trailing variant, `:N` and `_r` are stripped first, in `palette()`'s order).
+pub fn warned_palette(authored: &str) -> Option<(String, &'static str)> {
+    let (name, _) = split_variants(authored);
+    let base = if name.contains(':') || name.ends_with("_r") { parse_reference(name).ok()?.0 } else { name.to_string() };
+    WARNED_RECOMMENDATIONS.iter().find(|(warned, _)| *warned == base).map(|(_, recommended)| (base, *recommended))
+}
+
 /// `palette_family`: the family of a palette reference, resolved the way `palette_list` resolves it.
 pub fn palette_family(authored: &str) -> Result<&'static str, PaletteError> {
     Ok(reference(authored)?.spine.family)

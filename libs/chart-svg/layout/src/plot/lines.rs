@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bind::bound::{self, Datum, EdgeInk, LineStyle, Mark, Orient, Pos, ScaleKind};
+use bind::bound::{self, x_edge_pad, Datum, EdgeInk, LineStyle, Mark, Orient, Pos, ScaleKind};
 use d3rs::shape::{area_path, area_segments, line_path, line_segments, stacked_area_path, stacked_area_path_horizontal};
 use d3rs::scale::Band;
 use d3rs::vega_symbol::VegaSymbol;
@@ -73,15 +73,6 @@ pub fn point_mark_reach(size: f64, halo_multiplier: f64, stroke_width: f64) -> f
 const HOVER_TARGET_SIZE: f64 = 320.0;
 /// A line layer's stroke when nothing measures density (`STROKE_FALLBACK_WIDTH`, the same constants file).
 const STROKE_FALLBACK_WIDTH: f64 = 2.5;
-/// The gap a continuous x range keeps between its end marks and the plot edge (`common.rs`: `x_edge_pad`).
-const X_EDGE_GAP_PX: f64 = 2.0;
-
-/// The pixels a continuous x range keeps off each plot edge around a mark of area `point_size`: its radius and
-/// two, so the gap holds whether or not the mark draws (`common.rs`: `x_edge_pad`, shared by scatter, line and area).
-pub fn x_edge_pad(point_size: f64) -> f64 {
-    VegaSymbol::radius(point_size) + X_EDGE_GAP_PX
-}
-
 pub use bind::plot::line_gaps::split_at_large_gaps;
 
 /// How many series the first layer draws: its datums name them 0 up, and a layer's own series follow.
@@ -206,16 +197,23 @@ impl Metrics {
         // plateau stands on its band edges, the plot's own.
         Ok(match plot.x().kind {
             ScaleKind::Point { .. } | ScaleKind::Plateau { .. } => Self { pad: 0.0, ..metrics },
+            // An authored `scale.padding` replaces the edge pad (`authored_x_padding`).
+            _ if style.x_padding != 0.0 => Self { pad: style.x_padding, ..metrics },
             _ => metrics,
         })
     }
 }
 
-/// The two edges of band `slot` of `count` unpadded bands across `width` px: where a plateau's datum stands.
-fn plateau_edges(count: usize, slot: usize, width: f64) -> (f64, f64) {
+/// The two edges of the plateau on band `slot` of `count` unpadded bands across `width` px, `share` of the band wide: where its datum stands.
+fn plateau_edges(count: usize, slot: usize, width: f64, share: f64) -> (f64, f64) {
     let bands = Band::new(count, [0.0, width], 0.0, 0.0, 0.5, false);
-    let (lo, hi) = band_step_edges(1.0);
+    let (lo, hi) = band_step_edges(share);
     (band_edge(&bands, slot, lo), band_edge(&bands, slot, hi))
+}
+
+/// Whether band `slot` of `count` has no room for a caption on `side`: the first band on the left, the last on the right.
+fn plateau_blocked(count: usize, slot: usize, side: &str) -> bool {
+    if side == "left" { slot == 0 } else { slot + 1 == count }
 }
 
 /// The base layer of a line plot and the datums of its panel `panel`.
@@ -281,9 +279,9 @@ fn x_ends(scale: &bound::Scale, metrics: Metrics, width: f64) -> Result<(f64, f6
 
 /// The box panel `panel`'s defined datums span on a plot of `size`, in plot coordinates, and how far the marks'
 /// ink reaches around it: a facet cell's ink is that box grown by the reach (`line/layout.rs`: the `ink.union` of
-/// the panel's own extent). `None` for a panel with no defined datum.
-pub fn ink_box(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size) -> Result<Option<(Bounds, f64)>, Diagnostic> {
-    let (layer, datums) = panel_of(plot, panel)?;
+/// the panel's own extent; a layer's marks are cell ink the same way, `layer` naming it). `None` for a panel with no defined datum.
+pub fn ink_box(plot: &bound::Plane, (index, panel): (usize, usize), metrics: Metrics, size: Size) -> Result<Option<(Bounds, f64)>, Diagnostic> {
+    let (layer, datums) = layer_of(plot, index, panel)?;
     let y = &linear(&plot.y()[plot.y_scale(layer, panel)], "y")?.domain;
     // x spans the shared scale's range ends (`geom_datum_x0..x1`); only y is the panel's own.
     let (from, to) = x_ends(plot.x(), metrics, size.width)?;
@@ -296,7 +294,11 @@ pub fn ink_box(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size) 
             None => span = Some(point),
         }
     }
-    span.map(|span| Ok((span, mark_reach(&layer.mark, metrics)?))).transpose()
+    let reach = match &layer.mark {
+        Mark::Dots(dots) => VegaSymbol::radius(dots.size),
+        mark => mark_reach(mark, metrics)?,
+    };
+    Ok(span.map(|span| (span, reach)))
 }
 
 /// How far the marks' ink reaches past the plot's top and bottom: Vega's fit unions the box the datums span, on the
@@ -436,16 +438,25 @@ fn shared_layer_reach(plot: &bound::Plane, width: f64) -> Result<f64, Diagnostic
 }
 
 /// [`edge_overhang`] of the line's stroke alone, the ink a side legend clears (`legendParams`' `xBounds` takes the line's
-/// scope group, whose points are bare marks). A layered plot clips its base line to the plot, so it reaches no further.
-pub fn stroke_overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size) -> Result<(f64, f64), Diagnostic> {
-    overhang(plot, panel, metrics, size, if plot.layers().len() > 1 { 0.0 } else { metrics.reach })
+/// scope group, whose points are bare marks). A layered plot clips its base line to the plot, so it reaches no further, but for a line
+/// layer colored by a field or a number: its paths are scope groups of their own, unclipped (`line/layout.rs`'s `x_bounds`).
+pub fn stroke_overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, left_strip: bool) -> Result<(f64, f64), Diagnostic> {
+    let colored_line_layer = plot.layers().iter().skip(1).any(|layer| {
+        matches!(layer.mark, Mark::Lines(_)) && (!plot.layer_gradients().is_empty() || layer.panels.iter().flatten().map(|datum| datum.series).collect::<std::collections::BTreeSet<_>>().len() > 1)
+    });
+    overhang(plot, panel, metrics, size, if plot.layers().len() > 1 && !(left_strip && colored_line_layer) { 0.0 } else { metrics.reach })
 }
 
 fn overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, ink: f64) -> Result<(f64, f64), Diagnostic> {
     let (layer, datums) = panel_of(plot, panel)?;
     if matches!(plot.x().kind, ScaleKind::Point { .. } | ScaleKind::Plateau { .. }) {
         let (first, last) = x_ends(plot.x(), metrics, size.width)?;
-        return Ok((x_overhang(ink, first), x_overhang(ink, size.width - last)));
+        // A disconnected plateau stands inside its band by the share it leaves out.
+        let inset = match (&plot.x().kind, &layer.mark) {
+            (ScaleKind::Plateau { domain, .. }, Mark::Lines(LineStyle { band_step: Some(step), .. })) => (1.0 - step.share) / 2.0 * size.width / domain.keys().len() as f64,
+            _ => 0.0,
+        };
+        return Ok((x_overhang(ink, first + inset), x_overhang(ink, size.width - last + inset)));
     }
     // Panels share one x scale: production's fit seats the ink at the shared domain's first and last instants (the
     // range's ends, or its middle for one instant), read over every panel's datums, not at the panel's own.
@@ -492,6 +503,12 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     // A plateau's datum is the pair of points on its band's two edges (`step_band.apply_step_band` doubles each
     // row); any other datum stands at its x.
     let plateau = matches!(x_kind, ScaleKind::Plateau { .. });
+    let disconnected = style.band_step.filter(|step| step.disconnected);
+    let share = style.band_step.map_or(1.0, |step| step.share);
+    let plateau_span = match (x_kind, disconnected) {
+        (ScaleKind::Plateau { domain, .. }, Some(step)) => Some(size.width / domain.keys().len() as f64 * step.share),
+        _ => None,
+    };
     if plateau && style.curve != d3rs::shape::Curve::StepAfter {
         return Err(diag::err_internal(format!("a plateau line drawn through {:?}, not `StepAfter`", style.curve)));
     }
@@ -499,7 +516,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
         let y = px(datum.y1);
         match (x_kind, &datum.x) {
             (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => {
-                let (lo, hi) = plateau_edges(domain.keys().len(), *slot, size.width);
+                let (lo, hi) = plateau_edges(domain.keys().len(), *slot, size.width, share);
                 Ok(vec![(lo, y), (hi, y)])
             }
             _ => Ok(vec![(x_at(plot.x(), &datum.x, metrics.pad, metrics.pad, size.width)?, y)]),
@@ -601,7 +618,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
         let xs: Vec<f64> = own.iter().map(|(_, _, _, (x, _))| *x).collect();
         let (runs, datum_runs): (Vec<Vec<(f64, f64)>>, Vec<Vec<&Datum>>) = if plateau {
             // Each row stands on two vertices of its band's edges, so a run holds its rows' datums twice over.
-            let runs = band_step_runs(cells, false);
+            let runs = band_step_runs(cells, disconnected.is_some());
             let mut rows = pair_datums.into_iter();
             let datums = runs.iter().map(|run| run.chunks(2).flat_map(|_| rows.next().into_iter().flat_map(|datum| [datum, datum])).collect()).collect();
             (runs, datums)
@@ -654,7 +671,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     // A path's link is its series' first datum's, in x order (`series_href`).
     let series_href = |series: usize| points.iter().find(|(own, ..)| *own == series).and_then(|(_, _, datum, _)| datum.href.as_ref());
     let wrap_series = |series: usize, node: Node| linked(series_href(series), style.link_open, node);
-    let line = |color: &str, width: f64| stroke_attrs(color, width, style.cap.as_str(), style.join.as_str());
+    let cap = style.band_step.map_or(style.cap.as_str(), |step| step.cap.as_str());
+    let line = |color: &str, width: f64| stroke_attrs(color, width, cap, style.join.as_str());
     // A series' own dash (`style.dashes`' strokeDash encoding) draws its halo and its line (`line/layout.rs`: `dash_of`); the mark's
     // authored dash is the line's alone. An empty list is a solid line.
     let series_dash = |series: usize| -> Option<String> {
@@ -665,7 +683,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     };
     let dashed = |series: usize, attrs: Attrs| match (&style.dash, series_dash(series)) {
         (_, Some(list)) => attrs.set("stroke-dasharray", list),
-        (bound::Dash::Authored(lengths), None) => attrs.set("stroke-dasharray", crate::dash::svg_value(lengths, false)),
+        (bound::Dash::Authored(lengths), None) => attrs.set("stroke-dasharray", crate::step_band::dasharray(lengths, plateau_span)),
         _ => attrs,
     };
 
@@ -1100,16 +1118,16 @@ fn annotation_maps<'a>(plot: &'a bound::Plane, panel: usize, metrics: Metrics, s
         }
         _ => return Err(diag::err_internal("annotations on a line whose x is neither a time, a number nor a text scale")),
     };
-    Ok(Some(annotation::Maps { x, pad: metrics.pad, y, tear: LineTear::on(plot, layer.y_scale), point: metrics.point, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then(|| annotation::Reserved { top: plot.support().is_none(), right: true }), reach }))
+    Ok(Some(annotation::Maps { x, pad: metrics.pad, y, layers: Vec::new(), tear: LineTear::on(plot, layer.y_scale), point: metrics.point, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then(|| annotation::Reserved { top: plot.support().is_none(), right: true }), reach }))
 }
 
 /// How far the plot's annotation text reaches past each edge of a plot of `size`: the room a fit-shape chart grows its margin by.
-pub fn annotation_ink(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, reach: annotation::Reach, (book, chart_id, canvas): (&FontBook, &str, &str)) -> Result<Insets, Diagnostic> {
+pub fn annotation_ink(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, reach: annotation::Reach, (book, chart_id, canvas): (&FontBook, &str, &str)) -> Result<(Insets, f64), Diagnostic> {
     // The overhang reads no id, so the chart's own scope stands in for the placement's.
     let scope = safe_scope(chart_id);
     match annotation_maps(plot, panel, metrics, size, reach, (book, chart_id, canvas, &scope))? {
         Some(maps) => annotation::overhang(&maps, plot.annotations(panel)),
-        None => Ok(Insets::ZERO),
+        None => Ok((Insets::ZERO, 0.0)),
     }
 }
 
@@ -1119,9 +1137,22 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
     let (LineStyle { labels: Some(labels), .. }, _) = edge_of(&layer.mark)? else { return Ok(None) };
     let scale = plot.y_scale(layer, panel);
     let y = &linear(&plot.y()[scale], "y")?.domain;
-    let at = |datum: &Datum| Ok((x_at(plot.x(), &datum.x, metrics.pad, metrics.pad, size.width)?, tear::down(LineTear::on(plot, scale).as_ref(), y, datum.y1, size.height)));
-    // Beside several series of its own a label takes its series' ink; a layer's series are not the line's.
-    let fills = (own_series(datums) > 1).then(|| plot.series().iter().map(|series| {
+    // A plateau's `left` and `right` captions anchor at their band's edge, except where its band is the domain's first or last,
+    // which has no room on that side and stands at the band's middle (`CaptionSpot::of`).
+    let at = |datum: &Datum| {
+        let x = match (&plot.x().kind, &datum.x, labels.position.as_str()) {
+            (ScaleKind::Plateau { domain, .. }, Pos::Band(slot), side @ ("left" | "right")) if !plateau_blocked(domain.keys().len(), *slot, side) => {
+                let (lo, hi) = plateau_edges(domain.keys().len(), *slot, size.width, 1.0);
+                if side == "left" { lo } else { hi }
+            }
+            _ => x_at(plot.x(), &datum.x, metrics.pad, metrics.pad, size.width)?,
+        };
+        Ok((x, tear::down(LineTear::on(plot, scale).as_ref(), y, datum.y1, size.height)))
+    };
+    // Beside several series of its own a label takes its series' ink, unless layers sit over the base (production keeps the neutral ink there);
+    // a layer's series are not the line's.
+    // A held view draws only the shown series' datums, but its labels still read the whole chart's series count.
+    let fills = (plot.layers().len() == 1 && own_series(datums) > 1 || (plot.view().is_some() && plot.series().len() > 1)).then(|| plot.series().iter().map(|series| {
         let ink = series.paint.rgba();
         dbt_charts_color::rgb01_to_hex(ink.0, ink.1, ink.2)
     }).collect());
@@ -1132,6 +1163,11 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
     let pair = cut_pair(y, edge_of(&layer.mark)?.1.is_some_and(|area| area.stacked));
     let labels = &bound::LineLabels { sites: labels.sites.iter().filter(|site| !is_past(pair, &datums[site.datum])).cloned().collect(), ..labels.clone() };
     let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, (book, chart_id))?;
+    let band_of = |datum: &Datum| match (&plot.x().kind, &datum.x) {
+        (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Some((*slot == 0, *slot + 1 == domain.keys().len())),
+        _ => None,
+    };
+    let late = late.banded(band_of, datums, labels, panel)?;
     let patched = |datum: &Datum| patches.get(&(datum.series, datum.row.0)).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
     Ok(Some(late.patched(patched, datums, labels, panel)))
 }
@@ -1237,7 +1273,10 @@ pub(crate) fn series_ink(plot: &bound::Plane, series: usize) -> Result<String, D
 pub fn layer_label_inks(plot: &bound::Plane, panel: usize, metrics: Option<Metrics>, size: Size, book: &FontBook) -> Result<Vec<scene::Bounds>, Diagnostic> {
     let mut inks = Vec::new();
     for (layer, marks) in plot.layers().iter().enumerate().skip(1) {
-        if let Some(labels) = &marks.labels {
+        // The captions of a layer the plot clip cuts are cut with it, so no fit reserves room for them, except over a scatter, a line or an
+        // area, whose fit production draws around them at the value's own place.
+        let over_points = matches!(plot.layers().first().map(|base| &base.mark), Some(Mark::Points { .. } | Mark::Lines(_) | Mark::Areas(_)));
+        if let Some(labels) = marks.labels.as_ref().filter(|_| over_points || !matches!(&marks.mark, Mark::Lines(style) if style.clip)) {
             let captions = layer_label_captions(plot, (layer, panel), metrics, size, book)?;
             inks.extend(crate::plot::layer_labels::inks(labels, &captions).into_iter().map(scene::Bounds::from));
         }
@@ -1302,7 +1341,7 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
     };
     let mut nodes = Vec::new();
     // A clipped layer's captions lie past its clipped group, unclipped.
-    let mut clipped_captions = Vec::new();
+    let mut outside_captions = Vec::new();
     for series in groups {
         let color = series_ink(plot, series)?;
         let stroke = ink_of(&style.ink, &color);
@@ -1408,7 +1447,7 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             let mut fill = Attrs::new().set("fill", color.as_str()).num("fill-opacity", area.opacity).num("stroke-opacity", 0.0).num("opacity", 1.0);
             // A clipped pile is cut at the plot rect where it leaves it, never squeezed onto the edge.
             let leaves = spans.iter().flatten().any(|&(_, top, bottom)| [top, bottom].iter().any(|v| *v < 0.0 || *v > if horizontal { size.width } else { size.height }));
-            if let (true, true, Some((scope, defined))) = (area.clip, leaves, clip.as_mut()) {
+            if let (true, true, Some((scope, defined))) = (area.clip && !style.clip, leaves, clip.as_mut()) {
                 let id = crate::knockout::plot_clip_id(scope, 0);
                 if !std::mem::replace(*defined, true) {
                     nodes.push(crate::knockout::plot_clip(&id, (size.width, size.height)));
@@ -1456,8 +1495,10 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             group.extend(inline.map(|attrs| Node::path(Role::Chrome, d, attrs)));
             nodes.push(connected_group("line", "layer_1_marks", group));
         }
-        if !points.is_empty() {
-            let hovers = points.iter().map(|(datum, at)| Ok((if band.is_some() { hover_label(plot, panel, datum)? } else { datum.tooltip.text() }, color.as_str(), *at, datum.href.as_ref().filter(|_| style.band_step.is_none())))).collect::<Result<Vec<_>, Diagnostic>>()?;
+        // A datum the clip cuts draws no point, hover or caption (`line_layer_marks`' `outside`).
+        let cut = |datum: &Datum| style.cut.is_some_and(|(lo, hi)| !(lo..=hi).contains(&datum.y1));
+        if points.iter().any(|(datum, _)| !cut(datum)) {
+            let hovers = points.iter().filter(|(datum, _)| !cut(datum)).map(|(datum, at)| Ok((if band.is_some() { hover_label(plot, panel, datum)? } else { datum.tooltip.text() }, color.as_str(), *at, datum.href.as_ref().filter(|_| style.band_step.is_none())))).collect::<Result<Vec<_>, Diagnostic>>()?;
             if let Some(size) = point {
                 let radius = VegaSymbol::radius(size);
                 let ring = style.ring.as_deref().map(|interior| (interior, width));
@@ -1472,7 +1513,8 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             captions.retain(|caption| datums[caption.datum].series == series);
             crate::plot::layer_labels::warn_crowded(chart_id, layer - 1, labels, &captions);
             let painted = crate::plot::layer_labels::nodes(labels, &captions, style.link_open, (ground.0, &annotation::DataMark::plot_marks(ground.1)))?;
-            if style.clip { clipped_captions.extend(painted) } else { nodes.extend(painted) }
+            // Over a scale of its own the captions are cut with the marks; over a floored shared scale they stand outside the clip.
+            if style.clip && plot.y_scale(marks, panel) < plot.layer_scales_from() { outside_captions.extend(painted) } else { nodes.extend(painted) }
         }
     }
     if style.clip && marks.labels.is_some() && datums.iter().any(|datum| datum.series != datums[0].series) {
@@ -1482,7 +1524,7 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
         Some((scope, defined)) if style.clip => crate::knockout::plot_clipped(scope, (size.width, size.height), defined, nodes),
         _ => nodes,
     };
-    nodes.extend(clipped_captions);
+    nodes.extend(outside_captions);
     Ok(nodes)
 }
 
@@ -1496,6 +1538,10 @@ fn layer_line_at<'a>(plot: &'a bound::Plane, (marks, panel): (&'a bound::MarkLay
     let y = &linear(&plot.y()[scale], "y")?.domain;
     let torn = LineTear::on(plot, scale);
     let horizontal = plot.orient() == Orient::Horizontal;
+    // A line layer on a scale of its own that the plot clip cuts keeps its marks where the scale puts them (`own_floor` of `paint_layer_marks`).
+    // A layer cut at a pair of its own (a normalized stack's) keeps its true vertices too.
+    let unclamped = matches!(&marks.mark, Mark::Lines(style) | Mark::Areas(bind::bound::AreaStyle { edge: style, .. }) if style.cut.is_some() || scale >= plot.layer_scales_from());
+    let clamp = move |value: f64, extent: f64| if unclamped { value } else { value.clamp(0.0, extent) };
     let band = matches!(plot.x().kind, ScaleKind::Band(_)).then(|| band_of(plot, panel, if horizontal { size.height } else { size.width }).map(|(band, _)| band)).transpose()?;
     Ok(move |datum: &Datum| {
         let along = match (&datum.x, &band) {
@@ -1505,7 +1551,7 @@ fn layer_line_at<'a>(plot: &'a bound::Plane, (marks, panel): (&'a bound::MarkLay
             (other, Some(_)) => return Err(diag::err_internal(format!("a line over bars at x {other:?}"))),
         };
         let value = datum.y1;
-        Ok(if horizontal { ((fraction(y, value) * size.width).clamp(0.0, size.width), along) } else { (along, tear::down(torn.as_ref(), y, value, size.height).clamp(0.0, size.height)) })
+        Ok(if horizontal { (clamp(fraction(y, value) * size.width, size.width), along) } else { (along, clamp(tear::down(torn.as_ref(), y, value, size.height), size.height)) })
     })
 }
 
@@ -1527,7 +1573,7 @@ mod tests {
     #[test]
     fn plateaus_tile_the_plot_edge_to_edge() {
         for (count, slot, width, edges) in [(4, 0, 400.0, (0.0, 100.0)), (4, 3, 400.0, (300.0, 400.0)), (8, 5, 471.0, (294.375, 353.25)), (1, 0, 300.0, (0.0, 300.0))] {
-            assert_eq!(plateau_edges(count, slot, width), edges, "band {slot} of {count} across {width}");
+            assert_eq!(plateau_edges(count, slot, width, 1.0), edges, "band {slot} of {count} across {width}");
         }
     }
 }

@@ -6,11 +6,12 @@
 //! `datum.value`, `datum.label` and `datum.index` (`i / (n - 1 || 1)`), and paints `(line + '').trim()` for each
 //! line of the result: `null` and `undefined` paint nothing, an array paints one line per element.
 //!
-//! Three failures exist. [`EvalError::Unknown`]: Vega's compiler rejects the expression (production reports
+//! Four failures exist. [`EvalError::Unknown`]: Vega's compiler rejects the expression (production reports
 //! `ERR-INTERNAL`). [`EvalError::Throws`]: the generated code throws while painting (a bar paints no marks,
-//! `ERR-CHART-PAINTED-NO-MARKS`; the other families refuse). [`EvalError::Unmodeled`]: the expression reads state of
-//! the view Vega evaluates it in that this engine does not carry (`item.bounds`, `item.mark.items`, an axis no
-//! family laid out); the view it does carry is [`view`].
+//! `ERR-CHART-PAINTED-NO-MARKS`; a line, area or scatter is `ERR-LABELS-EXPR-LIMIT`). [`EvalError::Limit`]: a cap of this
+//! evaluator, or view state it does not carry (`item.bounds`, `item.mark.items`, an axis no family laid out), which production's
+//! own evaluator reaches the same way: `ERR-LABELS-EXPR-LIMIT`; the view it does carry is [`view`]. [`EvalError::Unmodeled`]: a
+//! failure of the board zone's clock, refused by name.
 //!
 //! `d3rs::js_date` is the interpreter's JavaScript `Date`. chart-renderer's `labels_expr.rs` keeps only the
 //! payload glue and the autosize-fit passes.
@@ -105,7 +106,7 @@ impl Expr {
         let reads_item = self.node.reads_item();
         if reads_item {
             match view::item_begin(self.axis, &tick.value) {
-                Err(EvalError::Unmodeled(_)) if view::discovering() => return Ok(vec![String::new()]),
+                Err(EvalError::Unmodeled(_) | EvalError::Limit(_)) if view::discovering() => return Ok(vec![String::new()]),
                 other => other?,
             }
         }
@@ -115,7 +116,7 @@ impl Expr {
         }
         let out = match evaluated {
             // The view is still being collected: what a read of it throws is not yet what Vega's would.
-            Err(EvalError::Throws(_) | EvalError::Unmodeled(_)) if view::discovering() => return Ok(vec![String::new()]),
+            Err(EvalError::Throws(_) | EvalError::Unmodeled(_) | EvalError::Limit(_)) if view::discovering() => return Ok(vec![String::new()]),
             other => other?,
         };
         let line = |v: &Val| -> Res<String> {
@@ -150,14 +151,17 @@ impl Expr {
 pub const THROWS_MARK: &str = "labels.expr throws on ";
 /// The prefix of a [`describe`]d compile failure, which carries the expression and the compiler's reason between [`EXPR_SEP`].
 pub const COMPILER_MARK: &str = "labels.expr fails Vega's compiler: ";
+/// The prefix of a [`describe`]d limit of this evaluator, which [`recode`] raises as `ERR-LABELS-EXPR-LIMIT`.
+pub const LIMIT_MARK: &str = "labels.expr limit: ";
 const EXPR_SEP: char = '\u{1f}';
 
-/// A human reading of a failure of the expression `src`, naming where it happened. [`recode`] turns the first two back into the
+/// A human reading of a failure of the expression `src`, naming where it happened. [`recode`] turns a throw, a rejection and a limit back into the
 /// diagnostics production raises for them.
 pub fn describe(e: &EvalError, at: &str, src: &str) -> String {
     match e {
         EvalError::Throws(what) => format!("{THROWS_MARK}{at}: {what}"),
         EvalError::Unknown(what) => format!("{COMPILER_MARK}{src}{EXPR_SEP}{what}"),
+        EvalError::Limit(what) => format!("{LIMIT_MARK}{what}"),
         EvalError::Unmodeled(refusal) => refusal.clone(),
     }
 }
@@ -190,6 +194,11 @@ pub fn speak_tick(scale: &'static str, src: &str, spec: Option<&str>, value: f64
     speak_value(scale, src, value, &label, index, count, &env())
 }
 
+/// A time tick's text under `expr`: `datum.value` the instant (milliseconds), `datum.label` its own text.
+pub fn speak_instant(expr: &Expr, ms: f64, label: &str, index: usize, count: usize) -> Result<String, Diagnostic> {
+    expr.eval(&Tick::at(index, count, Val::Date(ms), label), &env()).map_err(|e| raised(describe(&e, &format!("the tick {ms}"), expr.src())))
+}
+
 /// An expression the compiler rejects: `reason` is the message of a plain `Error`, or of the named class (`RangeError: ...`).
 pub fn rejected(expr: &str, reason: &str) -> Diagnostic {
     diag::err_axis_labels_expr_rejected(expr, reason)
@@ -206,7 +215,7 @@ pub fn painted_no_marks(card_width: f64, chart_id: serde_json::Value, row_count:
 /// inside its scenegraph), which is not drawn here.
 pub fn throw_diagnostic(family: &str, no_marks: impl FnOnce() -> Diagnostic) -> Diagnostic {
     match family {
-        "line" | "area" | "scatter" => Diagnostic::refused(diagnostic::refuse!("{family}: a labels.expr that throws on an axis label is not supported")),
+        "line" | "area" | "scatter" => diag::err_labels_expr_limit(format!("{family}: a labels.expr that throws on an axis label")),
         _ => no_marks(),
     }
 }
@@ -220,12 +229,23 @@ pub fn compile(src: &str) -> Result<(), Diagnostic> {
     }
 }
 
+/// The failure of an expression, [`describe`]d, as the diagnostic it is: a limit of the evaluator is raised as its code here (as [`recode`] does), the rest stays the refusal
+/// the family's own boundary recodes.
+pub fn raised(described: String) -> Diagnostic {
+    match described.find(LIMIT_MARK) {
+        Some(at) => diag::err_labels_expr_limit(described[at + LIMIT_MARK.len()..].trim_end()),
+        None => Diagnostic::refused(described),
+    }
+}
+
 /// The diagnostic production raises for a refusal that carries a [`describe`]d failure: a throw while painting is
 /// whatever the chart's family makes of it (`throws`), a rejected expression is [`rejected`].
 pub fn recode(d: Diagnostic, throws: impl FnOnce() -> Diagnostic) -> Diagnostic {
     let text = d.to_string();
     if text.contains(THROWS_MARK) {
         throws()
+    } else if let Some(at) = text.find(LIMIT_MARK) {
+        diag::err_labels_expr_limit(text[at + LIMIT_MARK.len()..].trim_end())
     } else if let Some(at) = text.find(COMPILER_MARK) {
         let (expr, reason) = text[at + COMPILER_MARK.len()..].split_once(EXPR_SEP).expect("a compile failure names its expression");
         rejected(expr, reason)
@@ -460,7 +480,7 @@ impl Node {
                         _ => true,
                     };
                     if !ok {
-                        return Err(EvalError::Unmodeled(diagnostic::refuse!("labels.expr reading {path}.{name} is not supported")));
+                        return Err(EvalError::Limit(format!("labels.expr reading {path}.{name}")));
                     }
                 }
                 base.eval(datum)?.property(&key.eval(datum)?)?

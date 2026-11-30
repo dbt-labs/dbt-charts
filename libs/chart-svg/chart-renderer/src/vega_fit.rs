@@ -20,7 +20,6 @@
 //!    outside the padded view and get clamped back to it.
 
 use crate::labels_expr::FitPlan;
-use ::layout::zoom::lift_ground;
 use ::layout::plot::tilt::{fits_flat, max_pair, pick_tilt};
 use d3rs::scale::Transform;
 
@@ -70,20 +69,6 @@ pub fn vl_x_label_anchor(angle: f64, orient_bottom: bool) -> (&'static str, &'st
 /// against `vegalite_to_svg` at 28 angles per orient.
 pub fn vl_y_label_anchor(angle: f64, orient_left: bool) -> (&'static str, &'static str) {
     svg_names(tilted_y_anchor(angle, orient_left))
-}
-
-/// Vega's `padDomain` (vega-encode, over vega-util's `zoomLinear`, `zoomLog`,
-/// `zoomPow` and `zoomSymlog`): the domain widened about its center, in the
-/// scale's lifted space, so its ends sit `pad` pixels inside a range `pw` wide.
-pub fn pad_domain((lo, hi): (f64, f64), pw: f64, pad: f64, transform: Transform) -> (f64, f64) {
-    if pad <= 0.0 {
-        return (lo, hi);
-    }
-    let (lift, ground) = lift_ground(transform, lo);
-    let frac = pw / (pw - 2.0 * pad);
-    let (d0, d1) = (lift(lo), lift(hi));
-    let center = (d0 + d1) / 2.0;
-    (ground(center + (d0 - center) * frac), ground(center + (d1 - center) * frac))
 }
 
 /// An ordinal category axis's label layout: the tilt angle and, when every
@@ -349,21 +334,6 @@ mod tests {
             "/../../../src/dbt_charts/core/render/fonts"
         ))
         .expect("shipped fonts load")
-    }
-
-    /// vega-util's `zoomLinear`/`zoomLog`/`zoomPow`/`zoomSymlog` at `frac = 100 / (100 - 2 * 10)`,
-    /// run in node.
-    #[test]
-    fn pad_domain_zooms_in_the_scale_s_lifted_space() {
-        let pad = |domain, transform| pad_domain(domain, 100.0, 10.0, transform);
-        assert_eq!(pad((0.0, 10.0), Transform::Identity), (-1.25, 11.25));
-        assert_eq!(pad((1.0, 100.0), Transform::Log { base: 10.0 }), (0.562341325190349, 177.82794100389242));
-        assert_eq!(pad((-100.0, -1.0), Transform::Log { base: 10.0 }), (-177.82794100389242, -0.562341325190349));
-        assert_eq!(pad((2.0, 10.0), Transform::Pow(2.0)), (-2.8284271247461903, 10.583005244258363));
-        assert_eq!(pad((0.0, 100.0), Transform::Pow(0.5)), (-1.5625, 126.5625));
-        assert_eq!(pad((-99.0, 99.0), Transform::Symlog(1.0)), (-315.22776601683825, 315.22776601683825));
-        assert_eq!(pad((0.0, 50.0), Transform::Symlog(2.0)), (-1.0053957239293634, 76.14028882216344));
-        assert_eq!(pad_domain((0.0, 10.0), 100.0, 0.0, Transform::Log { base: 10.0 }), (0.0, 10.0));
     }
 
     fn tilting_labels(weight: serde_json::Value) -> crate::common::AxisLabels {

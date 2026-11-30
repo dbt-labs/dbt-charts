@@ -119,6 +119,33 @@ struct Rider {
     /// (Python's `Diagnostic.fix`, which `WARN-AREA-UNSTACKED-READS-AS-STACKED` sets per occurrence).
     #[serde(skip_serializing_if = "Option::is_none")]
     fix: Option<String>,
+    /// The host step whose failure the warehouse's text came back from, which leads that text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<Operation>,
+}
+
+/// The host step a failed query was run through, whose own wording leads the warehouse's text on the error card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    FileSource,
+}
+
+impl Operation {
+    /// The wire name a host sends and [`Operation::lead`]'s wording is keyed by.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "file_source" => Some(Self::FileSource),
+            _ => None,
+        }
+    }
+
+    /// The words ahead of the warehouse's text.
+    pub fn lead(self) -> &'static str {
+        match self {
+            Self::FileSource => "File-source execution failed: ",
+        }
+    }
 }
 
 /// A location in the board model, one segment per key or index.
@@ -231,6 +258,18 @@ impl Diagnostic {
         self.rider.as_deref().and_then(|rider| rider.cause.as_ref())
     }
 
+    /// The host step whose failure this is, when its text leads the warehouse's.
+    pub fn operation(&self) -> Option<Operation> {
+        self.rider.as_deref().and_then(|rider| rider.operation)
+    }
+
+    /// This error as the failure of `operation`: its message is the operation's lead over the `detail` param, whatever
+    /// the code's template says; the code, which a caller classifies by, stays.
+    pub fn during(mut self, operation: Operation) -> Self {
+        self.rider_mut().operation = Some(operation);
+        self
+    }
+
     fn rider_mut(&mut self) -> &mut Rider {
         self.rider.get_or_insert_with(|| Box::new(Rider::default()))
     }
@@ -289,6 +328,12 @@ impl Diagnostic {
     pub fn message(&self) -> Result<String, MessageError> {
         if let Some(cause) = self.cause() {
             return cause.message();
+        }
+        if let Some(operation) = self.operation() {
+            let Some(Value::String(detail)) = self.params.get("detail") else {
+                return Err(MessageError::UnknownCode(self.code));
+            };
+            return Ok(format!("{}{detail}", operation.lead()));
         }
         let code = self
             .registered()

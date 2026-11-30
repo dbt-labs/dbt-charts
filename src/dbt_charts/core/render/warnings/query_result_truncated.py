@@ -18,24 +18,29 @@ from dbt_charts.core.render.warnings.base import WarningContext
 # A result built from {{ queries.X.cache }} upstreams keeps a row count that says
 # nothing about the cut (a count(*) keeps one row), and a warm hit cannot tell
 # whether the cut was its own or an upstream's, so this names what it reads.
-_COMPOSED_MESSAGE_TEMPLATE = (
-    "{subject}: query {query_name!r} is built from {upstreams}, and its data "
-    "was cut by the {reason} limit, so the values shown are incomplete."
+_COMPOSED_DETAIL = (
+    "query {query_name!r} is built from {upstreams}, and its data was cut by the "
+    "{reason} limit, so the values shown are incomplete."
+)
+_PLAIN_DETAIL = (
+    "query result exceeded the {reason} limit; truncated to {kept_row_count} rows."
 )
 
 
 def _message(subject: str, truncation: TruncationInfo) -> str:
-    if truncation.upstreams:
-        return _COMPOSED_MESSAGE_TEMPLATE.format(
-            subject=subject,
+    detail = (
+        _COMPOSED_DETAIL.format(
             query_name=truncation.query_name,
             upstreams=", ".join(repr(name) for name in truncation.upstreams),
             reason=truncation.reason,
         )
+        if truncation.upstreams
+        else _PLAIN_DETAIL.format(
+            reason=truncation.reason, kept_row_count=truncation.kept_row_count
+        )
+    )
     return WARN_QUERY_RESULT_TRUNCATED.message_template.format(
-        subject=subject,
-        reason=truncation.reason,
-        kept_row_count=truncation.kept_row_count,
+        subject=subject, detail=detail
     )
 
 

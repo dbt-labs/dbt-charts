@@ -172,6 +172,11 @@ pub struct Chart {
     pub in_cols: bool,
     /// Whether a `grid` layout holds it, which sizes a KPI cell by the board's default KPI height alone. The board tree sets it; facts state `false`.
     pub in_grid: bool,
+    /// The family's static slot height at the board's style, which sizing's box keeps for a KPI beside an authored height; `None` for a chart whose slot is not asked.
+    pub estimate: Option<f64>,
+    /// Whether a plot takes its `cols` row's title shift inside its own height (production's plot draws its title lower and its
+    /// body shorter in the same cell), where every other family's cell grows by it.
+    pub absorbs: bool,
     /// Whether a tab pane holds it ([`board_model::board::layout::Placement::pane`]). The board tree sets it; facts
     /// state `false`.
     pub in_pane: bool,

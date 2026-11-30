@@ -15,15 +15,8 @@ Banned: compile.resolve.chart.channel, compile.resolve.style.palette,
         (to_padding_style) and compile.support_table
         (apply_measure_format_to_support_table, resolved_axis_style).
 
-Scanned root: all of render/, not just render/chart/ — except
-render/terminal.py and render/terminal_charts.py. That pair renders a
-*normalized* Chart directly (dct's terminal/CLI preview), never constructing
-or receiving a Resolved* chart at all; the reach-back rule ("was this value
-available before Resolved* was constructed?") has no Resolved* to apply
-against there, so it is a structurally different, out-of-scope rendering
-surface rather than a tracked exception to this guard. Every other file in
-render/ is Resolved*-consuming and fully in scope, with no allowlist: any
-banned import anywhere else fails immediately.
+Scanned root: all of render/, not just render/chart/, with no allowlist: any
+banned import anywhere fails immediately.
 """
 
 from __future__ import annotations
@@ -36,11 +29,6 @@ from ...._paths import DBT_CHARTS_PKG_DIR
 _RENDER_ROOT = DBT_CHARTS_PKG_DIR / "core" / "render"
 _CHART_ROOT = _RENDER_ROOT / "chart"
 _EMITTERS_DIR = _CHART_ROOT / "emitters"
-
-# render/terminal.py + render/terminal_charts.py: pre-resolution normalized-Chart
-# preview surface — see module docstring. Excluded from the banned-import scan
-# by relative path from _RENDER_ROOT.
-_OUT_OF_SCOPE_RELPATHS = frozenset({"terminal.py", "terminal_charts.py"})
 
 # Banned compile internals — render must import resolved IR only.
 _BANNED = frozenset(
@@ -96,31 +84,18 @@ def _banned_edges(path: Path) -> list[tuple[str, str, str]]:
 
 
 def _all_banned_edges() -> set[tuple[str, str, str]]:
-    return {
-        e
-        for f in _RENDER_ROOT.rglob("*.py")
-        if f.relative_to(_RENDER_ROOT).as_posix() not in _OUT_OF_SCOPE_RELPATHS
-        for e in _banned_edges(f)
-    }
+    return {e for f in _RENDER_ROOT.rglob("*.py") for e in _banned_edges(f)}
 
 
 def test_render_root_exists() -> None:
-    """The scanned root — and the out-of-scope exclusions — must exist.
+    """The scanned root must exist.
 
     Without this, a directory rename silently turns every test in this file
     into a no-op over an empty glob — which is exactly how the ``v2/`` version
-    of this guard passed for months while enforcing nothing. The exclusion
-    check keeps a rename of terminal.py/terminal_charts.py from silently
-    disabling the exclusion (i.e. scanning nothing where it used to scan
-    those two files, rather than including them again).
+    of this guard passed for months while enforcing nothing.
     """
     assert _RENDER_ROOT.is_dir(), f"render root not found: {_RENDER_ROOT}"
     assert any(_RENDER_ROOT.rglob("*.py")), f"no Python files under {_RENDER_ROOT}"
-    for relpath in _OUT_OF_SCOPE_RELPATHS:
-        assert (_RENDER_ROOT / relpath).is_file(), (
-            f"{relpath} not found under {_RENDER_ROOT} — update _OUT_OF_SCOPE_RELPATHS "
-            "if it moved or was removed"
-        )
 
 
 def test_chart_root_exists() -> None:
@@ -353,8 +328,6 @@ def test_does_not_import_to_padding_style_from_merge() -> None:
     violations: list[str] = []
     for py_file in _RENDER_ROOT.rglob("*.py"):
         rel = py_file.relative_to(_RENDER_ROOT)
-        if rel.as_posix() in _OUT_OF_SCOPE_RELPATHS:
-            continue
         violations.extend(
             f"{rel}: {v}"
             for v in _uses_banned_module_symbol(
@@ -383,8 +356,6 @@ def test_does_not_import_measure_format_helper_from_support_table() -> None:
     violations: list[str] = []
     for py_file in _RENDER_ROOT.rglob("*.py"):
         rel = py_file.relative_to(_RENDER_ROOT)
-        if rel.as_posix() in _OUT_OF_SCOPE_RELPATHS:
-            continue
         violations.extend(
             f"{rel}: {v}"
             for v in _uses_banned_module_symbol(

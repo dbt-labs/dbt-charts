@@ -906,7 +906,7 @@ def test_render_runs_an_embedded_upstream_only_inside_its_reader() -> None:
     planned = plan_of(result.board, env, utc_now())
     ledger = Ledger()
 
-    rendered = render(result.board, make_context(result.board, planned, env), ledger)
+    rendered = render(result.board, make_context(planned, env), ledger)
 
     assert rendered.board_error is None
     executed = [call.args[1].sql for call in backend.execute.call_args_list]

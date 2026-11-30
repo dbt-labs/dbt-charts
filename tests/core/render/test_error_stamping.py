@@ -34,6 +34,9 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # sizing.py: same theme-cascade guarantee (layout.tabs.font is
         # inherited from style.font, so a resolved style always carries it).
         ("sizing.py", "tab_font"),
+        # terminal_layouts.py: the wire schema leaves a grid's `columns` optional,
+        # so a document that omits it is an engine bug, not a finding.
+        ("terminal_layouts.py", "render_layout"),
         # chart/table_support.py
         ("chart/table_support.py", "resolve_palette_stops"),
         ("chart/table_support.py", "interpolate_scale_color"),
@@ -55,14 +58,12 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # converters/chart.py
         ("converters/chart.py", "render_svg_content"),
         ("converters/chart.py", "render_chart_artifact"),
-        # json_format.py
-        ("json_format.py", "_json_default"),
         # layouts.py
         ("layouts.py", "render_details_summary"),
         # svg_utils.py
         ("svg_utils.py", "extract_svg_inner_content"),
         # terminal_charts.py
-        ("terminal_charts.py", "_terminal_color_field"),
+        ("terminal_charts.py", "_color_field"),
         # variables_resolve.py
         ("variables_resolve.py", "format_variable_display_value"),
         # boards.py: a render path that resolves board text without scoping a

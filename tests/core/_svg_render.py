@@ -75,6 +75,30 @@ def render_board_svg_result(
     )
 
 
+def render_board_as(yaml_content: str, format: str) -> str:
+    """The board rendered in a document `format` (`--format text`, `terminal`, ...)."""
+    result = compile(yaml_content)
+    assert result.success
+    executor = Run(
+        result.board,
+        env=build_exec_env(FilesystemProject(Path.cwd())),
+        clock=pinned_clock,
+    )
+    return render(
+        result.board, executor.under(None), executor.ledger, format=format
+    ).output
+
+
+def render_board_to_text(yaml_content: str) -> str:
+    """The board's text render (`--format text`)."""
+    return render_board_as(yaml_content, "text")
+
+
+def render_board_to_terminal(yaml_content: str) -> str:
+    """The board's terminal render (`--format terminal`)."""
+    return render_board_as(yaml_content, "terminal")
+
+
 def render_board_to_svg(
     yaml_content: str = SAMPLE_BOARD_YAML,
     *,

@@ -15,7 +15,6 @@ Sites covered:
   placeholder.apply_placeholder_opacity from resolved_style
   placeholder.add_placeholder_overlay from resolved_style
   engine.render_callout_card draws from the style it is given
-  render_board_terminal resolved_style required (no global get_config() fallback)
 """
 
 from __future__ import annotations

@@ -225,8 +225,9 @@ def test_one_runtime_failure_other_charts_render():
 def test_missing_csv_file_code_reaches_chart_error():
     """Typed missing-file execution errors survive into inline chart errors."""
     board = _compile_two_chart_board()
-    bad_exc = QueryError("CSV file not found: /tmp/missing.csv", "q_bad")
-    bad_exc.code = ERR_FILE_NOT_FOUND
+    bad_exc = QueryError.from_code(
+        ERR_FILE_NOT_FOUND, path="/tmp/missing.csv", query_name="q_bad"
+    )
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
     with (
@@ -1620,7 +1621,7 @@ def test_data_format_walk_exception_becomes_board_error_not_raise() -> None:
             "build_resolved_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
-        patch.object(_renderer_mod, "_data_format_renderer", return_value=_boom),
+        patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom),
     ):
         result = render_via(executor, board, format="json")
 
@@ -1653,7 +1654,7 @@ def test_draw_board_error_takes_priority_over_walk_board_error() -> None:
             "render_board_svg",
             side_effect=RenderError.from_code(ERR_INTERNAL, message="draw exploded"),
         ),
-        patch.object(_renderer_mod, "_data_format_renderer", return_value=_boom),
+        patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom),
     ):
         result = render_via(executor, board, format="json")
 

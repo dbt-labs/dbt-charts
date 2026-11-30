@@ -41,7 +41,7 @@ from dbt_charts.core.diagnostics.diagnostic import RelatedLocation
 from dbt_charts.core.diagnostics.registry import ErrorCode
 
 # tach-ignore(compile->project: the host adapter reads a Project and compiles one of its files)
-from dbt_charts.core.project import Project, ProjectPath
+from dbt_charts.core.project import CHARTS_SUBDIR, BoardFile, Project, ProjectPath
 
 
 def _raise_unreadable(path: str, error: OSError) -> None:
@@ -122,7 +122,7 @@ def engine_compile(
     sources: ProjectSourcesConfig | None = None,
     anchor: str | None = None,
     markdown_metadata_table: bool = False,
-    chart_focus: str | None = None,
+    focus: _engine.Focus | None = None,
 ) -> _engine.CompiledBoard:
     """*path*'s board compiled in Rust, against the project's declared sources and cache layers.
 
@@ -197,13 +197,39 @@ def engine_compile(
         sql=_Analyzer(dict(registry)),
         named=named,
         markdown_metadata_table=markdown_metadata_table,
-        chart_focus=chart_focus,
+        focus=focus,
         text=content if path is None else None,
         anchor=anchor if path is None else None,
     )
 
 
 _RESTATED_CODES = (WARN_RESTATED_STYLE, WARN_RESTATED_INFERRED, WARN_RESTATED_FORMAT)
+
+
+def engine_compile_board(
+    board: BoardFile,
+    project: Project,
+    *,
+    sources: ProjectSourcesConfig | None = None,
+    markdown_metadata_table: bool = False,
+    focus: _engine.Focus | None = None,
+) -> _engine.CompiledBoard:
+    """The engine's compile of *board*, the one every plan and board document is read from.
+
+    Raises ``_engine.CompileError`` when the engine refuses the board."""
+    return engine_compile(
+        board.path,
+        board.named,
+        board.content,
+        # A board with no location names no project: the caller's is the one it compiles against.
+        project if board.path is None else None,
+        sources=sources,
+        # Where a pathless board's relative references resolve, as the Python compile anchored
+        # them: at the boards directory.
+        anchor=CHARTS_SUBDIR,
+        markdown_metadata_table=markdown_metadata_table,
+        focus=focus,
+    )
 
 
 def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:

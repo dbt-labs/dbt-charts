@@ -60,7 +60,7 @@ def _resolve(tmp_path: Path):
 
 
 def _svg(executor: Run) -> str:
-    rendered = render(executor.ctx.board, executor.ctx, executor.ledger, format="svg")
+    rendered = render(executor.board, executor.ctx, executor.ledger, format="svg")
     assert isinstance(rendered.output, str), rendered.board_error
     return rendered.output
 

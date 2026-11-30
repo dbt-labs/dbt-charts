@@ -111,61 +111,6 @@ class TestMapTooltips:
 
 
 # ============================================================================
-# Tests for Terminal Fallback
-# ============================================================================
-
-
-class TestMapTerminalFallback:
-    """Tests for map terminal fallback behavior."""
-
-    def test_map_falls_back_to_table(self):
-        """Test map type falls back to table in terminal mode."""
-        from dbt_charts.core.render.terminal_charts import _get_terminal_chart_type
-
-        assert _get_terminal_chart_type("map") == "table"
-
-    def test_point_map_falls_back_to_table(self):
-        """Test point_map falls back to table in terminal mode."""
-        from dbt_charts.core.render.terminal_charts import _get_terminal_chart_type
-
-        assert _get_terminal_chart_type("point_map") == "table"
-
-    def test_bubble_map_falls_back_to_table(self):
-        """Test bubble_map falls back to table in terminal mode."""
-        from dbt_charts.core.render.terminal_charts import _get_terminal_chart_type
-
-        assert _get_terminal_chart_type("bubble_map") == "table"
-
-    def test_geoshape_falls_back_to_table(self):
-        """Test geoshape falls back to table in terminal mode."""
-        from dbt_charts.core.render.terminal_charts import _get_terminal_chart_type
-
-        assert _get_terminal_chart_type("geoshape") == "table"
-
-    def test_terminal_render_shows_data_table(self, make_chart):
-        """Test terminal rendering of map shows data as table."""
-        from dbt_charts.core.render.terminal_charts import render_chart_terminal
-
-        chart = make_chart(
-            "map",
-            geo={"source": "us-states"},
-            lookup="state_code",
-            value="population",
-        )
-        data = [
-            {"state_code": "CA", "population": 39500000},
-            {"state_code": "TX", "population": 29000000},
-        ]
-
-        result = render_chart_terminal(
-            chart, data, "", width=80, height=20, formats=None, kpi_compact=_KPI_COMPACT
-        )
-
-        # Should render as table with data values
-        assert "CA" in result or "state_code" in result
-
-
-# ============================================================================
 # Tests for Data Type Handling
 # ============================================================================
 

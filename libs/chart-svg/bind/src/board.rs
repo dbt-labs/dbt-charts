@@ -6,7 +6,7 @@
 //! derives from, after its own refusals. `placed_as` finds one chart's placement by the key a
 //! host's layout walk gives it, reading only the items that place a chart bearing that public id.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use board_model::board::{items, Board, BoardBody, Layout, LayoutItem, NestedBoard, SingleRowBoolProbe, Visible};
@@ -74,6 +74,13 @@ pub struct ChartStyles {
     /// its tokens resolved, empty for a chart that authored none. Production reads a chart's fill
     /// from it alone, never from the family or board tier that `placed` folds in.
     pub own: BTreeMap<ItemId, StylePatch>,
+    /// The `color.categorical.palette` each placement's chart authors before the cascade bakes it to stops: `Some(name)` for a
+    /// palette name, `None` for a color list. A placement that authors none has no entry. The cascade drops a name, and
+    /// `WARN-PALETTE-UNSUPPORTED` reads it.
+    pub own_palette_names: BTreeMap<ItemId, Option<String>>,
+    /// The funnels whose own `style:` authors a `preferred_width`: a funnel's own tier in `own` holds its whole recipe, so the
+    /// authored pin is read here, before the recipe is folded under it.
+    pub own_width_pinned: std::collections::BTreeSet<ItemId>,
     /// What each nested board's own `style:` authors, by its position (`CompiledBoard.authored`): the
     /// patch alone, so `IsAuthored` tells a leaf the board set from one it inherits.
     pub authored: BTreeMap<String, StylePatch>,
@@ -156,6 +163,11 @@ fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(Draw
     Ok((DrawnSet::new(state.hidden, state.active_tab, state.details_open), state.condition_bytes))
 }
 
+/// Whether production had resolved the chart before it failed: it failed at render, or its query failed.
+fn resolved_before_failing(bound: &bound::Chart, run: &RunResult, id: &ChartId) -> bool {
+    bound.family.as_ref().err().is_some_and(|failure| crate::checks::raised_at_render(&failure.diagnostic)) || run.chart_errors.contains_key(id)
+}
+
 /// Binds a normalized board to one run of its queries. A chart that fails becomes its
 /// error card; only a board-level error is an `Err`.
 pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<bound::Board, Diagnostic> {
@@ -173,6 +185,8 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     // placement that binds. A restated style key is judged per placement against the style in force there, as compile's
     // `tree_restated` walks the layout's items.
     let mut warned = BTreeSet::new();
+    let mut resolved_warned = BTreeSet::new();
+    let mut palette_warned = BTreeSet::new();
     let mut held_legends = IndexMap::new();
     let placed = drawn.charts(board);
     for (at, id) in placed {
@@ -188,9 +202,28 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             let dataset = crate::query_id(chart)?.map(|query| run.dataset(query, id)).transpose()?;
             found.extend(crate::checks::of(styles.public_id(id)?, chart, dataset));
         } else {
+            // A chart production had resolved (it failed at render, or its query failed) still has the detectors that read only the
+            // resolved chart; one that failed to resolve never enters the board spec they walk.
+            if resolved_before_failing(&bound, run, id) {
+                let chart = chart_named(board, id)?;
+                found.extend(crate::checks::centered_no_baseline(styles.public_id(id)?, chart));
+                // A horizontal bar's own-axis layer states its pins below, with the rows it ran over.
+                if !matches!(&bound.family, Err(failure) if failure.diagnostic.code == codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id) {
+                    found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
+                }
+            }
             // A failed chart draws its authored title above the card (`_render_stage_title`), the
             // one the engine refuses to draw included. A title it cannot draw is that chart's
             // refusal as well, unless the chart is already refused: that refusal stands.
+            // A layer's own axis on a horizontal bar is the chart's error, yet production's detectors read the authored layers and the rows
+            // the chart ran over, so they still warn of what the pins say.
+            if matches!(&bound.family, Err(failure) if failure.diagnostic.code == codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id) {
+                let chart = chart_named(board, id)?;
+                found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
+                if let (Chart::Bar(bar), Some(query)) = (chart, crate::query_id(chart)?) {
+                    found.extend(crate::layer_axis::outside_domain_of_rows(id, styles.public_id(id)?, &crate::layers::drawn_layers(&bar.layers), run.dataset(query, id)?, run)?);
+                }
+            }
             match failed_title(board, styles, &at, id, run) {
                 Ok(title) => bound.title = title,
                 Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id && !engine_refused => bound = refused(styles, id, refusal)?,
@@ -272,8 +305,20 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
         }
         let (restated, data): (Vec<_>, Vec<_>) = found.into_iter().partition(|d| [codes::WARN_RESTATED_INFERRED.id, codes::WARN_RESTATED_FORMAT.id].contains(&d.code));
         diagnostics.extend(restated);
+        // The detectors that read only the resolved chart run whatever the chart's render did.
+        let resolved_only = [codes::WARN_BAR_CENTERED_NO_BASELINE.id, codes::WARN_DUAL_AXIS_COMPETING_SCALES.id];
+        // The resolved-chart detectors report once per chart apart from the data ones, so a placement that failed first does not
+        // take a later placement's data warnings.
+        let (resolved, data): (Vec<_>, Vec<_>) = data.into_iter().partition(|d| resolved_only.contains(&d.code));
+        if (detected || resolved_before_failing(&bound, run, id)) && resolved_warned.insert(id.clone()) {
+            diagnostics.extend(resolved);
+        }
         if detected && warned.insert(id.clone()) {
             diagnostics.extend(data);
+        }
+        // `palette_unsupported.py` reads the chart's style, not its rows, so a failed chart keeps it.
+        if palette_warned.insert(id.clone()) {
+            diagnostics.extend(crate::palette_warning::of(&placement(board, styles, &at, chart_named(board, id)?)?, &at));
         }
         // Production decides a legend's width fallback at resolve, so a plot that fails at render, or draws no rows, still carries it.
         let held = match &bound.family {
@@ -286,8 +331,25 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
         }
         charts.insert(at, bound);
     }
+    diagnostics.extend(truncation_warnings(board, styles, run)?);
     diagnostics.extend(crate::category_colors::unseen_pin_warnings(board, styles, &scales)?);
     Ok(bound::Board::new(board, drawn, charts, diagnostics).map_err(internal)?.with_held_legends(held_legends))
+}
+
+/// `query_result_truncated.py`: one warning per chart (hidden ones included, as production walks `board.charts`) whose own query a limit cut short, then one per cut query no chart reads.
+fn truncation_warnings(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let mut read = HashSet::new();
+    let mut found = Vec::new();
+    for (id, chart) in &board.body.charts {
+        let Some(query) = crate::query_id(chart)? else { continue };
+        read.insert(query);
+        if let Some(cut) = run.truncations.get(query) {
+            let id = ChartId::try_from(id.as_str()).map_err(diag::err_internal)?;
+            found.push(crate::checks::query_result_truncated(Some(styles.public_id(&id)?), cut));
+        }
+    }
+    found.extend(run.truncations.iter().filter(|(query, _)| !read.contains(query)).map(|(_, cut)| crate::checks::query_result_truncated(None, cut)));
+    Ok(found)
 }
 
 /// The authored legend of the plot placed at `at`, and whether it asked for direct labels, as its family's bind derives them: what
@@ -403,7 +465,7 @@ fn in_hidden_tab(hidden: &BTreeSet<ItemId>, item: &ItemId) -> bool {
 
 /// `eval_literal_condition` (`dbt_charts/core/compile/conditions.py`): an expression with no `{{` is
 /// wrapped in one, rendered over the variables and read through `coerce_bool`'s string arm.
-fn expression_drawn(expression: &str, run: &RunResult) -> Result<(bool, usize), Diagnostic> {
+pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult) -> Result<(bool, usize), Diagnostic> {
     let source = if expression.contains("{{") { expression.to_string() } else { format!("{{{{ {expression} }}}}") };
     // Production renders a condition strictly: a name no variable declares raises, where board text prints it empty.
     let info = template::parse(&source, template::environment::Kind::Text).map_err(|errors| {
@@ -411,7 +473,7 @@ fn expression_drawn(expression: &str, run: &RunResult) -> Result<(bool, usize), 
         diag::err_jinja_error(format!("Template syntax error: {message}"))
     })?;
     if let Some(name) = info.variables.iter().find(|name| !run.variables.contains_key(*name)) {
-        return Err(diag::err_unknown_variable("layout item visible", expression, name.as_str()));
+        return Err(diag::err_unknown_variable(surface, expression, name.as_str()));
     }
     let text = crate::display_text::render_text_in(&source, &run.variables, &run.builtins, &IndexMap::new(), &IndexMap::new())?;
     let held = match text.trim().to_lowercase().as_str() {
@@ -423,7 +485,7 @@ fn expression_drawn(expression: &str, run: &RunResult) -> Result<(bool, usize), 
 }
 
 /// Whether an item whose `visible:` is `visible` draws.
-fn drawn(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResult) -> Result<bool, Diagnostic> {
+pub fn drawn(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResult) -> Result<bool, Diagnostic> {
     drawn_charged(visible, styles, run).map(|(drawn, _)| drawn)
 }
 
@@ -432,22 +494,22 @@ fn drawn_charged(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResul
     match visible {
         None | Some(Visible::Flag(true)) => Ok((true, 0)),
         Some(Visible::Flag(false)) => Ok((false, 0)),
-        Some(Visible::Expression(expression)) => expression_drawn(expression, run),
-        Some(Visible::Probe(probe)) => probe_drawn(probe, styles, run).map(|drawn| (drawn, 0)),
+        Some(Visible::Expression(expression)) => expression_drawn(expression, "layout item visible", run),
+        Some(Visible::Probe(probe)) => probe_drawn(probe, "layout item visible", styles, run).map(|drawn| (drawn, 0)),
     }
 }
 
 /// `eval_bool_condition`'s probe arm (`dbt_charts/core/render/conditions.py`): the query's one row,
 /// its `column` read through `coerce_bool`. Production raises a `ValueError` on any other shape,
 /// which fails the board as `ERR-INTERNAL` with that text.
-fn probe_drawn(probe: &SingleRowBoolProbe, styles: &ChartStyles, run: &RunResult) -> Result<bool, Diagnostic> {
+pub(crate) fn probe_drawn(probe: &SingleRowBoolProbe, surface: &str, styles: &ChartStyles, run: &RunResult) -> Result<bool, Diagnostic> {
     let (name, column) = (&probe.query, &probe.column);
     let query = styles
         .root_queries
         .get(name)
         .ok_or_else(|| diag::err_internal(format!("the plan reads the query {name}, which the board does not hold")))?;
     let dataset = run.datasets.get(query).ok_or_else(|| diag::err_engine_needs_data(query.to_string()))?;
-    let failed = |message: String| diag::err_internal(format!("ValueError: layout item visible query '{name}' {message}"));
+    let failed = |message: String| diag::err_internal(format!("ValueError: {surface} query '{name}' {message}"));
     let row = match dataset.rows.as_slice() {
         [row] => row,
         [] => return Err(failed("returned no rows; expected exactly 1".to_string())),
@@ -833,7 +895,7 @@ pub(crate) fn family(chart: &Chart) -> &'static str {
 }
 
 /// The query `id` names in `Board.queries`: held under its printed id when it comes from another file, else under its name.
-pub(crate) fn declared_query<'a>(board: &'a Board, id: &QueryId) -> Option<&'a Query> {
+pub fn declared_query<'a>(board: &'a Board, id: &QueryId) -> Option<&'a Query> {
     board.body.queries.get(&id.to_string()).or_else(|| board.body.queries.get(id.name().as_str()))
 }
 
@@ -847,7 +909,7 @@ mod tests {
     fn an_unparsable_visible_expression_is_a_jinja_error() {
         let run = crate::fixtures::run_result(IndexMap::new());
         for expression in ["{{ x == }}", "x ==", "{{ x }"] {
-            let error = expression_drawn(expression, &run).expect_err(expression);
+            let error = expression_drawn(expression, "layout item visible", &run).expect_err(expression);
             assert_eq!(error.code, "ERR-JINJA-ERROR", "{expression}");
             assert_eq!(error.params.keys().copied().collect::<Vec<_>>(), ["message"], "{expression}");
             let message = error.params["message"].as_str().expect("a string message");

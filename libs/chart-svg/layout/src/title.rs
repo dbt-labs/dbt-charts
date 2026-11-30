@@ -580,3 +580,50 @@ impl TitleInk {
         }
     }
 }
+
+fn weight_json(weight: &FontWeightValue) -> serde_json::Value {
+    match weight {
+        FontWeightValue::Number(n) => serde_json::Value::from(*n),
+        FontWeightValue::Name(name) => serde_json::Value::from(name.as_str()),
+    }
+}
+
+fn font_of(font: &board_model::style::font::FontStyle) -> crate::chrome::font::Font {
+    crate::chrome::font::Font {
+        family: Some(font.family.as_str().to_string()),
+        color: Some(font.color.as_str().to_string()),
+        size: Some(font.size),
+        weight: Some(weight_json(&font.weight)),
+        line_height: Some(font.line_height),
+        case: Some(font.case.as_str().to_string()),
+        style: Some(font.style.as_str().to_string()),
+        tabular_figures: false,
+    }
+}
+
+/// The width-tiered title font and the title style the Vega title block reads (`chart_title_spec` over the placement's chart
+/// title slot), as production resolves them for a card `width` wide.
+pub fn vega_title_style(placed: &Style, width: f64) -> Result<(crate::chrome::font::Font, crate::chrome::title_style::TitleStyle), Diagnostic> {
+    use crate::chrome::title_style::{SubtitleStyle, TitlePosition, TitleStyle};
+    let slot = &placed.charts.title;
+    let (size, painted, family) = chart_title_spec(placed, slot, width)?;
+    let font = &slot.font;
+    let title_font = crate::chrome::font::Font {
+        family: Some(family),
+        color: Some(font.color.as_str().to_string()),
+        size: Some(size),
+        weight: Some(weight_json(&painted)),
+        line_height: Some(font.line_height),
+        case: Some(font.case.as_str().to_string()),
+        style: Some(font.style.as_str().to_string()),
+        tabular_figures: false,
+    };
+    let subtitle = &slot.base.subtitle;
+    let title_style = TitleStyle {
+        font: title_font.clone(),
+        position: Some(TitlePosition { offset: slot.base.position.offset }),
+        subtitle: Some(SubtitleStyle { font: font_of(&subtitle.font), max_lines: Some(subtitle.max_lines) }),
+        max_lines: Some(slot.base.max_lines),
+    };
+    Ok((title_font, title_style))
+}

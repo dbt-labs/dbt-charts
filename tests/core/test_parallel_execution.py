@@ -328,7 +328,6 @@ class TestCacheHitPartitioning:
         import importlib
 
         renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
-        yaml_format_mod = importlib.import_module("dbt_charts.core.render.yaml_format")
 
         result = compile(SIMPLE_BOARD_YAML)
         assert result.success, result.errors
@@ -355,7 +354,9 @@ class TestCacheHitPartitioning:
         with (
             patch("dbt_charts.core.render.renderer.run_misses", capturing_parallel),
             patch.object(
-                yaml_format_mod, "render_board_yaml", return_value="yaml: true\n"
+                renderer_mod.EngineBoard,
+                "document",
+                return_value='{"version": 1, "id": "b", "title": "T", "items": []}',
             ),
         ):
             renderer_mod.render(
@@ -376,7 +377,6 @@ class TestCacheHitPartitioning:
         import importlib
 
         renderer_mod = importlib.import_module("dbt_charts.core.render.renderer")
-        yaml_format_mod = importlib.import_module("dbt_charts.core.render.yaml_format")
 
         result = compile(SIMPLE_BOARD_YAML)
         assert result.success, result.errors
@@ -403,7 +403,9 @@ class TestCacheHitPartitioning:
         with (
             patch("dbt_charts.core.render.renderer.run_misses", capturing_parallel),
             patch.object(
-                yaml_format_mod, "render_board_yaml", return_value="yaml: true\n"
+                renderer_mod.EngineBoard,
+                "document",
+                return_value='{"version": 1, "id": "b", "title": "T", "items": []}',
             ),
         ):
             renderer_mod.render(

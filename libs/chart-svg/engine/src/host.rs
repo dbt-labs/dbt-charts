@@ -41,6 +41,8 @@ pub struct Facts {
     pub styles: ChartStyles,
     /// The body of the root's `<style>`: empty when the caller draws the page's chrome and CSS.
     pub stylesheet: String,
+    /// How the page's background and overlays are painted: the board's own, no overlay, until the host sets it.
+    pub chrome: crate::Chrome,
 }
 
 /// The board, its placements' styles, the root's resolved style and each nested board's style by its id.
@@ -132,6 +134,7 @@ impl Facts {
             nested,
             styles,
             stylesheet,
+            chrome: crate::Chrome::own(),
         }
     }
 }
@@ -158,6 +161,9 @@ impl EngineFacts for Facts {
     }
     fn stylesheet(&self) -> &str {
         &self.stylesheet
+    }
+    fn chrome(&self) -> &crate::Chrome {
+        &self.chrome
     }
 }
 
@@ -190,6 +196,17 @@ pub fn failure(error: &Value, chart: &str) -> Result<Diagnostic, String> {
             "{id}: the error carries the field {extra}, which the code does not register"
         ));
     }
+    let diagnostic = match error.get("operation") {
+        None => diagnostic,
+        Some(Value::String(name)) => {
+            let operation = diagnostic::Operation::parse(name).ok_or_else(|| format!("{id}: {name} is not an operation"))?;
+            if code.params != ["detail"] {
+                return Err(format!("{id}: an operation's text leads its detail, and the code has other fields"));
+            }
+            diagnostic.during(operation)
+        }
+        Some(other) => return Err(format!("{id}: operation is not a string: {other}")),
+    };
     let diagnostic = diagnostic.with_sink_param("chart_id", json!(chart));
     match error.get("query_name") {
         None => Ok(diagnostic),
@@ -223,17 +240,20 @@ pub fn instant(name: &str, text: &str) -> Result<Timestamp, String> {
 
 /// What the host measured about one render, typed: `datasets` is `{plan key: Dataset}` (the keys of the plan's
 /// `queries`, which name `compiled`'s queries in `board`), `default_datasets` the same for the queries a colored chart reads
-/// under the board's variable defaults, which rank the category colors (empty when the render runs under them), `chart_errors`
+/// under the board's variable defaults, which rank the category colors (empty when the render runs under them), `truncations` `{plan key: cut}` the queries a limit cut short, `chart_errors`
 /// `{chart id: execute error}` (see [`failure`]), `empty_filters` the filters that reach each chart that can draw empty
 /// (`RunResult::empty_filters`), `automatic_links` the link the host synthesized for each chart at run time
 /// (`RunResult::automatic_links`), `fk_column_links` the foreign-key drill the host resolved for each table's columns on a
 /// `links.auto` board (`RunResult::fk_column_links`), `variables` the values `plan` returned, `presets` `plan`'s
 /// `variables.presets` and `overridden` the names the caller set, `derived_formats` `{plan key: {column: format}}` the formats the
-/// host read off the dbt columns each query selects (see [`widened`]), `preset_windows` each daterange preset's `[start, end]` today, and
+/// host read off the dbt columns each query selects (see [`widened`]), `preset_windows` each daterange preset's `[start, end]` today, `geo` the
+/// geo sources the board's maps draw, by the source a chart names ([`bind::geo_source::geo_inputs`]), and
 /// the rest as [`RenderEnv`] and [`RunResult`] hold them.
 #[derive(Clone)]
 pub struct RunFacts {
+    pub focused_item: Option<usize>,
     pub datasets: IndexMap<String, Dataset>,
+    pub truncations: IndexMap<String, column_types::QueryCut>,
     pub default_datasets: IndexMap<String, Dataset>,
     pub chart_errors: serde_json::Map<String, Value>,
     pub empty_filters: IndexMap<String, Vec<(String, String)>>,
@@ -244,6 +264,7 @@ pub struct RunFacts {
     pub overridden: Vec<String>,
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
     pub preset_windows: BTreeMap<String, [String; 2]>,
+    pub geo: IndexMap<String, bind::geo_source::GeoInput>,
     pub images: bind::run::Images,
     pub image_failures: BTreeMap<String, String>,
     pub builtins: serde_json::Map<String, Value>,
@@ -255,7 +276,9 @@ impl RunFacts {
     /// template output budget.
     pub fn new(rendered_at: jiff::Timestamp) -> Self {
         Self {
+            focused_item: None,
             datasets: IndexMap::new(),
+            truncations: IndexMap::new(),
             default_datasets: IndexMap::new(),
             chart_errors: serde_json::Map::new(),
             empty_filters: IndexMap::new(),
@@ -266,6 +289,7 @@ impl RunFacts {
             overridden: Vec::new(),
             derived_formats: IndexMap::new(),
             preset_windows: BTreeMap::new(),
+            geo: IndexMap::new(),
             images: BTreeMap::new(),
             image_failures: BTreeMap::new(),
             builtins: serde_json::Map::new(),
@@ -300,7 +324,18 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
             .collect()
     };
     Ok(RunResult {
+        focused_item: facts.focused_item,
         datasets: queries("dataset", facts.datasets)?,
+        truncations: facts
+            .truncations
+            .into_iter()
+            .map(|(key, cut)| {
+                if !board.body.queries.contains_key(&key) {
+                    return Err(format!("truncation {key}: the board has no query with that plan key"));
+                }
+                Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("truncation {key}: {e:?}"))?, cut))
+            })
+            .collect::<Result<_, String>>()?,
         default_datasets: queries("default dataset", facts.default_datasets)?,
         variables: facts.variables,
         presets: facts.presets,
@@ -309,7 +344,7 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
         empty_filters: facts.empty_filters,
         automatic_links: facts.automatic_links,
         fk_column_links: facts.fk_column_links,
-        geo: Default::default(),
+        geo: facts.geo,
         images: facts.images,
         image_failures: facts.image_failures,
         builtins: facts.builtins,
@@ -514,15 +549,14 @@ pub struct CellBoard {
 impl CellBoard {
     /// `compiled` prepared by [`prepare`] as `board` and `styles`, over `facts` ([`run_result`]). Each draw carries its chart's own
     /// `empty_filters` and `automatic_link`. A chart error naming no chart of the board is the host's bug; the errors are decoded
-    /// per draw. `geo` is the geo sources' wire ([`bind::geo_source::geo_inputs`]): `{}` for a board that draws no map.
-    pub fn new(compiled: &normalize::CompiledBoard, board: Arc<Board>, styles: Arc<ChartStyles>, mut facts: RunFacts, geo: &str) -> Result<Self, String> {
+    /// per draw.
+    pub fn new(compiled: &normalize::CompiledBoard, board: Arc<Board>, styles: Arc<ChartStyles>, mut facts: RunFacts) -> Result<Self, String> {
         let by_public = by_public(compiled);
         let errors = std::mem::take(&mut facts.chart_errors);
         if let Some(chart) = errors.keys().find(|chart| !by_public.contains_key(*chart)) {
             return Err(format!("chart_errors: the board has no chart {chart}"));
         }
-        let mut run = run_result(compiled, &board, facts)?;
-        run.geo = bind::geo_source::geo_inputs(geo)?;
+        let run = run_result(compiled, &board, facts)?;
         Ok(Self { board, styles, run, by_public, errors })
     }
 

@@ -14,7 +14,9 @@ pub const RENDERED_AT: &str = "2026-11-06T12:00:00Z";
 /// context, rendered at [`RENDERED_AT`].
 pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
     RunResult {
+        focused_item: None,
         datasets,
+        truncations: IndexMap::new(),
         default_datasets: IndexMap::new(),
         variables: IndexMap::new(),
         overridden: Default::default(),

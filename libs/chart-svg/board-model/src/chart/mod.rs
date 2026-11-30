@@ -372,6 +372,31 @@ impl ChartAuthored {
         })
     }
 
+    /// The field a chart can seat in the board's category-color scales: its authored `color:` on a
+    /// family that paints from it (`categorical_channel_fields`; a histogram or funnel never, a
+    /// choropleth that sets `value:` fills from that measure instead).
+    pub fn categorical_color_field(&self) -> Option<&str> {
+        use model_core::Tri;
+        let color = match self {
+            Self::Scatter(c) => &c.cartesian.color,
+            Self::Bar(c) => &c.cartesian.color,
+            Self::Line(c) => &c.cartesian.color,
+            Self::Area(c) => &c.cartesian.color,
+            Self::Heatmap(c) => &c.cartesian.color,
+            Self::Pie(c) | Self::Donut(c) => &c.radial.color,
+            Self::Geoshape(c) | Self::Map(c) => match &c.geo.value {
+                Tri::Value(value) if !value.as_str().is_empty() => return None,
+                _ => &c.geo.color,
+            },
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.geo.color,
+            _ => return None,
+        };
+        match color {
+            Tri::Value(color) if !color.as_str().is_empty() => Some(color.as_str()),
+            _ => None,
+        }
+    }
+
     /// The chart's `title:`, for the families that take one.
     pub fn title(&self) -> Option<&str> {
         use model_core::first_set;

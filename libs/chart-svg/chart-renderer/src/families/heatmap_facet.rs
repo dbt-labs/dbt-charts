@@ -203,6 +203,7 @@ impl HeatmapXAxis {
             labels_cfg.values.as_deref(),
             ax_x.fiscal_year_start_month,
             authored,
+            true,
             crowd_w * usable_ratio,
             crowd_w,
             Some(usable_ratio),
@@ -881,10 +882,10 @@ fn render_facet(
 ) -> Result<String, Diagnostic> {
     let mc = r.multiples.as_ref().expect("render dispatched on multiples");
     if r.style.strip_key {
-        return Err(diagnostic::refuse!("heatmap: `strip_key` on small multiples is not supported").into());
+        return Err(::bind::families::heatmap::Unsupported::StripKeyMultiples.raised(&r.id));
     }
     if r.style.label_divides {
-        return Err(diagnostic::refuse!("heatmap: `label_divides` on small multiples is not supported").into());
+        return Err(::bind::families::heatmap::Unsupported::LabelDividesMultiples.raised(&r.id));
     }
     let independent = mc.scale == "independent";
     let legend_edge = facet_compose::facet_legend_edge(&r.legend.position);

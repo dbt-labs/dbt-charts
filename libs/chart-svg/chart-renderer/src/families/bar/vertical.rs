@@ -2122,13 +2122,13 @@ pub(crate) fn render_vertical_panel(
     }
     // Vega-Lite refuses an `xOffset` over a continuous x: production's own grouped bar under a strip crashes there.
     if time.as_ref().is_some_and(|t| !t.is_discrete()) && is_grouped && !is_stacked && r.support_table.is_some() {
-        return Err(diagnostic::refuse!("bar: grouped bars on a time x axis under a support table are not supported").into());
+        return Err(Diagnostic::new(&codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, [("chart_id", json!(r.id))]).into());
     }
     if time.as_ref().is_some_and(TimeX::bars_on_band) && r.support_table.is_some() {
         return Err(diagnostic::refuse!("bar: a support table under grouped value labels on a time x axis is not supported").into());
     }
     if time.as_ref().is_some_and(TimeX::bars_on_band) && !bar_layers.is_empty() {
-        return Err(diagnostic::refuse!("bar: a bar layer over grouped value labels on a time x axis is not supported").into());
+        return Err(diagnostic::diag::err_bar_layer_grouped_time_labels(r.id.clone()));
     }
     let columns_for = |band: &BandScale, pw: f64| match (&time, &time_axis) {
         (Some(t), Some(axis)) if !t.bars_on_band() => Columns::Timed(t.columns(axis, pw, column_split.as_ref())),
@@ -5521,7 +5521,7 @@ under,
             (0.0, plot_h),
             rail_pane_w,
             (&sl.font_family, sl.font_size, &sl.font_weight, &sl.font_style),
-            fonts,
+            |text, size| ::layout::chrome::font::measure_at_css_weight(fonts, text, &sl.font_family, size, &sl.font_weight),
         )?);
         tail.push(Node::group(Role::Chrome, Attrs::new(), rail).translate(rail_x, plot_top));
     }

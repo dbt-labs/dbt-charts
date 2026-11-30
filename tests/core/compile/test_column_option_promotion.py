@@ -21,6 +21,7 @@ from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.diagnostics.codes_execute import ERR_VARIABLE_OPTIONS_FAILED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.collect import collect_all_query_names
+from dbt_charts.core.execute.plan import query_keys
 from dbt_charts.core.execute.plan_names import plan_key
 from dbt_charts.core.execute.query_result import QueryResult
 
@@ -352,7 +353,9 @@ class TestFailingColumnOptionQuery:
         registry_backend = ScriptedBackend()
         registry = scripted_env(registry_backend)
         executor = Run(board=result.board, env=registry)
-        key = plan_key(executor.ctx.plan, result.board, "_var_options_region")
+        key = plan_key(
+            executor.ctx.plan, query_keys(executor.ctx), "_var_options_region"
+        )
         assert key is not None
         executor.ledger.errors[key] = QueryError("no such table: regions")
 

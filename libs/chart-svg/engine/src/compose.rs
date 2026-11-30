@@ -49,7 +49,7 @@ use scene::{Attrs, Chars, Escape, Extent, Node, Role, Shape};
 use crate::plot;
 use crate::slot::{total_style, Slots, Words};
 use layout::board::assemble::leaf;
-use crate::EngineFacts;
+use crate::{Background, EngineFacts};
 
 /// `svg_utils.px`: Python's `round`, half to even.
 pub(crate) fn px(v: f64) -> f64 {
@@ -89,10 +89,10 @@ pub(crate) fn boxes(board: &Board, laid: &Laid, slots: &Slots, drawn: &bind::bou
     fn walk(board: &LaidBoard, (x0, y0): (f64, f64), slots: &Slots, drawn: &bind::bound::DrawnSet, out: &mut Vec<(ItemId, ChartId, Rect)>) {
         for item in &board.items {
             match item {
-                LaidItem::Chart(p) => out.push((p.item.clone(), p.chart.clone(), Rect { x: x0 + p.x, y: y0 + p.y, width: p.width, height: p.height })),
+                LaidItem::Chart(p) => out.push((p.item.clone(), p.chart.clone(), Rect { x: x0 + p.x, y: y0 + p.y + p.sized_dy, width: p.width, height: p.height })),
                 LaidItem::Board(b) => match slots.boards.get(&b.item) {
                     Some(body) if body.details.is_some() && drawn.details_open(&body.id) != Some(true) => collapsed(body, &b.item, (x0 + b.x, y0 + b.y), out),
-                    _ => walk(&b.layout, (x0 + b.x, y0 + b.y), slots, drawn, out),
+                    _ => walk(&b.layout, (x0 + b.x, y0 + b.y + b.sized_dy), slots, drawn, out),
                 },
             }
         }
@@ -211,7 +211,8 @@ fn laid<F: CardFamily>(card: &F, CardBox { width, height }: CardBox, band: Optio
         return Ok(natural);
     }
     let fill = Constraints { height: Height::Fill(height), frozen: Some(natural.decisions), band, ..Constraints::natural(width) };
-    Ok(Laying { diagnostics: natural.diagnostics, ..card.layout(&fill, book)? })
+    let drawn = card.layout(&fill, book)?;
+    Ok(Laying { diagnostics: F::settled(natural.diagnostics, drawn.diagnostics.clone()), ..drawn })
 }
 
 
@@ -600,15 +601,33 @@ pub(crate) fn board<F: EngineFacts>(
     let total_width = laid.width.max(content_width + 2.0 * page_padding);
     let stamp = bands::stamp_text(total, run.env.data_as_of.unwrap_or(run.env.rendered_at))?;
     let total_height = laid.height.max(actual_height + 2.0 * page_padding) + bands::footer_height(total, book, total_width, &stamp)?;
-    let mut children = vec![frame::defs(facts.stylesheet())];
-    if background != "transparent" {
+    let chrome = facts.chrome();
+    let mut children = vec![frame::defs(facts.stylesheet(), chrome.grid)];
+    let page_fill = if chrome.grid {
+        Some(format!("url(#{})", frame::GRID_PATTERN))
+    } else {
+        match &chrome.background {
+            Background::Own => (background != "transparent").then(|| background.to_string()),
+            Background::Transparent => None,
+            Background::Override(fill) => Some(fill.clone()),
+        }
+    };
+    if let Some(fill) = page_fill {
         children.push(Node::new(
             Role::Chrome,
-            Attrs::new().set("fill", background).set_if(run.env.page_runtime, "data-dbt-flow-bg", ""),
+            Attrs::new().set("fill", fill).set_if(run.env.page_runtime, "data-dbt-flow-bg", ""),
             Shape::Rect { x: 0.0, y: 0.0, w: total_width, h: total_height, rx: 0.0 },
         ));
     }
     children.extend(layout);
+    if chrome.margins {
+        // Print-media alignment guides: the page padding and 16 pixels in, on each side.
+        const MARGIN_INSET: f64 = 16.0;
+        let (left, right) = (page_padding, total_width - page_padding);
+        for x in [left, left + MARGIN_INSET, right, right - MARGIN_INSET] {
+            children.push(Node::line(Role::Chrome, (x, 0.0), (x, total_height), Attrs::new().set("stroke", "rgba(219, 112, 147, 0.45)").set("stroke-width", "1")));
+        }
+    }
     // `{layout}\n\n{timestamp}\n{footer}\n`: the row closes the root.
     let row = bands::draw(total, book, Page { width: total_width, height: total_height }, &stamp)?;
     let newline = || Node::chars(Chars::new("\n", Escape::Attr));
@@ -1042,7 +1061,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
 
     /// An item's authored path as production writes it: `@rows[1]` is `rows.1`, a tab its label.
     fn authored_path(&self, at: &ItemId) -> Result<String, Diagnostic> {
-        board_model::board::layout::authored_path(self.body(&ItemId::root())?, at).map(|segments| diagnostic::dotted(&segments)).map_err(diag::err_internal)
+        board_model::board::layout::authored_path_in(self.body(&ItemId::root())?, at, self.run.focused_item).map(|segments| diagnostic::dotted(&segments)).map_err(diag::err_internal)
     }
 
     fn body(&self, at: &ItemId) -> Result<&'a BoardBody, Diagnostic> {
@@ -1174,7 +1193,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // This board's own fill over its parent's is what its text paints on; its items paint on that, or on the parent's canvas when it has no fill.
         let parent_canvas = self.canvas.borrow().clone();
         let own_canvas = contrast::composite_over_canvas(background, parent_canvas.as_deref());
-        *self.canvas.borrow_mut() = contrast::items_canvas(background, own_canvas.as_deref());
+        *self.canvas.borrow_mut() = contrast::items_canvas(background, parent_canvas.as_deref());
         let laid_out = self.layout(&placed.layout);
         *self.canvas.borrow_mut() = parent_canvas;
         let (layout, layout_height) = laid_out?;

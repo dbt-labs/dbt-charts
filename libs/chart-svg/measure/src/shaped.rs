@@ -374,6 +374,12 @@ impl FontBook {
         self.production_sum(text, font.family, font.size, true, font.weight)
     }
 
+    /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face production's `face_for` picks for
+    /// `family` (default instance): `FontBook::ink_ascent`. A character the face has no glyph for counts as a full em.
+    pub fn ink_ascent(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
+        Ok(crate::ink_ascent_in(&self.production(family, None)?.face, text, size))
+    }
+
     /// [`Self::weighted_advance`] for an authored CSS weight resolved by `css_weight_axis`: `None` is a
     /// weight that names no axis value (`"semibold"`), which production measures at the face's default
     /// instance (`get_weighted_font_measurer`'s unweighted fallback, `font_measure.py`), as the browser

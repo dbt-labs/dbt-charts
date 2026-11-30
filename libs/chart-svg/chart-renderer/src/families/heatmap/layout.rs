@@ -137,7 +137,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     // A label on a divide sits at its column's start; otherwise at its middle.
     let divides = r.style.label_divides;
     if divides && bound.x.grain.is_some() {
-        return Err(diagnostic::refuse!("heatmap: `label_divides` on a date x is not supported").into());
+        return Err(::bind::families::heatmap::Unsupported::LabelDividesDateX.raised(&r.id));
     }
     let label_at = |bandwidth: f64| if divides { 0.0 } else { bandwidth / 2.0 };
     let mut diagnostics = Vec::new();
@@ -779,15 +779,15 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
 
 /// The stepped strip key of a ramp-patterned numeric color: each step's paint, and the scale's
 /// two ends in the value-label format.
-fn strip_key(bound: &Bound, fonts: &FontBook) -> Result<::layout::plot::strip_key::StripKey, String> {
+fn strip_key(bound: &Bound, fonts: &FontBook) -> Result<::layout::plot::strip_key::StripKey, Diagnostic> {
     let r = &bound.r;
     let Coloring::Gradient { min, max, .. } = &bound.coloring else {
-        return Err(diagnostic::refuse!("heatmap: a `strip_key` on a non-numeric color is not supported"));
+        return Err(::bind::families::heatmap::Unsupported::StripKeyNonNumericColor.raised(&r.id));
     };
-    let spec = r.patterns.spec().filter(|spec| spec.scale == board_model::palette::PatternKind::Sequential).ok_or_else(|| diagnostic::refuse!("heatmap: a `strip_key` without a sequential pattern ramp (`tints`) is not supported"))?;
+    let spec = r.patterns.spec().filter(|spec| spec.scale == board_model::palette::PatternKind::Sequential).ok_or_else(|| ::bind::families::heatmap::Unsupported::StripKeyWithoutRamp.raised(&r.id))?;
     let (steps, ink) = (spec.steps.ok_or("heatmap: a ramp carries its step count (resolver required)")?, spec.color.clone().ok_or("heatmap: a strip key's ramp carries its ink (resolver required)")?);
     let fills = (0..steps).map(|i| r.patterns.step(i, &ink).map(|p| p.color().to_string())).collect::<Result<Vec<_>, _>>()?;
     let format = r.style.strip_key_format.as_ref().ok_or("heatmap: a strip key labels values in `strip_key_format` (resolver required)")?;
     let end = |v: f64| crate::common::format_mark_label(Some(format), v, r.style.strip_key_is_house);
-    ::layout::plot::strip_key::StripKey::in_font(&fills, [end(*min)?, end(*max)?], &bound.legend_title, &r.legend.label.font, fonts)
+    ::layout::plot::strip_key::StripKey::in_font(&fills, [end(*min)?, end(*max)?], &bound.legend_title, &r.legend.label.font, fonts).map_err(Diagnostic::from)
 }

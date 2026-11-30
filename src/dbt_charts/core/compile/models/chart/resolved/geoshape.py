@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from dbt_charts.core.compile.models.style.resolved import ResolvedGeoshapeStyle
 
@@ -79,4 +79,7 @@ class ResolvedGeoshapeChart(_GeoResolvedChartFields, _PatternResolvedFields):
     geo_source_name: str = Field(
         default="",
         description="Geo source registry key (e.g. 'world-countries'); empty when a raw URL was used.",
+    )
+    engine_geo_source: dict[str, JsonValue] = Field(
+        description="The engine's descriptor of this chart's geo source without the chart's own feature or key overrides, baked from the registry at resolve.",
     )

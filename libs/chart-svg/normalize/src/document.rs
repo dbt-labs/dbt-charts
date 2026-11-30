@@ -39,6 +39,13 @@ pub struct Document {
     )]
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    /// The source a query naming none runs on: the board's own `source:`, else the project's
+    /// implicit one.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub default_source: Option<String>,
     pub queries: Vec<DocumentQuery>,
     /// By public id, in declaration order.
     pub charts: Vec<DocumentChart>,
@@ -65,6 +72,12 @@ pub struct DocumentQuery {
         schemars(required, schema_with = "crate::host_facts::nullable_text")
     )]
     pub sql: Option<String>,
+    /// What search reads: what the query answers. Never run.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub notes: Option<String>,
     /// Where the query is declared.
     pub origin: QueryOrigin,
 }
@@ -248,6 +261,7 @@ impl Structure {
             title: self.index.facts.title.clone(),
             notes: self.index.facts.notes.clone(),
             tags: self.index.facts.tags.clone(),
+            default_source: self.index.default_source.clone(),
             queries: facts
                 .queries
                 .into_iter()
@@ -264,6 +278,11 @@ impl Structure {
                             _ => QueryOrigin::Board,
                         }
                     },
+                    notes: body
+                        .queries
+                        .get(&key)
+                        .and_then(Option::as_ref)
+                        .and_then(|query| query.spell().get("notes")?.as_str().map(String::from)),
                     key,
                     name: q.name,
                     kind: q.kind,

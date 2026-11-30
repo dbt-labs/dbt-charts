@@ -78,7 +78,7 @@ impl<'a> TopRail<'a> {
         for end in &rail.ends {
             let Some(datum) = datums.iter().find(|datum| datum.defined && datum.series == end.series && matches!(datum.x, Pos::Band(0)) && datum.y1 > datum.y0) else { continue };
             let name = plane.series()[end.series].display.as_str();
-            let attrs = Attrs::new().set("text-anchor", "middle").vega("font-family", self.face.family.as_str()).num("font-size", self.face.size).set("font-weight", self.face.weight.as_str()).set("font-style", "normal").set(SERIES_KEY, name).set("fill", Face::fill(end));
+            let attrs = Attrs::new().set("text-anchor", "middle").vega("font-family", self.face.family.as_str()).num("font-size", self.face.size).set("font-weight", self.face.weight.as_str()).set("font-style", "normal").set(SERIES_KEY, plane.rail_key(end.series)).set("fill", Face::fill(end));
             let attrs = match rail.field.as_deref() {
                 Some(field) => attrs.extend(series_label_attrs(field, name).map_err(diag::err_internal)?),
                 None => attrs,

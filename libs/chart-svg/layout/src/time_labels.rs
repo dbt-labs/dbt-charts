@@ -761,6 +761,8 @@ pub fn ordinal_date_labels(
     values: Option<&[Value]>,
     fiscal_start: u8,
     authored: Option<AuthoredTimeFormat>,
+    // Production's `bucket_aligned_temporal`: a bar's band sets it, a step line's does not (`resolve_vega_x_labels`).
+    bucket_aligned: bool,
     // The width the cadence ladder measures against, and the chart's own width
     // that the crowding remedies scale by `label_usable_ratio`.
     ladder_w: f64,
@@ -817,7 +819,7 @@ pub fn ordinal_date_labels(
                 // An ordinal axis is never `vl_type == "temporal"`, so
                 // `temporal_edge_labels_flushed` is false for it.
                 false,
-                true, // discrete/ordinal x-scale: bucket-aligned
+                bucket_aligned,
                 false,
                 fiscal_start,
                 skip,
@@ -1032,35 +1034,7 @@ pub fn date_tick_label(day: i64) -> Result<String, String> {
     })
 }
 
-/// The board time locale's short month name (`%b`).
-pub fn month_abbr(m: u8) -> Result<String, String> {
-    Ok(::bind::time_locale::active_time_locale()?.short_months[(m - 1) as usize].clone())
-}
-
-/// L5: `labels.time_unit: "none"` disables dbt charts' smart labelExpr —
-/// production emits no `labelExpr`/`values`, so Vega falls back to its own
-/// per-timeUnit default single-row format (`type_inference.py:256`; probe-
-/// pinned in `test_vl_probe.py::vl_default_temporal_format_by_grain`). Every
-/// bucket keeps a label (no cadence coarsening — visibility stays at
-/// `data_tu`).
-pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, String> {
-    match tu {
-        TimeUnit::Year => Ok(format!("{y:04}")),
-        TimeUnit::YearQuarter => display_text::language::tr(
-            "time.year_quarter",
-            None,
-            &[("year", &format!("{y:04}")), ("n", &((m - 1) / 3 + 1).to_string())],
-        ),
-        TimeUnit::YearMonth => Ok(format!("{} {y:04}", month_abbr(m)?)),
-        TimeUnit::YearMonthDate => Ok(format!("{} {d:02}, {y:04}", month_abbr(m)?)),
-        // A week bucket starts on a Sunday, and Vega-Lite names it `%Y W%U`.
-        TimeUnit::YearWeek => {
-            let day = days_from_civil(y, m, d);
-            let (y, m, d) = civil_from_days(day - (day + 4).rem_euclid(7));
-            Ok(AuthoredTimeFormat::parse("vega-lite", Some("%Y W%U"))?.expect("%Y W%U is a time format").text(y, m, d))
-        }
-    }
-}
+pub use ::bind::temporal::{month_abbr, vl_default_format};
 
 /// The single row Vega paints at a date on a `labels.time_unit: none` axis:
 /// the author's format, else the grain's own [`vl_default_format`].

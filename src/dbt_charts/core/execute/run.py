@@ -42,7 +42,7 @@ from dbt_charts.core.column_types import (
     declared_literal_cells,
 )
 from dbt_charts.core.compile.format import missing_format_columns
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
+from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.primitives import Regional
 from dbt_charts.core.compile.models.query.normalized import (
     AnyQuery,
@@ -69,13 +69,12 @@ from dbt_charts.core.compile.template.variables import (
     option_member_type,
     option_value_column,
 )
-from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_QUERY_FORMAT_COLUMN_MISSING,
 )
-from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.backends.dbt_adapter_factory import ConnectionSetupFailed
@@ -115,6 +114,7 @@ from dbt_charts.core.execute.plan_reader import (
     board_clock as planned_clock,
     compose_fields,
     expanded_sql,
+    local_name,
     plan_variables,
     reachable,
     replaced_sql,
@@ -489,21 +489,14 @@ def _option_member_types(
     its options column; a text column types nothing."""
     if not planned.option_types:
         return {}
-    registry = ctx.board.variable_registry
-    if registry is None:
-        raise ExecutionError.from_code(
-            ERR_INTERNAL,
-            message=f"query {planned.name!r} binds variables no board declares",
-        )
     member_types: dict[str, str] = {}
     for variable, options in planned.option_types.items():
         result = _settled_rows(ledger, options)
-        declared = registry[variable].options
         column = option_value_column(
             list(result.schema),
             options.name,
             variable,
-            declared.column if declared else None,
+            ctx.plan["variable_queries"][variable]["options_column"],
         )
         member_type = option_member_type(result.schema[column].kind)
         if member_type is not None:
@@ -703,7 +696,7 @@ def run_query(
     variables: VariableValues | None = None,
     params: QueryParams = None,
     *,
-    board: Board | None = None,
+    plan: QueryPlan | None = None,
     dbt_context: DbtContext | None = None,
     query_name: str = AD_HOC_QUERY_NAME,
     source_config: ResolvedSourceConfig | None | Unresolved = UNRESOLVED,
@@ -720,8 +713,9 @@ def run_query(
         variables: Variable values for query resolution.
         params: Pre-computed bindings, used as they are instead of rendering the
             SQL's variables again.
-        board: Compiled board; supplies board-level sources and the
-            ``{{ queries.X }}`` registry.
+        plan: The plan of the board the query belongs to; supplies its inline
+            sources, the ``{{ queries.X }}`` registry, the time zone and clock,
+            and the board named in the attribution.
         dbt_context: Explicit dbt context override. None: the linked dbt project.
         query_name: Author-facing name of the query, for the source resolver's
             ERR-SOURCE-NOT-FOUND / ERR-SOURCE-INLINE-FORBIDDEN messages. A
@@ -740,7 +734,7 @@ def run_query(
                 dbt_context=(
                     dbt_context if dbt_context is not None else env.dbt_context
                 ),
-                board=board,
+                board_sources=plan["sources"]["inline"] if plan is not None else {},
                 query_name=query_name,
             )
         except DbtChartsError as exc:
@@ -750,12 +744,16 @@ def run_query(
     route = route_for(query.query_type, source_config)
     if board_clock_in_scope():
         return run_route(
-            env, route, query, variables, params, board, query_name, source_config
+            env, route, query, variables, params, plan, query_name, source_config
         )
-    now = datetime.now(UTC)
-    with board_clock(board.clock(now) if board else ad_hoc_board_clock(now)):
+    clock = (
+        planned_clock(plan)
+        if plan is not None
+        else ad_hoc_board_clock(datetime.now(UTC))
+    )
+    with board_clock(clock):
         return run_route(
-            env, route, query, variables, params, board, query_name, source_config
+            env, route, query, variables, params, plan, query_name, source_config
         )
 
 
@@ -828,13 +826,19 @@ def run_route(
     query: AnyQuery,
     variables: VariableValues | None,
     params: QueryParams,
-    board: Board | None,
+    plan: QueryPlan | None,
     query_name: str,
     source_config: ResolvedSourceConfig | None,
 ) -> QueryResult:
     """Run a query down its route, in the attribution scope of its board, query
     and source."""
-    with attributed(source_config, query_name, board.id if board is not None else None):
+    queries = (
+        {local_name(key): entry for key, entry in plan["queries"].items()}
+        if plan is not None
+        else None
+    )
+    time_zone = TimeZoneName(plan["time_zone"]) if plan is not None else UTC_ZONE
+    with attributed(source_config, query_name, plan["board_id"] if plan else None):
         match route:
             case Values():
                 assert isinstance(query, ValuesQuery)
@@ -873,10 +877,8 @@ def run_route(
                             dialect=query.dialect,
                             strict=not query.lenient_variables,
                             limit=limit,
-                            queries=board.queries if board is not None else None,
-                            time_zone=board.regional.time_zone
-                            if board is not None
-                            else UTC_ZONE,
+                            queries=queries,
+                            time_zone=time_zone,
                             variables=variables,
                             params=params,
                             source_config=source_config,
@@ -892,7 +894,8 @@ def run_route(
                         query,
                         variables,
                         params,
-                        board,
+                        queries,
+                        time_zone,
                         source_config,
                         style,
                         refs=env.dbt_refs,
@@ -1099,7 +1102,7 @@ def run_file_source(
                 strict=strict,
             )
         except (DbtChartsError, RuntimeError, OSError, ValueError) as exc:
-            return handle_adapter_error("File-source execution", exc)
+            return handle_adapter_error(Operation.FILE_SOURCE, exc)
         rows, truncated_reason = take(rows, list(schema), row_limit)
         return QueryResult(
             data=rows,

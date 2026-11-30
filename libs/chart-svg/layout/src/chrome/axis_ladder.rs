@@ -298,12 +298,7 @@ impl AxisStyle {
 /// The pad table that aligns the decimals of `values` printed with `digit_spec`; empty when every
 /// value carries the same number of decimals.
 fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], family: &str, fonts: &FontBook) -> Result<Vec<String>, String> {
-    let mut depths = std::collections::HashSet::new();
-    for &value in values {
-        let text = ::bind::formats::locale::d3_format(digit_spec, value)?;
-        depths.insert(text.split_once('.').map_or(0, |(_, fraction)| fraction.len()));
-    }
-    if depths.len() < 2 {
+    if !::bind::formats::locale::mixed_fraction_depths(digit_spec, values)? {
         return Ok(Vec::new());
     }
     let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family)?;
@@ -447,16 +442,7 @@ pub fn format_y_label(
             // symbol and an authored affix included, then the ternary chain
             // selects table[i] on an exact match for i in 0..len-1 and the
             // LAST entry for everything else.
-            let frac = count_decimals(&text) as i64;
-            let precision = tl.decimal_pad_table.len() as i64 - 2;
-            let missing = if frac == 0 { precision + 1 } else { precision - frac };
-            let table = &tl.decimal_pad_table;
-            let pad = table[..table.len() - 1]
-                .iter()
-                .enumerate()
-                .find_map(|(i, p)| (i as i64 == missing).then_some(p.as_str()))
-                .unwrap_or_else(|| table[table.len() - 1].as_str());
-            return Ok(format!("{text}{pad}"));
+            return Ok(format!("{text}{}", axis_decimal_pad(&tl.decimal_pad_table, &text)));
         }
         if let Some(slot) = labels_format {
             return slot.paint_tick(&active_number_locale(), value).map_err(|e| format!("labels.format: {e}"));
@@ -472,6 +458,17 @@ pub fn format_y_label(
         Some(at) => format!("{}{}{}", &text[..at], ruler.reservation, &text[at..]),
         None => text,
     })
+}
+
+/// The entry of a baked pad table an axis label wears (`_decimal_pad_missing_len_expr`): the slot follows the painted text's own
+/// fractional digits, an affix included, and the ternary chain takes `table[i]` on an exact match for `i` below the last index and
+/// the LAST entry for everything else, a text deeper than the table was built for among them.
+pub fn axis_decimal_pad<'a>(table: &'a [String], text: &str) -> &'a str {
+    let precision = table.len() as i64 - 2;
+    let frac = count_decimals(text) as i64;
+    let missing = if frac == 0 { precision + 1 } else { precision - frac };
+    let last = table.len() - 1;
+    usize::try_from(missing).ok().filter(|missing| *missing < last).map_or(table[last].as_str(), |missing| table[missing].as_str())
 }
 
 /// `fractional_digit_count` (`numeral_scale.py:431`): the digits after the

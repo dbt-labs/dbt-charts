@@ -40,6 +40,16 @@ use crate::bound::{
     TableLinks,
 };
 
+/// The format a column is listed under (a text host names it beside the column's label): its own style's, else its query's declared one,
+/// else the table's column defaults', else the one its whole-number cells imply.
+fn named_format(config: Option<&TableColumnConfig>, declared: Option<&AuthoredFormat>, defaults: Option<&AuthoredFormat>, rows: &[serde_json::Map<String, Value>], name: &str) -> Option<String> {
+    let own = config.and_then(|c| c.format.as_ref()).map(authored_format).and_then(|format| format.spec);
+    own.or_else(|| declared.and_then(|format| format.spec.clone())).or_else(|| defaults.and_then(|format| format.spec.clone())).or_else(|| {
+        let numbers: Vec<Option<&serde_json::Number>> = rows.iter().map(|row| match row.get(name) { Some(Value::Number(number)) => Some(number), _ => None }).collect();
+        crate::formats::inferred_number_format(name, &numbers).map(str::to_string)
+    })
+}
+
 /// `UNCOMPACTED_COLUMN_SPEC` (`numeral_scale.py`): what a default-format column prints when its vote declines to
 /// compact: grouped digits to the most precision a cell can carry, trimmed so whole values stay whole.
 const UNCOMPACTED_COLUMN_SPEC: &str = ",.6~f";
@@ -630,7 +640,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         let implied = text_format.map(|(format, _)| format).filter(|_| own_link.is_none() && !filter).map(|format| table_text_format::link_template(format, name));
         drawn.push(Drawn { name: name.as_str(), swatch, own_link, filter, implied });
         let sort = sort_facts(rows, name, kind);
-        columns.push(TableColumn { key: name.to_string(), header, cells, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() } });
+        columns.push(TableColumn { key: name.to_string(), header, cells, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name) });
     }
     if columns.is_empty() {
         return Err(Diagnostic::refused("table: no visible columns"));

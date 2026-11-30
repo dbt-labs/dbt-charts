@@ -283,6 +283,8 @@ pub struct Placement {
     pub title: Option<PlacedTitle>,
     /// The mirror axis's labels, when the chart asks for one and the primary shows any.
     pub ghost: Option<Ghost>,
+    /// A bottom or top axis's mirror: its labels on the opposite edge, one per label the primary shows.
+    pub mirror: Vec<PlacedRung>,
 }
 
 /// A mirror axis as placed: its labels stand `align`ed on `x` in plot coordinates, at the rungs'
@@ -454,21 +456,33 @@ impl<'a> ValueAxis<'a> {
     /// The texts of the fixed ladder's rungs inside the domain's `gutter` bounds, which size the gutter in place of
     /// the drawn rungs; `None` where the domain states none.
     fn gutter_rungs(&self) -> Result<Option<Vec<String>>, Diagnostic> {
-        let Some(gutter) = self.domain.gutter else { return Ok(None) };
-        let Ladder::Fixed(fixed) = &self.domain.ladder else {
-            return Err(diag::err_internal("a gutter's own bounds read a fixed ladder"));
+        let Some(gutter) = &self.domain.gutter else { return Ok(None) };
+        let (lo, hi) = (gutter.bounds.lo(), gutter.bounds.hi());
+        let slack = (hi - lo) * 1e-9;
+        let rungs = match (&gutter.rungs, &self.domain.ladder) {
+            (Some(rungs), _) => rungs.as_slice(),
+            (None, Ladder::Fixed(fixed)) => fixed.rungs(),
+            (None, _) => return Err(diag::err_internal("a gutter's own bounds read a fixed ladder")),
         };
-        let slack = (gutter.hi() - gutter.lo()) * 1e-9;
-        fixed.rungs().iter().filter(|r| gutter.lo() - slack <= r.value && r.value <= gutter.hi() + slack).map(|r| self.spelled(r)).collect::<Result<_, _>>().map(Some)
+        rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| self.spelled(r)).collect::<Result<_, _>>().map(Some)
     }
 
     /// A rung's text with its ruler padding composed: the invisible spaces that match the width of
     /// the magnitude word an anchor rung wears, measured in the labels' face (`compose_suffix_reservation`).
     fn spelled(&self, rung: &Rung) -> Result<String, Diagnostic> {
-        let Some(Pad { at, word }) = &rung.pad else { return Ok(rung.text.clone()) };
         let family = self.labels.font.family;
-        let reservation = measure::reservation::compose_suffix_reservation(&self.book.production_measurer(family), word, family).map_err(diag::err_internal)?;
-        Ok(format!("{}{reservation}{}", &rung.text[..*at], &rung.text[*at..]))
+        match &rung.pad {
+            None => Ok(rung.text.clone()),
+            Some(Pad::Suffix { at, word }) => {
+                let reservation = measure::reservation::compose_suffix_reservation(&self.book.production_measurer(family), word, family).map_err(diag::err_internal)?;
+                Ok(format!("{}{reservation}{}", &rung.text[..*at], &rung.text[*at..]))
+            }
+            Some(Pad::Decimals { precision }) => {
+                let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&self.book.production_measurer(family), family).map_err(diag::err_internal)?;
+                let table = d3rs::numeral_pad::build_decimal_pad_table(*precision, &digit_unit, &dot_unit);
+                Ok(format!("{}{}", rung.text, crate::chrome::axis_ladder::axis_decimal_pad(&table, &rung.text)))
+            }
+        }
     }
 
     /// The rungs of a stack's fixed ladder that lie past its flush-pinned top or its tallest total, which are not drawn. An authored
@@ -477,16 +491,23 @@ impl<'a> ValueAxis<'a> {
         let bounds = self.domain.bounds.extent;
         let (lo, hi) = (bounds.lo(), bounds.hi());
         let slack = (hi - lo) * 1e-9;
+        let undrawn: Vec<(f64, String)> = match &self.domain.ladder {
+            Ladder::Fixed(fixed) => fixed.undrawn().iter().map(|r| Ok((r.value, self.spelled(r)?))).collect::<Result<_, Diagnostic>>()?,
+            _ => Vec::new(),
+        };
         let flush = self.domain.max.as_ref().is_some_and(|pin| pin.reason == PinReason::FlushTop);
         // An area pile's domain stops at its tallest total, its baked ladder reaching a rung past it. A bar stack is gauged the same: its gutter is sized over the baked ladder before `stacked_domain_max` drops a rung (`bar/vertical.rs`, `drawn_gutter_labels`). An authored ladder is baked whole as the axis's `tick_values`, which the gutter measures, rungs outside the domain included, once one rung draws (`_authored_tick_ladder`); an axis with none reserves the empty axis's.
         let ladder = match &self.domain.ladder {
             Ladder::Fixed(fixed) if flush || self.domain.bounds.reason == BoundsReason::Stacked => fixed.rungs(),
             Ladder::Authored(rungs) if rungs.iter().any(|r| lo - slack <= r.value && r.value <= hi + slack) => rungs.as_slice(),
+            _ if !undrawn.is_empty() => &[],
             _ => return Ok(Vec::new()),
         };
         let ladder: Vec<(f64, String)> = ladder.iter().map(|r| Ok((r.value, self.spelled(r)?))).collect::<Result<_, Diagnostic>>()?;
         let spoken = self.speak(ladder)?;
-        Ok(spoken.into_iter().filter(|(value, _)| *value < lo - slack || *value > hi + slack).collect())
+        let mut beyond: Vec<(f64, String)> = spoken.into_iter().filter(|(value, _)| *value < lo - slack || *value > hi + slack).collect();
+        beyond.extend(undrawn);
+        Ok(beyond)
     }
 
     /// The texts of `rungs` under the authored `labels.expr`, each at its index among them
@@ -961,6 +982,7 @@ impl<'a> ValueAxis<'a> {
             gutter,
             title,
             ghost,
+            mirror: Vec::new(),
         })
     }
 
@@ -992,11 +1014,6 @@ impl<'a> ValueAxis<'a> {
             flush,
             ..
         } = self.labels;
-        if self.labels.mirror.is_some() {
-            return Err(diag::err_internal(
-                "a mirror reached a bottom or top value axis: only axis_y mirrors",
-            ));
-        }
         let below = side == Side::Bottom;
         let edge = if below { plot.height } else { 0.0 };
         let away = |distance: f64| {
@@ -1013,20 +1030,7 @@ impl<'a> ValueAxis<'a> {
         } else {
             Baseline::Bottom
         };
-        let boxed = |x: f64, width: f64, align: Align, height: f64| {
-            let x1 = match align {
-                Align::Left => x,
-                Align::Center => x - width / 2.0,
-                Align::Right => x - width,
-            };
-            let y1 = if below { anchor } else { anchor - height };
-            Bounds {
-                x1,
-                y1,
-                x2: x1 + width,
-                y2: y1 + height,
-            }
-        };
+        let boxed = |x: f64, width: f64, align: Align, height: f64| across_box(below, anchor, x, width, align, height);
         let height = self.ascent + self.descent;
         let (mut vega, mut placed) = (Vec::new(), Vec::new());
         for (value, text) in self.rungs(plot.width)? {
@@ -1087,6 +1091,16 @@ impl<'a> ValueAxis<'a> {
             gutter.left = gutter.left.max(-space.x1);
             gutter.right = gutter.right.max(space.x2 - plot.width);
         }
+        let mirror = self.across_mirror(&rungs, plot)?;
+        for space in mirror.iter().map(|r| r.space) {
+            if below {
+                gutter.top = gutter.top.max(-space.y1);
+            } else {
+                gutter.bottom = gutter.bottom.max(space.y2 - plot.height);
+            }
+            gutter.left = gutter.left.max(-space.x1);
+            gutter.right = gutter.right.max(space.x2 - plot.width);
+        }
         let label_baseline =
             (!rungs.is_empty()).then(|| (vega_baseline(anchor, baseline, font.size), font.size));
         let title = self
@@ -1109,8 +1123,48 @@ impl<'a> ValueAxis<'a> {
             gutter,
             title,
             ghost: None,
+            mirror,
         })
     }
+
+    /// The mirror's labels on the edge opposite a bottom or top axis: the primary's shown rungs, relabeled by the mirror's own
+    /// `format` and `expr`, on the far edge's anchor, with the primary's alignment and parity verdict and no title
+    /// (`mirror_axis.py` overrides only `orient`, `grid` and `title`).
+    fn across_mirror(&self, rungs: &[PlacedRung], plot: Size) -> Result<Vec<PlacedRung>, Diagnostic> {
+        let Some(mirror) = self.labels.mirror else { return Ok(Vec::new()) };
+        if matches!(mirror, Mirror::Swapped { .. }) {
+            return Err(diag::err_internal("a swapped mirror reached a bottom or top value axis"));
+        }
+        let ValueLabels { font, side, padding, limit, .. } = self.labels;
+        let below = side != Side::Bottom;
+        let anchor = if below { plot.height + padding } else { -padding };
+        let baseline = if below { Baseline::Top } else { Baseline::Bottom };
+        let texts: Vec<(f64, String, f64, f64)> = rungs.iter().map(|rung| (rung.value, rung.text.clone(), rung.width, rung.x)).collect();
+        let shown: Vec<bool> = rungs.iter().map(|rung| rung.visible).collect();
+        let Some((labels, _)) = self.ghost_labels(mirror, &texts, &shown)? else { return Ok(Vec::new()) };
+        let height = self.ascent + self.descent;
+        labels
+            .into_iter()
+            .map(|label| {
+                let rung = rungs.iter().find(|rung| rung.x == label.y).ok_or_else(|| diag::err_internal("a mirror label stands on no rung"))?;
+                let advance = self.book.run(&label.text, &font).map_err(diag::err_internal)?.advance;
+                let ink = across_box(below, anchor, label.y, advance.min(limit), rung.align, height);
+                let space = vega_space((ink.x1, ink.x2), (label.y, anchor), baseline, font.size, 1, 0.0);
+                Ok(PlacedRung { value: rung.value, text: label.text, x: label.y, y: anchor, align: rung.align, baseline, visible: true, ink, space, width: ink.x2 - ink.x1 })
+            })
+            .collect()
+    }
+}
+
+/// The box of a label `width` by `height` standing on `anchor` of a bottom (`below`) or top axis, aligned on `x`.
+fn across_box(below: bool, anchor: f64, x: f64, width: f64, align: Align, height: f64) -> Bounds {
+    let x1 = match align {
+        Align::Left => x,
+        Align::Center => x - width / 2.0,
+        Align::Right => x - width,
+    };
+    let y1 = if below { anchor } else { anchor - height };
+    Bounds { x1, y1, x2: x1 + width, y2: y1 + height }
 }
 
 /// The box of a label `width` by `height` on a left or right axis, centered on `y`, ending at the anchor

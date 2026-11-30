@@ -208,3 +208,54 @@ def test_store_hit_over_a_lowered_ceiling_carries_the_truncation(
     hit = found.hits["q"]
     assert hit.result.rows == [{"a": 1}]
     assert hit.truncation == TruncationInfo("q", 1, "max_rows")
+
+
+def _failure(code: str, message: str) -> CachedQueryFailure:
+    return CachedQueryFailure(
+        error_class="QueryError",
+        error_message=message,
+        error_code=code,
+        error_fields={},
+        traceback="",
+        failed_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def test_a_replayed_warehouse_error_recovers_the_warehouses_text_from_its_stored_message() -> (
+    None
+):
+    from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_RELATION
+    from dbt_charts.core.execute.lookup import _replayed_query_error
+
+    stored = ERR_BINDER_UNKNOWN_RELATION.message_template.format(
+        detail="Catalog Error: Table with name t does not exist!"
+    )
+    error = _replayed_query_error(_failure("ERR-BINDER-UNKNOWN-RELATION", stored), "q")
+    assert error.detail == "Catalog Error: Table with name t does not exist!"
+    assert str(error) == stored
+
+
+def test_a_replayed_message_that_is_not_its_codes_template_recovers_no_text() -> None:
+    from dbt_charts.core.execute.lookup import _replayed_query_error
+
+    error = _replayed_query_error(
+        _failure("ERR-BINDER-UNKNOWN-RELATION", "File-source execution failed: boom"),
+        "q",
+    )
+    assert error.detail is None
+    short = _replayed_query_error(_failure("ERR-BINDER-UNKNOWN-RELATION", "."), "q")
+    assert short.detail is None
+
+
+def test_a_memoized_coded_error_keeps_its_fields_and_the_warehouses_text() -> None:
+    from dbt_charts.core.diagnostics.base import DbtChartsError
+    from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_RELATION
+    from dbt_charts.core.execute.lookup import _memoized_error
+
+    stored = DbtChartsError.from_code(
+        ERR_BINDER_UNKNOWN_RELATION, detail="Catalog Error: no t", source="warehouse"
+    )
+    error = _memoized_error(stored, "q")
+    assert error.detail == "Catalog Error: no t"
+    assert error.fields["source"] == "warehouse"
+    assert error.fields["query_name"] == "q"

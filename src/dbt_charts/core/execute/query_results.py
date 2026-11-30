@@ -17,7 +17,7 @@ Entry Points:
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
@@ -30,10 +30,11 @@ from dbt_charts.core.execute.lookup import Ledger, Lookup, cache_hit_ats, lookup
 from dbt_charts.core.execute.plan import (
     ExecContext,
     base_column_formats,
+    query_keys,
     render_with_range_filters,
     text_listings,
 )
-from dbt_charts.core.execute.plan_names import aliases, plan_key
+from dbt_charts.core.execute.plan_names import plan_key
 from dbt_charts.core.execute.run import (
     Failed,
     Outcome,
@@ -68,10 +69,9 @@ class UncollectedQueryError(ExecutionError):
 class QueryResults:
     """What one render knows about its queries. Implements ``ChartDataProvider``.
 
-    ``board``, ``link_schema`` and ``base_formats`` are resolve-time context: the
-    auto-link pass reads the board's link settings and the schema and foreign
-    keys planned for it, and column-format lineage starts from the dbt columns'
-    formats. They are not collected query data.
+    ``link_schema`` and ``base_formats`` are resolve-time context: the auto-link
+    pass reads the schema and foreign keys planned for it, and column-format
+    lineage starts from the dbt columns' formats. They are not collected query data.
     """
 
     variables: VariableValues
@@ -84,8 +84,9 @@ class QueryResults:
     # with none (a non-dbt source, or one served from a cache).
     provenance: Mapping[str, list[ResolvedRelation]]
     listings: Callable[[str, frozenset[ListingCall]], TextListings]
-    board: Board
     plan: QueryPlan
+    #: The plan key of each query by the name the board's document stores it under.
+    keys: Mapping[str, str]
     # None until ``with_link_schema`` plans it; reading it then is an error.
     planned_links: LinkSchema | None
     base_formats: Callable[[str | None], RawTableFormats]
@@ -99,7 +100,7 @@ class QueryResults:
         """The plan key a chart's or variable's query name stands for; a name nothing reads
         stays as asked and is the uncollected error."""
         name = query_name.removeprefix("queries.")
-        key = plan_key(self.plan, self.board, name)
+        key = plan_key(self.plan, self.keys, name)
         return name if key is None else key
 
     def execute_query(self, query_name: str, variables: VariableValues) -> CacheRows:
@@ -173,7 +174,25 @@ class QueryResults:
         return self.listings(base_dir, calls)
 
 
-def _under_python_names(by_key: dict[str, _V], names: dict[str, str]) -> dict[str, _V]:
+@dataclass(frozen=True)
+class DrawnResults(QueryResults):
+    """``QueryResults`` plus the Python-compiled ``board``, whose link settings and
+    source declarations the Python draw reads while it resolves. Only that draw
+    holds one: a caller that only reads rows never compiles a ``Board``."""
+
+    board: Board
+
+    @classmethod
+    def of(cls, results: QueryResults, board: Board) -> DrawnResults:
+        return cls(
+            **{field.name: getattr(results, field.name) for field in fields(results)},
+            board=board,
+        )
+
+
+def _under_python_names(
+    by_key: dict[str, _V], names: Mapping[str, str]
+) -> dict[str, _V]:
     """*by_key* with each entry also under the Python name its chart or variable reads it as."""
     return {
         **by_key,
@@ -195,7 +214,7 @@ def collect(
     rows only under them. A hit is checked against its ``formats:`` here, as a
     miss is in ``run_misses``. A name is in at most one of the two inputs.
     """
-    names = aliases(ctx.plan, ctx.board)
+    keys = query_keys(ctx)
     results: dict[str, ResultRows] = {}
     errors: dict[str, Exception] = {}
     checked = dict(outcomes)
@@ -216,14 +235,14 @@ def collect(
         errors,
         ctx.rendered_at,
         cache_hit_ats(ledger),
-        _under_python_names(dict(ledger.truncations), names),
+        _under_python_names(dict(ledger.truncations), keys),
         _under_python_names(
             {name: list(relations) for name, relations in ledger.provenance.items()},
-            names,
+            keys,
         ),
         partial(text_listings, ctx),
-        ctx.board,
         ctx.plan,
+        keys,
         None,
         partial(base_column_formats, ctx),
         ledger.column_format_errors,

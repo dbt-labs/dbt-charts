@@ -49,7 +49,6 @@ use board_model::chart::conditional_formatting::Predicate;
 use crate::mark_conditional::{self, MarkPatch, Rule};
 use board_model::style::marks::PointMarkStyle;
 use board_model::ids::ChartId;
-use board_model::style::legend::LegendEdge;
 use board_model::style::bar::{StackMode, SeriesOrder};
 use board_model::chart::tooltip::TooltipField;
 use board_model::style::key::DirectPosition;
@@ -84,12 +83,13 @@ use crate::category_colors::CategoryColorScale;
 use crate::layer_axis;
 use crate::layers::{self, Layer};
 
+use crate::legend_view::{present_series, Variable};
 use crate::variables::LEGEND_VIEW_PREFIX;
 use crate::effective_palette;
 use crate::plot::domain::{self, Count, LogUse, Side};
 use crate::families::scatter::x_ladder;
 use crate::plot::band::check_sort_field;
-use crate::rows::{dimension_sort_domain, ChartSort, SortAggregate};
+use crate::rows::{dimension_sort_domain, row_str, ChartSort, SortAggregate};
 use crate::plot::time;
 use crate::plot::facets::{self, Partition};
 use crate::plot::overlap;
@@ -220,6 +220,11 @@ pub struct Lines {
     pub layer_marks: Vec<(Mark, Vec<Datum>, Option<bound::LayerLabels>)>,
     /// The legends of the layers colored by a number.
     pub layer_gradients: Vec<bound::LayerGradient>,
+    /// See [`bound::Plane::magnitude_colored`].
+    pub magnitude_colored: bool,
+    /// The view the board holds on the legend, and whether it hides a row (the plot as it draws with none is bound beside it).
+    pub held_view: Option<bound::HeldView>,
+    pub narrows: bool,
     /// The layered chart's endpoint rail, where production draws one.
     pub layered_rail: Option<bound::Rail>,
     /// A pile's endpoint-rail cascade range ([`crate::stack::stacked_cascade_bounds`]).
@@ -242,15 +247,8 @@ pub(crate) fn line_layers(kind: Kind, layers: &[CartesianLayer]) -> Result<Vec<L
 }
 
 /// The fields of a line chart this bind does not model, each with whether the chart sets it.
-fn chart_fields(chart: &LineChart, placed: &Placed<'_>) -> [(&'static str, bool); 2] {
-    let fields = &chart.cartesian;
-    let colored = fields.color.is_some();
-    // A dashed series' legend beside an endpoint rail is a second, root-level dash legend, which has no port.
-    let side = matches!(placed.scope().charts.key.legend.position.edge, Engine::Value(LegendEdge::Left | LegendEdge::Right));
-    [
-        ("`color:` and `style.dashes` and a legend that is not placed on a left or right side", colored && dash_lists(placed).is_some() && !side),
-        ("a list `y:` and `annotations:`", matches!(fields.y, Some(Columns::Many(_))) && !chart.annotations.is_empty()),
-    ]
+fn chart_fields(chart: &LineChart) -> [(&'static str, bool); 1] {
+    [("a list `y:` and `annotations:`", matches!(chart.cartesian.y, Some(Columns::Many(_))) && !chart.annotations.is_empty())]
 }
 
 /// A rule's `marks.line.stroke` with its dash parsed, which production reads as a `line` mark's even for an area's edge.
@@ -399,8 +397,8 @@ fn line_palette_of(kind: Kind, placed: &Placed<'_>) -> Result<Vec<board_model::p
 
 /// What a line's `layers:` author that the engine does not model, refused by name: its own
 /// query, a line layer's `color:` (a scatter layer's splits its rows), no `y:`, a base with a list `y:` or a `color:` beside
-/// `key.type: direct`, and a legend view the board holds.
-fn refuse_layers(kind: Kind, fields: &CartesianChartFields, layers: &[Layer<'_>], pile: Option<&Pile>, run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+/// `key.type: direct`.
+fn refuse_layers(kind: Kind, fields: &CartesianChartFields, layers: &[Layer<'_>], pile: Option<&Pile>, placed: &Placed<'_>) -> Result<(), Diagnostic> {
     if layers.is_empty() {
         return Ok(());
     }
@@ -410,10 +408,12 @@ fn refuse_layers(kind: Kind, fields: &CartesianChartFields, layers: &[Layer<'_>]
         return Err(unsupported(refuse!("a line with `color:` and `layers:` beside `key.type: direct` is not supported")));
     }
     if wide_series(&fields.y) {
+        // Production's own error (`refuse_folded_panel_layer`, which names its family `line` for an area too): a panel's base-query
+        // rows are folded, so a layer on them has no rows to read.
+        if fields.multiples.is_some() && layers.iter().any(|layer| layer.base().query.is_none()) {
+            return Err(Diagnostic::refused(refuse!("line: multiples over a y list with a layer on the base query not supported")));
+        }
         return Err(unsupported(refuse!("{noun} with a list `y:` and `layers:` is not supported")));
-    }
-    if run.variables.contains_key(&format!("{LEGEND_VIEW_PREFIX}{}", placed.public_id)) {
-        return Err(unsupported(refuse!("{noun} with `layers:` and a legend view the board holds is not supported")));
     }
     for layer in layers {
         let base = layer.base();
@@ -424,20 +424,25 @@ fn refuse_layers(kind: Kind, fields: &CartesianChartFields, layers: &[Layer<'_>]
         match layer {
             Layer::Line(line) => {
                 layer_style(placed, line, false)?;
-                if kind.is_line() && fields.multiples.as_ref().is_some_and(|multiples| multiples.scale == board_model::chart::MultiplesScale::Independent && multiples.rows.is_some()) {
-                    return Err(unsupported(refuse!("a line with a line layer under `multiples:` rows on an independent scale is not supported")));
+                // Production's rungs over such a panel stand at a different pitch than the engine's, by up to 8px.
+                if kind.is_line() && !layer.shares_rows(fields.shared.base.query.as_ref()) && fields.multiples.as_ref().is_some_and(|multiples| multiples.scale == board_model::chart::MultiplesScale::Independent && multiples.rows.is_some()) {
+                    return Err(unsupported(refuse!("a line with a line layer on a query of its own under `multiples:` rows on an independent scale is not supported")));
+                }
+                // A labeled line layer's captions set the panel's headroom, which production and the engine settle differently here.
+                if kind.is_line() && layer_drawn_labels(placed, line)?.is_some() && fields.multiples.as_ref().is_some_and(|multiples| multiples.scale == board_model::chart::MultiplesScale::Independent && multiples.rows.is_some()) {
+                    return Err(unsupported(refuse!("a line with a labeled line layer under `multiples:` rows on an independent scale is not supported")));
                 }
             }
             Layer::Scatter(scatter) => {
                 layers::scatter_dots(placed, scatter, "line")?;
+                if kind.is_line() && !layer.shares_rows(fields.shared.base.query.as_ref()) && fields.multiples.as_ref().is_some_and(|multiples| multiples.scale == board_model::chart::MultiplesScale::Independent && multiples.rows.is_some()) {
+                    return Err(unsupported(refuse!("a line with a scatter layer on a query of its own under `multiples:` rows on an independent scale is not supported")));
+                }
             }
             Layer::Area(area) => {
                 // Production clips a layer that leaves the pile's pinned [0, 1] domain (`layer_clip`); the engine's clip reads the baseline alone.
                 if pile.is_some_and(|pile| matches!(pile.mode, StackMode::Normalize | StackMode::Center)) {
                     return Err(unsupported(refuse!("{noun} with an area layer over a `stack: normalize` or `stack: center` pile is not supported")));
-                }
-                if base.axis_y.is_some() {
-                    return Err(unsupported(refuse!("{noun} with an area layer on its own y axis is not supported")));
                 }
                 if fields.multiples.is_some() {
                     return Err(unsupported(refuse!("{noun} with an area layer under `multiples:` is not supported")));
@@ -865,7 +870,7 @@ pub(crate) fn read_stroke(family: &str, stroke: &StrokeStyle, curve: d3rs::shape
         Some(Engine::Value(join)) => join,
         Some(Engine::Rule(_)) => return Err(diag::err_internal("an `auto` stroke join survives the cascade, which reads it as unset")),
     };
-    Ok(LineStyle { halo_multiplier, curve, width, dash: bound::Dash::authored(dashes_of(family, stroke)?), point_size: None, cap, join, connect: false, ink: EdgeInk::Series, point_color: None, ring: None, labels: None, clip: false, link_open: LinkOpen::Page, patches: Default::default(), point_ceiling: None, band_step: None })
+    Ok(LineStyle { halo_multiplier, curve, width, dash: bound::Dash::authored(dashes_of(family, stroke)?), point_size: None, cap, join, connect: false, x_padding: 0.0, ink: EdgeInk::Series, point_color: None, ring: None, labels: None, clip: false, cut: None, link_open: LinkOpen::Page, patches: Default::default(), point_ceiling: None, band_step: None })
 }
 
 /// The board's line marks under a `type: line` layer (`_layers.py`: the layer merges the line family's
@@ -909,7 +914,7 @@ pub(crate) fn line_style(marks: &LineChartMarksStyle, ordered: bool) -> Result<L
     let line = &marks.line;
     // An `auto` cap or join is the line's own round one: the theme sets none that differs, and the renderer reads an unset leaf as round.
     let stroke = StrokeStyle { cap: line.stroke.cap.clone().filter(|cap| !matches!(cap, Engine::Rule(_))), join: line.stroke.join.clone().filter(|join| !matches!(join, Engine::Rule(_))), ..line.stroke.clone() };
-    Ok(LineStyle { point_size: authored_point_size(&marks.point.size), connect: ordered || matches!(line.connect, Engine::Value(true)), ..read_stroke("line", &stroke, shape_curve(line.curve), line.halo_multiplier, (LineCap::Round, LineJoin::Round))? })
+    Ok(LineStyle { point_size: authored_point_size(&marks.point.size), connect: ordered || matches!(line.connect, Engine::Value(true)), band_step: matches!(line.connect, Engine::Value(false)).then_some(bound::BandStep { disconnected: true, share: line.disconnected_width, cap: line.disconnected_cap }), ..read_stroke("line", &stroke, shape_curve(line.curve), line.halo_multiplier, (LineCap::Round, LineJoin::Round))? })
 }
 
 /// The field that splits a chart's series: its `color:`, else (`pattern_series`) its `pattern:` where that names neither axis, so the
@@ -978,10 +983,11 @@ fn non_numeric_y(kind: Kind, public_id: &str, schema: &ColumnTypes, rows: &[serd
 /// With `layers:`, only an annotation against the base's own rows is baked. One that reads a layer's column or axis, or an x
 /// aggregate over a layer's own rows, is the layers lane's; which column `y_column:` names is the bake's own law, which
 /// runs first (`annotation::Plotted::refuse`).
-fn refuse_layered_annotations(noun: &str, layers: &[Layer<'_>], annotation: &Annotation) -> Result<(), Diagnostic> {
+pub(crate) fn refuse_layered_annotations(noun: &str, layers: &[Layer<'_>], annotation: &Annotation, layer_columns: bool) -> Result<(), Diagnostic> {
     let reads = annotation::reads(annotation);
     let named = reads.y_column.filter(|_| reads.reads_y).and_then(|name| layers.iter().copied().map(Layer::base).find(|base| base.y.as_deref() == Some(name)));
-    if let Some(layer) = named {
+    // A value anchored on a layer's column draws on that layer's axis where the family places it there; a computed one reads the layer's rows.
+    if let Some(layer) = named.filter(|_| !(layer_columns && !reads.computes_on_y && !reads.computes_on_x)) {
         if layer.axis_y.is_some() {
             return Err(unsupported(refuse!("{noun} with an annotation on a layer's own y axis is not supported")));
         }
@@ -1003,7 +1009,7 @@ pub fn lines(
     scales: &[CategoryColorScale],
 ) -> Result<Option<Lines>, Diagnostic> {
     let rules = drawn_rules(&chart.style.conditional);
-    match plotted(Kind::Line, id, &chart.cartesian, &chart.annotations, &line_layers(Kind::Line, &chart.layers)?, Mark::Lines(line_style(&chart.style.marks, chart.connect.is_some())?), &chart.style.cartesian.support_table, None, None, drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), chart.connect.as_deref(), &chart.tooltip.tooltip, &rules, board, run, placed, scales, joined_of(&chart.style.marks), false, false)? {
+    match plotted(Kind::Line, id, &chart.cartesian, &chart.annotations, &line_layers(Kind::Line, &chart.layers)?, Mark::Lines(line_style(&chart.style.marks, chart.connect.is_some())?), &chart.style.cartesian.support_table, None, None, drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), chart.connect.as_deref(), &chart.tooltip.tooltip, &rules, board, run, placed, scales, joined_of(&chart.style.marks), false, false, true)? {
         Plotted::Drawn(lines) => Ok(Some(*lines)),
         Plotted::NoData => Ok(None),
         Plotted::Failed(error) => Err(error),
@@ -1042,9 +1048,11 @@ pub(crate) fn plotted(
     rail_off: bool,
     // `labels` are the ones `key.direct.position: auto` adds to its attempt, not the author's: a link wraps them as it wraps the marks.
     injected_labels: bool,
+    // The view the board holds on the legend is applied: `false` binds the chart as it draws with no view (a held view's twin).
+    viewing: bool,
 ) -> Result<Plotted, Diagnostic> {
     let (noun, family) = (kind.noun(), kind.name());
-    refuse_layers(kind, fields, layers, pile.as_ref(), run, placed)?;
+    refuse_layers(kind, fields, layers, pile.as_ref(), placed)?;
     // Production fits each independent panel's own marks alone (`_resolve_cartesian_ticks` bakes no domain under
     // `scale: independent`) and grows its plot top for the annotation text; the engine's panel offsets differ by 1 to 7px.
     if !authored.is_empty() && fields.multiples.as_ref().is_some_and(|multiples| multiples.scale == MultiplesScale::Independent) {
@@ -1087,10 +1095,16 @@ pub(crate) fn plotted(
         _ => None,
     };
     let wide = measures.as_deref().map(|measures| WideY { chart: placed.public_id, measures, field_labels: &field_labels, dimension: color_field });
+    // An authored `scale.padding` replaces the edge pad of a continuous x; a band or point x reads it as a share or an inset no walk models.
+    let gated = if x_type != ChannelType::Nominal && matches!(mark, Mark::Lines(_)) && *curve_of(&mut mark)? != d3rs::shape::Curve::Step { Gated::Padded } else { Gated::Yes };
     let p = match &wide {
-        Some(wide) => Prelude::wide(fields, x_type, ChannelType::Quantitative, x_type == ChannelType::Temporal, Gated::Yes, wide.measures, placed)?,
-        None => Prelude::of(fields, x_type, ChannelType::Quantitative, x_type == ChannelType::Temporal, Gated::Yes, placed)?,
+        Some(wide) => Prelude::wide(fields, board, x_type, ChannelType::Quantitative, x_type == ChannelType::Temporal, gated, wide.measures, placed)?,
+        None => Prelude::of(fields, board, x_type, ChannelType::Quantitative, x_type == ChannelType::Temporal, gated, placed)?,
     };
+    if gated == Gated::Padded {
+        let padding = p.x_ladder.padding().unwrap_or(0.0);
+        edge_style(&mut mark)?.x_padding = padding;
+    }
     // A date column the x-type law reads as nominal (one value in ten or more is no date) draws as a text
     // x; its axis keeps the style the column's kind cascades (production's `axis_band` is a band column's).
     let x_type = match x_type {
@@ -1099,8 +1113,8 @@ pub(crate) fn plotted(
     };
     let (x_field, y_field) = (p.x_field, p.y_field);
     let bar_layer = layers.iter().any(|layer| matches!(layer, Layer::Bar(_)));
-    if kind.is_line() && fields.color.is_some() && !layers.is_empty() && labels.is_some() {
-        return Err(unsupported(refuse!("a line with `color:`, `layers:` and value labels is not supported")));
+    if kind.is_line() && fields.color.is_some() && !layers.is_empty() && labels.is_some() && fields.multiples.is_some() {
+        return Err(unsupported(refuse!("a line with `color:`, `layers:` and value labels under `multiples:` is not supported")));
     }
     let y_format = axis_format(&p.y_ladder, p.formats())?;
     let x_format = if x_type == ChannelType::Quantitative { cartesian::ladderless_x_format(&p.x_ladder, p.x_scale.is_log(), &axis_format(&p.x_ladder, p.formats())?, p.formats())? } else { ResolvedFormat::default() };
@@ -1108,7 +1122,7 @@ pub(crate) fn plotted(
     let y_fields: Vec<&str> = measures.as_deref().map_or_else(|| vec![y_field], |measures| measures.iter().map(String::as_str).collect());
     let layer_ys: Vec<&str> = layers.iter().filter_map(|layer| layer.base().y.as_deref()).collect();
     let fields_read: Vec<&str> = std::iter::once(x_field).chain(y_fields.iter().copied()).chain(color_field).collect();
-    let source = cartesian::dataset(id, fields, board, run, &fields_read)?;
+    let source = cartesian::dataset(id, fields, board, run, &fields_read, true)?;
     let chart_query = crate::hoisted(fields.shared.base.query.as_ref())?;
     let declared = layers.iter().map(|layer| layer_axis::declared(board, chart_query, *layer, p.formats())).collect::<Result<Vec<_>, _>>()?;
     let layer_ds = layers.iter().map(|layer| layers::layer_dataset(id, *layer, source, run)).collect::<Result<Vec<_>, _>>()?;
@@ -1127,6 +1141,33 @@ pub(crate) fn plotted(
     let layer_gradients = layers::gradient_legends(layers.iter().zip(&layer_colors).filter(|(layer, _)| layer.base().key).filter_map(|(layer, color)| Some((color, layer.base().color.as_ref()?.as_str(), *layer))))?;
     // Production raises these at resolve, from the authored `y:` alone, so a query that returned no rows raises them too.
     let gradient = crate::channels::style_gradient(placed.chart, placed.own).is_some();
+    let own_palette = match kind {
+        Kind::Line => &placed.own.charts.line.cartesian.painted.color.categorical,
+        Kind::Area => &placed.own.charts.area.cartesian.painted.color.categorical,
+    };
+    let authored_palette = effective_palette(own_palette, |own| own.palette.as_ref(), p.style)?;
+    let empty_palette = authored_palette.is_empty();
+    let palette = crate::series_palette(authored_palette, p.style)?;
+    // A number `color:` on a plain line is a continuous scale, not a set of series: the chart draws one line in the scale's color for its
+    // first datum under one legend of the scale (`use_numeric_color`).
+    let numeric_color = match color_field {
+        Some(field) if kind.is_line() && wide.is_none() && fields.multiples.is_none() && layers.is_empty() && fields.support_table.is_none() && pile.is_none() => {
+            match cartesian::numeric_color(field, source, decode(source)?.keys(field)?, scales, &palette, gradient)? {
+                Some(rows) => {
+                    let values: Vec<f64> = rows.iter().flatten().map(|(value, _)| *value).collect();
+                    let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
+                    let scale = crate::color_scale::ContinuousColor::blues(extent.0, extent.1);
+                    values.first().map(|first| {
+                        let fill = scale.fill(*first);
+                        (scale, fill, field)
+                    })
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let color_field = if numeric_color.is_some() { None } else { color_field };
     let wide_color = || wide::refuse_gradient_color(placed.public_id, family, authored_color, gradient);
     // Production's rules read the query's own rows, before a list `y:` folds them; an area's errors name `line:` too.
     let resolve_rules = || {
@@ -1138,7 +1179,7 @@ pub(crate) fn plotted(
         if !layers.is_empty() {
             return Err(unsupported(refuse!("{noun} with no rows and `layers:` is not supported")));
         }
-        cartesian::refuse_scale(placed.public_id, p.y_scale, family, "y", true)?;
+        cartesian::refuse_scale(placed.public_id, p.y_scale, family, "y")?;
         if let Some(wide) = &wide {
             wide_color()?;
             wide.check()?;
@@ -1185,10 +1226,6 @@ pub(crate) fn plotted(
         Ok(rules) => rules,
         Err(failed) => return Ok(Plotted::Failed(failed)),
     };
-    // The x-axis labels by rule are not drawn yet.
-    if rules.label_column().is_some() {
-        return Err(unsupported(refuse!("{noun} with `style.conditional` rules on the x-axis labels is not supported")));
-    }
     // Production validates the rows as the author wrote them (`validate_preaggregated_data`): keyed by the authored
     // measures and dimension, never by the fold's synthetic fields.
     let key = checks::plot_key_fields(family, &source.schema, &source.rows, x_field, &y_fields, color_field)?;
@@ -1242,7 +1279,7 @@ pub(crate) fn plotted(
             .map_err(diag::err_internal)
         })
         .transpose()?;
-    cartesian::refuse_scale(placed.public_id, p.y_scale, family, "y", true)?;
+    cartesian::refuse_scale(placed.public_id, p.y_scale, family, "y")?;
     // A facet composite keys its quarterly dates as they are.
     let rekeyed;
     let dataset = match fields.multiples {
@@ -1278,6 +1315,7 @@ pub(crate) fn plotted(
     if !layers.is_empty() && *curve_of(&mut mark)? != d3rs::shape::Curve::Step && !dataset.rows.ptr_eq(&unfilled.rows) && *dataset.rows != *unfilled.rows {
         return Err(unsupported(refuse!("{noun} with `layers:` over a date x whose empty buckets are filled is not supported")));
     }
+    let literal_step = *curve_of(&mut mark)? == d3rs::shape::Curve::Step;
     let band = band_step_of(kind, &mut mark, x_type, dataset, &p, (wide.is_some(), fields.multiples.is_some()))?;
     if band.is_some() {
         if wide.is_some() {
@@ -1287,19 +1325,18 @@ pub(crate) fn plotted(
             return Err(diag::err_step_band_multi_series(placed.public_id));
         }
         // `marks.line.connect: false` draws each plateau as a path of its own, inset by `disconnected_width` of its band.
-        for (what, unported) in [("`multiples:`", fields.multiples.is_some()), ("`annotations:`", !authored.is_empty()), ("`marks.line.connect: false`", joined == Some(false))] {
+        for (what, unported) in [("`multiples:`", fields.multiples.is_some()), ("`annotations:`", !authored.is_empty()), ("`marks.line.connect: false` on an area", joined == Some(false) && !kind.is_line())] {
             if unported {
                 return Err(unsupported(refuse!("{noun} with `curve: step` over a band x and {what} is not supported")));
             }
         }
-        if matches!(band, Some(Band::Text)) {
-            if fields.sort.is_some() {
-                return Err(unsupported(refuse!("{noun} with `curve: step` over a text x and an authored `sort:` is not supported")));
-            }
-            if labels.is_some_and(|labels| labels.position != Engine::Rule(Auto::Auto)) {
-                return Err(unsupported(refuse!("{noun} with `curve: step` over a text x and value labels at an authored `position:` is not supported")));
-            }
+        if matches!(band, Some(Band::Text)) && fields.sort.is_some() {
+            return Err(unsupported(refuse!("{noun} with `curve: step` over a text x and an authored `sort:` is not supported")));
         }
+    }
+    // `connect: false` breaks a plateau of its own only where a literal step bands the x.
+    if let (None, Mark::Lines(style)) = (&band, &mut mark) {
+        style.band_step = None;
     }
     if layers.iter().any(|layer| matches!(layer, Layer::Scatter(_) | Layer::Bar(_))) && (band.is_some() || *curve_of(&mut mark)? == d3rs::shape::Curve::Step) {
         return Err(unsupported(refuse!("{noun} with a scatter or bar layer and `curve: step` is not supported")));
@@ -1334,7 +1371,7 @@ pub(crate) fn plotted(
             return Err(error);
         }
     }
-    let mirror = facets::mirrors(placed.public_id, fields.multiples.as_ref(), p.y_ladder.mirror(), layers.is_empty())?;
+    let mirror = facets::mirrors(placed.public_id, fields.multiples.as_ref(), p.y_ladder.mirror(), layers.is_empty() && wide.is_none())?;
     let partition = facets::partition_rows(fields.multiples.as_ref(), &decoded, dataset, mirror, facets::view_width(placed.style, if x_type == ChannelType::Nominal { facets::ViewScale::Discrete } else { facets::ViewScale::Continuous }))?;
     // A pile over an x that is a measure, not a dimension: no x repeats once per series (`_validate_area_encoding`, judged
     // on each panel's first 500 non-null cells), which production refuses on the first y that holds a value.
@@ -1397,16 +1434,21 @@ pub(crate) fn plotted(
         (ChannelType::Nominal, band) => text_x(x_field, &dataset.rows, xs, band.is_some(), mirror || authored_mirror || bar_layer, fields.sort.as_ref().map(ChartSort::from))?,
         (ChannelType::Quantitative, _) => number_x(noun, &p, placed, xs, &[])?,
     };
+    // The x a date column lands on decides what its padding means: only a time or number scale insets by it, so any other keeps the walk's refusal.
+    if gated == Gated::Padded && p.x_ladder.padding().is_some_and(|padding| padding != 0.0) && !matches!(x.scale, ScaleKind::Time(_) | ScaleKind::Linear(_)) {
+        match &wide {
+            Some(wide) => Prelude::wide(fields, board, x_type, ChannelType::Quantitative, false, Gated::Yes, wide.measures, placed)?,
+            None => Prelude::of(fields, board, x_type, ChannelType::Quantitative, false, Gated::Yes, placed)?,
+        };
+        return Err(diag::err_internal("a padded x the walk reads refuses on a scale that does not inset by it"));
+    }
     let (x, layer_x, paint_order) = widen_x(x, x_type, xs, (&p, placed), (id, dataset), (&layers.iter().zip(&layer_ds).map(|(layer, ds)| (*layer, *ds)).collect::<Vec<_>>(), x_field))?;
+    let x = match rules.label_column() {
+        Some(column) => label_rules_on(x, column, &rules, x_field, &dataset.rows, (noun, family))?,
+        None => x,
+    };
     let rows = xs.len();
     let derived = placed.derive()?;
-    let own_palette = match kind {
-        Kind::Line => &placed.own.charts.line.cartesian.painted.color.categorical,
-        Kind::Area => &placed.own.charts.area.cartesian.painted.color.categorical,
-    };
-    let authored_palette = effective_palette(own_palette, |own| own.palette.as_ref(), p.style)?;
-    let empty_palette = authored_palette.is_empty();
-    let palette = crate::series_palette(authored_palette, p.style)?;
     // `resolve_pattern`, then the palette every series paints in the pattern's one ink (`inked_palette`).
     let pattern_style = (&placed.style.charts.area.pattern, placed.own.charts.area.pattern.color.as_ref());
     // A theme binding `palettes.fill_category` patterns an area that authors no `pattern:` by its series.
@@ -1421,13 +1463,12 @@ pub(crate) fn plotted(
     let dashes = dash_lists(placed).filter(|_| kind.is_line() && color_field.is_some() && fold.is_none());
     // A category cannot be painted or named for a row that has none (`validate_color_series`): a wide chart's authored column
     // is read whatever its type, over the rows as queried (the fold drops those without one).
-    if let Some(field) = color_field {
-        if fold.is_some() || crate::column_kind::field_channel(&source.schema, &source.rows, field, Role::Free)? == ChannelType::Nominal {
-            let null_rows = source.rows.iter().filter(|row| row.get(field).is_none_or(Value::is_null)).count();
-            if null_rows > 0 {
-                return Err(diag::err_color_null_series(kind.title(), placed.public_id, null_rows, field).with_sink_param("source_path", format!("charts.{}", placed.public_id).into()));
-            }
-        }
+    let category_color = color_field.map(|field| Ok::<_, Diagnostic>(crate::column_kind::field_channel(&source.schema, &source.rows, field, Role::Free)? == ChannelType::Nominal)).transpose()?.unwrap_or(true);
+    if let Some(field) = color_field.filter(|_| fold.is_some() || category_color) {
+        cartesian::reject_null_color(kind.title(), placed.public_id, &source.rows, field)?;
+    }
+    if fold.is_none() && !category_color {
+        return Err(unsupported(refuse!("a line or area `color:` that is quantitative or temporal is not supported")));
     }
     // A wide fold's color field is its own: the series in key order, the palette's slots with them.
     let mut colors = series_field
@@ -1439,7 +1480,7 @@ pub(crate) fn plotted(
                 (None, None) if dashes.is_some() => crate::rows::first_appearance(&dataset.rows, field),
                 (None, None) => crate::rows::color_domain_of(&dataset.rows, field),
             };
-            cartesian::color_series(field, dataset, domain, decoded.keys(field)?, &(0..dataset.rows.len()).collect::<Vec<_>>(), scales, &palette, derived.frame.canvas, false, placed.ink())
+            cartesian::color_series(field, dataset, domain, decoded.keys(field)?, &(0..dataset.rows.len()).collect::<Vec<_>>(), scales, &palette, derived.frame.canvas, placed.ink())
         })
         .transpose()?;
     // A fold's raw measure names, each its entry's alias once the labels replace them (`wide_legend_aliases`).
@@ -1468,7 +1509,34 @@ pub(crate) fn plotted(
         }
         None => order.sort_by(|a, b| x.order[*a].total_cmp(&x.order[*b])),
     }
-    let y_values = ys.iter().map(value).collect::<Result<Vec<_>, _>>()?;
+    let mut y_values = ys.iter().map(value).collect::<Result<Vec<_>, _>>()?;
+    // The view the board holds on the chart's legend (`LegendView::of`): none where the legend cannot hide series. A held view
+    // draws only the rows of the series it shows, over the whole chart's series, x and legend: the rows of a hidden series hold
+    // no value for the marks and the value axis, while the legend still lists them in the order the whole rows give.
+    let view_param = crate::legend_view::param(placed.public_id);
+    let holds_view = run.variables.contains_key(&format!("{LEGEND_VIEW_PREFIX}{}", placed.public_id));
+    let linked_by_color = link.is_some_and(|(template, _)| crate::links::setter(template).is_some_and(|(_, channel)| channel == "color"));
+    let view = match color_field {
+        Some(field) if viewing && holds_view && kind.is_line() && fold.is_none() && layers.is_empty() && fields.support_table.is_none() && fields.multiples.is_none() && pile.is_none() && !linked_by_color && p.style.charts.hover_emphasis.visible => {
+            let held = crate::legend_view::held_series(run, &view_param)?;
+            Some(Variable::view(&view_param, held, present_series(&dataset.rows, field)))
+        }
+        _ => None,
+    };
+    let hidden: Vec<bool> = match (&view, color_field) {
+        (Some(view), Some(field)) if view.is_held() => dataset.rows.iter().map(|row| !view.holds(&row_str(row, field))).collect(),
+        _ => vec![false; dataset.rows.len()],
+    };
+    let narrows = hidden.iter().any(|hidden| *hidden);
+    if narrows && hidden.iter().all(|hidden| *hidden) {
+        return Err(unsupported(refuse!("{noun} with a legend view that shows no row is not supported")));
+    }
+    let y_whole = y_values.clone();
+    for (value, hidden) in y_values.iter_mut().zip(&hidden) {
+        if *hidden {
+            *value = None;
+        }
+    }
     let seats = colors.as_ref().map_or(1, |colors| colors.series.len());
     let mut rows_of_seat: Vec<Vec<usize>> = vec![Vec::new(); seats];
     for &row in &order {
@@ -1478,7 +1546,7 @@ pub(crate) fn plotted(
     // A legend lists the series by the value each ends on, highest first, ties by name; a series that never
     // holds a value follows them all (`sorted_series_by_last_value`). A hover ranks its series so. A pile lists
     // the top of the pile first, its seats being the baseline order reversed.
-    let last_value = |seat: usize| rows_of_seat[seat].iter().rev().find_map(|&row| y_values[row]).unwrap_or(f64::NEG_INFINITY);
+    let last_value = |seat: usize| rows_of_seat[seat].iter().rev().find_map(|&row| y_whole[row]).unwrap_or(f64::NEG_INFINITY);
     // A tie breaks on the series' raw identity, which a fold's label is not (`sorted_series_by_last_value`).
     let tie = |seat: usize| match &fold {
         Some(fold) => Some(fold.series[seat].key.as_str()),
@@ -1534,7 +1602,11 @@ pub(crate) fn plotted(
         return Err(unsupported(refuse!("{noun} with a layer split by its own `color:` beside `key.type: direct` is not supported")));
     }
     let layered_rail = !layers.is_empty() && endpoints && !rail_off && fields.multiples.is_none();
-    // `auto` over layers is a legend, never the rail (`_rail_off_for_layers`).
+    // `auto` over a keyed layer is a legend, never the rail (`_rail_off_for_layers`); layers that all decline their keys leave a colored
+    // base's `auto` as it is, a rail naming the base with its value, which the engine does not draw beside layers.
+    if colors.is_some() && !layers.is_empty() && !layers.iter().any(|layer| layer.base().key) && !rail_off && fields.multiples.is_none() && !endpoints && placed.rail_wanted()? {
+        return Err(unsupported(refuse!("a line with `color:` and layers that all decline their keys beside an auto rail is not supported")));
+    }
     let railed = layered_rail || (!rail_off && colors.is_some() && fields.multiples.is_none() && layers.is_empty() && placed.rail_wanted()?);
     // Production names each series on the rail in the series' own fill when the chart's palette is empty (`series_label` finds
     // no dark companion), where every other chart takes the companion.
@@ -1558,9 +1630,10 @@ pub(crate) fn plotted(
     if railed && fold.is_none() && run.variables.contains_key(&format!("{LEGEND_VIEW_PREFIX}{}", placed.public_id)) {
         return Err(unsupported(refuse!("{noun} rail with a legend view the board holds is not supported")));
     }
-    // The held view narrows production's rows to the series it shows and refits the y axis to them; a line neither narrows nor refits.
-    if fold.is_none() && run.variables.contains_key(&format!("{LEGEND_VIEW_PREFIX}{}", placed.public_id)) {
-        return Err(unsupported(refuse!("{noun} with a legend view the board holds is not supported")));
+    // A view the legend cannot hide series by (several measures, layers, a support table, panels, a pile, a link that sets the color,
+    // no visible hover emphasis) leaves the chart whole, as production does; value labels and layers under panels differ.
+    if viewing && fold.is_none() && holds_view && view.is_none() && fields.multiples.is_some() && (labels.is_some() || !layers.is_empty()) {
+        return Err(unsupported(refuse!("{noun} under `multiples:` with value labels or layers and a legend view the board holds is not supported")));
     }
     let drawn: Vec<f64> = y_values.iter().flatten().copied().collect();
     if drawn.is_empty() {
@@ -1579,7 +1652,28 @@ pub(crate) fn plotted(
     if !kind.is_line() && layers.iter().zip(&layer_values).zip(&layer_starts).any(|((layer, values), starts)| matches!(layer, Layer::Bar(_)) && values.iter().chain(starts).flatten().any(|value| *value < 0.0)) {
         return Err(unsupported(refuse!("an area with a bar layer holding a negative value is not supported")));
     }
-    let queried: Vec<f64> = decode(unfilled)?.keys(y_field)?.iter().map(value).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
+    let queried_cells = decode(unfilled)?.keys(y_field)?.iter().map(value).collect::<Result<Vec<_>, _>>()?;
+    // The zero verdict is decided over every row the query returned, a held view's hidden ones too, so a view of one series far from
+    // zero does not float the axis (`legend_view::refit`); the domain spans the rows the view shows.
+    let queried_whole: Vec<f64> = queried_cells.iter().copied().flatten().collect();
+    let queried: Vec<f64> = queried_cells
+        .into_iter()
+        .zip(&unfilled.rows)
+        .filter(|(_, row)| match (&view, color_field) {
+            (Some(view), Some(field)) if view.is_held() => view.holds(&row_str(row, field)),
+            _ => true,
+        })
+        .filter_map(|(value, _)| value)
+        .collect();
+    // A view that shows a single value refits the axis on production's own flat-domain law, which this fit does not read.
+    if narrows && {
+        let mut distinct = queried.clone();
+        distinct.sort_by(f64::total_cmp);
+        distinct.dedup();
+        distinct.len() < 2
+    } {
+        return Err(unsupported(refuse!("{noun} with a legend view that shows fewer than two values is not supported")));
+    }
     let shared: Vec<f64> = queried.iter().copied().chain(layer_values.iter().chain(&layer_starts).flatten().flatten().copied().filter(|_| !pinned)).collect();
     // Production rejects a non-positive value before it draws anything (`_reject_non_positive_log_scale_data`, `_reject_non_positive_log_layer_data`).
     if matches!(p.y_scale, ValueScale::Log { .. }) {
@@ -1657,7 +1751,7 @@ pub(crate) fn plotted(
     let (mut annotations, annotation_gaps) = if authored.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        let refuse = |annotation: &Annotation| refuse_layered_annotations(noun, layers, annotation);
+        let refuse = |annotation: &Annotation| refuse_layered_annotations(noun, layers, annotation, false);
         let columns: Vec<annotation::PlottedColumn> = std::iter::once(annotation::PlottedColumn { name: y_field, place: "y".to_string(), reads: None })
             .chain(layers.iter().copied().enumerate().filter_map(|(at, layer)| Some(annotation::PlottedColumn { name: layer.base().y.as_deref()?, place: format!("layers[{at}].y"), reads: None })))
             .collect();
@@ -1697,8 +1791,13 @@ pub(crate) fn plotted(
     // alone, as `_resolve_cartesian_ticks` bakes it no domain under `scale: independent` (Vega-Lite fits each panel's marks).
     let every_annotation: Vec<bound::Annotation> = annotations.iter().flatten().cloned().collect();
     let annotated_ys = annotation::y_values(&every_annotation);
+    // Production refits a narrowing view's axis over the shown rows and drops a y annotation that falls outside it; the domain here
+    // would stretch to hold it.
+    if narrows && !annotated_ys.is_empty() {
+        return Err(unsupported(refuse!("{noun} with a legend view that hides a series and a y annotation is not supported")));
+    }
     // The zero verdict reads the base and the annotations alone (`_zero_anchor_floats(normalized.y, data)`); the scale spans every layer.
-    let verdict_values: Vec<f64> = queried.iter().chain(&annotated_ys).copied().collect();
+    let verdict_values: Vec<f64> = queried_whole.iter().chain(&annotated_ys).copied().collect();
     let domain_values: Vec<f64> = shared.iter().chain(&annotated_ys).copied().collect();
 
     // A normalized pile's axis is a share axis whatever format the author wrote (`pin_normalize_axis_format`); its
@@ -1734,7 +1833,6 @@ pub(crate) fn plotted(
                 (_, authored) => authored,
             };
             let axis_over = |values: &[f64]| -> Result<bound::ValueAxis, Diagnostic> {
-                cartesian::refuse_log_shape(authored, values, noun)?;
                 let domain = cartesian::log_domain(base, cartesian::LOG_TICK_COUNT, authored, &p.y_ladder, values, &y_format, "y domain")?;
                 cartesian::value_axis(domain, y_format.clone(), y_labeling.clone(), false)
             };
@@ -1814,7 +1912,8 @@ pub(crate) fn plotted(
                     // A panel's scale spans its own base rows and every layer's values over the whole data: Vega-Lite resolves the
                     // layers' domain once, not per panel.
                     let values: Vec<f64> = panel.rows.iter().filter_map(|&row| y_values[row]).chain(layer_values.iter().flatten().flatten().copied()).collect();
-                    let mut axis = cartesian::independent_measure_axis(&p.y_ladder, y_zero, (&values, all), y_format.clone(), domain::Mark::Plotted, (None, false), y_labeling.clone())?;
+                    // A layered spec keeps the theme's `tickCount` where an unlayered independent panel takes Vega's `ceil(height / 40)`.
+                    let mut axis = cartesian::independent_measure_axis(&p.y_ladder, y_zero, (&values, all), y_format.clone(), domain::Mark::Plotted, (None, !layers.is_empty()), y_labeling.clone())?;
                     // A line's lone `0` is sized by the chart-wide estimate like every unbaked rung, which a bar's baked one is not.
                     if axis.holds_no_value() {
                         axis.estimate.as_mut().expect("an independent axis carries its gutter estimate").unbaked = true;
@@ -1835,26 +1934,17 @@ pub(crate) fn plotted(
     if !independent {
         annotation::retext(&mut annotations, placed.public_id, &cartesian::annotation_format(&y_axis)?, p.formats())?;
     }
-    let (mut axis_styles, [x_shown, mut y_shown]) = cartesian::axes(&p, Some(&y_axis.domain), placed.scope, family, x_type == ChannelType::Quantitative, false, !railed, x_type == ChannelType::Temporal, true, railed && pile.is_none(), !layers.is_empty())?;
+    let (mut axis_styles, [x_shown, mut y_shown]) = cartesian::axes(&p, Some(&y_axis.domain), placed.scope, family, x_type == ChannelType::Quantitative, false, !railed, x_type == ChannelType::Temporal, true, railed && pile.is_none(), !layers.is_empty() && !layers.iter().any(|layer| layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
     cartesian::check_mirror(mirror || axis_styles.y[0].mirror, crate::mirror::Facts { chart_id: placed.public_id, multiples: fields.multiples.is_some(), layered: !layers.is_empty(), own_scale: false, measures: measures.as_deref().unwrap_or(&[]), rail: railed })?;
-    // Production ignores an authored `axis_x.ticks.offset` on a time x; the engine's stubs would follow it.
-    if x_type == ChannelType::Temporal && axis_styles.x.offset != DEFAULT_X_TICK_OFFSET {
-        return Err(unsupported(refuse!("a line or area time x axis that sets a non-default `ticks.offset` is not supported")));
+    // Production ignores an authored `axis_x.ticks.offset` on a time x.
+    if x_type == ChannelType::Temporal {
+        axis_styles.x.offset = DEFAULT_X_TICK_OFFSET;
     }
     // Panels' grid draws their ghost (`facets::mirrors`); a plot alone draws its own.
     axis_styles.y[0].mirror &= matches!(partition.layout, bound::Panels::Single);
-    // An area's own-query layer under `multiples:` leaves two of production's marks undrawn by the engine.
-    if fields.multiples.is_some() && !kind.is_line() && layers.iter().any(|layer| layer.base().query.is_some()) {
-        return Err(unsupported(refuse!("{noun} with a layer on a query of its own under `multiples:` is not supported")));
-    }
-    // A line's columns of panels: production's layout of these two shapes differs from the engine's by more than 2px.
-    if let Some(multiples) = fields.multiples.as_ref().filter(|multiples| kind.is_line() && multiples.rows.is_none()) {
-        if layers.iter().any(|layer| layer.base().query.is_some()) {
-            return Err(unsupported(refuse!("{noun} in columns with a layer on a query of its own under `multiples:` is not supported")));
-        }
-        if multiples.scale == MultiplesScale::Independent && !layers.is_empty() {
-            return Err(unsupported(refuse!("{noun} in columns with layers and an independent `multiples:` scale is not supported")));
-        }
+    // A line's columns of panels: production's layout of this shape differs from the engine's by more than 2px.
+    if fields.multiples.as_ref().is_some_and(|multiples| kind.is_line() && multiples.rows.is_none()) && layers.iter().any(|layer| layer.base().query.is_some()) {
+        return Err(unsupported(refuse!("{noun} in columns with a layer on a query of its own under `multiples:` is not supported")));
     }
 
     let tooltip_format = p.tooltip_format(&drawn)?;
@@ -1908,6 +1998,8 @@ pub(crate) fn plotted(
         .iter()
         .enumerate()
         .flat_map(|(slot, rows)| rows.iter().map(move |&row| (slot, row)))
+        // A hidden series draws no datum: its rows are narrowed away, so it does not start a label at the first x either.
+        .filter(|&(_, row)| !hidden[row])
         .map(|(slot, row)| {
             // A stand-in row is another series' cell: this series holds no value there.
             let y = if of_row[row] == seated[slot] { y_values[row] } else { None };
@@ -1940,6 +2032,8 @@ pub(crate) fn plotted(
                 // series, then the extras, with no share or total; `StructuredTooltipFeature` does not apply under `multiples:`.
                 let x_text = match (&x.at[row], &x.scale) {
                     (Some(Pos::Time(instant)), ScaleKind::Time(domain)) => crate::temporal::default_time_unit_text(instant.date, domain.unit).map_err(diag::err_internal)?,
+                    // A number x the query declares a format for reads as its hover header.
+                    (Some(Pos::Num(_)), _) if p.x_declared.is_some() => x.header[row].clone(),
                     // Any other x reads as its raw cell: an ordinal date's header is a formatted bucket, not what the cell holds.
                     _ => crate::rows::row_str(&dataset.rows[row], x_field),
                 };
@@ -2025,12 +2119,16 @@ pub(crate) fn plotted(
             x_unity: false,
         },
         _ => Baselines {
-            zero: !independent && (from_zero_percent || zero_rule(&p.y_ladder, y_zero, &shared)?),
+            zero: !independent && (from_zero_percent || zero_rule(&p.y_ladder, y_zero, &shared)?) && !layers::baseline_outside_domain(&y_axis.domain),
             unity,
             x_threshold: false,
             x_unity: false,
         },
     };
+    let base_gradient = numeric_color
+        .as_ref()
+        .map(|(scale, _, field)| Ok::<_, Diagnostic>(bound::LayerGradient { entries: scale.symbol_ladder().map_err(diag::err_internal)?, title: display_text::field_title(field, &field_labels).map_err(diag::err_internal)?, unlisted_line: false, bar: None, authored: false }))
+        .transpose()?;
     let (series, legends) = match colors {
         Some(colors) => {
             let names: Vec<String> = listed.iter().map(|slot| colors.series[seated[*slot]].display.clone()).collect();
@@ -2038,21 +2136,29 @@ pub(crate) fn plotted(
             // A click hides series only where the theme shows a hover emphasis, since nothing else
             // shows an entry hidden (`LegendView::of`).
             // A fold's series are measures, which no legend view hides; a normalized stack's view cannot hide series without refitting its shares (`LegendView::of`).
-            // A faceted chart's legend only previews: production gives it no view, so no entry presses.
-            let toggle = (p.style.charts.hover_emphasis.visible && !normalized && fold.is_none() && seated.len() >= 2 && fields.multiples.is_none()).then(|| Toggle {
+            // A faceted chart's legend only previews: production gives it no view, so no entry presses; a strip's chart presses none either.
+            let toggle = (p.style.charts.hover_emphasis.visible && !normalized && fold.is_none() && seated.len() >= 2 && fields.multiples.is_none() && fields.support_table.is_none()).then(|| Toggle {
                 param: format!("_dct_legend_{}", placed.public_id),
                 domain: seated.iter().map(|seat| colors.series[*seat].display.clone()).collect(),
                 keys: names,
-                held: None,
+                held: view.as_ref().and_then(Variable::held).map(<[String]>::to_vec),
                 recede: (cartesian::hex(derived.frame.canvas), p.style.charts.hover_emphasis.recede_contrast),
+                declared: None,
             });
             let legend = Legend { folds: false, title: color_title.clone(), entries, circles: Vec::new(), toggle, stamps_series: false };
             (seated.iter().map(|seat| colors.series[*seat].clone()).collect(), vec![legend])
         }
-        None => (vec![single_series(placed, y_field, &p.y_name(!layers.is_empty())?, &derived)?], Vec::new()),
+        None => {
+            let name = p.y_name(!layers.is_empty())?;
+            let one = match &numeric_color {
+                Some((_, first, _)) => cartesian::painted_series(y_field, &name, &derived, color::parse_css_color(first).map_err(diag::err_internal)?, placed.ink())?,
+                None => single_series(placed, y_field, &name, &derived)?,
+            };
+            (vec![one], Vec::new())
+        }
     };
-    let (series, legends, layer_marks, layered_rail_bound, layer_scales) = if layers.is_empty() {
-        (series, legends, Vec::new(), None, Vec::new())
+    let (series, legends, layer_marks, layered_rail_bound, layer_scales, pin_warnings) = if layers.is_empty() {
+        (series, legends, Vec::new(), None, Vec::new(), Vec::new())
     } else {
         let canvas = cartesian::hex(derived.frame.canvas);
         let base_entries = layers::base_entries(&series);
@@ -2086,13 +2192,16 @@ pub(crate) fn plotted(
             Some(base) => base.entries.clone(),
             None => series.iter().enumerate().map(|(index, s)| LegendEntry { series: index, label: s.display.clone() }).collect(),
         };
-        let layer_scales = if pinned {
+        let (layer_scales, pin_clips, pin_warnings) = if pinned {
             let owns: Vec<layer_axis::Own<'_>> = layers.iter().zip(&layer_values).zip(&layer_starts).zip(&claimants).zip(&declared).map(|((((layer, values), starts), claimant), declared)| layer_axis::Own { layer: *layer, name: &claimant.name, values: values.iter().chain(starts).flatten().copied().collect(), ink: claimant.ink.ink.as_deref(), declared: declared.as_ref() }).collect();
-            layer_axis::own_axes(&p, family, &y_axis, (&mut axis_styles, &mut y_shown), placed, &canvas, &owns)?
+            let (clips, warned) = (owns.iter().map(layer_axis::clips).collect::<Vec<_>>(), layer_axis::outside_domain_warnings(placed.public_id, &owns));
+            (layer_axis::own_axes(&p, family, &y_axis, (&mut axis_styles, &mut y_shown), placed, &canvas, &owns)?, clips, warned)
         } else {
             // Layers on the base's own axis share its title, which joins theirs (`line/layout.rs`).
             y_shown = y_shown.map(|title| layers::merged_axis_title(title, p.fields.y_label.is_some(), claimants.iter().map(|claimant| claimant.name.clone())));
-            Vec::new()
+            let compared: Vec<_> = layers.iter().copied().zip(layer_ds.iter().copied()).collect();
+            let shared = layer_axis::shared_scale_mismatch(placed.public_id, measures.is_none().then_some((source, y_field)), &compared, fields.shared.base.query.as_ref(), &y_axis.domain);
+            (Vec::new(), vec![false; layers.len()], shared.into_iter().collect())
         };
         let claimed = layers::claim(series, entries, color_field.is_some(), layered_rail, &claimants, &canvas, placed.ink())?;
         // A layer over the base's own rows draws each of them, whichever series of a color-split base holds it.
@@ -2172,22 +2281,27 @@ pub(crate) fn plotted(
             let x_title = layer.base().x.as_deref().unwrap_or(&p.x_title);
             let layer_x_field = layer.base().x.as_deref().unwrap_or(p.x_field);
             let (mark, labels) = match (style, layer) {
-                (Drawn::Line(style), Layer::Line(line)) => (Mark::Lines(*style), layer_drawn_labels(placed, line)?),
-                (Drawn::Dots(dots), _) => (Mark::Dots(dots.style), dots.labels),
+                (Drawn::Line(style), Layer::Line(line)) => (Mark::Lines(LineStyle { clip: pin_clips[layer_no], ..*style }), layer_drawn_labels(placed, line)?),
+                (Drawn::Dots(dots), _) => (Mark::Dots(bound::DotStyle { clip: pin_clips[layer_no], ..dots.style }), dots.labels),
                 // A colored area layer is refused above, so a layer's fill is never scoped to a series.
-                (Drawn::Area(area), _) => (Mark::Areas(bound::AreaStyle { scoped: false, clip: area_clip, ..*area }), None),
+                (Drawn::Area(area), _) => (Mark::Areas(bound::AreaStyle { scoped: false, clip: area_clip || pin_clips[layer_no], edge: LineStyle { clip: pin_clips[layer_no], ..area.edge.clone() }, ..*area }), None),
                 (Drawn::Bars(bar), _) => {
                     // A layer under the plot clip draws square (`layer_radius`).
-                    let radius = if area_clip { 0.0 } else { bar.border.radius };
+                    let bar_clip = area_clip || pin_clips[layer_no];
+                    let radius = if bar_clip { 0.0 } else { bar.border.radius };
                     let time = layer_time_bars(&x, at, ds.rows.len(), &bar);
                     // Production spans a bucket by its own share, whatever the layer's `band_width`.
                     let band_width = if time.as_ref().is_some_and(|time| time.sizing == bound::TimeSizing::Bucket) { crate::plot::bar_width::DEFAULT_BAND_WIDTH } else { bar.band_width };
                     let bars = bound::BarStyle { double_stroke: radius > 0.0 && !ranged, ranged, radius, link_open: LinkOpen::Page, band_width, time, numeric: layer_numeric_bars(&x, at, ds.rows.len(), &bar), ..super::bar::plain_bar_style(&bar)? };
-                    (Mark::BarLayer(bound::BarLayerMark { bars, split: matches!(of, layers::LayerSeries::ByValue { .. }), clip: area_clip }), None)
+                    (Mark::BarLayer(bound::BarLayerMark { bars, split: matches!(of, layers::LayerSeries::ByValue { .. }), clip: bar_clip }), None)
                 }
                 (Drawn::Line(_), _) => unreachable!("a line layer draws lines"),
             };
             let sliced = layer.shares_rows(fields.shared.base.query.as_ref());
+            // A labeled layer's captions set a columns panel's offsets, which production and the engine settle differently.
+            if labels.is_some() && independent && fields.multiples.as_ref().is_some_and(|multiples| multiples.rows.is_none()) {
+                return Err(unsupported(refuse!("{noun} with a labeled layer in columns under `multiples:` on an independent scale is not supported")));
+            }
             let captions = labels
                 .as_ref()
                 .map(|labels| {
@@ -2196,6 +2310,14 @@ pub(crate) fn plotted(
                 })
                 .transpose()?;
             marks.push((mark, datums, captions));
+        }
+        // A line layer beside a labeled layer under stacked independent panels: the captions' headroom differs from production's.
+        if independent
+            && fields.multiples.as_ref().is_some_and(|multiples| multiples.rows.is_some())
+            && marks.iter().any(|(_, _, captions)| captions.is_some())
+            && layers.iter().any(|layer| matches!(layer, Layer::Line(_)))
+        {
+            return Err(unsupported(refuse!("{noun} with a line layer beside a labeled layer under `multiples:` rows on an independent scale is not supported")));
         }
         // The rail names the base, then each layer that keeps its key, at the last value each holds along the shared x; a repeated name
         // keeps its first place and takes the later value (`_apply_layered_single_series`).
@@ -2262,7 +2384,7 @@ pub(crate) fn plotted(
             legend_warning = crate::legend::spelled_warning(placed.public_id, reads_values, &domain, &spellings, Some(color_field.unwrap_or(y_field)));
             vec![Legend { folds: false, title, entries, circles, toggle: None, stamps_series: !faceted }]
         };
-        (claimed.series, legends, marks, rail, layer_scales)
+        (claimed.series, legends, marks, rail, layer_scales, pin_warnings)
     };
     let mark = match (mark, labels) {
         (Mark::Lines(style), Some(labels)) => {
@@ -2369,7 +2491,15 @@ pub(crate) fn plotted(
         }
         _ => None,
     };
-    let support = fields.support_table.as_ref().map(|table| crate::support_table::bind(table, support_style, crate::support_table::Site { chart_id: placed.public_id, category_axis: crate::support_table::CategoryAxis::Horizontal, stacked: pile.is_some(), link_open: board_model::primitives::LinkOpen::Page, fonts: &placed.style.fonts, ribbon_rows: false }, &dataset.rows, &p, &y_fields, &IndexMap::new(), board, query, color_field, &x, &series, pile_order.as_deref().map_or(crate::support_table::SeriesOrder::LastYAscending, crate::support_table::SeriesOrder::Baseline), strip_color_title, None)).transpose()?;
+    let support = fields.support_table.as_ref().map(|table| crate::support_table::bind(table, support_style, crate::support_table::Site { chart_id: placed.public_id, category_axis: crate::support_table::CategoryAxis::Horizontal, stacked: pile.is_some(), link_open: board_model::primitives::LinkOpen::Page, fonts: &placed.style.fonts, ribbon_rows: false, stage_ink: None, numeric_x: true }, &dataset.rows, &p, &y_fields, &IndexMap::new(), board, query, color_field, &x, &series, pile_order.as_deref().map_or(crate::support_table::SeriesOrder::LastYAscending, crate::support_table::SeriesOrder::Baseline), strip_color_title, None)).transpose()?;
+    let percent_reads_raw = (matches!(kind, Kind::Area) && normalized && unpinned_format.spec.contains('%')).then(|| {
+        let measures = wide.as_ref().map_or_else(|| y_field.to_string(), |wide| wide.measures.join(", "));
+        let panels: Vec<&[usize]> = partition.panels.iter().map(|panel| panel.rows.as_slice()).collect();
+        crate::checks::normalize_percent_reads_raw(placed.public_id, &unpinned_format.spec, &measures, (x_field, y_field), &dataset.rows, &panels)
+    }).flatten();
+    // `temporal_single_point.py`: one row on a time x draws one point, no line or area.
+    let single_point = (dataset.rows.len() == 1 && matches!(x.kind, ScaleKind::Time(_))).then(|| diag::warn_temporal_single_point(placed.public_id, kind.name()).at_path(diagnostic::ModelPath(vec!["charts".into(), placed.public_id.into(), "x".into()])).with_field(x_field));
+    let local_expr = time::local_time_label_expr(placed.public_id, p.x_field, kind.name(), &p.x_ladder, dataset, (false, wide.is_none() && literal_step))?;
     Ok(Plotted::Drawn(Box::new(Lines {
         rows: dataset.rows.len(),
         mark,
@@ -2383,10 +2513,13 @@ pub(crate) fn plotted(
         baselines,
         axis_styles,
         derived,
-        diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id).into_iter().chain(annotation_gaps).chain(legend_warning).chain(overlap).chain(cut_warning).chain(joins).chain(paint_order.map(|only| crate::layer_x::paint_order_warning(placed.public_id, x_field, &only))).chain(fold.into_iter().flat_map(|fold| fold.diagnostics)).collect(),
+        diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id).into_iter().chain(local_expr).chain(single_point).chain(percent_reads_raw).chain(annotation_gaps).chain(legend_warning).chain(overlap).chain(cut_warning).chain(pin_warnings).chain(joins).chain(paint_order.map(|only| crate::layer_x::paint_order_warning(placed.public_id, x_field, &only))).chain(fold.into_iter().flat_map(|fold| fold.diagnostics)).collect(),
         annotations,
         layer_marks,
-        layer_gradients,
+        magnitude_colored: base_gradient.is_some(),
+        layer_gradients: base_gradient.into_iter().chain(layer_gradients).collect(),
+        held_view: if view.as_ref().is_some_and(Variable::is_held) { crate::legend_view::chart_view(run, placed.public_id)? } else { None },
+        narrows,
         layer_ys: layer_scales,
         layered_rail: layered_rail_bound,
         cascade: piled.as_ref().map(|piled| crate::stack::stacked_cascade_bounds(piled.stack.mode() == StackMode::Normalize, piled.stack.tallest())),
@@ -2494,7 +2627,7 @@ pub(crate) struct PlacedX {
 /// drawn over a time x. A text column that reads as numbers, or a nominal x of no text, refuses by name.
 fn x_channel(id: &ChartId, fields: &CartesianChartFields, board: &Board, run: &RunResult) -> Result<ChannelType, Diagnostic> {
     let x_field = fields.x.as_ref().expect("`positional::bound` names a cartesian chart's `x:`").as_str();
-    let dataset = cartesian::dataset(id, fields, board, run, &[x_field])?;
+    let dataset = cartesian::dataset(id, fields, board, run, &[x_field], true)?;
     if dataset.rows.is_empty() {
         return Ok(ChannelType::Temporal);
     }
@@ -2507,12 +2640,30 @@ fn x_channel(id: &ChartId, fields: &CartesianChartFields, board: &Board, run: &R
 }
 
 fn law_reads_nominal(id: &ChartId, fields: &CartesianChartFields, board: &Board, run: &RunResult, family: &str, p: &Prelude<'_>) -> Result<bool, Diagnostic> {
-    let dataset = cartesian::dataset(id, fields, board, run, &[p.x_field])?;
+    let dataset = cartesian::dataset(id, fields, board, run, &[p.x_field], true)?;
     if dataset.rows.is_empty() {
         return Ok(false);
     }
     let (law, _) = time::x_law(dataset, p.x_field, family, &p.x_ladder, false)?;
     Ok(law.vl_type == crate::temporal::VegaType::Nominal)
+}
+
+/// A rule on the x column colors the labels of the x axis: a categorical x reads each band's label, a date axis tests each tick's
+/// day, and every other axis refuses it (`AxisLabelRules`). A rule on another column reads the rows a label names, which a date
+/// axis's ticks do not model here.
+fn label_rules_on<R: mark_conditional::Rule>(mut x: PlacedX, column: &str, rules: &mark_conditional::MarkRules<R>, x_field: &str, rows: &[serde_json::Map<String, Value>], (noun, family): (&str, &str)) -> Result<PlacedX, Diagnostic> {
+    match &mut x.scale {
+        ScaleKind::Time(domain) if column == x_field => domain.label_rules = Some(bound::TimeLabelRules { column: column.to_string(), rules: rules.label_rules(column) }),
+        ScaleKind::Time(_) => return Err(unsupported(refuse!("{noun} with `style.conditional` rules on a column other than x coloring its date axis labels is not supported"))),
+        ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } | ScaleKind::Band(domain) if domain.grain().is_none() => {
+            let texts: Vec<String> = domain.text().to_vec();
+            let fills = rules.label_fills(x_field, &texts, rows)?;
+            *domain = domain.clone().with_label_inks(texts.iter().map(|text| fills.get(text).cloned()).collect());
+        }
+        ScaleKind::Linear(_) | ScaleKind::Padded(_) => return Err(Diagnostic::refused(format!("{family}: a numeric x axis draws its labels per tick, so style.conditional.{column} cannot color the x-axis labels"))),
+        _ => return Err(unsupported(refuse!("{noun} with `style.conditional` rules on the x-axis labels of a dated band is not supported"))),
+    }
+    Ok(x)
 }
 
 /// A time x draws no timestamp and no year below 100.
@@ -2593,9 +2744,14 @@ struct Bucketed {
 
 /// The edge curve of a line or area mark.
 fn curve_of(mark: &mut Mark) -> Result<&mut d3rs::shape::Curve, Diagnostic> {
+    Ok(&mut edge_style(mark)?.curve)
+}
+
+/// The stroke of a line or area mark: the line's own, or the area's edge.
+fn edge_style(mark: &mut Mark) -> Result<&mut LineStyle, Diagnostic> {
     match mark {
-        Mark::Lines(style) => Ok(&mut style.curve),
-        Mark::Areas(area) => Ok(&mut area.edge.curve),
+        Mark::Lines(style) => Ok(style),
+        Mark::Areas(area) => Ok(&mut area.edge),
         other => Err(diag::err_internal(format!("a line or area chart's mark is {other:?}"))),
     }
 }
@@ -2747,7 +2903,13 @@ fn number_x(noun: &str, p: &Prelude<'_>, placed: &Placed<'_>, xs: &[Key], widene
         at: cells.iter().map(|(value, _)| Some(Pos::Num(*value))).collect(),
         order: cells.iter().map(|(value, _)| *value).collect(),
         same: cells.iter().map(|(value, _)| *value).collect(),
-        header: cells.into_iter().map(|(_, text)| text).collect(),
+        header: match p.x_header_format(&cells.iter().map(|(value, _)| *value).collect::<Vec<_>>())? {
+            Some(own) => {
+                let locale = active_number_locale();
+                cells.iter().map(|(value, _)| own.paint(&locale, *value)).collect::<Result<_, _>>()?
+            }
+            None => cells.into_iter().map(|(_, text)| text).collect(),
+        },
     })
 }
 
@@ -2770,8 +2932,8 @@ pub fn bind(
     scales: &[CategoryColorScale],
 ) -> Result<bound::Chart, Diagnostic> {
     let host = crate::layer_checks::Host { family: crate::layer_checks::Family::Line, fields: &chart.cartesian, horizontal: false, y_start: None };
-    crate::layer_checks::check_layers(id, &host, &crate::layers::drawn_layers(&chart.layers), run, placed)?;
-    refuse_unported(Kind::Line, &chart_fields(chart, placed))?;
+    crate::layer_checks::check_layers(id, board, &host, &crate::layers::drawn_layers(&chart.layers), run, placed)?;
+    refuse_unported(Kind::Line, &chart_fields(chart))?;
     bind_plotted(Kind::Line, id, &chart.cartesian, &chart.annotations, &line_layers(Kind::Line, &chart.layers)?, Mark::Lines(line_style(&chart.style.marks, chart.connect.is_some())?), &chart.style.cartesian.support_table, None, None, drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), chart.connect.as_deref(), &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, joined_of(&chart.style.marks), attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
 }
 
@@ -2805,9 +2967,10 @@ pub(crate) fn bind_plotted(
     // The plane under one rule for naming the series: `rail_off` binds it as a tiny card draws it, its rail gone.
     // `attempt` binds the plane as `key.direct.position: auto` tries it: its series named inside the plot, so no rail, and each
     // series' last value labeled where the author set no labels.
-    let bound_plane = |rail_off: bool, attempt: bool| -> Result<Result<(bound::Plane, bound::Frame), bound::Chart>, Diagnostic> {
+    let held_view = std::cell::RefCell::new(None::<(bound::HeldView, bool)>);
+    let bound_plane = |rail_off: bool, attempt: bool, viewing: bool| -> Result<Result<(bound::Plane, bound::Frame), bound::Chart>, Diagnostic> {
         let labels = if attempt { attempt_labels.as_ref().or(labels) } else { labels };
-        let lines = match plotted(kind, id, fields, authored, layers, layer.clone(), support_style, pile, pattern_field, labels, connect, tooltip, rules, board, run, placed, scales, joined, rail_off, attempt && attempt_labels.is_some()) {
+        let lines = match plotted(kind, id, fields, authored, layers, layer.clone(), support_style, pile, pattern_field, labels, connect, tooltip, rules, board, run, placed, scales, joined, rail_off, attempt && attempt_labels.is_some(), viewing) {
             Err(error) if [kind.y_not_numeric_code(), codes::ERR_LINE_CONNECT_ALONE.id, codes::ERR_LINE_CONNECT_COLUMN_NOT_FOUND.id, codes::ERR_LINE_CONNECT_NEEDS_NUMERIC_X.id, codes::ERR_LINE_CONNECT_NULL.id, codes::ERR_ANNOTATION_INVALID.id, codes::ERR_LINK_CHANNEL_NOT_ENCODED.id, codes::ERR_SUPPORT_TABLE_FORMAT_NOT_NUMERIC.id, codes::ERR_COLOR_NULL_SERIES.id, codes::ERR_WIDE_MEASURE_NAME_CONTAINS_SEPARATOR.id, codes::ERR_FIELD_LABELS_WIDE_COLLISION.id, codes::ERR_MULTI_Y_COLOR_CONFLICT.id, codes::ERR_LEGEND_ALIGN_UNSUPPORTED.id].contains(&error.code) || crate::pattern::is_raised(&error) || crate::tooltip::is_chart_error(&error) => {
                 return Ok(Err(failure_card(id, error)));
             }
@@ -2818,6 +2981,9 @@ pub(crate) fn bind_plotted(
             Plotted::NoData => return Ok(Err(no_data(placed.derive()?, placed.public_id, run, title.clone(), subtitle.clone()))),
             Plotted::Failed(error) => return Ok(Err(failure_card(id, error))),
         };
+        if let Some(held) = lines.held_view.take() {
+            *held_view.borrow_mut() = Some((held, lines.narrows));
+        }
         let layered = !lines.layer_marks.is_empty();
         let rail = match lines.layered_rail.take() {
             Some(rail) => Some(rail),
@@ -2851,8 +3017,9 @@ pub(crate) fn bind_plotted(
         };
         // Each layer's own scale, once a layer pins a side, is `y[1 + layer]`; panels that own their scales share one axis style.
         let own = !lines.layer_ys.is_empty();
+        // Production's own error (`render_facet`): a panel has no second value axis for a layer to own.
         if own && fields.multiples.is_some() {
-            return Err(unsupported(refuse!("a line with layers on their own axes under `multiples:` is not supported")));
+            return Err(Diagnostic::refused("line: multiples with a dual-axis layer not supported".to_string()));
         }
         let mut axis_styles = lines.axis_styles;
         let shared = axis_styles.y[0].clone();
@@ -2874,7 +3041,7 @@ pub(crate) fn bind_plotted(
             layers: std::iter::once(((lines.mark, lines.datums, None), true))
                 .chain(lines.layer_marks.into_iter().zip(layers.iter().map(|layer| layer.shares_rows(fields.shared.base.query.as_ref()))))
                 .enumerate()
-                .map(|(at, ((mark, datums, labels), sliced))| Ok(MarkLayer { mark, y_scale: if own { at } else { 0 }, panels: by_panel(datums, sliced)?, labels }))
+                .map(|(at, ((mark, datums, labels), sliced))| Ok(MarkLayer { mark, y_scale: if own { at } else { 0 }, panels: by_panel(datums, sliced)?, labels, name: String::new(), sliced }))
                 .collect::<Result<Vec<_>, Diagnostic>>()?,
             naming: Naming {
                 rail,
@@ -2893,8 +3060,7 @@ pub(crate) fn bind_plotted(
             diagnostics: lines.diagnostics,
             annotations: lines.annotations,
             gradient: None,
-            // A line or area painted by a number is refused before a plane binds, so none reaches here.
-            magnitude_colored: false,
+            magnitude_colored: lines.magnitude_colored,
             layer_gradients: lines.layer_gradients,
             view: None,
             pattern: lines.pattern,
@@ -2906,8 +3072,8 @@ pub(crate) fn bind_plotted(
     };
     // A negative segment breaks the rail's cumulative midpoints: production raises that above the tiny tier, where the rail
     // is on, and a tiny card names its series in a legend and draws (`Plane::with_wide_error`).
-    let bound = match bound_plane(false, false) {
-        Err(error) if error.code == codes::ERR_ENDPOINT_LABELS_NEGATIVE_STACK.id => bound_plane(true, false)?.map(|(plane, frame)| {
+    let bound = match bound_plane(false, false, true) {
+        Err(error) if error.code == codes::ERR_ENDPOINT_LABELS_NEGATIVE_STACK.id => bound_plane(true, false, true)?.map(|(plane, frame)| {
             // The tiny card names its series in a legend and draws, its right axis' gutter 2.4px short of production's on negative rungs.
             let noun = kind.noun();
             let tiny = Diagnostic::refused(refuse!("{noun} with negative values under direct labels on a tiny card is not supported"));
@@ -2922,10 +3088,25 @@ pub(crate) fn bind_plotted(
     let frame = Some(frame);
     // A tiny card has no room for a rail: it names the series in a compact top legend instead, on a plane of its own.
     let plot = if plot.naming().rail.is_some() {
-        let tiny = bound_plane(true, false).map(|bound| bound.map(|(plane, _)| plane).expect("a chart that binds with its rail on binds with it off"));
+        let tiny = bound_plane(true, false, true).map(|bound| bound.map(|(plane, _)| plane).expect("a chart that binds with its rail on binds with it off"));
         plot.with_tiny(tiny)
     } else {
         plot
+    };
+    // A view that hides rows is drawn over the plot as it draws with none, whose box it keeps.
+    let plot = match held_view.borrow_mut().take() {
+        Some((held, narrows)) => {
+            let unviewed = if narrows {
+                match bound_plane(false, false, false)? {
+                    Ok((whole, _)) => Some(whole),
+                    Err(_) => return Err(diag::err_internal("a chart bound with its view fails to bind without it")),
+                }
+            } else {
+                None
+            };
+            plot.with_view(bound::PlaneView { held, unviewed })
+        }
+        None => plot,
     };
     // `key.direct.position` (`direct_placement`): a chart that names its series on the chart takes its names beside the plot
     // unless the author put them inside it, or left `auto` where the plot can hold them, in which case production lays the plot out
@@ -2937,7 +3118,7 @@ pub(crate) fn bind_plotted(
     // The attempt binds the same rows as the plane did, so it fails as a card only where the plane would; an error of its own
     // stays with it, unread until layout decides by it.
     let attempt = if direct == bound::DirectPlacement::Auto {
-        match bound_plane(true, true) {
+        match bound_plane(true, true, true) {
             Ok(Ok((plane, _))) => Some(Ok(plane.named_in_plot(direct_key.font.clone()))),
             Ok(Err(_)) => None,
             Err(error) => Some(Err(error)),
@@ -3020,7 +3201,7 @@ type Widened = (PlacedX, Vec<LayerAt>, Option<Vec<Value>>);
 
 /// The base's x placed together with the x of every layer on its own query or `x:` column: a time or number scale is made over
 /// all the values at once (the grain law reads the base alone), a text one widens by `union_x_domain`.
-fn widen_x(base: PlacedX, x_type: ChannelType, xs: &[Key], (p, _placed): (&Prelude<'_>, &Placed<'_>), (id, dataset): (&ChartId, &Dataset), (layers, x_field): (&[(Layer<'_>, &Dataset)], &str)) -> Result<Widened, Diagnostic> {
+fn widen_x(base: PlacedX, x_type: ChannelType, xs: &[Key], (p, placed): (&Prelude<'_>, &Placed<'_>), (id, dataset): (&ChartId, &Dataset), (layers, x_field): (&[(Layer<'_>, &Dataset)], &str)) -> Result<Widened, Diagnostic> {
     let own_of = |layer: &Layer<'_>| layer.base().query.is_some() || layer.base().x.as_deref().is_some_and(|own| own != x_field);
     let shared = |at: Vec<Option<Pos>>| LayerAt { own: false, at, header: Vec::new() };
     if !layers.iter().any(|(layer, _)| own_of(layer)) {
@@ -3033,7 +3214,19 @@ fn widen_x(base: PlacedX, x_type: ChannelType, xs: &[Key], (p, _placed): (&Prelu
     let mut paint_order = None;
     let combined = match x_type {
         ChannelType::Temporal => time_x(("a line", "line"), id, (dataset, &time::x_law(dataset, x_field, "line", &p.x_ladder, false)?), p, &all)?,
-        ChannelType::Quantitative => return Err(unsupported(refuse!("a line layer on its own `query:` or `x:` over a number x is not supported"))),
+        ChannelType::Quantitative => {
+            // A layer's x past the base's extent squashes production's plot to a sliver, which the engine does not draw.
+            let number = |key: &Key| match key {
+                Key::Int(value) => Some(*value as f64),
+                Key::Num { value, .. } => Some(*value),
+                _ => None,
+            };
+            let (lo, hi) = xs.iter().filter_map(number).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| (lo.min(value), hi.max(value)));
+            if keys.iter().flatten().flatten().filter_map(number).any(|value| value < lo || value > hi) {
+                return Err(unsupported(refuse!("a line layer on its own `query:` or `x:` with a number x past the base's range is not supported")));
+            }
+            number_x("a line", p, placed, &all, &[])?
+        }
         ChannelType::Nominal => {
             let own_rows: Vec<(&[serde_json::Map<String, Value>], &str)> = layers.iter().filter(|(layer, _)| own_of(layer)).map(|(layer, ds)| (&ds.rows[..], layer.base().x.as_deref().unwrap_or(x_field))).collect();
             let ScaleKind::Point { domain, padding, field, as_band } = &base.scale else { return Err(diag::err_internal("a text x is a point scale")) };

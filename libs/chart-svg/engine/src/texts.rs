@@ -93,6 +93,59 @@ pub(crate) fn filled(board: &Board, styles: &ChartStyles, run: &RunResult, facts
     Ok(Filled { board, templated })
 }
 
+/// `board` with every board's words filled, drawn or not: what a document shows of each board, a hidden tab's included.
+pub(crate) fn filled_everywhere(board: &Board, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<Board, Diagnostic> {
+    fn every(body: &BoardBody, out: &mut BTreeSet<BoardId>) {
+        out.insert(body.id.clone());
+        match &body.layout {
+            Layout::Rows(items) | Layout::Cols(items) => items.iter().for_each(|item| every_item(item, out)),
+            Layout::Grid(grid) => grid.items.iter().for_each(|cell| every_item(&cell.item, out)),
+            Layout::Tabs(tabs) => tabs.values().for_each(|tab| every(&tab.body, out)),
+        }
+    }
+    fn every_item(item: &LayoutItem, out: &mut BTreeSet<BoardId>) {
+        if let LayoutItem::Board(nested) = item {
+            every(&nested.body, out);
+        }
+    }
+    let drawn = bind::board::drawn_set(board, styles, run)?;
+    let mut shown = BTreeSet::new();
+    every(&board.body, &mut shown);
+    let mut board = board.clone();
+    fill(&mut board.body, &shown, &drawn, styles, run, facts, &mut Verdicts::default())?;
+    fill_pane_titles(&mut board.body.layout, &board.body.id, styles, run, facts)?;
+    Ok(board)
+}
+
+/// A tab pane's own title, which `fill` leaves to the drawn page (a pane is shown by its tab's label): filled for a document, the panes
+/// of every nested board included.
+fn fill_pane_titles(layout: &mut Layout, owner: &BoardId, styles: &ChartStyles, run: &RunResult, facts: &impl EngineFacts) -> Result<(), Diagnostic> {
+    let items: Vec<&mut LayoutItem> = match layout {
+        Layout::Rows(items) | Layout::Cols(items) => items.iter_mut().collect(),
+        Layout::Grid(grid) => grid.items.iter_mut().map(|cell| &mut cell.item).collect(),
+        Layout::Tabs(tabs) => {
+            for (index, tab) in tabs.values_mut().enumerate() {
+                let pane = owner.pane(index);
+                if let Some(title) = &tab.body.title {
+                    if has_template_syntax(title.as_str()) {
+                        let filled = words(title.as_str(), facts.pane_style(&pane)?, styles, run)?;
+                        tab.body.title = Some(filled.try_into().map_err(|_| diag::err_internal("a filled tab title is not a display text"))?);
+                    }
+                }
+                fill_pane_titles(&mut tab.body.layout, &pane, styles, run, facts)?;
+            }
+            Vec::new()
+        }
+    };
+    for item in items {
+        if let LayoutItem::Board(nested) = item {
+            let id = nested.body.id.clone();
+            fill_pane_titles(&mut nested.body.layout, &id, styles, run, facts)?;
+        }
+    }
+    Ok(())
+}
+
 /// The id of every board `drawn` draws: `body` unless it is a collapsed section, and the nested
 /// boards of its open tab pane that are not hidden.
 fn drawn_boards(body: &BoardBody, at: &ItemId, drawn: &DrawnSet, out: &mut BTreeSet<BoardId>) {

@@ -42,7 +42,7 @@ use crate::title::{facet_title, ChartTitle, TitleMetrics};
 use crate::knockout::placed_scope;
 use crate::plot::layer_labels::LayerCaptions;
 use crate::plot::bars::{bars, ink as bar_ink, over_bars, value_label_inks, CHROME_PX};
-use crate::plot::cartesian::{canvas_hex, AuthoredAngle, caption, parts, silent_axis, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
+use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, parts, silent_axis, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
 use crate::plot::label::Align;
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::legend::{self, Legends};
@@ -322,7 +322,7 @@ impl<'a> Facet<'a> {
         for (at, metrics) in self.layer_marks.iter().enumerate() {
             let ground = (self.canvas, painted.as_slice());
             let layer = match (&self.plot.layers()[at + 1].mark, self.marks) {
-                (Mark::Dots(_), Some(base)) => points::layer_dots(self.plot, (at + 1, index), size, base.pad, env, ground)?,
+                (Mark::Dots(_), Some(base)) => points::layer_dots(self.plot, (at + 1, index), size, base.pad, env, ground, None)?,
                 _ => lines::layer_lines(self.plot, (at + 1, index), *metrics, size, None, env, ground, &self.line_slots)?,
             };
             painted.extend(layer);
@@ -343,9 +343,12 @@ impl<'a> Facet<'a> {
         // Production judges the whole chart's categories and series over the naive panel width (`decision_width`), once: the
         // shared x domain holds every category, where a panel's own band may hold fewer.
         if index == 0 && layer.mark == Mark::Bars {
+            // A calendar-dated band is a temporal axis to production's density check.
             if let (Some(style), ScaleKind::Band(domain)) = (&self.plot.mark_style().bars, &self.plot.x().kind) {
-                let series = if style.column_steps.is_some() && self.plot.layers().len() == 1 { self.plot.series().len() } else { 1 };
-                crate::plot::continuous_bars::band_too_narrow(self.env.chart_id, self.decision_width, domain.keys().len(), series).into_iter().for_each(diagnostic::warn);
+                if domain.grain().is_none() {
+                    let series = if style.column_steps.is_some() && self.plot.layers().len() == 1 { self.plot.series().len() } else { 1 };
+                    crate::plot::continuous_bars::band_too_narrow(self.env.chart_id, self.decision_width, domain.keys().len(), series).into_iter().for_each(diagnostic::warn);
+                }
             }
         }
         let mut plan = plan_panel(self.chart, PanelAt { index, size, stand_off, marks: self.marks, decision_width: self.decision_width, title_extent: self.title_extent, left_primary: self.left_primary, row_title: false }, self.env)?;
@@ -360,11 +363,12 @@ impl<'a> Facet<'a> {
         let (mut body, y_at, _, _, _) = plot_body(
             self.plot,
             &plan,
-            |plot, size| {
+            |plot, size, _off| {
                 if layer.mark == Mark::Bars {
                     let over = |painted: &mut Painted| over_bars(plot, index, painted, &LayerCaptions::default(), size, (self.canvas, self.scope), (self.env.book, self.env.chart_id));
-                    let (mut painted, captions) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, self.mirror.then_some(y_labels.color.as_str())), self.env.book, self.env.chart_id, false, &over)?;
+                    let (mut painted, captions) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, self.mirror.then_some(y_labels.color.as_str())), self.env.book, self.env.chart_id, false, None, &over)?;
                     over_bars(plot, index, &mut painted, &captions, size, (self.canvas, self.scope), (self.env.book, self.env.chart_id))?;
+                    crate::plot::annotation::over_bars(plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas, self.scope), &mut painted)?;
                     return Ok(painted);
                 }
                 let mut painted = match self.marks {
@@ -384,11 +388,14 @@ impl<'a> Facet<'a> {
                 // The mirror's ghost layer: an invisible rule from each point to the plot's floor, in its series' color
                 // under a color channel, else the value labels' ink (`scatter/layout.rs`: `ghost_points`).
                 if self.mirror {
-                    painted.foreground.extend(mirror_ghosts(plot, (index, layer, datums), self.marks, size, &y_labels.color)?);
+                    let ghosts = mirror_ghosts(plot, (index, layer, datums), self.marks, size, &y_labels.color)?;
+                    // A point panel's ghost layer is a mark set ahead of the axes, a line's or area's a foreground one over them.
+                    if self.marks.is_none() { painted.marks.extend(ghosts) } else { painted.foreground.extend(ghosts) }
                 }
                 Ok(painted)
             },
             false,
+            None,
         )?;
         // A narrowed panel's own x axis follows its marks and ghost layer.
         if narrowed {
@@ -398,6 +405,22 @@ impl<'a> Facet<'a> {
             Some(metrics) => lines::edge_overhang(self.plot, index, metrics, size)?,
             None => points::edge_overhang(self.plot, Some(index), size)?,
         };
+        // The value labels' ink, at the spots they prefer: each label of a point mark and each layer's. A label standing past the
+        // plot's left or right edge widens the cell's margins (`pad_plot`), like any mark.
+        let label_inks = match self.marks {
+            Some(metrics) => lines::label_inks(self.plot, index, metrics, size, (self.env.book, self.env.chart_id))?,
+            None => points::label_inks(self.plot, index, size, (self.env.book, self.env.chart_id))?,
+        };
+        // A line's labels fold into the left margin of a rows facet's cell; a point layer's stand past the plot into the composite instead (`scatter/layout.rs`).
+        let (left_marks, right_marks) = if self.marks.is_some() && self.cols == 1 {
+            (label_inks.iter().map(|label| -label.x1).fold(left_marks, f64::max), right_marks)
+        } else {
+            (left_marks, right_marks)
+        };
+        // Five or more narrow columns of layered independent panels: production's panel pitch differs from the engine's by tens of pixels.
+        if self.independent && self.marks.is_some() && !self.layer_marks.is_empty() && self.cols >= 5 && size.width < 120.0 {
+            return Err(Diagnostic::refused(refuse!("a faceted plot with layers on an independent scale in five or more narrow columns is not supported")));
+        }
         let y = &plan.y.placement;
         let shown: Vec<&crate::plot::value_axis::PlacedRung> = y.rungs.iter().filter(|rung| rung.visible && !rung.text.is_empty()).collect();
         // The fit's ink (`pad_plot`): the plot, the value axis's gutter, its labels (a label past the
@@ -462,17 +485,20 @@ impl<'a> Facet<'a> {
         }
         // A line's own extent and its marks' reach.
         if let Some(metrics) = self.marks {
-            if let Some((span, reach)) = lines::ink_box(self.plot, index, metrics, size)? {
+            if let Some((span, reach)) = lines::ink_box(self.plot, (0, index), metrics, size)? {
                 ink.union(&Bounds::new(left_margin + span.x1, span.y1, left_margin + span.x2, span.y2).expand(reach));
             }
-            let text = lines::annotation_ink(self.plot, index, metrics, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas))?;
+            // A facet's layers draw this panel's own rows: their marks are cell ink too (`line/layout.rs`: the overlays' union).
+            for (at, layer_metrics) in self.layer_marks.iter().enumerate() {
+                // A dot layer sits on the base's x (its own metrics are none), a line layer on its own density.
+                let Some(layer_metrics) = layer_metrics.or(Some(metrics)).filter(|_| self.plot.layers()[at + 1].sliced) else { continue };
+                if let Some((span, reach)) = lines::ink_box(self.plot, (at + 1, index), layer_metrics, size)? {
+                    ink.union(&Bounds::new(left_margin + span.x1, span.y1, left_margin + span.x2, span.y2).expand(reach));
+                }
+            }
+            let text = lines::annotation_ink(self.plot, index, metrics, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas))?.0;
             ink.union(&Bounds::new(left_margin - text.left, -text.top, left_margin + width + text.right, height + text.bottom));
         }
-        // The value labels' ink, at the spots they prefer: each label of a point mark and each layer's.
-        let label_inks = match self.marks {
-            Some(metrics) => lines::label_inks(self.plot, index, metrics, size, (self.env.book, self.env.chart_id))?,
-            None => points::label_inks(self.plot, index, size, (self.env.book, self.env.chart_id))?,
-        };
         for label in label_inks {
             ink.union(&Bounds::new(left_margin + label.x1, label.y1, left_margin + label.x2, label.y2));
         }
@@ -579,7 +605,7 @@ impl<'a> Facet<'a> {
                     None => rung.text.clone(),
                 };
                 match &relabel.expr {
-                    Some(src) => crate::labels_expr::speak_value("y", src, rung.value, &base, index, shown.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused),
+                    Some(src) => crate::labels_expr::speak_value("y", src, rung.value, &base, index, shown.len(), &crate::labels_expr::env()).map_err(crate::labels_expr::raised),
                     None => Ok(base),
                 }
             })
@@ -596,13 +622,15 @@ impl<'a> Facet<'a> {
         let (mut body, y_at, _, _, _) = plot_body(
             self.plot,
             &plan,
-            |plot, size| {
+            |plot, size, _off| {
                 let over = |painted: &mut Painted| self.over(index, size, &mut painted.marks);
-                let (mut painted, _) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, None), self.env.book, self.env.chart_id, false, &over)?;
+                let (mut painted, _) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, None), self.env.book, self.env.chart_id, false, None, &over)?;
                 self.over(index, size, &mut painted.marks)?;
+                crate::plot::annotation::over_bars(plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas, self.scope), &mut painted)?;
                 Ok(painted)
             },
             false,
+            None,
         )?;
         // The composer's row header paints the categories' axis, unless each panel holds its own. A right axis is a copy only a row's
         // last column paints.
@@ -642,8 +670,12 @@ impl<'a> Facet<'a> {
         let content = PanelInk::new(&[], plot_group, &body, &[], None).content;
         let labels = &plan.y.labels;
         // The row header paints in the panel canvas's frame, whose origin is the cell's top ink.
-        let shift = measure::baseline_shift("middle", labels.size) + top;
-        let rows: Vec<(f64, String)> = plan.y.placement.rungs.iter().map(|rung| (rung.y + shift, rung.text.clone())).collect();
+        // A name wrapped onto rows centers their ink on its band (`horizontal.rs`: `cat_paint`).
+        let shift = |text: &str| match crate::text::line_count(text) {
+            1 => measure::baseline_shift("middle", labels.size) + top,
+            rows => CAP_HEIGHT_EM * labels.size / 2.0 - crate::text::line_height(labels.size) * (rows - 1) as f64 / 2.0 + top,
+        };
+        let rows: Vec<(f64, String)> = plan.y.placement.rungs.iter().map(|rung| (rung.y + shift(&rung.text), rung.text.clone())).collect();
         let untitled = caption("Y", None, self.plot.x(), None, self.env.locale, None, false)?;
         // The category axis' own title, where it has one, heads its description (`Y-axis titled 'Region' for a discrete scale`).
         // It names the text the composer draws: the title wrapped and cut in the facet's budget.
@@ -892,7 +924,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         return Err(diag::err_internal("a faceted plot has a layer"));
     };
     let marks = match (&layer.mark, &plot.x().kind) {
-        (Mark::Points { .. }, ScaleKind::Linear(_) | ScaleKind::Time(_) | ScaleKind::Point { .. }) | (Mark::Bars, ScaleKind::Band(_) | ScaleKind::Time(_)) => None,
+        (Mark::Points { .. }, ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Time(_) | ScaleKind::Point { .. }) | (Mark::Bars, ScaleKind::Band(_) | ScaleKind::Time(_)) => None,
         (Mark::Lines(_) | Mark::Areas(_), ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Point { .. }) => Some(Metrics::of_plot(plot, cell.width)?),
         _ => return Err(diag::err_internal("a faceted plot is a point layer on a linear, time or point x, a bar layer on a band or time x or a line or area layer on a time, linear or point x")),
     };
@@ -1026,7 +1058,10 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         return Err(diag::err_multiples_endpoint_labels(env.chart_id));
     }
     let authored = &plot.naming().authored;
-    let gradient_id = format!("scatter_grad-{}", crate::knockout::safe_scope(env.chart_id));
+    let gradient_id = match plot.layers().first().map(|layer| &layer.mark) {
+        Some(Mark::Bars) => format!("layer_grad-{}-0", crate::knockout::safe_scope(env.chart_id)),
+        _ => format!("scatter_grad-{}", crate::knockout::safe_scope(env.chart_id)),
+    };
     let side = legend::position(plot, authored, cell.width, env)?;
     let placement = legend::decided(authored, false);
     // Several panels have no single plot to slide a legend along (`_stamp_legend_align_sentinel`).
@@ -1040,25 +1075,35 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let legends = Legends::of(plot, authored, side, env.book, cell, None, (Some(&gradient_id), "", env.chart_id))?;
     let parts = legends.as_ref().map(Legends::parts).unwrap_or_default();
     // A continuous color's bar follows the unit panel it stands beside (`GradientAt::measure`), and no other legend shares its strip.
-    let bar_at = |unit: Size| plot.gradient().map(|key| GradientLegend::lay_out(key, &gradient_id, env.book, unit)).transpose();
+    // A bar chart's color bar is lifted once from the first panel of a pass over a naive row height (`bar/facet.rs`'s `facet_legend`), so
+    // it keeps that panel's length however the panels finally size.
+    let lifted = layer.mark == Mark::Bars;
+    let lifted_unit = lifted
+        .then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height / rows as f64 }, stand_off: 0.0, marks, decision_width: panel_w_guess, title_extent, left_primary, row_title: horizontal }, env))
+        .transpose()?
+        .map(|plan| Size { width: plan.plot.width, height: plan.plot.height });
+    let bar_at = |unit: Size| legends.as_ref().and_then(Legends::gradient_key).map(|key| GradientLegend::lay_out(key, &gradient_id, env.book, lifted_unit.unwrap_or(unit))).transpose();
     let bar = bar_at(Size { width: 0.0, height: 0.0 })?;
     let sized = |unit: Size| bar_at(unit).expect("the probe build raised every refusal").expect("the probe build drew a bar");
+    let part_chrome = |part| part_legend_chrome(part, placement, &canvas, &facet.line_slots);
+    // A rule layer's shape legend registers ahead of the others where they all stand on the right strip (`render_facet`'s `shape_leads`).
+    let shape_leads = parts.iter().any(crate::plot::legend::LegendPart::leads) && parts.iter().filter(|part| !part.is_shape()).all(|part| part.side == board_model::style::legend::LegendEdge::Right) && bar.as_ref().map_or(true, |laid| facet_legend_edge(&laid.placement()) == crate::facet::chrome::LegendOrient::Right);
+    // The shape legend stacks on the right strip after the color bar (`scatter/layout.rs`: "a shape legend always stacks"), or ahead of every legend where a rule layer carries it (`shape_leads`).
     let chrome = FacetChrome {
         title: title_chrome(title.as_ref()),
+        // The color legend registers first, then the size legend, the shape legend last (`scatter/layout.rs`'s `legend_stack`).
         legends: parts
             .iter()
-            .map(|part| LegendChrome {
-                edge: if part.is_shape() { LegendOrient::Right } else { facet_legend_edge(&bind::legend_position::Placement { edge: part.side, ..placement }) },
-                width: Box::new(|_, _| part.size.0),
-                height: Box::new(|_| part.size.1),
-                paint: Box::new(|x, y, _, _| part.nodes_with_slots((x, y), &canvas, &facet.line_slots)),
-            })
+            .filter(|part| shape_leads && part.leads())
+            .map(part_chrome)
             .chain(bar.iter().map(|laid| LegendChrome {
                 edge: facet_legend_edge(&laid.placement()),
                 width: Box::new(|panel_w, panel_h| sized(Size { width: panel_w, height: panel_h }).size().0),
                 height: Box::new(|panel_h| sized(Size { width: 0.0, height: panel_h }).size().1),
                 paint: Box::new(|x, y, panel_w, panel_h| sized(Size { width: panel_w, height: panel_h }).nodes((x, y), &canvas)),
             }))
+            .chain(parts.iter().filter(|part| !part.is_shape()).map(part_chrome))
+            .chain(parts.iter().filter(|part| part.is_shape() && !(shape_leads && part.leads())).map(part_chrome))
             .collect(),
     };
     let at = FacetBox { width: cell.width, height: cell.height, padding, continuous_height: None, measuring: sizing, chart_id: env.chart_id };
@@ -1066,6 +1111,16 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let band = title.as_ref().map(|facet| facet.title.band);
     let composite = compose_facet_full(&at, env.book, &spec, Some(&chrome), row_axis.as_ref(), &render_pass)?;
     Ok((vec![composite], band))
+}
+
+/// One of a faceted plot's legends as chrome: the shape legend stands on the right strip whatever edge the others name.
+fn part_legend_chrome<'a>(part: &'a legend::LegendPart<'a>, placement: bind::legend_position::Placement, canvas: &'a str, line_slots: &'a [Vec<usize>]) -> LegendChrome<'a> {
+    LegendChrome {
+        edge: if part.is_shape() { LegendOrient::Right } else { facet_legend_edge(&bind::legend_position::Placement { edge: part.side, ..placement }) },
+        width: Box::new(|_, _| part.size.0),
+        height: Box::new(|_| part.size.1),
+        paint: Box::new(|x, y, _, _| part.nodes_with_slots((x, y), canvas, line_slots)),
+    }
 }
 
 /// The facet draws of one render. The board lays a faceted card out for its height and again to place it, and each

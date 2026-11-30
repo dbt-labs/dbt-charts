@@ -601,61 +601,6 @@ charts:
         assert height_hidden < height_shown
 
 
-class TestTerminalRendererVisible:
-    """visible: false items must be omitted from terminal output too."""
-
-    def test_terminal_renderer_respects_visible_false(
-        self, local_project: Callable[..., FilesystemProject]
-    ):
-        """render_layout_item_terminal returns '' for items with visible: false."""
-        from dbt_charts.core.render.terminal import render_layout_item_terminal
-
-        yaml_content = """
-title: Test
-queries:
-  kpi_q:
-    rows:
-      - {value: 42}
-
-rows:
-  - visible: false
-    rows:
-      - kpi_hidden
-  - kpi_shown
-
-charts:
-  kpi_hidden:
-    query: kpi_q
-    type: kpi
-    value: value
-  kpi_shown:
-    query: kpi_q
-    type: kpi
-    value: value
-"""
-        result = compile(yaml_content)
-        assert result.success, f"Compile failed: {result.errors}"
-
-        executor = _executor(local_project, result.board, result.query_registry)
-        hidden_item = result.board.layout.items[0]
-        shown_item = result.board.layout.items[1]
-
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-        style = resolve_style(get_theme_style())
-        hidden_output = render_layout_item_terminal(
-            hidden_item, executor, {}, 80, 24, resolved_style=style
-        )
-        shown_output = render_layout_item_terminal(
-            shown_item, executor, {}, 80, 24, resolved_style=style
-        )
-
-        assert hidden_output == "", (
-            f"Expected empty output for hidden item, got: {hidden_output!r}"
-        )
-        assert shown_output != "", "Expected non-empty output for shown item"
-
-
 _Q = "queries:\n  q:\n    type: values\n    rows:\n      - n: 1\n"
 
 

@@ -52,8 +52,8 @@ def intervals(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[float, float]]
     )
     monkeypatch.setattr(
         board_module,
-        "engine_compile",
-        slowed("engine", board_module.engine_compile),
+        "engine_compile_board",
+        slowed("engine", board_module.engine_compile_board),
     )
     spans["threads"] = (0.0, 0.0)
     yield spans

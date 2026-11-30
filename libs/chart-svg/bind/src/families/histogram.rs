@@ -243,12 +243,16 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     refuse_own_style(placed, color_field.is_some())?;
     let title = placed.chart_text(id, chart.cartesian.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(id, chart.cartesian.shared.subtitle.as_ref(), run)?;
-    let p = Prelude::counting(&chart.cartesian, ChannelType::Quantitative, placed)?;
-    cartesian::refuse_scale(placed.public_id, p.x_scale, "histogram", "x", false)?;
-    cartesian::refuse_scale(placed.public_id, p.y_scale, "histogram", "y", false)?;
+    let p = Prelude::counting(&chart.cartesian, board, ChannelType::Quantitative, placed)?;
+    for (axis, scale) in [("x", p.x_scale), ("y", p.y_scale)] {
+        if scale.is_log() {
+            return Err(diag::err_histogram_log_scale_not_supported(placed.public_id, format!("axis_{axis}")));
+        }
+        cartesian::refuse_scale(placed.public_id, scale, "histogram", axis)?;
+    }
     let x_field = p.x_field;
     let x_format = axis_format(&p.x_ladder, p.formats())?;
-    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[x_field].into_iter().chain(color_field).collect::<Vec<_>>())?;
+    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[x_field].into_iter().chain(color_field).collect::<Vec<_>>(), false)?;
     if dataset.rows.is_empty() {
         return Ok(no_data(placed.derive()?, placed.public_id, run, title, subtitle));
     }
@@ -367,12 +371,12 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             // A gradient's value prints through d3's default format (`quantitative_text`).
                             let colored = continuous_color(&values, &xs, &scale, |v| d3_format("", v).map_err(diag::err_internal), &derived, title.clone(), placed.ink())?;
                             let hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(all.map(|all| all.0)), target.max.or(all.map(|all| all.1)))).map(|problem| (field.to_string(), problem));
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, scale, &derived, title)?, hinge_problem, ..colored }
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, hinge_problem, ..colored }
                         }
                         None => {
                             let scale = ContinuousColor::blues(kept.0, kept.1);
                             let colored = continuous_color(&values, &xs, &scale, |v| Ok(d3rs::js_math::js_number_string(v)), &derived, title.clone(), placed.ink())?;
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, scale, &derived, title)?, ..colored }
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, ..colored }
                         }
                     }
                 }
@@ -383,7 +387,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                     let aware = date_column_aware(&dataset.schema, &dataset.rows, field).map_err(diag::err_internal)?;
                     let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, kept.0, kept.1, aware);
                     let colored = continuous_color(&values, &xs, &scale, |day| date_label(day, aware, true).map_err(diag::err_internal), &derived, title.clone(), placed.ink())?;
-                    Colored { gradient: cartesian::gradient_key(legend_drawn, scale, &derived, title)?, ..colored }
+                    Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, ..colored }
                 }
             })
         }
@@ -474,7 +478,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: None, labeling: y_labeling }), title: y_shown }],
         panels: Panels::Single,
         series,
-        layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None }],
+        layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
         naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
         legends,
         support: None,

@@ -251,6 +251,27 @@ pub enum TruncationReason {
     MaxResultBytes,
 }
 
+impl TruncationReason {
+    /// The limit's name, as the host's config and `WARN-QUERY-RESULT-TRUNCATED`'s `reason` print it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxRows => "max_rows",
+            Self::MaxResultBytes => "max_result_bytes",
+        }
+    }
+}
+
+/// One query a limit cut short, as the host's ledger records it: `query_name` is the plan key, `kept_row_count` the rows
+/// that survived, and `upstreams` the `{{ queries.X.cache }}` queries a composed result was built from (empty for the rest).
+/// A query nothing charts (a cache-ref upstream) has a cut and no dataset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryCut {
+    pub query_name: String,
+    pub reason: TruncationReason,
+    pub kept_row_count: usize,
+    pub upstreams: Vec<String>,
+}
+
 /// One chart's datasets, keyed by query name.
 pub type QueryDatasets = HashMap<String, Dataset>;
 

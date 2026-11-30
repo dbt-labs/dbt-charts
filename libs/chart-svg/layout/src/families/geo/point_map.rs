@@ -285,6 +285,9 @@ impl Family for PointMapCard<'_> {
 
     fn layout(&self, c: &Constraints<()>, book: &FontBook) -> Result<Layout<()>, Diagnostic> {
         let map = self.map;
+        if let Some(rows) = map.no_marks {
+            return Err(crate::labels_expr::painted_no_marks(c.width, self.chart_id.into(), rows));
+        }
         let pad = self.pad;
         let title = chart_title(self.chart_id, map.title.as_deref().unwrap_or_default(), map.subtitle.as_deref(), self.placed, &self.placed.charts.title, self.title_width, c.width - pad.0 - pad.1, book)?;
         super::lay_out_map(c, "a point map", self.chart_id, (pad, self.natural_height), title.as_ref(), |height, pad, lift| {

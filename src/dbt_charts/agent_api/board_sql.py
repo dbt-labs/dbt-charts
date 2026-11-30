@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from dbt_charts import _engine
 from dbt_charts.agent_api.query import (
     MAX_QUERY_LIMIT,
     BoardFailure,
@@ -17,8 +16,6 @@ from dbt_charts.agent_api.query import (
     error_code_of,
     load_board,
 )
-from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.compile.engine import refusal_diagnostics
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BOARD_QUERY_NOT_FOUND,
@@ -30,7 +27,7 @@ from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.cache_composition import CompositionError
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.lookup import Ledger, data_age
-from dbt_charts.core.execute.plan import make_context, utc_now
+from dbt_charts.core.execute.plan import make_context
 from dbt_charts.core.execute.plan_reader import (
     cache_refs,
     embedded_queries,
@@ -102,16 +99,7 @@ def execute_board_sql(
         return _failed(loaded.errors, loaded.error_code)
     overrides = variables or {}
     try:
-        planned = plan_for_board(
-            loaded.board_file,
-            project,
-            overrides,
-            None,
-            utc_now(),
-            strict=True,
-            active_tab_only=False,
-            all_queries=True,
-        )
+        planned = loaded.plan(overrides)
         plan = planned.plan
         unknown = [n for n in embedded_queries(sql) if n not in plan["queries"]]
         if unknown:
@@ -127,9 +115,6 @@ def execute_board_sql(
             sql,
             loaded.default_source or _inherited_source(sql, plan["queries"]),
         )
-    except _engine.CompileError as refusal:
-        diagnostics = refusal_diagnostics(refusal, str(loaded.path))
-        return _failed([d.message for d in diagnostics], diagnostics[0].code)
     except (ExecutionError, DbtChartsError) as exc:
         return _failed([str(exc)], error_code_of(exc))
     refs_read = cache_refs(plan, ADHOC_QUERY)
@@ -139,7 +124,6 @@ def execute_board_sql(
 
     # One more row than the caller's limit: enough to tell a truncated result.
     ctx = make_context(
-        loaded.board,
         Planned(planned.compiled, plan),
         env,
         result_cache=result_cache,

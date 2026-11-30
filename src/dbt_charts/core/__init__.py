@@ -21,7 +21,7 @@ High-Level API:
     >>> result = compile(yaml_content)
     >>> from dbt_charts.cli.filesystem_project import FilesystemProject
     >>> env = build_exec_env(FilesystemProject(Path.cwd()))
-    >>> ctx = make_context(result.board, registry, query_registry=result.query_registry)
+    >>> ctx = make_context(planned, env)
     >>> html = render(result.board, ctx, Ledger(), format="html")
 """
 

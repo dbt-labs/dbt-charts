@@ -46,7 +46,7 @@ _DUCKDB = LinkSchema(columns={}, fk_edges={}, dialects=_DuckdbSources(), errors=
 def _probe(env: ExecEnv) -> LinkProbe:
     board = compile("title: Probe").board
     assert board is not None
-    return LinkProbe(make_context(board, plan_of(board, env, utc_now()), env))
+    return LinkProbe(make_context(plan_of(board, env, utc_now()), env))
 
 
 def _sql_query(sql: str, source: str = "dw") -> SqlQuery:

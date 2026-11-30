@@ -66,7 +66,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
         Engine::Value(width) => Some(width.get()),
     };
     let (Some(Engine::Value(cap)), Some(Engine::Value(join))) = (&stroke.cap, &stroke.join) else { return Err(incomplete()) };
-    let edge = LineStyle { halo_multiplier: stacked.halo_multiplier, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, patches: Default::default(), point_ceiling: None, band_step: None };
+    let edge = LineStyle { halo_multiplier: stacked.halo_multiplier, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None };
     // A pile paints each band's perimeter in the stroke's own color, which production's resolve requires of it.
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));
@@ -92,7 +92,7 @@ pub(crate) fn layer_style(marks: &AreaChartMarksStyle) -> Result<AreaStyle, Diag
 /// `chart` bound over its run, in the style of the board body that places it (see `line::bind`).
 pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, placed: &Placed<'_>, scales: &[CategoryColorScale]) -> Result<bound::Chart, Diagnostic> {
     let host = crate::layer_checks::Host { family: crate::layer_checks::Family::Area, fields: &chart.cartesian, horizontal: false, y_start: None };
-    crate::layer_checks::check_layers(id, &host, &crate::layers::drawn_layers(&chart.layers), run, placed)?;
+    crate::layer_checks::check_layers(id, board, &host, &crate::layers::drawn_layers(&chart.layers), run, placed)?;
     refuse_unported(Kind::Area, &chart_fields(chart))?;
     let layer = match area_style(id, chart) {
         Err(error) if error.code == codes::ERR_AREA_STACKED_STROKE_INCOMPLETE.id => return Ok(failure_card(id, error)),

@@ -41,7 +41,6 @@ from dbt_charts.core.project import Project
 from dbt_charts.core.project_data_files import unknown_source_advice
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import Board
     from dbt_charts.core.compile.models.source import ResolvedSourceConfig
 
 
@@ -143,7 +142,7 @@ def resolve_query_source(
     sources: SourceRegistry,
     resolver: SourceResolver,
     dbt_context: DbtContext | None,
-    board: Board | None = None,
+    board_sources: dict[str, RawSource],
     query_name: str = AD_HOC_QUERY_NAME,
 ) -> ResolvedSourceConfig | None:
     """Resolve the source a query will actually execute against.
@@ -175,7 +174,7 @@ def resolve_query_source(
         project_sources=sources.runtime_config(),
         resolver=resolver,
         dbt_context=dbt_context,
-        board_sources=board.sources if board is not None else {},
+        board_sources=board_sources,
         query_name=query_name,
     )
 

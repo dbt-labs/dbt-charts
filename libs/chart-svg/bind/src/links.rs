@@ -181,6 +181,17 @@ pub fn spec_link<'a>(spec: &'a LinkSpec, board: &Board) -> Result<(&'a str, Link
     Ok((template, link_open(own, template, board)))
 }
 
+/// The `open` a chart's own `link:` block authors, if any: the board's default and a query-only template's page are not it.
+pub fn authored_open(link: Option<&ChartLink>) -> Option<LinkOpen> {
+    match link {
+        Some(ChartLink::On(LinkSpec::Block(block))) => match block.open {
+            Tri::Value(open) => Some(open),
+            Tri::Unset | Tri::Null => None,
+        },
+        _ => None,
+    }
+}
+
 /// `split_link`: the link's own `open`, else a query-only `?var=` template updates the board in
 /// place as a page, else the board's `links.open` (a page when the board sets none). It reads the
 /// authored template, never an expanded href.

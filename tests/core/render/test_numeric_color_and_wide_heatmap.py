@@ -37,7 +37,9 @@ def test_a_numeric_color_on_a_bar_paints_each_bar_on_the_scale_with_a_gradient_l
     svg = _render(
         "    type: bar\n    x: month\n    y: orders\n    color: score", _SCORES
     )
-    fills = re.findall(r'<path d="[^"]*" fill="(rgb[^"]*)"', svg)
+    fills = re.findall(
+        r'<path d="[^"]*" fill="(rgb[^"]*|#[0-9a-f]{6})"[^>]*data-dct-role="bar"', svg
+    )
     assert len(set(fills)) == 2, fills
     assert svg.count("<linearGradient") == 1
     assert "role-legend-symbol" not in svg
@@ -177,7 +179,8 @@ def test_rows_at_one_x_with_different_numeric_colors_stack_one_segment_each() ->
         "      - {month: Feb, orders: 6, score: 50}",
     )
     fills = re.findall(
-        r'<(?:path|rect)[^>]*fill="(rgb[^"]*)"[^>]*data-dct-role="bar"', svg
+        r'<(?:path|rect)[^>]*fill="(rgb[^"]*|#[0-9a-f]{6})"[^>]*data-dct-role="bar"',
+        svg,
     )
     assert len(fills) == 3 and len(set(fills)) == 3, fills
 

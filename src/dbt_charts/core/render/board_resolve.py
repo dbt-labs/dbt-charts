@@ -401,7 +401,7 @@ def _build_resolved_board(
         ),
     )
     board, derived_formats = dbt_column_formats(board, results, variables)
-    note_derived_formats(board, derived_formats)
+    note_derived_formats(derived_formats)
 
     # Each layout placement is resolved at its own final width. One authored
     # chart may appear in several slots whose finalized presentation differs.

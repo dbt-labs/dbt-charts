@@ -436,6 +436,7 @@ pub fn hoist_charts(
             query_boards,
             text_queries: elsewhere.text_queries,
             query_refs: elsewhere.query_refs,
+            default_source: root_scope.as_ref().map(|s| s.as_str().to_string()),
             ..BoardIndex::default()
         },
         inline,

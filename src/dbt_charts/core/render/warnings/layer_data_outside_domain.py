@@ -1,11 +1,13 @@
 """Detector: WARN_LAYER_DATA_OUTSIDE_DOMAIN — see its `doc` in
 core/diagnostics/codes_render.py for what this fires on.
 
-A layer's rows come from its own query when it overrides the chart's, else from
-the chart's result set. One diagnostic per offending layer, anchored on its
-authored ``axis_y.scale.domain``. A mark past the pair a chart's own shared
-scale pins is cut by the engine, which reports it; those anchor on the chart's
-``style.axis_y.scale.continuous.domain``.
+The engine decides the warning where it draws the chart (a chart's own shared scale, and a line layer
+clipped at a scale of its own) and reports it once per color group and panel; this relays one
+diagnostic per chart and column. A finding on a layer anchors on that layer's authored
+``axis_y.scale.domain``, any other on the chart's ``style.axis_y.scale.continuous.domain``. A layer the
+engine does not draw (a bar, area or scatter layer, or a line layer with ``clip: false``, which it
+refuses) is decided here from its rows: its rows come from its own query when it overrides the chart's,
+else from the chart's result set.
 """
 
 from __future__ import annotations
@@ -61,9 +63,54 @@ def layers_have_own_y_scale(layers: tuple[ResolvedLayer, ...]) -> bool:
     return any(layer.axis_y.position in ("left", "right") for layer in layers)
 
 
+def _domain_path(
+    ctx: WarningContext, chart_id: str, layer_col: str, domain: tuple[float, float]
+) -> str:
+    """Where the cut domain was authored: the layer that reads `layer_col` and pins
+    `domain` on a scale of its own, else the chart's. A layer on the shared scale
+    never has its domain honored, so it is never the anchor."""
+    chart = ctx.board_spec.charts[chart_id]
+    if isinstance(chart, LayeredResolvedChart) and layers_have_own_y_scale(
+        chart.layers
+    ):
+        for idx, layer in enumerate(chart.layers):
+            scale = layer.axis_y.scale
+            if (
+                layer.y == layer_col
+                and scale is not None
+                and scale.domain is not None
+                and tuple(sorted((scale.domain.min, scale.domain.max))) == domain
+            ):
+                return f"charts.{chart_id}.layers.{idx}.axis_y.scale.domain"
+    return f"charts.{chart_id}.style.axis_y.scale.continuous.domain"
+
+
 def detect(ctx: WarningContext) -> list[Diagnostic]:
     """Return one Diagnostic per layer whose clipped domain hides some of its data."""
     warnings: list[Diagnostic] = []
+
+    # The engine reports once per color group and panel; one chart, column and domain is
+    # one finding (two layers on one column under different domains are two).
+    merged: dict[tuple[str, str, float, float], EngineParams] = {}
+    for chart_id, params in engine_warnings(ctx, WARN_LAYER_DATA_OUTSIDE_DOMAIN):
+        seen = merged.setdefault(
+            (chart_id, params["layer_col"], params["lo"], params["hi"]), dict(params)
+        )
+        seen["data_min"] = min(seen["data_min"], params["data_min"])
+        seen["data_max"] = max(seen["data_max"], params["data_max"])
+    for (chart_id, layer_col, lo, hi), params in merged.items():
+        warnings.append(
+            Diagnostic.from_code(
+                WARN_LAYER_DATA_OUTSIDE_DOMAIN,
+                chart=chart_id,
+                field=layer_col,
+                path=_domain_path(ctx, chart_id, layer_col, (lo, hi)),
+                message=WARN_LAYER_DATA_OUTSIDE_DOMAIN.message_template.format(
+                    **params
+                ),
+                fix=WARN_LAYER_DATA_OUTSIDE_DOMAIN.fix_template,
+            )
+        )
 
     for chart_id, chart in ctx.board_spec.charts.items():
         if not isinstance(chart, LayeredResolvedChart) or chart_id not in (
@@ -73,6 +120,9 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
         for idx, layer in enumerate(chart.layers):
             scale = layer.axis_y.scale
             if layer.y is None or scale is None or scale.domain is None:
+                continue
+            lo, hi = sorted((scale.domain.min, scale.domain.max))
+            if (chart_id, layer.y, lo, hi) in merged:
                 continue
             if not scale.clip or not layers_have_own_y_scale(chart.layers):
                 continue
@@ -87,7 +137,6 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
                 continue
             if not rows:
                 continue
-            lo, hi = sorted((scale.domain.min, scale.domain.max))
             if not any(
                 paints_outside_domain(row.get(layer.y), (lo, hi)) for row in rows
             ):
@@ -112,25 +161,5 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
                     fix=WARN_LAYER_DATA_OUTSIDE_DOMAIN.fix_template,
                 )
             )
-
-    # The engine reports once per color group and panel; one chart and column is one finding.
-    merged: dict[tuple[str, str], EngineParams] = {}
-    for chart_id, params in engine_warnings(ctx, WARN_LAYER_DATA_OUTSIDE_DOMAIN):
-        seen = merged.setdefault((chart_id, params["layer_col"]), dict(params))
-        seen["data_min"] = min(seen["data_min"], params["data_min"])
-        seen["data_max"] = max(seen["data_max"], params["data_max"])
-    for (chart_id, layer_col), params in merged.items():
-        warnings.append(
-            Diagnostic.from_code(
-                WARN_LAYER_DATA_OUTSIDE_DOMAIN,
-                chart=chart_id,
-                field=layer_col,
-                path=f"charts.{chart_id}.style.axis_y.scale.continuous.domain",
-                message=WARN_LAYER_DATA_OUTSIDE_DOMAIN.message_template.format(
-                    **params
-                ),
-                fix=WARN_LAYER_DATA_OUTSIDE_DOMAIN.fix_template,
-            )
-        )
 
     return warnings

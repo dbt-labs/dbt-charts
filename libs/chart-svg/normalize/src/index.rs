@@ -74,6 +74,9 @@ pub struct BoardIndex {
     /// How a chart wrote each query of another file (`file#name`, as authored), by key: the name
     /// `dct exposures` and `dct impact` store it under.
     pub query_refs: BTreeMap<String, String>,
+    /// The source a root-board SQL query naming none runs on: the board's own `source:` (through
+    /// `meta.yml` and `extends:`), else the project's implicit one.
+    pub default_source: Option<String>,
     /// What search and listings read of the root board.
     pub facts: crate::search::BoardFacts,
     /// The variables whose `input` was left to detection and detected as a select
@@ -241,16 +244,20 @@ impl LayoutFacts {
             file,
             files,
             today,
+            0,
         )?;
         Ok(facts)
     }
 
     /// The facts of the merged root, the form [`crate::merged_patch`] returns.
+    /// `first_row` is the position the root's rows start at: 0 for a board as written, the authored
+    /// position of the one item of a board a host narrowed to a fence, which keeps the ids Python derived.
     pub fn of_patch(
         board: &Patch,
         file: &ProjectPath,
         files: &dyn ProjectFiles,
         today: Date,
+        first_row: usize,
     ) -> Result<Self, FactsError> {
         let body = &board.body;
         let vars = body.variables.iter().map(|(n, v)| (n, v.visible, v.into()));
@@ -262,6 +269,7 @@ impl LayoutFacts {
             file,
             files,
             today,
+            first_row,
         )?;
         facts.chart_facts = rhythm::allocate(&order, &|name| {
             body.charts
@@ -272,6 +280,7 @@ impl LayoutFacts {
         Ok(facts)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn root(
         id: &Option<BoardId>,
         title: &Tri<DisplayText>,
@@ -280,8 +289,10 @@ impl LayoutFacts {
         file: &ProjectPath,
         files: &dyn ProjectFiles,
         today: Date,
+        first_row: usize,
     ) -> Result<(Self, Vec<Placement>), FactsError> {
         let mut w = Walk {
+            first_row,
             files,
             today,
             facts: Self::default(),
@@ -348,6 +359,8 @@ pub(crate) fn is_board_file(name: &str) -> bool {
 type Placement = (String, ItemId, String);
 
 struct Walk<'a> {
+    /// Where the root's rows start numbering their ids (see `LayoutFacts::of_patch`).
+    first_row: usize,
     files: &'a dyn ProjectFiles,
     today: Date,
     facts: LayoutFacts,
@@ -415,12 +428,12 @@ fn tab_variable(id: &str) -> String {
 
 /// The hidden variables Python generates for the layout of board `id`: the tab selector, or the
 /// state of each direct child with `details:`.
-fn layout_variables(layout: Option<&LayoutAuthored>, id: &str) -> Vec<String> {
+fn layout_variables(layout: Option<&LayoutAuthored>, id: &str, first_row: usize) -> Vec<String> {
     match layout {
         Some(LayoutAuthored::Rows(items)) => items
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| item_details_variable(item, &format!("row{i}")))
+            .filter_map(|(i, item)| item_details_variable(item, &format!("row{}", i + first_row)))
             .collect(),
         Some(LayoutAuthored::Cols(items)) => items
             .iter()
@@ -511,7 +524,8 @@ impl Walk<'_> {
         let level = parent_level + u32::from(shell.titled);
         self.facts.structural_title_level.insert(pos.clone(), level);
         let authored: Vec<&String> = shell.vars.iter().map(|(name, _, _)| *name).collect();
-        self.declare(&authored, &layout_variables(shell.layout, id));
+        let first = if *pos == ItemId::root() { self.first_row } else { 0 };
+        self.declare(&authored, &layout_variables(shell.layout, id, first));
         let mut shown = Vec::new();
         for (name, visible, var) in shell.vars {
             if visible.unwrap_or(true) {
@@ -572,10 +586,12 @@ impl Walk<'_> {
         base: &ItemId,
         level: u32,
     ) -> Result<(), FactsError> {
+        // Only the root's own rows are renumbered; a nested board's are its own.
+        let first = if prefix == "row" && *base == ItemId::root().key("rows") { self.first_row } else { 0 };
         for (i, item) in items.iter().enumerate() {
             self.item(
                 item,
-                &format!("{prefix}{i}"),
+                &format!("{prefix}{}", i + first),
                 id,
                 dir,
                 &base.index(i),

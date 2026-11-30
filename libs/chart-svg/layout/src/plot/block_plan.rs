@@ -115,5 +115,5 @@ pub(crate) fn pad_block(
     let (ink, title) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
     let nodes = plan.nodes(padded.plot.size())?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { header + padded.margins.top - ink.top.max(0.0) } else { 0.0 });
-    Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0 })
+    Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0, strip_below_axes: 0.0 })
 }

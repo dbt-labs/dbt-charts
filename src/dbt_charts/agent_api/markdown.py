@@ -146,6 +146,7 @@ def render_chart_fences(
             board=page,
             compile_result=dataclasses.replace(compiled, board=focused),
             only_charts=[c.id for c in focused.placed_charts() if c.id],
+            item=fence.row,
             variables=_for_fence(variables, page_variables, _registry(focused)),
             format="svg",
             ignore_codes=ignore_codes,

@@ -166,7 +166,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             }
         }
     }
-    let (prefix, number, suffix) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
+    let (prefix, number, suffix, as_text) = match headline(cell, dataset.schema.get(column).map_err(Diagnostic::from)?, crate::rows::tag_at(&dataset.cell_text, 0, column))? {
         // `kpi_value_text`: any other cell prints as plain text, whatever the format says.
         Headline::Text(text) => {
             // Production's `good` (`_good_rules`) raises a bare `ValueError` on a cell `coerce_numeric_cell`
@@ -182,7 +182,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                     return good_needs_number("good", column, got);
                 }
             }
-            (String::new(), text, String::new())
+            (String::new(), text.clone(), String::new(), text)
         }
         // `kpi_value_text`: a date or timestamp prints through the time format its tiers name.
         Headline::Moment(text) => {
@@ -194,7 +194,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 Ok(painted) => painted,
                 Err(error) => return data_error(error),
             };
-            (String::new(), painted, String::new())
+            (String::new(), painted.clone(), String::new(), painted)
         }
         Headline::Number(value) => {
             let compact = &kpi.value.compact;
@@ -213,7 +213,13 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 Ok(lanes) => lanes,
                 Err(error) => return data_error(error),
             };
-            (lanes.prefix, lanes.number, lanes.suffix)
+            // One string for a host that prints no lanes: the affixes keep the gaps their author wrote.
+            let kept = PartsOptions { keep_affix_gaps: true, ..options };
+            let whole = match format_kpi_parts(value, &format.parts(), &kept) {
+                Ok(lanes) => format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix),
+                Err(error) => return data_error(error),
+            };
+            (lanes.prefix, lanes.number, lanes.suffix, whole)
         }
     };
     let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
@@ -254,7 +260,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         (None, None) => (None, LinkOpen::Page),
     };
     let label = title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?;
-    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch }))))
+    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, text: as_text, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch }))))
 }
 
 /// A KPI headline cell as the text its `email` / `url` format links (`text_format_link`'s `str(value)`), `None`
@@ -371,6 +377,7 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
         (Some(good), true) => good_overrides(good, &kpi.support.glyph.glyphs, &style.tones, cell_or_null)?,
         _ => Signed::default(),
     };
+    let drawn_by_good = signed.glyph.is_some();
     let glyph = signed.glyph.clone().or_else(|| support.glyph.clone()).unwrap_or_default();
     if value.is_empty() && explainer.is_empty() && glyph.is_empty() {
         return Ok(None);
@@ -405,7 +412,7 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
     let rule_color = patch.color.clone().filter(|color| !color.is_empty()).or(good_color);
     let value_fill = rule_color.clone().or_else(|| row_color.clone()).or_else(|| tone.clone()).unwrap_or_else(|| secondary.clone());
     let glyph_fill = rule_color.or(glyph_ink).or(tone).or(row_color).unwrap_or_else(|| secondary.clone());
-    Ok(Some(KpiSupport { glyph, value, explainer, value_fill, glyph_fill, explainer_fill: secondary }))
+    Ok(Some(KpiSupport { glyph, arrow: drawn_by_good, value, explainer, value_fill, glyph_fill, explainer_fill: secondary }))
 }
 
 /// The predefined formats that write a signed change.
@@ -485,22 +492,25 @@ pub(crate) fn declared_column_formats<'c, 'q>(query_name: &str, query: &'q Query
     Ok(declared)
 }
 
-/// The name the query's `formats:` declares for `column`, of whatever kind.
-pub(crate) fn declared_named_format(board: &Board, query: Option<&QueryId>, column: &str) -> Result<Option<AuthoredFormat>, Diagnostic> {
+/// The name the query's `formats:` declares for every one of `columns`, of whatever kind (`declared_format`): none unless each has
+/// an entry and they all agree.
+pub(crate) fn declared_named_format(board: &Board, query: Option<&QueryId>, columns: &[&str]) -> Result<Option<AuthoredFormat>, Diagnostic> {
     // A chart that names no query declares no format.
     let Some(query) = query else { return Ok(None) };
-    let name = query.name();
     let Some(declared) = declared_query(board, query) else {
         return Ok(None);
     };
-    Ok(declared_column_formats(name.as_str(), declared, &[column])?.get(column).map(|format| AuthoredFormat::named(format.as_str())))
+    let found = declared_column_formats(query.name().as_str(), declared, columns)?;
+    let mut entries = columns.iter().map(|column| found.get(column).copied());
+    let Some(Some(first)) = entries.next() else { return Ok(None) };
+    Ok(entries.all(|entry| entry == Some(first)).then(|| AuthoredFormat::named(first.as_str())))
 }
 
-/// `declared_column_format(query.formats, column, formats, time=time)`: the format the query's
-/// `formats:` declares for `column` when it is of the asked kind. A text name is no number or time
+/// `declared_column_format(query.formats, columns, formats, time=time)`: the format the query's
+/// `formats:` declares for `columns` when it is of the asked kind. A text name is no number or time
 /// format.
-pub(crate) fn declared_column_format(board: &Board, query: Option<&QueryId>, column: &str, formats: Formats, time: bool) -> Result<Option<AuthoredFormat>, Diagnostic> {
-    let Some(format) = declared_named_format(board, query, column)? else { return Ok(None) };
+pub(crate) fn declared_column_format(board: &Board, query: Option<&QueryId>, columns: &[&str], formats: Formats, time: bool) -> Result<Option<AuthoredFormat>, Diagnostic> {
+    let Some(format) = declared_named_format(board, query, columns)? else { return Ok(None) };
     let resolved = resolve_format(&format, formats)?;
     Ok((!TEXT_NAMES.contains(&resolved.as_str()) && is_time_format(&resolved) == time).then_some(format))
 }
@@ -548,6 +558,7 @@ fn empty_card(chart: &KpiChart, placed: &Placed, painted: Painted, patch: CardPa
     let link = link(chart, placed.public_id, board, run, None)?;
     let support = KpiSupport {
         glyph: String::new(),
+        arrow: false,
         value: cased(&no_results_line(placed.public_id, run)?, kpi.support.font.case)?,
         explainer: String::new(),
         value_fill: ink.clone(),
@@ -565,6 +576,7 @@ fn empty_card(chart: &KpiChart, placed: &Placed, painted: Painted, patch: CardPa
         prefix: String::new(),
         number: cased(EMPTY_VALUE, kpi.value.font.case)?,
         suffix: String::new(),
+        text: EMPTY_VALUE.to_string(),
         label: title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?,
         title,
         support: Some(support),

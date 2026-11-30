@@ -210,6 +210,11 @@ pub struct BandAxis {
 pub const CRISP: f64 = 0.5;
 
 impl BandAxis {
+    /// The text label `slot` draws, its rows joined by [`LINE_SEP`].
+    pub fn drawn_text(&self, slot: usize) -> &str {
+        &self.drawn[slot].0
+    }
+
     pub fn new(labels: &BandLabels, book: &FontBook) -> Result<Self, String> {
         Self::new_over(labels, labels.text, book)
     }
@@ -421,6 +426,26 @@ pub struct BandPlan<'a> {
     pub column_centers: Option<Vec<Option<f64>>>,
     /// The title arrives wrapped at the panel's width, its lines joined by `\n`; any other title is one line.
     pub wraps_title: bool,
+    /// A beside axis' names wider than the label limit, wrapped onto two rows, and the row height they need: the axis stands
+    /// so wherever the plot's band step holds both rows (`CategoryGutter::holds_two`), and cuts the name on one row elsewhere.
+    pub two_rows: Option<(Box<BandPlan<'a>>, f64)>,
+    /// The names the bands are called, before they wrap or are cut: what a cut label's hover reads.
+    pub shown: Vec<String>,
+    /// The width a name is cut at (`labels.max_width`).
+    pub limit: f64,
+}
+
+impl<'a> BandPlan<'a> {
+    /// The plan on a plot `height` tall: the wrapped one where a band step holds two rows of a name.
+    pub fn at(&self, height: f64) -> &BandPlan<'a> {
+        let Some((wrapped, row)) = &self.two_rows else { return self };
+        let count = self.axis.drawn.len();
+        if count < 2 || (self.geometry.center(count, 1, height) - self.geometry.center(count, 0, height)).abs() >= 2.0 * row {
+            wrapped
+        } else {
+            self
+        }
+    }
 }
 
 impl BandPlan<'_> {
@@ -463,10 +488,11 @@ impl BandPlan<'_> {
     /// a crowded axis was refused when its tilt was decided) and the title beyond them, with the
     /// gutter the labels' room and the title's band make, as [`ValueAxis::place`] counts it.
     pub fn place(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
-        match self.side {
-            Side::Bottom => self.place_below(plot, 0.0),
-            Side::Top => self.place_above(plot),
-            Side::Left | Side::Right | Side::RightAway => self.place_beside(plot, 0.0),
+        let this = self.at(plot.height);
+        match this.side {
+            Side::Bottom => this.place_below(plot, 0.0),
+            Side::Top => this.place_above(plot),
+            Side::Left | Side::Right | Side::RightAway => this.place_beside(plot, 0.0),
         }
     }
 
@@ -509,7 +535,8 @@ impl BandPlan<'_> {
                 }
             })
             .collect();
-        let reach = clear + if ends { self.axis.beside + widest + RIGHT_GUTTER_PAD } else if self.flip { self.offset } else { self.offset + widest };
+        // A hidden axis has no label to end at the gutter's far edge: it reserves its block and offset alone.
+        let reach = clear + if ends && self.axis.drawn.is_empty() { self.axis.beside + self.offset } else if ends { self.axis.beside + widest + RIGHT_GUTTER_PAD } else if self.flip { self.offset } else { self.offset + widest };
         let (mut top, mut bottom) = (0.0_f64, 0.0_f64);
         for rung in &rungs {
             top = top.max(-rung.space.y1);
@@ -521,16 +548,17 @@ impl BandPlan<'_> {
             .title
             .map(|title| place_rotated_title(self.book, title, plot, if left { -reach } else { plot.width + reach }, left))
             .transpose()?;
-        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None, mirror: Vec::new() })
     }
 
     /// The axis below a plot of `plot` with its labels moved `clear` further down, clear of the value labels hanging
     /// past the plot's bottom (`bar_labels::category_clearance`).
     pub fn place_cleared(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
-        match self.side {
-            Side::Bottom => self.place_below(plot, clear),
-            Side::Top => self.place_above(plot),
-            Side::Left => self.place_beside(plot, clear),
+        let this = self.at(plot.height);
+        match this.side {
+            Side::Bottom => this.place_below(plot, clear),
+            Side::Top => this.place_above(plot),
+            Side::Left => this.place_beside(plot, clear),
             Side::Right | Side::RightAway => Err(diag::err_internal("only a band axis below or left of the plot clears value labels")),
         }
     }
@@ -564,7 +592,7 @@ impl BandPlan<'_> {
         let band = self.title.map_or(0.0, |title| title.padding + vega_line(0.0, Baseline::Top, title.font.size).1);
         let reach = rungs.iter().map(|r| -r.space.y1).fold(0.0_f64, f64::max);
         let gutter = Insets { top: reach + band, bottom: 0.0, ..placed.gutter };
-        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None, mirror: Vec::new() })
     }
 
     fn place_below(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
@@ -624,6 +652,6 @@ impl BandPlan<'_> {
         let band = self.title.map_or(0.0, |title| bare + title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size));
         let reach = rungs.iter().map(|r| r.space.y2).fold(plot.height, f64::max);
         let gutter = Insets { bottom: reach - plot.height + band, ..placed.gutter };
-        Ok(ValuePlacement { rungs, gutter, title, ghost: None })
+        Ok(ValuePlacement { rungs, gutter, title, ghost: None, mirror: Vec::new() })
     }
 }

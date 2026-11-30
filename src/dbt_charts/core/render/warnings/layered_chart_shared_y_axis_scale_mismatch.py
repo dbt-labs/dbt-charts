@@ -1,171 +1,51 @@
 """Detector: WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH — see its `doc`
 in core/diagnostics/codes_render.py for what this fires on.
 
-Detection rule:
-  chart has typed overlay ``layers`` (bar/line/area/scatter with layers: [...])
-  AND no layer pins its own y-axis (one pinned layer makes every layer
-    independent of the base, so there is no shared scale to crush anything)
-  AND at least 2 distinct y series share the base chart's y-axis
-  AND one series reaches under ``_REACH_THRESHOLD`` of the shared axis.
-
-A series' reach is the height of its drawn band over the axis span: the band
-runs from zero to the series' values, clipped to the axis, so it measures where
-the series sits rather than how much it varies. The axis span
-is ``effective_measure_domain`` over every compared series (an authored domain
-wins; a log or non-quantitative axis abstains).
-
-A layer carrying its own ``query:`` is compared like any other — its rows come
-from ``ctx.layer_results`` rather than the chart's own result set. That shape
-(one query per layer) is what the deterministic migrator emits, so excluding it
-would blind the detector to the corpus it helps most. A series is therefore
-identified by (query, column), not column alone: two queries both selecting
-``value`` are two series on one axis, not one shared scale.
-
-Diagnostic.field is None — the issue is cross-column, not column-scoped.
-The message names the widest series and the one with the least reach; the
-diagnostic marks where each was authored: `path` on the widest series,
-`related` on the one that gets crushed.
+The engine decides it (a chart with typed overlay layers on one shared y scale,
+one series reaching under 6% of that axis); this module relays it. The
+diagnostic marks where each series was authored: `path` on the widest and
+`related` on the one that gets crushed; the engine names both paths.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.models.chart.resolved._layer import LayeredResolvedChart
 from dbt_charts.core.diagnostics import (
     WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH,
     Diagnostic,
     RelatedLocation,
 )
-from dbt_charts.core.render.chart.emitters._cartesian import (
-    effective_measure_domain,
-)
-from dbt_charts.core.render.warnings.base import WarningContext
-from dbt_charts.core.utils import numeric_column_values
-
-# Fire when a series' drawn band is under this share of the shared axis.
-_REACH_THRESHOLD = 0.06
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
-    """Return one Diagnostic per layered chart with a crushed y series."""
+    """Return one Diagnostic per layered chart the engine found a crushed y series in."""
     warnings: list[Diagnostic] = []
-
-    for chart_id, chart in ctx.board_spec.charts.items():
-        if not isinstance(chart, LayeredResolvedChart) or not chart.layers:
+    seen: set[str] = set()
+    for chart_id, params in engine_warnings(
+        ctx, WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH
+    ):
+        if chart_id in seen:
             continue
-        if chart_id not in ctx.chart_results:
-            continue
-
-        base_rows = ctx.chart_results[chart_id]
-        layer_rows = ctx.layer_results.get(
-            chart_id, {}
-        )  # type-state: silent_fallback — sparse: no per-layer query, no entry
-
-        # One pinned layer makes every layer independent of the base: no
-        # shared scale, nothing to crush.
-        if any(layer.axis_y.position is not None for layer in chart.layers):
-            continue
-
-        # One entry per authored y series: (query, column, authored path). A
-        # layer with no authored override bakes query_name to the base chart's
-        # own (see _resolve_one_layer), so comparing against chart.query_name —
-        # not "is not None" — is what tells a real override from an inherited
-        # one. The authored path rides along so the two extremes can be marked
-        # where they were actually written.
-        series: list[tuple[str | None, str, str]] = []
-        base_y = chart.y
-        if isinstance(base_y, str):
-            series.append((chart.query_name, base_y, f"charts.{chart_id}.y"))
-        for idx, layer in enumerate(chart.layers):
-            if layer.y is not None:
-                series.append(
-                    (layer.query_name, layer.y, f"charts.{chart_id}.layers.{idx}.y")
-                )
-
-        # (path, column, min, max) per series with values to draw.
-        extents: list[tuple[str, str, float, float]] = []
-        seen_series: set[tuple[str | None, str]] = set()
-
-        for query_name, col, path in series:
-            # Same query and same column name is literally the same values —
-            # one scale, nothing to compare.
-            if (query_name, col) in seen_series:
-                continue
-            seen_series.add((query_name, col))
-
-            # An override reads its own result set; a layer that inherited the
-            # base chart's query reads the chart's own rows.
-            if query_name == chart.query_name:
-                rows = base_rows
-            elif query_name in layer_rows:
-                rows = layer_rows[query_name]
-            else:
-                # The layer's own query failed to execute — nothing to judge.
-                continue
-
-            values = numeric_column_values(rows, col)
-            if values:
-                extents.append((path, col, min(values), max(values)))
-
-        if len(extents) < 2:
-            continue
-
-        axis_y = chart.style.axis_y
-        cont = axis_y.scale.continuous if axis_y.scale is not None else None
-        if not axis_y.is_quantitative or (cont is not None and cont.type == "log"):
-            continue
-        # The canonical answer to "what range does this axis render": an
-        # authored domain wins, then the baked edges, then the data extent.
-        domain = effective_measure_domain(
-            axis_y, (min(e[2] for e in extents), max(e[3] for e in extents))
-        )
-        if domain is None:
-            continue
-        # The comparison axis always includes zero: a series is crushed by its
-        # magnitude against the other, never by how close it sits to a zoomed
-        # axis's floor.
-        floor, ceiling = min(domain[0], 0.0), max(domain[1], 0.0)
-        span = ceiling - floor
-        if span == 0.0:
-            continue
-
-        reaches: list[tuple[float, str, str]] = []
-        for path, col, lo, hi in extents:
-            lo, hi = min(lo, 0.0), max(hi, 0.0)
-            lo, hi = max(lo, floor), min(hi, ceiling)
-            if hi > lo:
-                reaches.append(((hi - lo) / span, path, col))
-        if len(reaches) < 2:
-            continue
-
-        min_reach, min_path, min_col = min(reaches)
-        _, max_path, max_col = max(reaches)
-        if min_reach >= _REACH_THRESHOLD:
-            continue
-
-        # The complaint is about one series squeezed by another, so it is
-        # anchored on the widest series and carries the crushed one as a related
-        # location. Marking only one of the pair, or the whole chart block,
-        # loses which two columns are at odds.
+        seen.add(chart_id)
         warnings.append(
             Diagnostic.from_code(
                 WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH,
                 chart=chart_id,
                 field=None,
-                path=max_path,
+                path=params["path_a"],
                 related=(
                     RelatedLocation(
-                        path=min_path,
+                        path=params["path_b"],
                         message=(
-                            f"{min_col!r} reaches {min_reach:.1%} of the axis — "
-                            "this is the series that flattens"
+                            f"{params['col_b']!r} reaches {params['reach']:.1%} of "
+                            "the axis — this is the series that flattens"
                         ),
                     ),
                 ),
                 message=WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH.message_template.format(
-                    chart_id=chart_id, col_a=max_col, col_b=min_col, reach=min_reach
+                    **params
                 ),
                 fix=WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH.fix_template,
             )
         )
-
     return warnings

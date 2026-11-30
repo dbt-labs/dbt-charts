@@ -90,12 +90,12 @@ pub fn resolve(
             }
             let format = match kind_of(&present).filter(|_| link.is_none()) {
                 Some(kind) => {
-                    let declared = declared_column_format(board, query, column, formats, kind == Kind::Time)?;
+                    let declared = declared_column_format(board, query, &[column], formats, kind == Kind::Time)?;
                     let values: Vec<f64> = present.iter().filter_map(|v| v.as_f64()).collect();
                     let tiers = Tiers { own: own.as_ref(), column: declared.as_ref(), ..Tiers::default() };
                     Some(column_format(kind, tiers, formats, None, None, if kind == Kind::Number { &values } else { &[] })?)
                 }
-                None if link.is_none() && !present.is_empty() && (own.is_some() || declared_column_format(board, query, column, formats, false)?.is_some() || declared_column_format(board, query, column, formats, true)?.is_some()) => {
+                None if link.is_none() && !present.is_empty() && (own.is_some() || declared_column_format(board, query, &[column], formats, false)?.is_some() || declared_column_format(board, query, &[column], formats, true)?.is_some()) => {
                     return Err(diag::err_internal(format!(
                         "Chart {} tooltip column {} holds text or mixed values, so a format has nothing to format (authored, or declared in the query's formats:). Drop the format, or tooltip a numeric or date column.",
                         py_str_repr(chart_id),
@@ -133,7 +133,7 @@ fn link_name(own: Option<&crate::formats::AuthoredFormat>, board: &Board, query:
     let name = match own {
         Some(own) => own,
         None => {
-            declared = declared_named_format(board, query, column)?;
+            declared = declared_named_format(board, query, &[column])?;
             let Some(declared) = declared.as_ref() else { return Ok(None) };
             declared
         }

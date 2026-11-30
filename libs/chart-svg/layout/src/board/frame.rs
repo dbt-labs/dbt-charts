@@ -27,15 +27,30 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
         .set_if(live, "data-dbt-flow-box", ""))
 }
 
-/// `defs > style`: the page's stylesheet.
-pub fn defs(stylesheet: &str) -> Node {
+/// `defs > style`: the page's stylesheet, after the 100-pixel grid pattern (`grid_pattern.svg`) when the page draws one.
+pub fn defs(stylesheet: &str, grid: bool) -> Node {
     let style = Element {
         tag: "style".to_string(),
         attrs: Attrs::new().set("type", "text/css"),
         children: vec![Child::Text(Chars::new(stylesheet, Escape::Attr))],
     };
-    Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![Node::element(style)]))
+    let pattern = grid.then(|| {
+        let ruler = Element {
+            tag: "path".to_string(),
+            attrs: Attrs::new().set("d", "M 100 0 L 0 0 0 100").set("fill", "none").set("stroke", "#e0e0e0").set("stroke-width", "1"),
+            children: Vec::new(),
+        };
+        Node::element(Element {
+            tag: "pattern".to_string(),
+            attrs: Attrs::new().set("id", GRID_PATTERN).set("width", "100").set("height", "100").set("patternUnits", "userSpaceOnUse"),
+            children: vec![Child::Element(ruler)],
+        })
+    });
+    Node::new(Role::Chrome, Attrs::new(), Shape::Defs(pattern.into_iter().chain([Node::element(style)]).collect()))
 }
+
+/// The `id` of the grid pattern `defs` draws, which the page's background paints with.
+pub const GRID_PATTERN: &str = "grid-pattern";
 
 /// Python's `json.dumps` of an object: `", "` and `": "` separators; each value is already text.
 fn object(entries: &[(&str, String)]) -> String {

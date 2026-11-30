@@ -154,6 +154,8 @@ pub struct Declared {
     /// `options.static` as strings: the options a value is checked against.
     options: Vec<String>,
     default: Option<Val>,
+    /// The variable declares no `data_type`.
+    untyped: bool,
 }
 
 fn default_val(v: &DefaultValue) -> Result<Option<Val>, String> {
@@ -221,7 +223,18 @@ impl Declared {
             member,
             options,
             default,
+            untyped: var.data_type.is_none(),
         })
+    }
+
+    /// A select, radio or multiselect with no `data_type`: its values arrive as text and take
+    /// their type from the column its options query declares.
+    pub fn is_untyped_choice(&self) -> bool {
+        self.untyped
+            && matches!(
+                self.input,
+                InputType::Select | InputType::Radio | InputType::Multiselect
+            )
     }
 
     fn is(&self, input: InputType) -> bool {

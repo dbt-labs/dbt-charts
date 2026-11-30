@@ -82,7 +82,7 @@ pub fn resolve(chart_id: &str, shape: &Shape, extents: &[f64], floor: f64, (head
 }
 
 /// `_headroom_floor`.
-fn apply_negative(floor: f64, headroom: Option<f64>) -> f64 {
+pub fn apply_negative(floor: f64, headroom: Option<f64>) -> f64 {
     d3rs::measure_axis::apply_negative_headroom(floor, headroom)
 }
 

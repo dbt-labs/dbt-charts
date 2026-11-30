@@ -9,4 +9,5 @@ pub mod histogram;
 pub mod line;
 pub mod scatter;
 pub mod scatter_annotation;
+pub mod scatter_frame;
 pub mod spark_bar;

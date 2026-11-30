@@ -11,6 +11,34 @@ use board_model::ids::BoardId;
 use diagnostic::Diagnostic;
 use layout::board::assemble::StylePatch;
 
+/// What paints the page's background rectangle.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Background {
+    /// The board's own `style.background`, none when it is `transparent`.
+    Own,
+    /// No rectangle.
+    Transparent,
+    /// A fill the host names (a color, or a paint server such as `url(#id)`), over the board's own.
+    Override(String),
+}
+
+/// How the host paints the page beyond what its boards author: the debug overlays are drawn by the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chrome {
+    pub background: Background,
+    /// The 100-pixel grid pattern fills the background.
+    pub grid: bool,
+    /// Vertical guides at the page padding and 16 pixels in from each side.
+    pub margins: bool,
+}
+
+impl Chrome {
+    /// The board's own background and no overlay.
+    pub fn own() -> Self {
+        Self { background: Background::Own, grid: false, margins: false }
+    }
+}
+
 /// The facts the engine does not derive. Each is the one place that changes when the spine's total
 /// `Style` takes it over.
 pub trait EngineFacts {
@@ -23,4 +51,6 @@ pub trait EngineFacts {
     /// The body of the root's `<style>`: the served `@font-face` block and the page's rules. Which
     /// faces are served from where is the host's fact until the fonts slice.
     fn stylesheet(&self) -> &str;
+    /// How the page's background and overlays are painted.
+    fn chrome(&self) -> &Chrome;
 }

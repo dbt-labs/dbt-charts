@@ -29,7 +29,7 @@ use crate::extends::{FoldError, MetaLint, Notice};
 use crate::external::{External, Imports};
 use crate::files::{ProjectFiles, ReadError};
 use crate::fill::{self, fill_nested, fill_queries, FillError};
-use crate::focus::focus;
+use crate::focus::focus_item;
 use crate::format_checks::format_checks;
 use crate::hoist::{check_layers, hoist_charts, HoistError};
 use crate::ids::fill_ids;
@@ -388,9 +388,19 @@ pub struct HostInputs<'a> {
     /// The project's `markdown_metadata_table` setting: a markdown board's front matter, less
     /// the `board:` key, is the first `text:` row of its layout.
     pub markdown_metadata_table: bool,
-    /// The chart the host renders alone (Python's `focus_on_chart`), as if the board authored
-    /// `chart_focus:`; it replaces a focus the board authors, as Python's focus after the compile does.
-    pub chart_focus: Option<&'a str>,
+    /// What the host renders alone, if not the whole board.
+    pub focus: Option<Focus<'a>>,
+}
+
+/// The part of a board a host renders alone: the compile narrows to it, as the board's layout facts and
+/// styles are keyed by tree position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus<'a> {
+    /// One chart (Python's `focus_on_chart`), as if the board authored `chart_focus:`; it replaces a
+    /// focus the board authors, as Python's focus after the compile does.
+    Chart(&'a str),
+    /// One top-level layout item (Python's `focus_on_item`): a markdown fence.
+    Item(usize),
 }
 
 /// A board folded over its `meta.yml` chain and `extends:` and hoisted: what every later pass starts from.
@@ -622,7 +632,7 @@ fn structure_found(
         today,
         cache_root,
         source_caches,
-        chart_focus,
+        focus,
         ..
     } = *host;
     let Folded {
@@ -667,7 +677,7 @@ fn structure_found(
             }),
     );
     patch.body.id = own_id;
-    let mut layout = LayoutFacts::of_patch(&patch, path, &files, today)?;
+    let mut layout = LayoutFacts::of_patch(&patch, path, &files, today, 0)?;
     layout.prose_imports.extend(prose_imports);
     layout.imported_boards = imported_boards;
     let deps = dependencies(&patch, path, &queries, &index);
@@ -681,7 +691,7 @@ fn structure_found(
     if !unknown.is_empty() {
         return Err(CompileError::Invalid(unknown));
     }
-    if let Some(named) = chart_focus {
+    if let Some(Focus::Chart(named)) = focus {
         let named = board_model::ids::ChartId::try_from(named).map_err(|e| CompileError::internal(&e))?;
         patch.chart_focus = Tri::Value(named);
     }
@@ -702,24 +712,37 @@ fn structure_found(
         &facts,
     ));
     diagnostics.extend(source_zone_warnings(&patch, sources));
-    if let Some(kept) = focus(&mut patch, &index, &deps)? {
-        // Python allocates the single-series rhythm before it narrows: the chart keeps the slot it held.
-        let held = layout
+    let kept = match focus {
+        Some(Focus::Item(at)) => {
+            focus_item(&mut patch, at, &index, &deps)?;
+            Some(None)
+        }
+        Some(Focus::Chart(_)) | None => crate::focus::focus(&mut patch, &index, &deps)?.map(Some),
+    };
+    if let Some(kept) = kept {
+        // Python allocates the single-series rhythm before it narrows: a chart keeps the slot it held.
+        let held: BTreeMap<String, Option<_>> = layout
             .charts
             .iter()
-            .find(|(_, name)| **name == kept)
-            .map(|(at, _)| layout.chart_facts.get(at).and_then(|facts| facts.rhythm_slot));
-        // The focused board is rows of one chart, so its facts are read again; the root keeps the
+            .filter(|(_, name)| kept.as_ref().is_none_or(|kept| *name == kept))
+            .map(|(at, name)| (name.clone(), layout.chart_facts.get(at).and_then(|facts| facts.rhythm_slot)))
+            .collect();
+        // The focused board is rows of one item, so its facts are read again; the root keeps the
         // id and heading level the board as written gave it, which Python stored before narrowing.
         let root = ItemId::root();
         let (id, level) = (
             layout.board_ids.remove(&root),
             layout.structural_title_level.remove(&root),
         );
-        layout = LayoutFacts::of_patch(&patch, path, &files, today)?;
-        if let Some(slot) = held {
-            for facts in layout.chart_facts.values_mut() {
-                facts.rhythm_slot = slot;
+        let first_row = if let Some(Focus::Item(at)) = focus { at } else { 0 };
+        if matches!(focus, Some(Focus::Item(_))) && patch.body.id.is_none() {
+            // The nested boards' ids are built on the root's, which the narrowing's lost title would change.
+            patch.body.id = id.as_deref().and_then(|text| board_model::ids::BoardId::try_from(text).ok());
+        }
+        layout = LayoutFacts::of_patch(&patch, path, &files, today, first_row)?;
+        for (at, name) in &layout.charts {
+            if let (Some(slot), Some(facts)) = (held.get(name), layout.chart_facts.get_mut(at)) {
+                facts.rhythm_slot = *slot;
             }
         }
         layout.board_ids.extend(id.map(|id| (root.clone(), id)));
@@ -1049,7 +1072,7 @@ pub(crate) fn public_id(index: &BoardIndex, key: &str) -> Result<String, Compile
 /// The `charts.bar` layer a funnel's style folds into its scope as (`_funnel_patch`): the scope's funnel recipe, then
 /// the support-table rule, then the chart's own `style:`. A funnel always has the recipe; any other chart is its own
 /// `style:` alone ([`ChartAuthored::style_overlay`]).
-pub(crate) fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
+pub fn chart_layer(chart: &ChartAuthored, scope: &Resolved<Style>) -> Option<<Style as Leaf>::Patch> {
     let ChartAuthored::Funnel(funnel) = chart else {
         return chart.style_overlay();
     };

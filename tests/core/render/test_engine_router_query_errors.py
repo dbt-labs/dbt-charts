@@ -1,7 +1,8 @@
-"""A chart whose query failed keeps its error card on the engine path: production raises
-the warehouse's classified errors (`ERR-BINDER-UNKNOWN-RELATION`, ...) with the text but
-without their template's fields, which the engine cannot take, so the router draws that
-board with the current renderer."""
+"""A chart whose query failed is its error card on the engine path: the warehouse's
+classified errors (`ERR-BINDER-UNKNOWN-RELATION`, ...) reach the engine with their text
+as the template's `detail`, so the engine words the card as the current renderer does.
+An error that arrives without its text (one the failure cache holds without it, or a
+file-source error whose message is the operation's) is the current renderer's to draw."""
 
 from __future__ import annotations
 
@@ -55,21 +56,47 @@ def auto_mode() -> None:
     engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
 
 
-def test_a_chart_whose_query_failed_keeps_its_error_card_and_the_board_is_partial(
-    local_project: Callable[..., Project], caplog: pytest.LogCaptureFixture
-) -> None:
+def _drawn(
+    board_yaml: str,
+    local_project: Callable[..., Project],
+    mode: engine_router.EngineMode,
+) -> tuple[Any, int, int]:
+    """The board rendered in `mode`, with the engine and fallback draws it counted."""
     project = local_project(_SOURCES_DIR)
-    result = compile_board(_BOARD, project_sources=project.sources)
+    result = compile_board(board_yaml, project_sources=project.sources)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=build_exec_env(project))
-    before = engine_router.routing_counts()["fallback"]
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    engine_router.set_engine_mode(mode)
+    before = engine_router.routing_counts()
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    after = engine_router.routing_counts()
     assert rendered.board_error is None, rendered.board_error
-    assert [e.code for e in rendered.chart_errors] == ["ERR-BINDER-UNKNOWN-RELATION"]
+    return (
+        rendered,
+        after["engine"] - before["engine"],
+        after["fallback"] - before["fallback"],
+    )
+
+
+def _same_error_card(
+    board_yaml: str, local_project: Callable[..., Project], code: str
+) -> None:
+    legacy, _, _ = _drawn(board_yaml, local_project, engine_router.EngineMode.LEGACY)
+    rendered, engine, fallback = _drawn(
+        board_yaml, local_project, engine_router.EngineMode.AUTO
+    )
+    assert (engine, fallback) == (1, 0)
+    assert [e.code for e in rendered.chart_errors] == [code]
+    assert [e.message for e in rendered.chart_errors] == [
+        e.message for e in legacy.chart_errors
+    ]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
-    assert "carries no detail field" in caplog.text
-    assert engine_router.routing_counts()["fallback"] == before + 1
+
+
+def test_a_chart_whose_query_failed_is_the_engines_error_card_with_the_warehouses_text(
+    local_project: Callable[..., Project],
+) -> None:
+    _same_error_card(_BOARD, local_project, "ERR-BINDER-UNKNOWN-RELATION")
 
 
 _SYNTAX_ERROR = _BOARD.replace(
@@ -77,18 +104,10 @@ _SYNTAX_ERROR = _BOARD.replace(
 )
 
 
-def test_a_query_error_with_fields_its_code_does_not_register_keeps_its_error_card(
-    local_project: Callable[..., Project], caplog: pytest.LogCaptureFixture
+def test_a_query_error_with_a_sql_position_is_the_engines_error_card(
+    local_project: Callable[..., Project],
 ) -> None:
-    project = local_project(_SOURCES_DIR)
-    result = compile_board(_SYNTAX_ERROR, project_sources=project.sources)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=build_exec_env(project))
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert rendered.board_error is None, rendered.board_error
-    assert [e.code for e in rendered.chart_errors] == ["ERR-UNPARSEABLE-SQL"]
-    assert "does not register" in caplog.text
+    _same_error_card(_SYNTAX_ERROR, local_project, "ERR-UNPARSEABLE-SQL")
 
 
 def test_a_failed_query_no_chart_reads_does_not_send_the_board_to_the_current_renderer(

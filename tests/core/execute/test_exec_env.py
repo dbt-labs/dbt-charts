@@ -1,6 +1,7 @@
 """Unit tests for ExecEnv instance methods."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -18,6 +19,10 @@ from dbt_charts.core.execute.env import (
     warehouse_routes,
 )
 from dbt_charts.core.execute.run import run_query
+
+from ..._compile import plan_of
+
+AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class TestSourceAwareRouting:
@@ -605,7 +610,10 @@ class TestFileSourceDispatch:
         assert board is not None
 
         result = run_query(
-            registry, board.queries["wrapper"], board=board, query_name="wrapper"
+            registry,
+            board.queries["wrapper"],
+            plan=plan_of(board, registry, AT, all_queries=True).plan,
+            query_name="wrapper",
         )
 
         assert result.error is None, result.error

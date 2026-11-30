@@ -254,6 +254,57 @@ class TestQueryBoardUnknownName:
         assert result.available_queries == ["revenue"]
 
 
+IMPORTED_SOURCE_BOARD = """
+source: db
+queries:
+  base:
+    sql: "select 1 as week, 10 as mqls"
+charts:
+  funnel:
+    type: table
+    query: base
+rows:
+  - funnel
+"""
+
+IMPORTING_BOARD = """
+source: db
+charts:
+  funnel: sales/funnel.yml.charts.funnel
+rows:
+  - funnel
+"""
+
+
+class TestQueryBoardImportedChartQuery:
+    """A chart imported from another file brings its query in under `<file>#<name>`."""
+
+    def test_the_query_is_named_by_its_file_and_listed_as_available(
+        self,
+        tmp_path: Path,
+        registry: ExecEnv,
+        local_project: Callable[..., FilesystemProject],
+    ) -> None:
+        from dbt_charts.agent_api.query import lookup_board_query_sql, query_board
+
+        (tmp_path / "sales").mkdir()
+        _write_board(tmp_path, IMPORTED_SOURCE_BOARD, "sales/funnel.yml")
+        path = _write_board(tmp_path, IMPORTING_BOARD, "main.yml")
+        project = local_project(tmp_path)
+
+        ran = query_board("sales/funnel.yml#base", path, project, env=registry)
+        assert ran.success, ran.errors
+        assert ran.columns == ["week", "mqls"]
+
+        previewed = lookup_board_query_sql(
+            "sales/funnel.yml#base", path, project=project
+        )
+        assert previewed.success, previewed.errors
+
+        missing = query_board("missing", path, project, env=registry)
+        assert missing.available_queries == ["sales/funnel.yml#base"]
+
+
 class TestQueryBoardCompileErrors:
     def test_compile_error_surfaces_failure_with_errors(
         self,

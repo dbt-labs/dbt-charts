@@ -234,6 +234,31 @@ fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLab
     })
 }
 
+/// What a heatmap's `tints`, `strip_key` and `label_divides` cannot draw: the chart's coded error, raised alike by bind and by
+/// chart-renderer (production's own refusal there).
+#[derive(Debug, Clone, Copy)]
+pub enum Unsupported {
+    LabelDividesDateX,
+    LabelDividesMultiples,
+    StripKeyNonNumericColor,
+    StripKeyWithoutRamp,
+    StripKeyMultiples,
+    TintsWithoutRamp,
+}
+
+impl Unsupported {
+    pub fn raised(self, chart_id: &str) -> Diagnostic {
+        match self {
+            Self::LabelDividesDateX => diag::err_heatmap_label_divides_unsupported(chart_id, "on a date x axis, which draws its own calendar ladder"),
+            Self::LabelDividesMultiples => diag::err_heatmap_label_divides_unsupported(chart_id, "on small multiples"),
+            Self::StripKeyNonNumericColor => diag::err_heatmap_strip_key_unsupported(chart_id, "on a color that is not numeric", "color by a column that holds numbers"),
+            Self::StripKeyWithoutRamp => diag::err_heatmap_strip_key_unsupported(chart_id, "without a sequential pattern ramp", "set `tints` over a sequential `style.pattern` ramp"),
+            Self::StripKeyMultiples => diag::err_heatmap_strip_key_unsupported(chart_id, "on small multiples", "remove `multiples:`"),
+            Self::TintsWithoutRamp => diag::err_heatmap_tints_no_ramp(chart_id),
+        }
+    }
+}
+
 /// `chart` bound over its run, in the style of the board body that places it.
 pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, placed: &Placed<'_>, scales: &[CategoryColorScale]) -> Result<bound::Chart, Diagnostic> {
     let title = placed.chart_text(id, chart.cartesian.shared.title.as_ref(), run)?;
@@ -245,17 +270,18 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         _ => None,
     };
     let mut p = match &measures {
-        Some(measures) => Prelude::wide(&chart.cartesian, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, measures, placed)?,
-        None => Prelude::of(&chart.cartesian, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, placed)?,
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, measures, placed)?,
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, placed)?,
     };
+    let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) }) };
     let (tints, strip_key, label_divides) = (chart.style.tints == Some(true), chart.style.strip_key == Some(true), chart.style.label_divides == Some(true));
     // A faceted heatmap draws the side key, and centers its x labels on their cells.
     if chart.cartesian.multiples.is_some() {
         if strip_key {
-            return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: `strip_key` on small multiples is not supported")));
+            return Ok(failed(Unsupported::StripKeyMultiples.raised(placed.public_id)));
         }
         if label_divides {
-            return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: `label_divides` on small multiples is not supported")));
+            return Ok(failed(Unsupported::LabelDividesMultiples.raised(placed.public_id)));
         }
     }
     // `CellMarks::of` refuses anchors: a heatmap's cells are not a series' marks.
@@ -275,8 +301,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let flat = authored_color.or(pattern_field).is_none();
     let color_field = authored_color.or(pattern_field).unwrap_or(FLAT_COLOR);
     let measure_fields: Vec<&str> = measures.as_deref().map_or_else(|| vec![p.y_field], |measures| measures.iter().map(String::as_str).collect());
-    let named_fields: Vec<&str> = std::iter::once(p.x_field).chain(measure_fields).chain((!flat && measures.is_none()).then_some(color_field)).collect();
-    let source_dataset = cartesian::dataset(id, &chart.cartesian, board, run, &named_fields)?;
+    let named_fields: Vec<&str> = std::iter::once(p.x_field).chain(measure_fields).collect();
+    let source_dataset = cartesian::dataset(id, &chart.cartesian, board, run, &named_fields, false)?;
     let folded;
     let dataset = match &measures {
         Some(measures) => {
@@ -368,9 +394,14 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let vega_type = if flat { VegaType::Nominal } else if gradient.is_some() { VegaType::Quantitative } else { infer_vega_type(&dataset.schema, &dataset.rows, color_field).map_err(Diagnostic::refused)? };
     let categorical = matches!(vega_type, VegaType::Nominal | VegaType::Ordinal);
     let dated = vega_type == VegaType::Temporal;
+    // Only a numeric color reads its column's declared format (legend, hover, cell labels); a category's or date's keeps the dataset gate's refusal.
+    let query = crate::hoisted(chart.cartesian.shared.base.query.as_ref())?;
+    let declared_color = if vega_type == VegaType::Quantitative { crate::kpi::declared_column_format(board, query, &[color_field], p.formats(), false)? } else { None };
+    if vega_type != VegaType::Quantitative {
+        cartesian::dataset(id, &chart.cartesian, board, run, &[color_field], false)?;
+    }
     // `resolve_pattern`, ahead of which production refuses a date column (it has no pattern scale), then the palette every
     // series paints in the pattern's one ink (`inked_palette`).
-    let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) }) };
     // `_resolve_heatmap`: a date color's labels read as the legend spells its dates, which no number format reshapes.
     if drawn && dated && labels.base.format.is_some() {
         let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", diagnostic::py_str_repr(color_field));
@@ -392,7 +423,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         },
     };
     if tints && pattern.is_none() {
-        return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: `tints` without a pattern ramp is not supported")));
+        return Ok(failed(Unsupported::TintsWithoutRamp.raised(placed.public_id)));
     }
     if let Some(pattern) = &pattern {
         let ramp = pattern.resolved.scale != board_model::palette::PatternKind::Categorical;
@@ -453,7 +484,11 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let domains = [band_domain(p.x_field)?, band_domain(p.y_field)?];
     let values: Vec<f64> = dataset.rows.iter().filter_map(|row| row_num(row, color_field)).collect();
     let board_format = AuthoredFormat::named(p.style.charts.tooltip.format.as_str());
-    let format = column_format(Kind::Number, Tiers { own: Some(&board_format), ..Tiers::default() }, p.formats(), None, None, &values)?;
+    let format = column_format(Kind::Number, Tiers { own: declared_color.is_none().then_some(&board_format), column: declared_color.as_ref(), ..Tiers::default() }, p.formats(), None, None, &values)?;
+    // `reject_native(tooltip_format)`: a native formatter has no d3 spec the legend, hover or cell labels could print with.
+    if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
+        return Ok(failed(diag::err_format_native_in_vega_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
+    }
     // `_label_format_fallback`: an authored `labels.format` resolves over the color values, else the labels take the tooltip's
     // format, a house percent trimming its trailing zero.
     let label_format = match (drawn, &labels.base.format) {
@@ -538,16 +573,16 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     };
     // A date x draws its own calendar ladder; divide labels are for a category x of time buckets.
     if label_divides && x_grain.is_some() {
-        return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: `label_divides` on a date x is not supported")));
+        return Ok(failed(Unsupported::LabelDividesDateX.raised(placed.public_id)));
     }
     // The strip steps a sequential pattern ramp over a numeric color, and prints its two ends beside the mark in the column's datum
     // format (`datum_format`: the column's declared format, then its type default, then the board's).
     let strip_ends = if strip_key {
         let HeatColoring::Gradient { min, max, .. } = &coloring else {
-            return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: a `strip_key` on a non-numeric color is not supported")));
+            return Ok(failed(Unsupported::StripKeyNonNumericColor.raised(placed.public_id)));
         };
         let Some(ramp) = pattern.as_ref().map(|pattern| &pattern.resolved).filter(|resolved| resolved.scale == board_model::palette::PatternKind::Sequential) else {
-            return Err(Diagnostic::refused(diagnostic::refuse!("heatmap: a `strip_key` without a sequential pattern ramp (`tints`) is not supported")));
+            return Ok(failed(Unsupported::StripKeyWithoutRamp.raised(placed.public_id)));
         };
         // A `color:` channel hues each step, so the ramp has no ink of its own to key the strip in.
         if ramp.steps.is_none() {
@@ -556,10 +591,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         if ramp.color.is_none() {
             return Err(Diagnostic::refused("heatmap: a strip key's ramp carries its ink (resolver required)"));
         }
-        let query = crate::hoisted(chart.cartesian.shared.base.query.as_ref())?;
-        let declared = crate::kpi::declared_column_format(board, query, color_field, p.formats(), false)?;
         let cells: Vec<Option<&serde_json::Number>> = dataset.rows.iter().map(|row| row.get(color_field).and_then(Value::as_number)).collect();
-        let tiers = Tiers { column: declared.as_ref(), inferred: crate::formats::inferred_number_format(color_field, &cells), ..Tiers::default() };
+        let tiers = Tiers { column: declared_color.as_ref(), inferred: crate::formats::inferred_number_format(color_field, &cells), ..Tiers::default() };
         let datum = column_format(Kind::Number, tiers, p.formats(), None, None, &values)?;
         let end = |value: f64| crate::value_labels::format_mark_label(Some(&datum), value, datum.is_house_si()).map_err(diag::err_internal);
         Some([end(*min)?, end(*max)?])

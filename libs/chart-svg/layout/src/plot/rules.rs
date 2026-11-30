@@ -7,14 +7,16 @@
 //! the y zero rule, the y unity rule, then the x zero and unity rules. A point layer numbers each rule
 //! from 0; a line draws every rule as its layer 0.
 
-use bind::bound::{Line, Mark, Orient, Plane, Side};
+use bind::bound::{Line, Mark, Orient, Plane, ScaleKind, Shape, Side};
+use d3rs::vega_symbol::VegaSymbol;
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role};
 
 use crate::chrome::axis_ticks::ThresholdRule;
-use crate::contract::hidden_mark_group;
+use crate::contract::{aria_attrs, hidden_mark_group, mark_group, ItemRole, RULE_POINT_AREA};
 use crate::geom::{Insets, Size};
 use crate::plot::cartesian::NestedRule;
+use crate::scene_path::scene_path;
 use crate::plot::points::linear;
 use crate::plot::tear::{self, snap};
 use crate::plot::value_axis::fraction;
@@ -39,6 +41,9 @@ pub(crate) struct Rules {
     numbered: bool,
     /// The rules of the layers on a scale of their own, nested after their marks: they stand on the floor as the base's do.
     nested: Vec<Rule>,
+    /// Each rule's point mark under a shape channel, the horizontal rules' then the vertical ones', by its description
+    /// (`ShapeScale::rule_hovers`); empty where the base has no such channel.
+    points: Vec<String>,
 }
 
 /// The threshold style production paints a rule in: solid and opaque.
@@ -65,6 +70,14 @@ pub fn points_group(plot: &Plane) -> String {
 /// The text group of a point plot's value labels, which production numbers one past the points' own.
 pub fn labels_group(plot: &Plane) -> String {
     format!("layer_{}_marks", fired_rules(plot) + 1)
+}
+
+/// The point each rule's layer carries under a shape channel, by description (`ShapeScale::rule_hovers`).
+fn rule_hovers(plot: &Plane) -> Vec<String> {
+    match plot.layers().first().map(|layer| &layer.mark) {
+        Some(Mark::Points { shape: Shape::Channel(scale), .. }) => scale.rule_hovers.clone(),
+        _ => Vec::new(),
+    }
 }
 
 fn fired_rules(plot: &Plane) -> usize {
@@ -107,7 +120,7 @@ fn axis_edge(side: Side, width: f64, offset: f64) -> f64 {
 impl Rules {
     /// A plot that draws no reference rules: a heatmap's, whose axes are bands.
     pub(crate) fn none() -> Self {
-        Self { horizontal: Vec::new(), vertical: Vec::new(), under: true, first_layer: 0, numbered: true, nested: Vec::new() }
+        Self { horizontal: Vec::new(), vertical: Vec::new(), under: true, first_layer: 0, numbered: true, nested: Vec::new(), points: Vec::new() }
     }
 
     pub(crate) fn of(plot: &Plane, size: Size) -> Result<Self, Diagnostic> {
@@ -127,7 +140,7 @@ impl Rules {
                     Ok(Rule { at: fraction(domain, datum) * size.width, color, width, zero: datum == 0.0 })
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
-            return Ok(Self { horizontal: Vec::new(), vertical, under: false, first_layer: plot.layers().iter().filter(|layer| layer.mark == Mark::Bars).count() + usize::from(plot.mark_style().bars.as_ref().is_some_and(|bars| bars.sign_layers)), numbered: true, nested: Vec::new() });
+            return Ok(Self { horizontal: Vec::new(), vertical, under: false, first_layer: plot.layers().iter().filter(|layer| layer.mark == Mark::Bars).count() + usize::from(plot.mark_style().bars.as_ref().is_some_and(|bars| bars.sign_layers)), numbered: true, nested: Vec::new(), points: Vec::new() });
         }
         let (styles, fired) = (plot.axis_styles(), plot.baselines());
         let horizontal = [(fired.zero, 0.0), (fired.unity, 1.0)]
@@ -144,8 +157,11 @@ impl Rules {
             .filter(|(fires, _)| *fires)
             .map(|(_, datum)| {
                 let (color, width) = stroke(&styles.x.threshold)?;
-                let domain = &linear(plot.x(), "x")?.domain;
-                Ok(Rule { at: fraction(domain, datum) * size.width, color, width, zero: datum == 0.0 })
+                let domain = match &plot.x().kind {
+                    ScaleKind::Padded(padded) => padded.domain_at(size.width)?,
+                    _ => linear(plot.x(), "x")?.domain.clone(),
+                };
+                Ok(Rule { at: fraction(&domain, datum) * size.width, color, width, zero: datum == 0.0 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         let under = plot.layers().iter().all(|layer| layer.mark != Mark::Bars);
@@ -157,7 +173,7 @@ impl Rules {
         let numbered = !under || plot.layers().iter().all(|layer| !matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_)));
         // A layer on its own scale is painted after the rule, which production nests in the base's wrapper.
         let under_layers = plot.y().len() > plot.layer_scales_from();
-        Ok(Self { horizontal, vertical, under: under || under_layers, first_layer: if under { 0 } else { bar_layers + usize::from(signed) }, numbered, nested: Vec::new() })
+        Ok(Self { horizontal, vertical, under: under || under_layers, first_layer: if under { 0 } else { bar_layers + usize::from(signed) }, numbered, nested: Vec::new(), points: rule_hovers(plot) })
     }
 
     /// The layer number a bar's value labels take (`vertical.rs`, `painted_layers`): past the bar layers and every
@@ -179,7 +195,11 @@ impl Rules {
             .iter()
             .map(|rule| ((0.0, rule.at), (size.width, rule.at), rule.width))
             .chain(self.vertical.iter().map(|rule| ((rule.at, 0.0), (rule.at, size.height), rule.width)));
-        lines.fold(Insets::ZERO, |reach, ((x1, y1), (x2, y2), width)| Insets {
+        // The rule's point mark, under a shape channel, reaches its own radius past where it stands (`rule_point`).
+        let reach = VegaSymbol::radius(RULE_POINT_AREA);
+        let stands = self.horizontal.iter().map(|rule| (0.0, rule.at)).chain(self.vertical.iter().map(|rule| (rule.at, 0.0))).take(self.points.len());
+        let points = stands.map(|(x, y)| ((x, y), (x, y), reach));
+        lines.chain(points).fold(Insets::ZERO, |reach, ((x1, y1), (x2, y2), width)| Insets {
             top: reach.top.max(width - y1.min(y2)),
             right: reach.right.max(x1.max(x2) + width - size.width),
             bottom: reach.bottom.max(y1.max(y2) + width - size.height),
@@ -221,19 +241,27 @@ impl Rules {
         self.horizontal.iter().map(|rule| ThresholdRule { at: rule.at, tick_at: snap(rule.at), stroke: &rule.color, width: rule.width }).collect()
     }
 
-    /// The rule mark sets in paint order, the horizontal rules spanning `floor` across the plot.
-    pub(crate) fn nodes(&self, size: Size, floor: (f64, f64)) -> Vec<Node> {
-        let horizontal = self.horizontal.iter().map(|rule| ((floor.0, rule.at), (floor.1, rule.at), rule));
-        let vertical = self.vertical.iter().map(|rule| ((rule.at, 0.0), (rule.at, size.height), rule));
-        horizontal
-            .chain(vertical)
-            .enumerate()
-            .map(|(index, (from, to, rule))| {
-                let attrs = Attrs::new().set("stroke", rule.color.as_str()).num("stroke-width", rule.width);
-                let layer = self.first_layer + if self.numbered { index } else { 0 };
-                hidden_mark_group("rule", &format!("layer_{layer}_marks"), vec![Node::line(Role::Rule, from, to, attrs)])
-            })
-            .collect()
+    /// The rule mark sets in paint order, the horizontal rules spanning `floor` across the plot. Under a shape channel each
+    /// rule's layer holds a second mark, a circle in the rule's ink at the rule's end: the rule is then layer `n`'s first
+    /// mark set and the point its second (`rule_point`), described and grouped as a mark set.
+    pub(crate) fn nodes(&self, size: Size, floor: (f64, f64)) -> Result<Vec<Node>, Diagnostic> {
+        let horizontal = self.horizontal.iter().map(|rule| ((floor.0, rule.at), (floor.1, rule.at), (0.0, rule.at), rule));
+        let vertical = self.vertical.iter().map(|rule| ((rule.at, 0.0), (rule.at, size.height), (rule.at, 0.0), rule));
+        let mut nodes = Vec::new();
+        for (index, (from, to, point, rule)) in horizontal.chain(vertical).enumerate() {
+            let attrs = Attrs::new().set("stroke", rule.color.as_str()).num("stroke-width", rule.width);
+            let layer = self.first_layer + if self.numbered { index } else { 0 };
+            let Some(hover) = self.points.get(index) else {
+                nodes.push(hidden_mark_group("rule", &format!("layer_{layer}_marks"), vec![Node::line(Role::Rule, from, to, attrs)]));
+                continue;
+            };
+            nodes.push(hidden_mark_group("rule", &format!("layer_{layer}_layer_0_marks"), vec![Node::line(Role::Rule, from, to, attrs)]));
+            let circle = scene_path(&VegaSymbol::Circle.draw(RULE_POINT_AREA));
+            let described = aria_attrs(Some(hover), ItemRole::Point).map_err(diag::err_internal)?;
+            let point = Node::path(Role::Chrome, circle, Attrs::new().set("fill", rule.color.as_str()).num("stroke-width", rule.width).num("opacity", 1.0).extend(described)).translate(point.0, point.1);
+            nodes.push(mark_group("symbol", &format!("layer_{layer}_layer_1_marks"), vec![point]).map_err(diag::err_internal)?);
+        }
+        Ok(nodes)
     }
 }
 
@@ -258,7 +286,7 @@ mod tests {
     }
 
     fn rules(y: Option<Rule>, x: Option<Rule>, under: bool) -> Rules {
-        Rules { horizontal: y.into_iter().collect(), vertical: x.into_iter().collect(), under, first_layer: if under { 0 } else { 2 }, numbered: true, nested: Vec::new() }
+        Rules { horizontal: y.into_iter().collect(), vertical: x.into_iter().collect(), under, first_layer: if under { 0 } else { 2 }, numbered: true, nested: Vec::new(), points: Vec::new() }
     }
 
     const SIZE: Size = Size { width: 100.0, height: 50.0 };
@@ -328,7 +356,7 @@ mod tests {
     /// owns: from 0 as an underlay, past the marks' layers after them.
     #[test]
     fn the_rules_paint_the_horizontal_first_and_number_from_their_first_layer() {
-        let names = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
+        let names = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).unwrap().iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
         let under = names(rules(Some(rule(20.0, 2.0)), Some(rule(30.0, 3.0)), true));
         assert!(under[0].contains("layer_0_marks") && under[1].contains("layer_1_marks"), "{under:?}");
         let over = names(rules(Some(rule(20.0, 2.0)), Some(rule(30.0, 3.0)), false));
@@ -345,9 +373,9 @@ mod tests {
             under: true,
             first_layer: 0,
             numbered,
-            nested: Vec::new(),
+            nested: Vec::new(), points: Vec::new(),
         };
-        let classes = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
+        let classes = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).unwrap().iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
         for (index, class) in classes(both(true)).iter().enumerate() {
             assert!(class.contains(&format!("layer_{index}_marks")), "{class}");
         }
@@ -371,7 +399,7 @@ mod tests {
     /// at a tick takes its place.
     #[test]
     fn the_unity_rule_on_an_edge_or_a_tick_is_read_as_the_zero_rule_is() {
-        let floor = Rules { horizontal: vec![rule(20.0, 2.0), rule(50.0, 2.0)], vertical: vec![rule(30.2, 3.0), rule(60.2, 3.0)], under: true, first_layer: 0, numbered: true, nested: Vec::new() };
+        let floor = Rules { horizontal: vec![rule(20.0, 2.0), rule(50.0, 2.0)], vertical: vec![rule(30.2, 3.0), rule(60.2, 3.0)], under: true, first_layer: 0, numbered: true, nested: Vec::new(), points: Vec::new() };
         assert_eq!(floor.floor_color(50.0), Some("#333"));
         assert_eq!(floor.tick_look(60.5), Some((60.2, "#333", 3.0)));
     }

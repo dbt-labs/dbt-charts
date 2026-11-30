@@ -105,7 +105,7 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
                 field=field,
                 message=WARN_NORMALIZE_PERCENT_FORMAT_READS_RAW_VALUE.message_template.format(
                     chart_id=chart_id,
-                    format=measure_format,
+                    format=measure_format.spec,
                     field=field,
                     total=f"{total:g}",
                 ),

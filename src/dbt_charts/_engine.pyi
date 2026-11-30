@@ -80,7 +80,7 @@ def compile(
     sql: SqlAnalyzer | None = None,
     named: bool = False,
     markdown_metadata_table: bool = False,
-    chart_focus: str | None = None,
+    focus: Focus | None = None,
     text: str | None = None,
     anchor: str | None = None,
 ) -> CompiledBoard: ...
@@ -114,6 +114,7 @@ class RenderedBoard:
     boxes: dict[str, dict[str, float]]
     width: float
     height: float
+    documents: list[str]
 
 class CellDiagnostic(RenderDiagnostic):
     chart: str | None
@@ -141,6 +142,21 @@ class DataAsOf:
     class At(DataAsOf):
         def __init__(self, instant: str) -> None: ...  # RFC 3339
 
+class Format:
+    """A document the host asks for beside the picture, with the cap on the rows it embeds per query."""
+
+    class Json(Format):
+        def __init__(self, max_rows_per_query: int) -> None: ...
+
+    class Yaml(Format):
+        def __init__(self, max_rows_per_query: int) -> None: ...
+
+    class Data(Format):
+        def __init__(self, max_rows_per_query: int) -> None: ...
+
+    class Text(Format):
+        def __init__(self, max_rows_per_query: int) -> None: ...
+
 class LinkContext:
     """The host's link context: `Served` when it serves boards."""
 
@@ -149,6 +165,18 @@ class LinkContext:
 
     class Served(LinkContext):
         def __init__(self, root: str, current_board_slug: str, origin: str) -> None: ...
+
+class Focus:
+    """What the host renders alone, if not the whole board: one chart or one top-level layout
+    item (a markdown fence). The compile narrows to it."""
+
+    class Chart(Focus):
+        name: str
+        def __init__(self, name: str) -> None: ...
+
+    class Item(Focus):
+        index: int
+        def __init__(self, index: int) -> None: ...
 
 class DefaultView:
     """The rows of the queries a colored chart reads under the board's variable defaults, which rank
@@ -192,12 +220,26 @@ class RunVariables:
         overridden: list[str],
     ) -> None: ...
 
+class QueryCut:
+    """A query a row or byte limit cut short: `reason` is `max_rows` or `max_result_bytes`, `kept_row_count`
+    the rows that survived, `upstreams` the `{{ queries.X.cache }}` queries a composed result was built from."""
+
+    def __init__(
+        self,
+        *,
+        query_name: str,
+        reason: str,
+        kept_row_count: int,
+        upstreams: list[str],
+    ) -> None: ...
+
 class RunFacts:
-    """What the host measured about one render. `chart_errors` is `{chart id: execute error}`;
+    """What the host measured about one render. `truncations` is `{plan key: QueryCut}`; `chart_errors` is `{chart id: execute error}`;
     `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`;
     `images` / `image_failures` the project images the board's text writes and why the others failed;
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
-    `preset_windows` each daterange preset's `(start, end)` today. A `PreparedBoard` draws each
+    `preset_windows` each daterange preset's `(start, end)` today; `geo` the geo sources the board's maps draw,
+    `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence). A `PreparedBoard` draws each
     chart with its own `empty_filters` and `automatic_link`."""
 
     variables: RunVariables
@@ -206,6 +248,7 @@ class RunFacts:
         self,
         *,
         datasets: Datasets,
+        truncations: Mapping[str, QueryCut],
         chart_errors: Mapping[str, Mapping[str, Any]],
         empty_filters: Mapping[str, list[tuple[str, str]]],
         automatic_links: Mapping[str, str],
@@ -219,14 +262,39 @@ class RunFacts:
         builtins: Mapping[str, Any],
         derived_formats: Mapping[str, Mapping[str, str]],
         preset_windows: Mapping[str, Sequence[str]],
+        geo: str,
         default_view: DefaultView,
+        focused_item: int | None = None,
     ) -> None: ...
 
-class Chrome:
-    """How one render is painted: `stylesheet` is the body of the board's `<style>`
-    (empty when the host draws the page's chrome)."""
+class PageBackground:
+    """What paints the page's background rectangle: the board's own, none, or a fill the host
+    names (a color, or a paint server such as `url(#id)`)."""
 
-    def __init__(self, *, stylesheet: str) -> None: ...
+    class Own(PageBackground):
+        def __init__(self) -> None: ...
+
+    class Transparent(PageBackground):
+        def __init__(self) -> None: ...
+
+    class Override(PageBackground):
+        def __init__(self, fill: str) -> None: ...
+
+class Chrome:
+    """How one render is painted: `emoji_mode` is the board's, from which the engine writes
+    the body of its `<style>`; `grid` draws the 100-pixel grid pattern as the page's
+    background and `margins` the vertical guides at the page padding. `font_files` (served file
+    name to bytes) makes the render standalone, its `@font-face` block carrying the faces it paints."""
+
+    def __init__(
+        self,
+        *,
+        emoji_mode: str,
+        background: PageBackground,
+        grid: bool,
+        margins: bool,
+        font_files: dict[str, bytes] | None,
+    ) -> None: ...
 
 class BoardRequest:
     """One board render: the compiled board, the run's facts and how it is painted."""
@@ -234,17 +302,24 @@ class BoardRequest:
     run: RunFacts
 
     def __init__(
-        self, board: CompiledBoard, *, run: RunFacts, chrome: Chrome
+        self,
+        board: CompiledBoard,
+        *,
+        run: RunFacts,
+        chrome: Chrome,
+        formats: list[Format] = ...,
     ) -> None: ...
 
+def board_stylesheet(emoji_mode: str) -> str: ...
 def render_board(request: BoardRequest, fonts: ShapedFonts) -> RenderedBoard: ...
+def render_documents(board: CompiledBoard, run: RunFacts, format: Format) -> str: ...
 
 class PreparedBoard:
     """One render's board and run, prepared once for every chart the host draws in a cell.
-    `run` is the whole-board render's `RunFacts`. `geo` is the geo sources' JSON, `{source: {descriptor, document}}`."""
+    `run` is the whole-board render's `RunFacts`."""
 
     def __init__(
-        self, board: CompiledBoard, run: RunFacts, fonts: ShapedFonts, geo: str
+        self, board: CompiledBoard, run: RunFacts, fonts: ShapedFonts
     ) -> None: ...
     def draw(
         self,
@@ -302,6 +377,7 @@ def message(
 def plural_expr(lang: str, x: str) -> str: ...
 def message_forms(lang: str, id: str) -> dict[str, str]: ...
 def apply_case(lang: str, text: str, case: str) -> str: ...
+def operation_lead(name: str) -> str: ...
 def migrate_mapping(
     document: Any, today: str, caller: str
 ) -> tuple[Any, list[str], str]: ...  # type-state: explicit_any — a raw board mapping

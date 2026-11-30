@@ -7,7 +7,7 @@ Four stages over plain data: plan, lookup, run, collect. Render reads rows only
 from the ``QueryResults`` that collect returns.
 
 Entry Points:
-    - plan.make_context(board, env, ...) -> ExecContext
+    - plan.make_context(planned, env, ...) -> ExecContext
     - query_results.execute(ctx, names, variables) -> QueryResults
 
 Inputs:

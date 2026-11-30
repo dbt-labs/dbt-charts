@@ -575,6 +575,8 @@ pub struct Kpi {
     /// The magnitude word or percent sign set beside the number in the affix face; empty for an
     /// exact number.
     pub suffix: String,
+    /// The headline as one string, its affixes keeping the gaps the author wrote: what a host that draws no lanes prints.
+    pub text: String,
     /// The label text; an empty label is `None`.
     pub label: Option<String>,
     /// The label as authored and filled, before the slot's case transform: what the card's wrapper names the chart.
@@ -597,6 +599,8 @@ pub struct Kpi {
 #[derive(Debug, Clone, PartialEq)]
 pub struct KpiSupport {
     pub glyph: String,
+    /// The glyph is the one a `good` sign draws, which takes the arrow face rather than the author's.
+    pub arrow: bool,
     pub value: String,
     pub explainer: String,
     pub value_fill: String,
@@ -650,7 +654,7 @@ pub struct Pie {
     /// How the slices' links open.
     pub link_open: LinkOpen,
     /// The variable the chart's link writes from its slices, when it writes one.
-    pub link: Option<PieLink>,
+    pub link: Option<SetterLink>,
     /// The sum of the slice values.
     pub total: f64,
     /// The donut's center total, when drawn.
@@ -760,10 +764,10 @@ pub struct PieSlice {
     pub patch: SlicePatch,
 }
 
-/// The board variable a pie's `?name={{ color }}` link writes: what layout needs to draw the sticky selection
+/// The board variable a pie's `?name={{ color }}` link, or a plain bar's `?name={{ x }}` link, writes: what layout needs to draw the sticky selection
 /// that variable makes (`layout::selected`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct PieLink {
+pub struct SetterLink {
     /// The link template, the one law every slice's href and legend entry's href are made by.
     pub template: String,
     /// The variable's held value as a link writes it, `None` when it holds nothing.
@@ -853,6 +857,9 @@ pub struct PointMap {
     pub magnitude_colored: bool,
     /// The query returned no row: the card says so in place of the map.
     pub empty: Option<EmptyCard>,
+    /// The rows of a map that authors one of latitude and longitude: no circle has a place, so the card raises
+    /// `ERR-CHART-PAINTED-NO-MARKS` at its width.
+    pub no_marks: Option<usize>,
     /// A categorical color channel with more values than a reader tells apart.
     pub excess_categories: Option<CategoryExcess>,
 }
@@ -984,6 +991,9 @@ pub struct GradientKey {
     /// Vega's own legend faces, as [`SymbolKey::plain`].
     pub plain: bool,
     pub placement: Placement,
+    /// The query's declared format of a numeric color column, which prints each labeled value (`color_format`,
+    /// `_color_column_format`); `None` labels at the precision the scale's tick step implies.
+    pub format: Option<crate::formats::ResolvedFormat>,
 }
 
 /// How a choropleth is colored.
@@ -1185,6 +1195,8 @@ pub struct TableColumn {
     /// The error production raises where it paints each cell (a swatch that is no color, a spark cell its mark cannot
     /// draw), by row; empty when no cell has one. Layout raises the first one it paints, row by row.
     pub flaws: Vec<Option<Diagnostic>>,
+    /// The format the column's own style or the table's column defaults name (a text host lists it beside the column's label); none where neither does.
+    pub format: Option<String>,
 }
 
 /// One cell's fill and text paint, the column's own `style.columns` paint under the rules that matched it
@@ -1500,6 +1512,42 @@ pub struct Plane {
     /// The stroke styles of the theme's line palette (`palettes.line_category`), in slot order, when the plane draws its lines in them;
     /// empty otherwise. Layout picks each series' slot.
     line_palette: Vec<board_model::palette::LineStyle>,
+    /// `style.frame: range`: each axis a line from its least to its greatest value, with an end label, and the y title above the plot.
+    frame: Option<Box<RangeFrame>>,
+}
+
+/// What a range-framed scatter draws beyond its [`Plane`]: where each axis' frame stands and what its two ends say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeFrame {
+    pub x: FrameEnds,
+    pub y: FrameEnds,
+    /// The canvas-colored ring around every point: its width past the symbol.
+    pub halo: f64,
+    /// Several series draw an open glyph each, the one `series_symbols` gives their palette slot, in [`Plane::series`] order;
+    /// one series draws solid circles and holds none.
+    pub symbols: Vec<board_model::style::scatter::ScatterSeriesSymbol>,
+    /// The key above the plot that names the series by their glyphs; `None` for one series or a hidden legend.
+    pub key: Option<FrameKey>,
+    /// The authored cap on a key name's width, which a wider name is refused for.
+    pub key_max_width: Option<f64>,
+}
+
+/// A range frame's key: one row of glyph and name, left aligned over the y title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameKey {
+    /// The entries' series (an index into [`Plane::series`]) and names, in the legend's order.
+    pub entries: Vec<(usize, String)>,
+    /// The face the names paint in.
+    pub face: Face,
+}
+
+/// One framed axis: its scale's domain (`nice` over the values, joined to zero), the extent of the values it frames, and the
+/// text at the extent's two ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameEnds {
+    pub domain: (f64, f64),
+    pub extent: (f64, f64),
+    pub labels: [String; 2],
 }
 
 /// Where a line's or area's direct names go (`direct_placement`): beside the plot, inside it, or inside it only where every
@@ -1695,7 +1743,9 @@ impl Plane {
         }
         // A scale no datum feeds has no value to place: the plot is its empty axes alone.
         let unfed = matches!(&x.kind, ScaleKind::Point { domain, .. } if domain.keys().is_empty());
-        if !unfed && layers.iter().all(|layer| layer.panels.iter().all(Vec::is_empty)) {
+        // A bar a held legend view leaves no row keeps its axes, as production draws them.
+        let bars = layers.iter().any(|layer| matches!(layer.mark, Mark::Bars));
+        if !unfed && !bars && layers.iter().all(|layer| layer.panels.iter().all(Vec::is_empty)) {
             return Err(Invalid::EmptyPlot);
         }
         // A scatter's panel whose rows draw no point is an empty cell, as production leaves it; a bar's panel whose rows hold
@@ -1782,7 +1832,17 @@ impl Plane {
             names_in_plot: None,
             keyed: Vec::new(),
             line_palette: Vec::new(),
+            frame: None,
         })
+    }
+
+    /// The plane drawn as a range frame.
+    pub fn with_frame(self, frame: RangeFrame) -> Self {
+        Plane { frame: Some(Box::new(frame)), ..self }
+    }
+
+    pub fn frame(&self) -> Option<&RangeFrame> {
+        self.frame.as_deref()
     }
 
     /// Where the plane's direct names go and, for `auto`, the plane as it draws with them inside the plot (`overlay_attempt`):
@@ -1850,6 +1910,12 @@ impl Plane {
     /// (`_series_label_layout_for_width`), or what refuses it.
     pub fn with_tiny(self, tiny: Result<Plane, Diagnostic>) -> Self {
         Plane { tiny: Some(Box::new(tiny)), ..self }
+    }
+
+    /// The plane under the view the board holds on its legend, with the plane as it draws with no view beside it where the view
+    /// hides rows (`PlaneView`).
+    pub fn with_view(self, view: PlaneView) -> Self {
+        Plane { view: Some(Box::new(view)), ..self }
     }
 
     /// The error a card wider than the tiny tier raises where this plane is the one a tiny card draws.
@@ -2103,6 +2169,11 @@ pub struct MarkLayer {
     /// The layer's own value labels (`layers.rs`: `layer_value_labels`): a layer inherits the chart's `marks.line.labels`
     /// and prints each caption at its fixed spot, with no collision, after its marks. `None` on the base.
     pub labels: Option<LayerLabels>,
+    /// The layer's legend name where its entry stands without a datum of the layer's own (a layer none of whose rows place still
+    /// names its entry): empty on the base and on a layer that draws its own series.
+    pub name: String,
+    /// Each panel holds that panel's own rows' datums (a layer on the chart's query), not the layer's own query whole; only a line facet reads it.
+    pub sliced: bool,
 }
 
 /// The measure scale a layer reads ([`Plane::layer_scale`]).
@@ -2238,15 +2309,27 @@ pub struct ShapeScale {
     pub domain: Vec<String>,
     /// The channel is the chart's `color:` field: production merges its legend into the color legend, whose
     /// entry for the `index`-th category draws [`ShapeScale::symbol`] (`index`), and draws none of its own. Production also splits the two when a
-    /// rule layer carries the shape; that holds here only because bind refuses a shape beside a baseline rule.
+    /// rule layer carries the shape ([`ShapeScale::add_rule_layer`]), or a mirrored facet's ghost rule does.
     pub on_color: bool,
     /// The index in `domain` of each dataset row that draws a point, by [`RowRef`] index.
     pub by_row: BTreeMap<usize, usize>,
     /// The board's root font family (Vega's `config.font`), the shape legend's face.
     pub font: String,
+    /// The description of the point mark each fired rule's layer carries, in the rules' order (y zero, y unity, x zero, x unity).
+    /// Empty when no rule fires; otherwise `domain`'s first category is `undefined`, theirs.
+    pub rule_hovers: Vec<String>,
 }
 
 impl ShapeScale {
+    /// Puts Vega's `undefined` category ahead of the domain, which shifts every symbol one place, and splits the
+    /// scale from the color legend: the rule layer's own shape legend registers ahead of the others.
+    pub fn add_rule_layer(&mut self, hovers: Vec<String>) {
+        self.domain.insert(0, "undefined".to_string());
+        self.by_row.values_mut().for_each(|category| *category += 1);
+        self.on_color = false;
+        self.rule_hovers = hovers;
+    }
+
     /// The symbol the scale gives the `index`-th category of its domain.
     pub fn symbol(&self, index: usize) -> VegaSymbol {
         SHAPE_RANGE[index % SHAPE_RANGE.len()]
@@ -2269,6 +2352,38 @@ pub struct SizeScale {
     pub domain: (f64, f64),
     pub style: SizeScaleStyle,
     pub by_row: BTreeMap<usize, f64>,
+}
+
+impl SizeScale {
+    /// The area a sized point of value `v` draws: its place in the transformed domain, then linear onto the `style.size`
+    /// range (the law of chart-renderer's `legend::SizeScale::area`). A zero-width domain maps every value to the middle of
+    /// the range, as d3's `normalize` does.
+    pub fn area(&self, v: f64) -> f64 {
+        let (lo, hi) = self.domain;
+        let transform = match self.style.r#type {
+            SizeScaleType::Linear => d3rs::scale::Transform::Identity,
+            SizeScaleType::Sqrt => d3rs::scale::Transform::Pow(0.5),
+            SizeScaleType::Log => d3rs::scale::Transform::Log { base: 10.0 },
+        };
+        let at = |x: f64| transform.apply(false, x);
+        let unit = if hi == lo { 0.5 } else { (at(v) - at(lo)) / (at(hi) - at(lo)) };
+        let range = self.style.range;
+        range.low + unit * (range.high - range.low)
+    }
+}
+
+/// The area of the largest dot a point layer draws: the size scale's, else the point mark's `constant` size.
+pub fn largest_area(constant: f64, sizes: Option<&SizeScale>) -> f64 {
+    sizes.map_or(constant, |sizes| sizes.area(sizes.domain.1))
+}
+
+/// The gap a continuous x range keeps between its end marks and the plot edge (`common.rs`: `x_edge_pad`).
+const X_EDGE_GAP_PX: f64 = 2.0;
+
+/// The pixels a continuous x range keeps off each plot edge around a mark of area `point_size`: its radius and
+/// two, so the gap holds whether or not the mark draws (`common.rs`: `x_edge_pad`, shared by scatter, line and area).
+pub fn x_edge_pad(point_size: f64) -> f64 {
+    VegaSymbol::radius(point_size) + X_EDGE_GAP_PX
 }
 
 /// One drawn mark in data space.
@@ -2547,6 +2662,9 @@ pub struct LayerGradient {
     pub unlisted_line: bool,
     /// A scatter or bar layer's legend is a color bar over this scale, not the discs of `entries`.
     pub bar: Option<crate::color_scale::ContinuousColor>,
+    /// The bar is the base's own, painted by an authored `style.color.gradient`: it stands on the side the cascade decides, where a
+    /// bar's numeric color without one rides the top row.
+    pub authored: bool,
 }
 
 /// A legend whose entries are buttons: a click sets the board param `param` to the series it names,
@@ -2567,6 +2685,9 @@ pub struct Toggle {
     /// How far an entry of a series the view hides recedes: toward the chart's canvas (`#rrggbb`), to the hover emphasis's
     /// contrast.
     pub recede: (String, f64),
+    /// The declared select, radio or multiselect the chart's link sets from its color: a click writes it instead of `param`, and its
+    /// options seat the entries (`bind::pie`'s `legend_variable`).
+    pub declared: Option<crate::legend_view::Variable>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2803,16 +2924,23 @@ pub struct BarStyle {
     pub labels: Vec<BarLabels>,
     /// How a linked bar's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
+    /// A plain bar's `?name={{ x }}` link, which recedes the bars of every other category once the board holds a value.
+    pub link: Option<SetterLink>,
     /// A bar on a time scale: how it is sized and how far the scale's range stands off the plot's edges.
     pub time: Option<TimeBars>,
     /// A bar on a numeric x (`bar/continuous.rs`): how it is sized. The x scale is [`ScaleKind::Padded`].
     pub numeric: Option<NumericBars>,
+    /// A bar on dates a point scale spaces (`bar/time_x.rs`: `Indexed::Point`): the dates are bands of padding 1 whose centers
+    /// the bars stand on, each as wide as the law gives at one step.
+    pub point: Option<PointBars>,
     /// Production's plot of this bar has no height, so every bar is flat and it raises `ERR-CHART-PAINTED-NO-MARKS`
     /// (`collapsed_bars`): a `normalize` stack that labels its totals, or a `center` stack of negatives alone (it piles
     /// magnitudes upward from 0, so its domain tops out at 0 unless an authored domain reaches above it), over a measure that is not all zero.
     pub flat: bool,
     /// A bar torn at an outlier (`style.outliers.variant: torn_with_cap`); `None` draws every bar whole.
     pub torn: Option<Box<TornOutlier>>,
+    /// A vertical bar past its authored value-axis maximum (`style.outliers.variant: torn`); `None` draws every bar to its value.
+    pub off_chart: Option<Box<OffChart>>,
     /// What production's plot-height estimates read of this bar; `None` on a layer's bar mark, which has none.
     pub height: Option<Box<PlotHeight>>,
     /// The ribbons joining the bars of adjacent categories; `None` where `ribbons.visible` is off.
@@ -2846,6 +2974,19 @@ pub struct NumericBars {
     pub min_step: f64,
 }
 
+/// A bar's width on a point scale of dates: the law over the pixels one step spans (the closest pair is the first two dates, so
+/// adjacent), or its ceiling where a lone date has no pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointBars {
+    pub width: crate::plot::bar_width::ContinuousWidth,
+    pub paired: bool,
+    /// A grouped `color:`: the bands are not padded between (a band scale of the dates), every series' bar stands on the one extent of
+    /// the law's width over a band, and each value label sits in its series' sub-band.
+    pub grouped: bool,
+    /// The outer padding of the point scale, in steps: the scale's pixel padding capped at one step.
+    pub padding: f64,
+}
+
 /// A bar chart torn at `break_value`: the value axis ends there, each bar crossing it is torn, and each end above it
 /// floats as a labeled cap in a band beyond the plot (`resolved/bar.py`: `torn_break`).
 #[derive(Debug, Clone, PartialEq)]
@@ -2864,6 +3005,33 @@ pub struct TornOutlier {
     /// The ink of a cap label with no color of its own: the board's text color as is, as main's cap labels take it.
     pub ink: String,
     pub weight: Option<FontWeightValue>,
+}
+
+/// A vertical bar chart whose bars run past the value axis' authored maximum (`bar/off_chart.rs`): each such bar is cut at its
+/// card's top edge, ends in a torn edge, and names its value in a label that reads upward inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffChart {
+    /// The scale's larger bound: a bar whose value is past it is cut.
+    pub max: f64,
+    /// What hover redraws at true length (`style.outliers.reveal`).
+    pub reveal: Reveal,
+    /// What each cut bar's label prints, keyed by the bar's value: the bars' own format, never a template or `field:`.
+    pub texts: Vec<(f64, String)>,
+    /// The labels' face: the value labels', drawn or not.
+    pub family: String,
+    pub size: f64,
+    pub color: Option<String>,
+    /// The ink of a label with no color of its own: the board's text color.
+    pub ink: String,
+    /// The board's hex `style.roles.ink`, which no label ink moves.
+    pub board_ink: Option<String>,
+}
+
+/// What hover redraws of a torn bar at true length (`style.outliers.reveal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reveal {
+    Bar,
+    Chart,
 }
 
 /// A bar's size on a time scale (`bar/time_x.rs`: `Sizing`).
@@ -2899,6 +3067,8 @@ pub struct BarStack {
     pub slots: std::collections::HashMap<RowRef, usize>,
     /// The (bucket, series) pairs of a dated stack with no valued row, which the hover band draws a target for all the same.
     pub imputed: Vec<ImputedCell>,
+    /// A colorless stack: one bar per pile, which production still strokes twice and rounds like a plain bar's sign layers.
+    pub colorless: bool,
 }
 
 /// A dated stack's pair with no valued row: its bucket, its place in the pile and its hover text.
@@ -3089,6 +3259,8 @@ pub struct LabelSite {
     pub span: Option<SpanReading>,
     /// `None` prints a blank mark that still stands for its bar.
     pub text: Option<String>,
+    /// The label of a bar cut off the chart (`OffChart`): blank, and it adds no ink to the fit, which the cut bar names itself.
+    pub off_chart: bool,
     pub aria: LabelAria,
     /// The mean of the measures of the rows the label's panel holds, which `middle_aligned` halves (a `joinaggregate`
     /// over the rows its panel's subplot reads).
@@ -3152,11 +3324,17 @@ pub struct LineStyle {
     pub ring: Option<String>,
     /// `marks.line.connect: true` joins the points across a large gap in x, which the line breaks at otherwise.
     pub connect: bool,
+    /// The authored `axis_x.scale.padding` of a continuous x, in pixels: it replaces the edge pad the x range keeps off each plot
+    /// edge (0 keeps the edge law, `chart-renderer`'s `authored_x_padding`).
+    pub x_padding: f64,
     /// The value labels over the series' points (`features/value_labels.py`); only a single-series line binds them.
     pub labels: Option<LineLabels>,
     /// A bar's layer paints under the plot clip (`AreaFrame::clip`): a line's marks as one group, an area's fill where it
     /// leaves the plot.
     pub clip: bool,
+    /// The value pair a clipped layer is cut at (`cut_pair`, `layers.rs`): its line keeps its true vertices for the clip to trim, and a
+    /// datum outside the pair draws no point, hover or caption.
+    pub cut: Option<(f64, f64)>,
     /// How a datum's link opens; the datums' own `href`s are the links.
     pub link_open: LinkOpen,
     /// What the matched `style.conditional` rules set on the point of each row, by [`Datum::series`] and [`Datum::row`]: a row no rule
@@ -3166,12 +3344,12 @@ pub struct LineStyle {
     /// The largest point `size` any resolved rule sets, matched or not: the reach the fit reserves for the biggest point a datum can draw
     /// (`point_size_ceiling`), and what draws points on a chart whose density draws none.
     pub point_ceiling: Option<f64>,
-    /// A bar's line layer on a literal `curve: step`: over the bar's band x each row doubles onto its band's two edges
+    /// A step line (a bar's line layer, or a base line over a band x) on a literal `curve: step`: over the band x each row doubles onto its band's two edges
     /// (`step_band.apply_step_band`), drawn `StepAfter`.
     pub band_step: Option<BandStep>,
 }
 
-/// How a bar's step line layer draws over a band x (`line_layer_marks`' `band_step`): `connect: false` makes each band a
+/// How a step line draws over a band x (a bar's line layer, or a base line) (`line_layer_marks`' `band_step`): `connect: false` makes each band a
 /// plateau of its own, `share` wide across the band.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BandStep {
@@ -3235,6 +3413,8 @@ pub struct DotStyle {
     pub ring: Option<DotRing>,
     /// How a linked dot's `<a>` opens; a layer over bars takes the chart's.
     pub link_open: LinkOpen,
+    /// The layer's own axis cuts the dots where they leave the plot: they stand where the scale puts them, under the plot clip.
+    pub clip: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3350,6 +3530,8 @@ pub struct BandDomain {
     label_inks: Vec<Option<String>>,
     /// An authored `labels.format` that is a time format, validated: it prints every label of a dated band.
     label_format: Option<String>,
+    /// The texts are date labels of the keys, which are the ISO dates a caption lists (a horizontal bar's dates).
+    keyed_dates: bool,
 }
 
 impl BandDomain {
@@ -3360,7 +3542,7 @@ impl BandDomain {
         if let Some(key) = duplicate(&keys) {
             return Err(Invalid::BandDuplicate(key));
         }
-        Ok(Self { keys, text, grain: None, fiscal_start: None, label_inks: Vec::new(), label_format: None })
+        Ok(Self { keys, text, grain: None, fiscal_start: None, label_inks: Vec::new(), label_format: None, keyed_dates: false })
     }
 
     /// A dated band domain: one band per calendar bucket of `grain` in date order, `buckets` the ISO
@@ -3374,7 +3556,20 @@ impl BandDomain {
     /// bands a panel's own rows hold.
     pub fn narrowed(&self, keys: Vec<Key>) -> Result<Self, Invalid> {
         let text = keys.iter().map(|key| self.text[self.keys.iter().position(|shared| shared == key).expect("a narrowed band is one of the domain's")].clone()).collect();
-        Ok(Self { grain: self.grain, fiscal_start: self.fiscal_start, label_format: self.label_format.clone(), ..Self::new(keys, text)? })
+        Ok(Self { grain: self.grain, fiscal_start: self.fiscal_start, label_format: self.label_format.clone(), keyed_dates: self.keyed_dates, ..Self::new(keys, text)? })
+    }
+
+    /// This domain whose texts are date labels of its keys.
+    pub fn with_keyed_dates(self) -> Self {
+        Self { keyed_dates: true, ..self }
+    }
+
+    /// The values an axis caption lists: the keys' own dates under date labels, else the texts.
+    pub fn listed(&self) -> Vec<String> {
+        match self.keyed_dates {
+            true => self.keys.iter().map(|key| match key { Key::Text(text) => text.clone(), other => unreachable!("a date label stands over a text key: {other:?}") }).collect(),
+            false => self.text.clone(),
+        }
     }
 
     /// The month a fiscal year opens in over a dated band, `None` for a calendar year.
@@ -3443,16 +3638,44 @@ pub struct PaddedAxis {
     pub axis: ValueAxis,
     /// The pixels the range keeps off each plot edge.
     pub pad: f64,
+    pub rounding: PaddedRounding,
+}
+
+/// What a padded domain does after Vega's `padLinear` has widened it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaddedRounding {
+    /// d3's nice at count 10 (a bar's numeric x): the ladder stays a count target.
+    Niced,
+    /// No rounding (a scatter x with `scale.nice: false`): the domain is the widened extent and its ladder is the
+    /// unbaked rungs d3 ticks at Vega's count `target`, printed as Vega prints them.
+    Unrounded { target: usize },
 }
 
 impl PaddedAxis {
+    /// The domain on a plot `width` px across, with the ladder the axis was bound with: what places a value on the plot.
+    pub fn domain_at(&self, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
+        let raw = self.axis.domain.bounds.extent;
+        let (lo, hi, reason) = match self.rounding {
+            PaddedRounding::Niced => {
+                let (lo, hi) = crate::plot::bar_width::padded_domain((raw.lo(), raw.hi()), self.pad, width);
+                (lo, hi, BoundsReason::Niced)
+            }
+            PaddedRounding::Unrounded { .. } => {
+                let (lo, hi) = d3rs::zoom::pad_domain((raw.lo(), raw.hi()), width, self.pad, self.axis.domain.scale.transform());
+                (lo, hi, BoundsReason::Fitted)
+            }
+        };
+        let extent = Extent::new(lo, hi).map_err(|invalid| diagnostic::diag::err_internal(format!("a padded x resolved to {invalid:?}")))?;
+        Ok(ValueDomain { bounds: Bounds { extent, reason }, ..self.axis.domain.clone() })
+    }
+
     /// The axis on a plot `width` px across.
     pub fn at(&self, width: f64) -> Result<ValueAxis, diagnostic::Diagnostic> {
-        let raw = self.axis.domain.bounds.extent;
-        let (lo, hi) = crate::plot::bar_width::padded_domain((raw.lo(), raw.hi()), self.pad, width);
-        let extent = Extent::new(lo, hi).map_err(|invalid| diagnostic::diag::err_internal(format!("a padded x resolved to {invalid:?}")))?;
-        let bounds = Bounds { extent, reason: BoundsReason::Niced };
-        Ok(ValueAxis { domain: ValueDomain { bounds, ..self.axis.domain.clone() }, ..self.axis.clone() })
+        let mut domain = self.domain_at(width)?;
+        if let PaddedRounding::Unrounded { target } = self.rounding {
+            domain.ladder = crate::families::scatter::x_ladder(target, &domain, &self.axis.format, &self.axis.labeling)?;
+        }
+        Ok(ValueAxis { domain, ..self.axis.clone() })
     }
 }
 
@@ -3577,9 +3800,32 @@ pub struct ValueDomain {
     /// The scale's final bounds, as layout uses them: niced, pinned or authored. Layout
     /// picks `BySize` rungs inside them and never nices.
     pub bounds: Bounds,
-    /// Where they differ from `bounds`, the bounds whose rungs size a right axis's gutter: resolve's exact
-    /// bounds of a shared scale a layer re-nices after the gutter was measured (`drawn_tick_values`).
-    pub gutter: Option<Extent>,
+    /// Where they differ from `bounds`, the rungs that size a right axis's gutter: resolve's exact ladder of a shared
+    /// scale a layer re-nices after the gutter was measured (`drawn_tick_values`).
+    pub gutter: Option<Gutter>,
+}
+
+/// What a right axis's gutter is measured over: the rungs of the ladder inside `bounds`. `rungs` is the scale as resolve baked
+/// it before a layer re-niced it, labeled as that ladder labels them (the affix an anchor wears sits on its own end rung);
+/// `None` reads the axis's own ladder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gutter {
+    pub bounds: Extent,
+    pub rungs: Option<Vec<Rung>>,
+}
+
+impl ValueDomain {
+    /// The gutter ladder of this domain when `exact`, the same scale before its layers re-niced it, ends elsewhere.
+    pub fn gutter_of(&self, exact: &ValueDomain) -> Result<Option<Gutter>, Diagnostic> {
+        let bounds = exact.bounds.extent;
+        if bounds == self.bounds.extent {
+            return Ok(None);
+        }
+        let Ladder::Fixed(ladder) = &exact.ladder else {
+            return Err(diag::err_internal("the exact ladder a gutter measures over is fixed"));
+        };
+        Ok(Some(Gutter { bounds, rungs: Some(ladder.rungs().to_vec()) }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3676,6 +3922,7 @@ pub enum Ladder {
 pub struct FixedLadder {
     rungs: Vec<Rung>,
     bounds: Extent,
+    undrawn: Vec<Rung>,
 }
 
 impl FixedLadder {
@@ -3683,7 +3930,17 @@ impl FixedLadder {
         if let Some(rung) = rungs.iter().find(|rung| !(bounds.lo..=bounds.hi).contains(&rung.value)) {
             return Err(Invalid::RungOutside { value: rung.value });
         }
-        Ok(Self { rungs, bounds })
+        Ok(Self { rungs, bounds, undrawn: Vec::new() })
+    }
+
+    /// Rungs production baked and sized the gutter over but never draws (`nice_shared_scale`'s filter).
+    pub fn with_undrawn(mut self, undrawn: Vec<Rung>) -> Self {
+        self.undrawn = undrawn;
+        self
+    }
+
+    pub fn undrawn(&self) -> &[Rung] {
+        &self.undrawn
     }
 
     pub fn rungs(&self) -> &[Rung] {
@@ -3700,16 +3957,18 @@ impl FixedLadder {
 pub struct Rung {
     pub value: f64,
     pub text: String,
-    /// The reservation a ruler's non-anchor tick pads with; layout measures it.
+    /// The invisible padding a rung wears; layout measures it.
     pub pad: Option<Pad>,
 }
 
-/// Where in a rung's `text` the invisible padding sits, and the magnitude word whose width it
-/// reserves (`compose_suffix_reservation`): the padding is measured, so bind cannot spell it.
+/// The invisible padding a rung's `text` wears: it is measured in the labels' face, so bind cannot spell it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Pad {
-    pub at: usize,
-    pub word: String,
+pub enum Pad {
+    /// A ruler's non-anchor tick: at byte `at` of the text, the width of the magnitude word (`compose_suffix_reservation`).
+    Suffix { at: usize, word: String },
+    /// A column of mixed decimal depths (`ResolvedTickLabel.decimal_pad_table`): the table built at `precision` closes the
+    /// text, its entry chosen by the text's own fractional digits (`format_y_label`).
+    Decimals { precision: usize },
 }
 
 /// A rung's printed text and its padding, before it meets its tick value.
@@ -3758,6 +4017,8 @@ impl Extent {
 
 #[derive(Debug, Clone)]
 pub struct TimeDomain {
+    /// The x column the axis reads, which a collision warning names.
+    pub field: String,
     /// Each x parsed once.
     pub axis: TimeAxis,
     /// The detected grain, or the authored one. `None` is production's continuous temporal
@@ -3783,6 +4044,9 @@ pub struct TimeDomain {
     /// The days a grained axis spans exactly, past the data's own: where a layer's date puts an end of production's extent (the
     /// floored start of its bucket, and the bucket's end for a bar layer), which the span's own one-bucket step does not reach.
     pub reach: Vec<f64>,
+    /// The grain a hover header names where production's own tooltip detects it over the rows' dates, whatever the axis's authored
+    /// `time_unit` (a bar on a time scale); `None` leaves the axis's grain to name it.
+    pub header_unit: Option<Option<TimeUnit>>,
     /// The extent in days the axis is pinned to instead of the data's own: an authored `scale.continuous.domain` sets it, and
     /// any other law that fixes the ends can.
     pub pinned: Option<(f64, f64)>,
@@ -3931,7 +4195,7 @@ pub struct Series {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
     Solid(Rgba),
-    /// A translucent color as the author spelled it, which production paints verbatim on a mark and its swatch.
+    /// A color painted as its own CSS text on a mark and its swatch: a translucent one as the author spelled it, or a continuous scale's `rgb(r, g, b)`.
     Verbatim { rgba: Rgba, css: String },
 }
 
@@ -4300,6 +4564,9 @@ pub struct Annotation {
     pub enclose: Option<AnnotationEnclose>,
     pub trend: Option<AnnotationTrend>,
     pub style: AnnotationStyle,
+    /// The `layers:` entry whose own y axis the annotation's y sits on; `None` for the base axis.
+    #[serde(skip)]
+    pub layer: Option<usize>,
     /// Set when a layout must reserve the numbered-rules key from the start.
     #[serde(skip)]
     pub numbered: std::sync::OnceLock<()>,

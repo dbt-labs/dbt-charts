@@ -19,6 +19,7 @@ Entry Points:
 from __future__ import annotations
 
 import logging
+import string
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -61,6 +62,7 @@ from dbt_charts.core.execute.query_result import (
     resolve_effective_row_limit,
     take,
 )
+from dbt_charts.core.execute.rows_wire import JsonDict
 
 _logger = logging.getLogger(__name__)
 
@@ -267,8 +269,32 @@ def _replayed_query_error(failure: CachedQueryFailure, query_name: str) -> Query
     error = QueryError(failure.error_message, code=code)
     error.fields = {**failure.error_fields}
     error.fields.setdefault("query_name", query_name)
+    error.detail = _stored_detail(code, failure.error_message, error.fields)
     error.__cause__ = failure
     return error
+
+
+def _stored_detail(
+    code: ErrorCode | None, message: str, fields: JsonDict
+) -> str | None:
+    """The warehouse's own text of a stored failure, which `from_code` keeps out of `fields`
+    and the failure cache therefore does not hold: what the stored message carries between
+    its template's fixed text. None when the template takes no `detail` or the message is not
+    that template's."""
+    if code is None:
+        return None
+    names = {name for _, name, _, _ in string.Formatter().parse(code.message_template)}
+    if "detail" not in names:
+        return None
+    try:
+        before, after = code.message_template.format(**fields, detail="\0").split("\0")
+    except (KeyError, ValueError):
+        return None
+    if len(message) < len(before) + len(after):
+        return None
+    if not (message.startswith(before) and message.endswith(after)):
+        return None
+    return message[len(before) : len(message) - len(after)]
 
 
 def _memoized_error(stored: Exception, query_name: str) -> QueryError:
@@ -279,6 +305,9 @@ def _memoized_error(stored: Exception, query_name: str) -> QueryError:
         query_name,
         code=stored.code if isinstance(stored, DbtChartsError) else None,
     )
+    if isinstance(stored, DbtChartsError):
+        error.fields = {**stored.fields, **error.fields}
+        error.detail = stored.detail
     error.__cause__ = stored
     return error
 
@@ -533,7 +562,7 @@ def cache_board_slug(ctx: ExecContext) -> str:
     with no file (a preview from YAML text), its compiled id behind a ``/`` that
     no file slug starts with, so a draft titled like a stored board never lists
     or serves as that board."""
-    return ctx.board_slug if ctx.board_slug is not None else f"/{ctx.board.id}"
+    return ctx.board_slug if ctx.board_slug is not None else f"/{ctx.plan['board_id']}"
 
 
 def cache_outcome(

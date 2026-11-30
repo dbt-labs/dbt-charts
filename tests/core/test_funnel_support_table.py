@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -154,9 +155,22 @@ def test_ribbon_rows_are_quieter_than_stage_rows_at_the_same_size(
 
 
 def _cell_x(svg: str, text: str) -> float:
-    match = re.search(rf'x="([\d.]+)"[^>]*>{re.escape(text)}</text>', svg)
-    assert match, text
-    return float(match.group(1))
+    """The cell's x on the page: its own `x` plus every enclosing translate."""
+
+    def find(node: ET.Element, shift: float) -> float | None:
+        move = re.match(r"translate\(([-\d.]+)", node.get("transform", ""))
+        shift += float(move.group(1)) if move else 0.0
+        if node.tag.endswith("}text") and "".join(node.itertext()) == text:
+            return shift + float(node.get("x", 0))
+        for child in node:
+            found = find(child, shift)
+            if found is not None:
+                return found
+        return None
+
+    found = find(ET.fromstring(svg), 0.0)
+    assert found is not None, text
+    return found
 
 
 def test_the_table_sits_left_of_the_bars_by_default_and_right_on_request() -> None:
@@ -166,3 +180,19 @@ def test_the_table_sits_left_of_the_bars_by_default_and_right_on_request() -> No
         "funnel", table, "    style:\n      support_table:\n        position: right"
     )
     assert _cell_x(left, "30.25") < 200 < _cell_x(right, "30.25")
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected"), [("axis_y", "#0000ff"), ("axis_x", "#222222")]
+)
+def test_stage_values_take_the_measure_axis_label_ink_not_the_category_axis(
+    axis: str, expected: str
+) -> None:
+    extra = (
+        f"    style:\n      {axis}:\n        labels:\n          font:\n"
+        "            color: '#0000ff'"
+    )
+    svg = _svg("funnel", "      - source: crates", extra)
+    tag = re.search(r"<text[^>]*>30\.25</text>", svg)
+    assert tag
+    assert re.search(r'fill="([^"]+)"', tag.group(0)).group(1).lower() == expected

@@ -13,7 +13,7 @@ Purpose: Turn query names into ``QueryRun``s over a ``QueryPlan``: the lazily
     mid-query.
 
 Entry Points:
-    - make_context(board, plan, env, ...) -> ExecContext
+    - make_context(planned, env, ...) -> ExecContext
     - plan(ctx, names, use_cache) -> list[QueryRun]
     - cache_key(ctx, name, resolve_source) -> CacheKey
 """
@@ -39,7 +39,7 @@ from dbt_charts.cli.filesystem_project import (
     FilesystemProject,  # tach-ignore(core->cli: host-type guard; needs a non-cli signal on Project — deferred)
 )
 from dbt_charts.core.board_listings import resolve_listings
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
+from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.cache import CachePolicy
 from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
 from dbt_charts.core.compile.models.source import (
@@ -54,19 +54,11 @@ from dbt_charts.core.compile.models.source import (
     parse_source_config,
 )
 from dbt_charts.core.compile.sql_guard import sqlglot_dialect
-from dbt_charts.core.compile.template.daterange import (
-    BoardClock,
-    board_clock as clock_scope,
-)
+from dbt_charts.core.compile.template.daterange import board_clock as clock_scope
 from dbt_charts.core.compile.template.listings import ListingCall, TextListings
 from dbt_charts.core.compile.template.parameterized import (
     DateRangeFilter,
     render_parameterized_with_queries,
-)
-from dbt_charts.core.compile.template.variables import (
-    coerce_variable_values,
-    parse_variable_json_strings,
-    resolve_daterange_presets,
 )
 from dbt_charts.core.dbt_ref_check import named_source_target_path
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -82,6 +74,7 @@ from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
 from dbt_charts.core.execute.dbt_utils import source_target_path
 from dbt_charts.core.execute.duckdb_cache import keyed, keyed_other, relevant_to
 from dbt_charts.core.execute.metricflow import bundle_files, bundle_fingerprint
+from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.plan_reader import (
     board_clock,
     cache_refs,
@@ -136,6 +129,7 @@ class PlanMemo:
     range_filters: dict[str, tuple[str, str | None, list[DateRangeFilter]] | None] = (
         field(default_factory=dict)
     )
+    query_keys: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -144,11 +138,9 @@ class ExecContext:
     ``dataclasses.replace`` shares it, so swapping the env keeps the memos.
 
     The plan is what queries read: its entries, variable values, time zone and
-    sources. ``board`` is the compiled board for column formats, link settings and the board's
-    identity; ``compiled`` is the engine's compile the plan was made from, which the engine
-    draws from."""
+    sources and the board's identity; ``compiled`` is the engine's compile the plan was made
+    from, which the engine draws from."""
 
-    board: Board
     plan: QueryPlan
     compiled: _engine.CompiledBoard
     env: ExecEnv
@@ -169,6 +161,7 @@ class ExecContext:
     row_limit: RowFetchLimit | None = None
     # The charts the plan is restricted to; None is the whole board.
     only_charts: list[str] | None = None
+    item_focus: int | None = None
 
     @property
     def variables(self) -> VariableValues:
@@ -181,8 +174,14 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def query_keys(ctx: ExecContext) -> dict[str, str]:
+    """The plan key of each query by the name the board's document stores it under, read once."""
+    if ctx.memo.query_keys is None:
+        ctx.memo.query_keys = document_keys(ctx.compiled)
+    return ctx.memo.query_keys
+
+
 def make_context(
-    board: Board,
     planned: Planned,
     env: ExecEnv,
     use_cache: bool = True,
@@ -194,7 +193,6 @@ def make_context(
     """The context one render's stages share.
 
     Args:
-        board: Compiled board.
         planned: The engine's compile of the board and the plan of its queries under
             the render's variables.
         env: Build at the entry point with
@@ -214,7 +212,6 @@ def make_context(
             ``execution.max_rows`` ceiling.
     """
     return ExecContext(
-        board=board,
         plan=planned.plan,
         compiled=planned.compiled,
         env=env,
@@ -225,6 +222,7 @@ def make_context(
         board_slug=board_slug,
         row_limit=row_limit,
         only_charts=planned.only_charts,
+        item_focus=planned.item_focus,
     )
 
 
@@ -257,30 +255,6 @@ class QueryRun:
 def cache_policy(entry: PlannedQuery) -> CachePolicy:
     """The entry's resolved cache policy, as the stores and the data ages read it."""
     return CachePolicy(**entry["cache"])
-
-
-def merge_board_variables(
-    board: Board, variables: VariableValues, clock: BoardClock
-) -> VariableValues:
-    """Merge a board's declared variables with caller overrides, coerced to type,
-    each daterange preset dated on the board's ``clock``.
-
-    Declared names first (so an undeclared-but-defaulted variable still binds),
-    then board defaults, then the caller's values. Coercion is the runtime
-    boundary: string inputs become their declared semantic type (date/number/
-    bool) so the SQL layer binds typed literals. Execution and the
-    ``--warehouse`` check share this so both see identical SQL.
-    """
-    variable_registry = (
-        board.variable_registry  # type-state: silent_fallback — None: the board declares no variables
-        or {}
-    )
-    all_variables: VariableValues = dict.fromkeys(variable_registry)
-    all_variables.update(board.variable_defaults)
-    merged = {**all_variables, **parse_variable_json_strings(variables)}
-    return resolve_daterange_presets(
-        coerce_variable_values(merged, variable_registry), variable_registry, clock
-    )
 
 
 def _query_name_for(query: AnyQuery, registry: dict[str, AnyQuery]) -> str | None:
@@ -395,7 +369,7 @@ def plan(
             source = cache(partial(resolve_source, ctx, name))
             key = cache_key(ctx, name, source)
             refs = cache_refs(ctx.plan, name) if entry["type"] == "sql" else ()
-            options = untyped_choice_options(ctx.plan, ctx.board, name)
+            options = untyped_choice_options(ctx.plan, name)
             option_runs = {
                 run.name: run for run in plan(ctx, options.values(), use_cache)
             }
@@ -413,38 +387,29 @@ def plan(
     return list(planned.values())
 
 
-def untyped_choice_options(
-    query_plan: QueryPlan, board: Board, name: str
-) -> dict[str, str]:
+def untyped_choice_options(query_plan: QueryPlan, name: str) -> dict[str, str]:
     """The options query of each choice variable query *name* binds as text, by
     variable name: one with no ``data_type`` whose options come from a query.
 
     Text is what a URL or ``--var`` value arrives as; that query's declared
     column type is the value's type.
     """
-    registry = (
-        board.variable_registry  # type-state: silent_fallback — None: the board declares no variables
-        or {}
-    )
     entry = query_plan["queries"][name]
     if entry["type"] != "sql":
         return {}
     found: dict[str, str] = {}
     for variable in entry["variable_dependencies"]:
-        declared = registry.get(variable)
         queries = query_plan["variable_queries"].get(variable)
-        options = None if queries is None else queries["options"]
         if (
-            declared is None
-            or declared.input not in ("select", "radio", "multiselect")
-            or declared.data_type is not None
-            or options is None
-            or options == name
-            or options not in query_plan["queries"]
+            queries is None
+            or not queries["untyped_choice"]
+            or queries["options"] is None
+            or queries["options"] == name
+            or queries["options"] not in query_plan["queries"]
             or not holds_text(query_plan["variables"]["query"].get(variable))
         ):
             continue
-        found[variable] = options
+        found[variable] = queries["options"]
     return found
 
 
@@ -567,7 +532,7 @@ def cache_key(
         )
     # The options queries that type its values: their column types decide what
     # it binds, so a change there is a change here.
-    for options in untyped_choice_options(ctx.plan, ctx.board, query_name).values():
+    for options in untyped_choice_options(ctx.plan, query_name).values():
         upstream_keys.append(
             cache_key(ctx, options, partial(resolve_source, ctx, options))
         )
@@ -928,7 +893,7 @@ def base_column_formats(ctx: ExecContext, source: str | None) -> RawTableFormats
     """
     env = ctx.env
     target_path = named_source_target_path(
-        source, ctx.board.sources, env.project.sources.sources
+        source, ctx.plan["sources"]["project"], env.project.sources.sources
     )
     return env.dbt_refs.column_formats(target_path)
 

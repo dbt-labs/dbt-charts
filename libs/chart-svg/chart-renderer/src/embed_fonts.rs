@@ -19,12 +19,11 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use measure::italic::italic_families_in;
 use measure::weighted::registry_family;
-use regex::Regex;
 use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
 /// `fonts.py::VendoredFace`, narrowed to the fields `board_font_faces`/
 /// `render_embedded_font_face_css` read — `tabular` is measurement-only
@@ -62,88 +61,6 @@ pub fn record_painted_italics(
     if used.contains("italic") || used.contains("bold_italic") {
         sink.borrow_mut().insert(registry_family(font_family).to_string());
     }
-}
-
-// `font_selection.py`'s five scope-scanning regexes, verbatim.
-const DECLARES_ITALIC: &str = r#"font-style\s*[:=]\s*["']?\s*italic"#;
-static ITALIC_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"<[^<>]*{DECLARES_ITALIC}[^<>]*>")).unwrap());
-static ITALIC_CLASS_RULE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"\.([\w-]+)[^{{}}]*\{{[^{{}}]*{DECLARES_ITALIC}[^{{}}]*\}}"
-    ))
-    .unwrap()
-});
-static CLASS_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"class="([^"]*)""#).unwrap());
-static STYLE_BLOCK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<style[^>]*>(.*?)</style>").unwrap());
-/// `font_selection.py:140-143` (`_DECLARES_FAMILY`): an unquoted value reads
-/// a character reference (`&#x27;`) as one unit, so its own `;` does not end
-/// the declaration.
-static DECLARES_FAMILY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"font-family\s*[:=]\s*("[^"]*"|'[^']*'|(?:&#?\w+;|[^;}])+)"#).unwrap()
-});
-
-/// Undo the references `print::xml_escape_attr` writes in a
-/// font-family stack (production's broader `html.unescape`).
-pub(crate) fn xml_unescape_attr(s: &str) -> String {
-    s.replace("&#x27;", "'")
-        .replace("&apos;", "'")
-        .replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&#10;", "\n")
-        .replace("&#13;", "\r")
-        .replace("&#9;", "\t")
-        .replace("&amp;", "&")
-}
-
-/// `font_selection.py::_declared_family` — the family named in a scope
-/// already known to declare italic.
-fn declared_family(scope: &str) -> Option<String> {
-    let family = DECLARES_FAMILY.captures(scope)?;
-    Some(registry_family(&xml_unescape_attr(family.get(1)?.as_str())).to_string())
-}
-
-/// `font_selection.py::italic_families_in` — families whose italic is
-/// declared next to them, scope by scope: a start tag carrying both
-/// `font-style: italic` and a `font-family`, or a CSS class rule that
-/// declares italic AND is worn by some `class="..."` attribute in the
-/// document. This is the "Declared italic" half of production's own routes to
-/// italic (`font_selection.py`'s module doc); the "Consumed italic" half
-/// (markdown emphasis painted as an inline `<tspan>` with no co-located family)
-/// arrives as `PaintedItalics` and is unioned in by `embed_used_fonts`.
-fn italic_families_in(painted_markup: &str) -> HashSet<String> {
-    if !painted_markup.contains("italic") {
-        return HashSet::new();
-    }
-    let mut families: HashSet<String> = HashSet::new();
-    for tag in ITALIC_TAG.find_iter(painted_markup) {
-        if let Some(f) = declared_family(tag.as_str()) {
-            families.insert(f);
-        }
-    }
-    let stylesheets = STYLE_BLOCK
-        .captures_iter(painted_markup)
-        .map(|c| c.get(1).map(|m| m.as_str()).unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let rules: Vec<_> = ITALIC_CLASS_RULE.captures_iter(&stylesheets).collect();
-    if !rules.is_empty() {
-        let worn: HashSet<&str> = CLASS_ATTR
-            .captures_iter(painted_markup)
-            .flat_map(|c| c.get(1).map(|m| m.as_str()).unwrap_or("").split_whitespace())
-            .collect();
-        for rule in rules {
-            let class_name = rule.get(1).expect("group 1 is the rule's own class capture").as_str();
-            if worn.contains(class_name) {
-                if let Some(f) = declared_family(rule.get(0).expect("match 0 always exists").as_str()) {
-                    families.insert(f);
-                }
-            }
-        }
-    }
-    families
 }
 
 /// `font_selection.py::board_font_faces` — the served faces `painted_markup`

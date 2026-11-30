@@ -773,6 +773,46 @@ fn rows_week_start(payload: &Payload) -> Option<u8> {
     ::bind::weekly::rows_week_start(&texts)
 }
 
+/// `WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH` for a board the engine refused: the rule the engine states
+/// (`bind::layer_axis::crushed_series`) over what the payload resolved. A chart with a layer on a scale of its own, a log or
+/// non-quantitative y compares nothing; a wide `y:` leaves out only the base, as the engine does.
+fn warn_crushed_layer_series(payload: &Payload, chart_type: &str) {
+    let resolved = &payload.resolved;
+    let Some(layers) = resolved.get("layers").and_then(Value::as_array).filter(|layers| !layers.is_empty() && matches!(chart_type, "bar" | "line" | "area" | "scatter")) else { return };
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let wide = resolved.get("wide_measures").and_then(Value::as_array).is_some_and(|measures| !measures.is_empty());
+    let axis = &resolved["style"]["axis_y"];
+    let scale = &axis["scale"]["continuous"];
+    if layers.iter().any(|layer| !layer["axis_y"]["position"].is_null()) || axis["is_quantitative"] != true || scale["type"] == "log" {
+        return;
+    }
+    let (Some(chart_id), Some(chart_query)) = (text(resolved, "id"), text(resolved, "query_name")) else { return };
+    let rows_of = |query: &str| if query == chart_query { Some(&payload.rows) } else { payload.datasets.as_ref()?.get(query) };
+    // A wide `y:` is a fold the base has no one column for: only its layers are compared.
+    let candidates = text(resolved, "y").filter(|_| !wide).map(|y| (chart_query.clone(), y, vec!["charts".to_string(), chart_id.clone(), "y".to_string()])).into_iter().chain(layers.iter().enumerate().filter_map(|(at, layer)| {
+        let path = ["charts", &chart_id, "layers", &at.to_string(), "y"].map(String::from).to_vec();
+        Some((text(layer, "query_name")?, text(layer, "y")?, path))
+    }));
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut series = Vec::new();
+    for (query, col, path) in candidates {
+        if seen.contains(&(query.clone(), col.clone())) {
+            continue;
+        }
+        seen.push((query.clone(), col.clone()));
+        let Some(rows) = rows_of(&query) else { continue };
+        let values: Vec<f64> = rows.iter().filter_map(|row| ::bind::layer_axis::numeric_cell(row.get(&col)?)).collect();
+        if let (Some(lo), Some(hi)) = (values.iter().copied().reduce(f64::min), values.iter().copied().reduce(f64::max)) {
+            series.push(::bind::layer_axis::YSeries { path, col, lo, hi });
+        }
+    }
+    let domain = scale["domain"].as_array().and_then(|pair| Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))).map(|(a, b)| (a.min(b), a.max(b)));
+    let shared = ::bind::layer_axis::SharedAxis { authored: domain, pins: (axis["domain_min"].as_f64(), axis["domain_max"].as_f64()), zero_baked: scale["zero"] == true };
+    if let Some(warning) = ::bind::layer_axis::crushed_series(&chart_id, &series, &shared) {
+        diagnostic::warn(warning);
+    }
+}
+
 fn draw_family(
     payload: &Payload,
     fonts: &measure::FontBook,
@@ -786,6 +826,7 @@ fn draw_family(
     families::legend::refuse_unmodeled_slide(chart_type, &payload.resolved)?;
     let shifted = title_shift::for_family(payload, chart_type)?;
     let payload: &Payload = &shifted;
+    warn_crushed_layer_series(payload, chart_type);
     // A query that returned no rows resolves with every field that samples the
     // data unset (`orientation`, `stacked_domain_max`, `columns`, ...), so the
     // family models below cannot deserialize it: the empty result is decided

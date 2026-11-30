@@ -281,6 +281,7 @@ class TestDftRenderFormatValueClass:
         )
         assert result.exit_code == 0, result.output + (result.stderr or "")
         payload = json.loads(result.stdout)
+        assert payload["version"] == 1
         # Charts are keyed by slug and reference their query rather than
         # carrying rows; queries own the rows. A chart entry carries `query`,
         # or `error`, or neither (a chart with no query, such as a callout).
@@ -289,6 +290,52 @@ class TestDftRenderFormatValueClass:
         assert referenced, "expected at least one chart to reference a query"
         for query_name in referenced:
             assert payload["queries"][query_name]["rows"] is not None
+
+    def test_render_data_format_keeps_a_healthy_chart_beside_a_failed_query(
+        self, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "project"
+        (project / "charts").mkdir(parents=True)
+        (project / "data").mkdir()
+        (project / "dbt_charts.yml").write_text("# project marker\n")
+        (project / "data" / "x.csv").write_text("a,b\n1,2\n")
+        (project / "charts" / "board.yml").write_text(
+            "queries:\n"
+            "  good:\n"
+            "    columns: [label, value]\n"
+            "    values:\n"
+            "      - [a, 1]\n"
+            "  bad:\n"
+            "    source: data/x.csv\n"
+            "    sql: select nope from x\n"
+            "charts:\n"
+            "  fine:\n"
+            "    type: table\n"
+            "    query: good\n"
+            "  broken:\n"
+            "    type: table\n"
+            "    query: bad\n"
+            "rows:\n"
+            "  - fine\n"
+            "  - broken\n"
+        )
+        result = runner.invoke(
+            app,
+            [
+                "render",
+                "charts/board.yml",
+                "--format",
+                "data",
+                "--allow-chart-errors",
+                "--project-dir",
+                str(project),
+            ],
+        )
+        assert result.exit_code == 0, result.output + (result.stderr or "")
+        payload = json.loads(result.stdout)
+        assert payload["queries"]["good"]["rows"] == [{"label": "a", "value": 1}]
+        assert payload["charts"]["fine"]["query"] == "good"
+        assert payload["charts"]["broken"]["error"]["code"]
 
     def test_render_svg_format_writes_file(self, tmp_path: Path) -> None:
         shutil.copytree(_FIXTURE_DIR / "no-warehouse-board", tmp_path / "project")

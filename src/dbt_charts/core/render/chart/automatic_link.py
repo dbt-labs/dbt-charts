@@ -89,7 +89,7 @@ if TYPE_CHECKING:
     from dbt_charts.core.compile.models.query.normalized import AnyQuery
     from dbt_charts.core.execute.link_schema import LinkSchemaReader
     from dbt_charts.core.execute.plan import ExecContext
-    from dbt_charts.core.execute.query_results import QueryResults
+    from dbt_charts.core.execute.query_results import DrawnResults
 
 # Per-render-pass set of declared variable names (from board.variable_registry).
 # Cells whose column is in this set emit ?col=value filter links.
@@ -702,11 +702,11 @@ def _drawn_charts(board: Board, variables: VariableValues) -> Iterator[Chart]:
 
 
 def with_link_schema(
-    results: QueryResults,
+    results: DrawnResults,
     ctx: ExecContext,
     board: Board,
     variables: VariableValues,
-) -> QueryResults:
+) -> DrawnResults:
     """*results* plus the schema and foreign keys ``board``'s resolve will read for
     automatic links, run now so render never asks the warehouse.
 

@@ -30,6 +30,6 @@ pub fn host_inputs() -> HostInputs<'static> {
         source_caches: &NO_SOURCE_CACHES,
         named: false,
         markdown_metadata_table: false,
-        chart_focus: None,
+        focus: None,
     }
 }

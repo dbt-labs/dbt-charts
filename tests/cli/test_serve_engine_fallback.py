@@ -11,23 +11,30 @@ from pathlib import Path
 
 import pytest
 
-# The engine refuses this board (a refusal fixture: `width: 30` is not modeled).
+# The engine refuses this board by name: a scatter bar layer over two rows at one x is the `refuse!` guard
+# "a scatter with a bar layer holding two rows at one x ..." (`libs/chart-svg/sweep/refusal_fixtures/scatter-bind-bar-layer-repeated-x.yml`).
+# When that guard is lifted, pick another fixture whose ledger row is still a `refuse!`.
 _REFUSED_BOARD = """\
-width: 30
+width: 700
 title: t
 queries:
   q:
     type: values
-    columns: [x, y]
+    columns: [x, y, z]
     values:
-    - [1, 10]
-    - [2, 14]
+    - [10, 40, 30]
+    - [20, 55, 70]
+    - [20, 48, 52]
+    - [50, 62, 41]
 charts:
   c:
     query: q
     type: scatter
     x: x
     y: y
+    layers:
+    - type: bar
+      y: z
 rows: [c]
 """
 

@@ -67,6 +67,8 @@ struct Site {
     last: bool,
     /// The ink and weight a matched `style.conditional` rule sets on this label.
     patch: Option<(Option<String>, Option<String>)>,
+    /// The spot of a label on a plateau's band, where it differs from the plot's.
+    spot: Option<CaptionSpot>,
 }
 
 /// Whose placement law a plot's labels follow.
@@ -149,7 +151,7 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
         let text = site.text.clone();
         let width = book.shaped_width(text.as_deref().unwrap_or(""), &labels.family, labels.size).map_err(diag::err_internal)?;
         let anchor = at(datum)?;
-        sites.push(Site { anchor, width, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None });
+        sites.push(Site { anchor, width, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -210,6 +212,19 @@ impl Late {
         self
     }
 
+    /// Each label on a plateau takes the spot of its band: `left` and `right` anchor at the band's edge, and the domain's leading or
+    /// trailing band, with no room on that side, falls back to `top` at the band's center (`CaptionSpot::of`). `band` is a datum's
+    /// `(leading, trailing)`, `None` off a plateau.
+    pub fn banded(mut self, band: impl Fn(&bound::Datum) -> Option<(bool, bool)>, datums: &[bound::Datum], labels: &LineLabels, panel: usize) -> Result<Late, Diagnostic> {
+        let own = labels.sites.iter().filter(|site| site.panel == panel);
+        for (site, label) in self.sites.iter_mut().zip(own) {
+            if let Some(band) = band(&datums[label.datum]) {
+                site.spot = Some(CaptionSpot::of(&labels.position, (labels.dx, labels.dy), Some(band)).map_err(diag::err_internal)?);
+            }
+        }
+        Ok(self)
+    }
+
     /// The labels read over the fills of an area on `canvas`.
     pub fn over_fills(self, canvas: Option<&str>) -> Late {
         Late { over: canvas.map(str::to_string), ..self }
@@ -218,6 +233,9 @@ impl Late {
     /// The spot a site prefers: several start labels read best outside the plot beside a right axis; the fit indents the
     /// plot to hold them.
     fn preferred(&self, site: &Site) -> CaptionSpot {
+        if let Some(spot) = site.spot {
+            return spot;
+        }
         // The label channel of the axis a line's first points start beside: a scatter's points have none.
         if self.auto && matches!(self.law, Law::Line { .. }) && self.right && self.several_starts && site.first {
             CaptionSpot { edge: None, align: "right", baseline: "middle", dx: -START_LABEL_GAP, dy: 0.0 }
@@ -399,7 +417,7 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None }).collect();
+        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),

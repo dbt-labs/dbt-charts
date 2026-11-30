@@ -2,16 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import re
-from pathlib import Path
 
-from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile.compiler import compile as compile_board
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import render
-
-from ...._run import Run
 from ..._svg_render import render_board_to_svg
 from ..._text_format_board import ROWS, chart_error_codes, link_hrefs, text_format_board
 
@@ -62,45 +54,3 @@ def test_number_under_email_is_a_kind_error() -> None:
     assert chart_error_codes(
         text_format_board(rows, formats="      email: email\n")
     ) == ["ERR-TABLE-FORMAT-KIND-MISMATCH"]
-
-
-def test_resolved_board_carries_the_link() -> None:
-    result = compile_board(text_format_board(ROWS))
-    board = result.board
-    assert board is not None
-    executor = Run(
-        board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    out = render(board, executor.ctx, executor.ledger, format="json").output
-    assert "mailto:{{ email | urlencode }}" in json.dumps(out)
-
-
-def test_json_output_keeps_a_filter_link_over_the_text_link() -> None:
-    board_yaml = text_format_board(ROWS).replace(
-        "queries:", "variables:\n  email:\n    input: text\nqueries:", 1
-    )
-    result = compile_board(board_yaml)
-    board = result.board
-    assert board is not None
-    executor = Run(
-        board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    assert "mailto" not in json.dumps(
-        render(board, executor.ctx, executor.ledger, format="json").output
-    )
-
-
-def test_a_url_param_that_is_not_a_declared_variable_keeps_the_text_link() -> None:
-    result = compile_board(text_format_board(ROWS))
-    board = result.board
-    assert board is not None
-    executor = Run(
-        board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    out = render(
-        board, executor.ctx, executor.ledger, format="json", variables={"email": "x"}
-    ).output
-    assert "mailto" in json.dumps(out)

@@ -1,0 +1,3 @@
+kind: Features
+body: Scatter and line charts with the legend shapes production draws (shape, size and gradient legends, tiny cards, left and top strips) now draw in the engine.
+time: 2026-11-29T03:17:56.60896636Z

@@ -60,6 +60,7 @@ use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
 use diagnostic::{diag, refuse, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
+use crate::plot::label::tilted_anchor;
 
 use crate::geom::{Insets, Size};
 use crate::plot::label::{flush_align, parity_visible, vega_baseline, vega_line, vega_row, vega_space};
@@ -90,8 +91,8 @@ use clock::{Bare, Mark};
 ///
 /// An axis over times of day also assumes the caller refused what layout cannot see and production reads
 /// there: `labels.values`, `labels.expr` and `scale.continuous.domain`, each of which makes production
-/// keep Vega's own labels or extent. A continuous axis never tilts, so an authored `labels.angle` is
-/// the caller's to refuse there as it is on every continuous axis.
+/// keep Vega's own labels or extent. An authored `labels.angle` tilts a one-row clock axis's labels about their ticks (a multi-day
+/// or stacked clock, and a turn past 90 degrees, are the caller's to refuse).
 ///
 /// Two laws are the caller's to state where families disagree: `crowding.bucket_aligned` and
 /// `spans_buckets` (both a bar's, which production's bucket-aligned axis sets together), and `clock.points`
@@ -133,6 +134,9 @@ pub struct TimeLabels<'a> {
     /// (`label_values_filter_expr`). Such an axis keeps its labels on their ticks and names no end point
     /// (`labels_unpinned`).
     pub listed: Option<&'a [f64]>,
+    /// An authored `labels.expr`: Vega's own d3 ticks, each worded by it over `datum.value` (the instant) and `datum.label` (the
+    /// text the axis would have drawn), whatever the grain.
+    pub expr: Option<&'a str>,
 }
 
 /// `labels.time_unit` as authored. `none` and a time part leave Vega its own per-grain text on its own
@@ -220,7 +224,7 @@ pub fn x_on_range(extent: (f64, f64), inset: f64, day: f64, width: f64) -> f64 {
 
 /// A scale that pads its domain (`scale.padding`, a scatter's) rather than its range: Vega's `padDomain` widens the
 /// extent about its center so its ends stand `inset` px inside a range `width` wide, and a time scale's domain
-/// holds whole milliseconds (`vega_fit::pad_domain`, `scatter_axis.rs`: `Scale::domain_at`). The ticks and the
+/// holds whole milliseconds (`zoom::pad_domain`, `scatter_axis.rs`: `Scale::domain_at`). The ticks and the
 /// marks land where [`x_on_range`] puts them either way; the scale's description names these ends.
 pub fn padded_extent((lo, hi): (f64, f64), inset: f64, width: f64) -> (f64, f64) {
     let whole_ms = |day: f64| (day * MS_PER_DAY).trunc() / MS_PER_DAY;
@@ -277,6 +281,11 @@ pub struct TimeAxis<'a> {
     /// (`interval_labels_allowed`, `x_label_align`).
     authored_align: Option<Align>,
     title: Option<(AxisTitle<'a>, f64)>,
+    /// An authored domain stands for the scale: its ticks are d3's over it, not bounded by the rows.
+    authored_domain: bool,
+    /// The axis stands on the plot's top edge (`XEdge::Top`): its first label row rises above the plot.
+    above: bool,
+    expr: Option<crate::labels_expr::Expr>,
 }
 
 impl<'a> TimeAxis<'a> {
@@ -284,6 +293,11 @@ impl<'a> TimeAxis<'a> {
     /// Whether no instant feeds the axis: it draws neither tick, label nor the offset that holds them.
     pub fn is_bare(&self) -> bool {
         self.bare
+    }
+
+    /// Whether the axis labels times of day on one row, the clock axis a tilt leaves as it is.
+    pub fn is_single_row_clock(&self) -> bool {
+        self.clock.as_ref().is_some_and(|clock| !clock.stacked())
     }
 
     pub fn is_grained(&self) -> bool {
@@ -341,8 +355,8 @@ impl<'a> TimeAxis<'a> {
         // timestamp keeps the one it was written with.
         let aware = domain.aware();
         // An authored format words every tick itself, so it replaces the clock's vocabulary (`label_override`).
-        let clock = match domain.clock_extent() {
-            _ if labels.format.is_some() => None,
+        let clock = match domain.axis_clock_extent() {
+            _ if labels.format.is_some() || labels.expr.is_some() => None,
             None => None,
             Some(_) if domain.unit.is_some() => {
                 return Err(diag::err_internal(
@@ -371,6 +385,7 @@ impl<'a> TimeAxis<'a> {
         // and a domain of such rows alone has no tick or label to draw.
         let bare = domain.buckets.iter().all(|b| b.nan);
         let extent = day_extent(domain, labels.spans_buckets);
+        let expr = labels.expr.map(|src| crate::labels_expr::parse_on(src, "x").map_err(Diagnostic::refused)).transpose()?;
         let run = book.run("0", &labels.font).map_err(diag::err_internal)?;
         let grained = domain
             .unit
@@ -392,6 +407,9 @@ impl<'a> TimeAxis<'a> {
             authored_angle,
             authored_align: None,
             title: None,
+            authored_domain: domain.pinned.is_some(),
+            above: false,
+            expr,
         })
     }
 
@@ -551,6 +569,7 @@ impl<'a> TimeAxis<'a> {
     /// a tick cadence, the dates a label keeps, or Vega's own labels (`labels.time_unit: none` or a part).
     pub(super) fn pinned(&self) -> bool {
         self.cadence.is_some()
+            || self.expr.is_some()
             || self.labels.listed.is_some()
             || matches!(self.labels.label_unit, LabelGrain::Raw(_))
             || self.authored_angle.is_some()
@@ -581,6 +600,32 @@ impl<'a> TimeAxis<'a> {
         flush_align(frac * span, span, self.labels.crowding.flush)
     }
 
+    /// A tilted label's anchor: Vega's by the angle, its horizontal side replaced by an authored `labels.align`.
+    pub(super) fn tilt_anchor(&self, angle: f64) -> (Align, Baseline) {
+        let (align, baseline) = tilted_anchor(angle.rem_euclid(360.0), true);
+        (self.authored_align.unwrap_or(align), baseline)
+    }
+
+    /// The axis on the plot's top edge when `above`.
+    pub fn on_top(self, above: bool) -> Self {
+        Self { above, ..self }
+    }
+
+    pub fn is_above(&self) -> bool {
+        self.above
+    }
+
+    /// The axis' room over a plot on its top edge: the tallest visible label's first row, one font size of ink at its offset, stands above the
+    /// plot and its further rows inside it (`union_label_ink`, `XEdge::Top`: `-ink.y1`).
+    fn above_gutter(&self, placed: &Placement) -> Insets {
+        Insets { top: self.above_reach(placed), bottom: 0.0, ..placed.gutter }
+    }
+
+    /// How far the tallest visible label's first row reaches above the axis' anchor.
+    fn above_reach(&self, placed: &Placement) -> f64 {
+        placed.labels.iter().filter(|label| label.visible).map(|label| label.y + self.labels.font.size).fold(0.0, f64::max)
+    }
+
     /// The axis whose labels all stand as `align` says.
     pub fn aligned(self, align: Option<Align>) -> Self {
         Self { authored_align: align, ..self }
@@ -592,27 +637,50 @@ impl<'a> TimeAxis<'a> {
         Self { title: Some((title, offset)), ..self }
     }
 
-    /// The ticks and labels on a plot `plot` across, and the title below them when the axis has one, with the room they take.
+    /// The ticks and labels on a plot `plot` across, and the title past them (below, or above on the top edge) when the axis has one, with the room they take.
     pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
         let mut placed = self.place_labels(plot)?;
+        if self.above {
+            placed.gutter = self.above_gutter(&placed);
+        }
         let Some((title, offset)) = self.title else { return Ok(placed) };
         // The title stands past the last label row's top edge whatever the labels' angle: production sets it from the row
         // count alone, so a turned label's ink reaches over it (`axis_title_flat`).
         let size = self.labels.font.size;
         let rungs: Vec<&PlacedLabel> = placed.labels.iter().filter(|label| label.visible).collect();
-        let label_baseline = (!rungs.is_empty()).then(|| {
-            let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
-            (vega_baseline(plot.height + offset + self.labels.offset, Baseline::Top, size) + (rows - 1) as f64 * vega_row(size), size)
-        });
+        let label_baseline = if self.above {
+            // Over a top axis the title clears the first label row's reach above the anchor, then its padding.
+            (!rungs.is_empty()).then(|| {
+                let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
+                // A line's title clears its whole block's height, though the rows hang down from the first baseline; a point plot's clears one row.
+                let first = vega_baseline(-(offset + self.labels.offset), Baseline::Bottom, size);
+                (first, if self.is_line() { size + (rows - 1) as f64 * vega_row(size) } else { size })
+            })
+        } else {
+            (!rungs.is_empty()).then(|| {
+                let rows = rungs.iter().map(|label| label.text.matches('\n').count() + 1).max().unwrap_or(1);
+                (vega_baseline(plot.height + offset + self.labels.offset, Baseline::Top, size) + (rows - 1) as f64 * vega_row(size), size)
+            })
+        };
         let band = title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size);
-        placed.title = Some(place_across_title(self.book, title, plot, label_baseline, (true, title.wraps))?);
-        placed.gutter.bottom += band;
+        placed.title = Some(place_across_title(self.book, title, plot, label_baseline, (!self.above, title.wraps))?);
+        if self.above {
+            placed.gutter.top += band;
+        } else {
+            placed.gutter.bottom += band;
+        }
         Ok(placed)
     }
 
     fn place_labels(&self, plot: Size) -> Result<Placement, Diagnostic> {
         if self.bare {
             return Ok(Placement { ticks: Vec::new(), labels: Vec::new(), gutter: Insets::ZERO, interval: false, title: None });
+        }
+        if self.expr.is_some() {
+            return match (&self.grained, self.dropped) {
+                (Some(grained), None) => self.place_on_ticks(grained, plot),
+                _ => self.place_continuous(plot),
+            };
         }
         match (&self.grained, self.dropped) {
             (None, _) => self.place_continuous(plot),
@@ -680,6 +748,7 @@ impl<'a> TimeAxis<'a> {
         };
         // A bare axis flushes on the fraction of the whole plot, not of the inset range
         // (`bare_label_anchor`).
+        let angle = self.authored_angle.unwrap_or(0.0);
         let mut cut = Vec::new();
         let mut vega = Vec::new();
         let mut inks = Vec::new();
@@ -715,38 +784,39 @@ impl<'a> TimeAxis<'a> {
                         .advance,
                 );
             }
-            let align = flush_align(tick.frac * plot.width, plot.width, self.labels.crowding.flush);
             let x = self.x_of(tick.day, plot.width);
-            // Flat labels share one top, so a second row never changes a gap between boxes.
-            vega.push(boxed(x, parity.min(limit), align, font.size));
-            let ink = boxed(x, ink.min(limit), align, height * rows.len() as f64);
-            let space = vega_space(
-                (ink.x1, ink.x2),
-                (x, offset),
-                Baseline::Top,
-                font.size,
-                rows.len(),
-                0.0,
-            );
+            let (align, baseline, ink, space) = if angle == 0.0 {
+                let align = flush_align(tick.frac * plot.width, plot.width, self.labels.crowding.flush);
+                // Flat labels share one top, so a second row never changes a gap between boxes.
+                vega.push(boxed(x, parity.min(limit), align, font.size));
+                let ink = boxed(x, ink.min(limit), align, height * rows.len() as f64);
+                let space = vega_space((ink.x1, ink.x2), (x, offset), Baseline::Top, font.size, rows.len(), 0.0);
+                (align, Baseline::Top, ink, space)
+            } else {
+                let boxes = on_ticks::tilted(self.tilt_anchor(angle), angle, x, (offset, plot.height), (font.size, height), rows.len(), (ink.min(limit), parity.min(limit)));
+                vega.push(boxes.vega);
+                (boxes.align, boxes.baseline, boxes.ink, boxes.space)
+            };
             inks.push((ink, space));
-            aligns.push((tick, x, align));
+            aligns.push((tick, x, align, baseline));
             cut.push(text.join("\n"));
         }
-        let shown = parity_visible(&vega, self.labels.min_gap);
+        // A dropped grain under an authored expression keeps every label: production sets no overlap removal there.
+        let shown = if self.expr.is_some() && self.dropped.is_some() { vec![true; vega.len()] } else { parity_visible(&vega, self.labels.min_gap) };
         let labels: Vec<PlacedLabel> = aligns
             .into_iter()
             .zip(cut)
             .zip(inks)
             .zip(shown)
             .map(
-                |((((tick, x, align), text), (ink, space)), visible)| PlacedLabel {
+                |((((tick, x, align, baseline), text), (ink, space)), visible)| PlacedLabel {
                     text,
                     day: tick.day,
                     x,
                     y: offset,
                     align,
-                    baseline: Baseline::Top,
-                    angle: 0.0,
+                    baseline,
+                    angle,
                     visible,
                     ink,
                     space,
@@ -783,27 +853,25 @@ impl<'a> TimeAxis<'a> {
         let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
         instants
             .iter()
-            .map(|&day| {
+            .enumerate()
+            .map(|(index, &day)| {
                 let wall = if self.aware {
                     bind::time_zone::wall_day(day).map_err(diag::err_internal)?
                 } else {
                     day
                 };
+                let own = match &self.labels.format {
+                    Some(format) => format.text_at(wall),
+                    None => d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale).map_err(diag::err_internal)?,
+                };
+                let text = match &self.expr {
+                    Some(expr) => crate::labels_expr::speak_instant(expr, day * MS_PER_DAY, &own, index, instants.len())?,
+                    None => own,
+                };
                 Ok(Bare {
                     day,
-                    frac: if lo == hi {
-                        0.5
-                    } else {
-                        (day - lo) / (hi - lo)
-                    },
-                    row1: crate::plot::time_cadence::cased(
-                        self.labels.case,
-                        &match self.labels.format {
-                            Some(format) => format.text_at(wall),
-                            None => d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale)
-                                .map_err(diag::err_internal)?,
-                        },
-                    )?,
+                    frac: if lo == hi { 0.5 } else { (day - lo) / (hi - lo) },
+                    row1: if self.expr.is_some() { text } else { crate::plot::time_cadence::cased(self.labels.case, &text)? },
                     row2: None,
                     mark: Mark::Both,
                 })

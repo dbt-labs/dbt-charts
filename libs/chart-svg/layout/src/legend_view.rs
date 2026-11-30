@@ -24,7 +24,6 @@ use crate::geom::{Insets, Rect};
 use crate::selected::Recede;
 use bind::bound::Toggle;
 use bind::legend_view::{Press, Variable};
-use measure::FontBook;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LegendView {
@@ -72,7 +71,11 @@ impl LegendView {
 
     /// The view the board holds on a legend whose entries `toggle` presses: the chart's own view param.
     pub fn of_toggle(toggle: &Toggle) -> Self {
-        LegendView::new(Source::Param(Variable::view(&toggle.param, toggle.held.clone(), toggle.domain.clone())), Recede::new(&toggle.recede.0, toggle.recede.1))
+        let source = match &toggle.declared {
+            Some(variable) => Source::Variable(variable.clone()),
+            None => Source::Param(Variable::view(&toggle.param, toggle.held.clone(), toggle.domain.clone())),
+        };
+        LegendView::new(source, Recede::new(&toggle.recede.0, toggle.recede.1))
     }
 
     pub fn source(&self) -> &Source {
@@ -266,20 +269,14 @@ pub fn clear_size(label_size: f64) -> f64 {
     label_size - 2.0
 }
 
-/// The width `text` paints at as the control, tracking included, beside labels of `label_size`.
-pub fn clear_width(fonts: &FontBook, text: &str, family: &str, label_size: f64, weight: &str) -> Result<f64, String> {
-    let size = clear_size(label_size);
-    Ok(tracked(crate::chrome::font::measure_at_css_weight(fonts, text, family, size, weight)?, text, size))
-}
-
 /// `text_w`, the width of `text` at `size`, with the control's letter spacing.
 fn tracked(text_w: f64, text: &str, size: f64) -> f64 {
     text_w + CLEAR_TRACKING_EM * size * text.chars().count() as f64
 }
 
-/// The words that fit `available`: the full label, else the glyph alone.
-fn clear_text_fitting(fonts: &FontBook, available: f64, family: &str, label_size: f64, weight: &str) -> Result<&'static str, String> {
-    Ok(if clear_width(fonts, CLEAR_FULL, family, label_size, weight)? <= available { CLEAR_FULL } else { CLEAR_GLYPH })
+/// The words that fit `available`, the control's text width at `size` being `text_width`: the full label, else the glyph alone.
+fn clear_text_fitting(text_width: impl Fn(&str, f64) -> Result<f64, String>, available: f64, size: f64) -> Result<&'static str, String> {
+    Ok(if tracked(text_width(CLEAR_FULL, size)?, CLEAR_FULL, size) <= available { CLEAR_FULL } else { CLEAR_GLYPH })
 }
 
 /// The control, hidden: a static picture states the held values in the filter bar and the runtime
@@ -316,7 +313,7 @@ pub fn clear_control(
     bounds: (f64, f64),
     pane_w: f64,
     font: (&str, f64, &str, &str),
-    fonts: &FontBook,
+    text_width: impl Fn(&str, f64) -> Result<f64, String>,
 ) -> Result<Option<Node>, String> {
     let Some(view) = view.filter(|view| view.clearable()) else { return Ok(None) };
     let ink = ink.ok_or("legend.label.font.color absent (theme required)")?;
@@ -331,7 +328,7 @@ pub fn clear_control(
     } else {
         bounds.1 - size
     };
-    let text = clear_text_fitting(fonts, pane_w, font.0, font.1, font.2)?;
+    let text = clear_text_fitting(text_width, pane_w, size)?;
     Ok(Some(clear_node(view, text, ink, x, top, font)))
 }
 
@@ -455,6 +452,7 @@ pub fn refit(axis: &mut AxisStyle, shown: &[f64], column_forming: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use measure::FontBook;
 
     const WHOLE: Rect = Rect { x: 40.0, y: 10.0, width: 300.0, height: 200.0 };
     const AUTHORED: Insets = Insets { left: 4.0, right: 4.0, top: 4.0, bottom: 4.0 };
@@ -511,7 +509,7 @@ mod tests {
 
     fn control_top(labels: &[(f64, f64)], bounds: (f64, f64)) -> f64 {
         let fonts = FontBook::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/dbt_charts/core/render/fonts")).expect("shipped fonts load");
-        let node = clear_control(Some(&held_view()), Some("#333333"), 0.0, labels, bounds, 200.0, ("Inter", 12.0, "400", "normal"), &fonts).expect("places").expect("a held view is clearable");
+        let node = clear_control(Some(&held_view()), Some("#333333"), 0.0, labels, bounds, 200.0, ("Inter", 12.0, "400", "normal"), |text, size| crate::chrome::font::measure_at_css_weight(&fonts, text, "Inter", size, "400")).expect("places").expect("a held view is clearable");
         let Shape::Text { at, .. } = node.shape else { unreachable!("the control is text") };
         at.1 - measure::baseline_shift("top", clear_size(12.0))
     }

@@ -635,6 +635,18 @@ ERR_AXIS_LABELS_EXPR_REJECTED = REGISTRY.register(
     )
 )
 
+ERR_LABELS_EXPR_LIMIT = REGISTRY.register(
+    ErrorCode(
+        code="ERR-LABELS-EXPR-LIMIT",
+        domain="compile",
+        title="An axis `labels.expr` reaches a limit of the expression evaluator",
+        message_template="{what} is not supported",
+        doc="Fired when an axis `labels.expr` needs more than the evaluator allows (a sequence, a sort, a regular expression, a nesting depth, a tick count or a memory budget past its cap), reads state the chart does not give an axis label (a scale it does not register, a derived dataset, the drawn marks, a selection, another axis' labels), or throws on a line, area or scatter axis label. The message names what the expression did.",
+        summary="Fired when an axis `labels.expr` reaches a limit of the expression evaluator.",
+        docs_topic="charts",
+    )
+)
+
 ERR_DIRECT_OVERLAY_X_INVALID = REGISTRY.register(
     ErrorCode(
         code="ERR-DIRECT-OVERLAY-X-INVALID",
@@ -773,6 +785,18 @@ ERR_SCALE_TYPE_SCATTER_ONLY = REGISTRY.register(
         message_template="Chart {chart_id!r} ({chart_type}): {axis}.scale.continuous.type: {scale_type} is not supported: only a scatter bends its axes on a pow, sqrt or symlog scale, and a {chart_type} would draw {axis} linear under a description naming the type. Use a scatter, or remove the scale type (a line or area y axis also takes `log`; a bar or histogram takes only linear). See charts/axis-scales in the docs.",
         doc="Fired when `axis_x` or `axis_y` sets `scale.continuous.type` to `pow`, `sqrt` or `symlog` on a line, area, bar or histogram chart. Only a scatter bends its axes on those scales; the other families draw their axis linear whichever of them is set, so the axis would be labeled with a scale it does not use. Use a scatter, or remove the scale type. A line or area y axis also takes `log`; a bar or histogram takes only linear (a bar on `log` is `ERR-BAR-LOG-SCALE-NOT-SUPPORTED`). See the axis scales page in the docs, charts/axis-scales.",
         summary="Fired when a line, area, bar or histogram sets a pow, sqrt or symlog axis scale, which only a scatter draws.",
+        docs_topic="charts",
+    )
+)
+
+ERR_HISTOGRAM_LOG_SCALE_NOT_SUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-HISTOGRAM-LOG-SCALE-NOT-SUPPORTED",
+        domain="compile",
+        title="Log scale is not supported on histograms",
+        message_template="Chart {chart_id!r} (histogram): {axis}.scale.continuous.type: log is not supported: a histogram draws its {axis} axis linear, so the axis would be labeled with a log scale it does not use. Remove the scale type.",
+        doc="Fired when a histogram's `axis_x` or `axis_y` sets `scale.continuous.type: log`. A histogram draws both axes linear, so a log type would label a linear axis as logarithmic. Remove the scale type. A line or area y axis, or a scatter, takes `log`.",
+        summary="Fired when a histogram's x or y axis uses a log scale, which it draws linear.",
         docs_topic="charts",
     )
 )

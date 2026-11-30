@@ -429,6 +429,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         angle,
         labels: parts.labels.clone(),
         label_inks: label_inks.to_vec(),
+        names: None,
         title: parts.title.clone(),
         placement,
         caption: axis_description(channel, parts.title_text.as_deref().map(crate::chrome::axis_caption::caption_title).as_deref(), "discrete", &discrete_description(text.len(), text)),
@@ -448,6 +449,12 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
 impl Family for HeatmapCard<'_> {
     type Decisions = Decisions;
 
+    /// The y title is cut, and warned, at the height the card is drawn at (`render_heatmap` wraps it in the slot's height).
+    fn settled(natural: Vec<Diagnostic>, drawn: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        let y_title = |warning: &Diagnostic| warning.code == "WARN-AXIS-TITLE-TRUNCATED" && warning.params.get("authored_field").is_some_and(|field| field == "y_label");
+        natural.into_iter().filter(|warning| !y_title(warning)).chain(drawn.into_iter().filter(y_title)).collect()
+    }
+
     fn layout(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
         // A label expression that throws leaves the grid no marks, as it does a bar.
         let mut laid = self.laid_out(c, book).map_err(|failure| {
@@ -459,14 +466,13 @@ impl Family for HeatmapCard<'_> {
 }
 
 impl HeatmapCard<'_> {
+    /// Whether production sizes this faceted card's box at its natural estimate, taller than the chart draws.
+    pub fn boxed_at_natural_estimate(&self, width: f64) -> bool {
+        self.heat.panels != Panels::Single && heatmap_facet::stands_upright_on_top(self.heat, width)
+    }
+
     fn laid_out(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
         c.align.refuse_unhonored("a heatmap")?;
-        // Production draws a vertical legend on a card of the tiny width tier by its own law; the engine's differs on every board of it. A faceted
-        // heatmap's upright color bar on a top strip is refused where it is drawn (`heatmap_facet::draw`).
-        let upright_top_facet = self.heat.panels != Panels::Single && self.heat.placement.edge == LegendEdge::Top && !self.heat.placement.overlay && !matches!(self.heat.coloring, HeatColoring::Categories { .. });
-        if crate::tier::WidthTier::of(c.width) == crate::tier::WidthTier::Tiny && self.heat.legend.visible && self.heat.legend.style.base.direction == Engine::Value(board_model::style::legend::LegendDirection::Vertical) && !upright_top_facet {
-            return Err(Diagnostic::refused(refuse!("a heatmap on a card of the tiny width tier with a vertical legend is not supported")));
-        }
         let shift = c.band.unwrap_or_default();
         let heat = self.heat;
         let width = c.width;
@@ -554,7 +560,8 @@ impl HeatmapCard<'_> {
         // disc per rung of its ladder (`heatmap/layout.rs`: `ladder_symbols`).
         let side = placement.edge;
         let (plan, paints) = paints(heat, self.id)?;
-        let vertical = bind::legend::runs_vertical(&heat.legend.style.base, side);
+        // A card of the tiny width tier runs its legend across its top strip whatever direction was authored (`tiny_top_legend`).
+        let vertical = bind::legend::runs_vertical(&heat.legend.style.base, side) && !(crate::tier::WidthTier::of(width) == crate::tier::WidthTier::Tiny && !placement.overlay);
         // The strip names its values with the legend's title where production's legend would show it (`legend_title_text`).
         let legend_title = heat.legend_title.as_deref().filter(|_| !bind::legend::hides_title(&heat.legend.style.base, side, vertical));
         let strip = strip_key(heat, &plan, legend_title, width - padding.left - padding.right, book)?;
@@ -588,7 +595,7 @@ impl HeatmapCard<'_> {
             }
             // A mirror's ghost rules stroke the cells' colors, so a date bar is a disc per rung of its ladder as well.
             HeatColoring::Dates { scale, ends } if y_style.mirror => {
-                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), SYMBOL_LEGEND_TICK_COUNT)?;
+                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
                 let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
                 Some(SideLegend::discs(placement, flow(&[])?, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?)
             }
@@ -602,7 +609,7 @@ impl HeatmapCard<'_> {
                     Ok(Some(Key::Bar(bar)))
                 }
                 (None, HeatColoring::Dates { scale, ends }) if drawn => {
-                    let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement };
+                    let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement, format: None };
                     Ok(Some(Key::Bar(GradientLegend::lay_out(&key, &gradient_id, book, plot)?.labels_outside_block())))
                 }
                 (None, _) => Ok(None),
@@ -643,17 +650,8 @@ impl HeatmapCard<'_> {
         let floor = heat.y.domain.len() as f64;
         let around = reach(Size { width: first.plot.width, height: floor }, false)?;
         let min_height = padding.top + padding.bottom + band.map_or(0.0, |band| band.height()) + around.top.max(0.0) + floor + around.bottom.max(0.0);
-        let measured_natural = natural;
         let natural = natural.max(min_height);
         let height = c.height.resolve(self.id, natural, min_height)?;
-        // The cut-title warning is the natural pass's (`laid` keeps its diagnostics): a title cut at one height and whole at the other would report wrongly.
-        if let (Height::Fill(filled), Some(text), Some(face)) = (c.height, heat.y.title.as_deref(), &y_parts.title) {
-            let font = face.font();
-            let cut_at = |extent: f64| crate::chrome::wrap::wrap_axis_title(text, extent, 1.0, &|part| book.weighted_advance(part, &font)).map(|(_, cut)| cut).map_err(diag::err_internal);
-            if cut_at(filled)? != cut_at(measured_natural)? {
-                return Err(Diagnostic::refused(refuse!("a heatmap whose y title is cut at its natural height but not at the height its card is drawn at, or the reverse, is not supported")));
-            }
-        }
         if heat.y_grain.is_some() {
             let at_height = y_text_at(height)?;
             if at_height != y_text {
@@ -725,9 +723,7 @@ impl HeatmapCard<'_> {
             (Some((title, _)), None) => title.diagnostics.clone(),
             _ => Vec::new(),
         };
-        if c.frozen.is_none() {
-            diagnostics.extend(y_title_warnings.iter().cloned());
-        }
+        diagnostics.extend(y_title_warnings.iter().cloned());
         Ok(Ok(Layout {
             nodes: crate::contract::tick_stubs_under_marks(vec![root]),
             data_box: plot,

@@ -17,7 +17,6 @@ from pydantic import BaseModel
 
 import dbt_charts.core.compile.models as _models_pkg
 from dbt_charts.core.compile.compiler import compile as compile_board
-from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.format import resolve_format_parts
 from dbt_charts.core.compile.format_value import format_value
 from dbt_charts.core.compile.models.markers import Format
@@ -26,9 +25,11 @@ from dbt_charts.core.text.format_d3 import format_d3, is_d3_si_spec
 from dbt_charts.core.text.numeral_scale import sub_unit_digit_format
 from dbt_charts.core.text.predefined_formats import PREDEFINED_SPECS
 
-from ._svg_render import render_board_to_svg
-
-_KPI_COMPACT = get_theme_style().charts.kpi.value.compact
+from ._svg_render import (
+    render_board_to_svg,
+    render_board_to_terminal,
+    render_board_to_text,
+)
 
 # Slot derivation -- from the model classes, never a hand-written list or a board-
 # instance walk (see module docstring for why the latter undercounts).
@@ -1040,52 +1041,25 @@ def test_native_preset_beside_an_affix_paints_unit_and_affix_in_svg(
     )
 
 
-def _resolved_native_kpi(make_chart: Any, slot: str, fmt: dict[str, Any], value: float):
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-    )
-
-    if slot == "headline":
-        chart = make_chart(
-            "kpi", value="v", label="L", style={"value": {"format": fmt}}
-        )
-    else:
-        chart = make_chart(
-            "kpi",
-            value="headline",
-            label="L",
-            support={"value": "v", "label": "vs last"},
-            style={"support": {"format": fmt}},
-        )
-    data = [{"headline": 1.0, "v": value}]
-    resolved = resolve(
-        chart,
-        data,
-        chart_style_context=resolve_chart_style_context(get_theme_style()),
-    )
-    return chart, resolved, data
+def text_line(text: str, key: str) -> str:
+    """The `- key: ...` line of a KPI's text render."""
+    (line,) = [ln for ln in text.splitlines() if ln.startswith(f"- {key}: ")]
+    return line
 
 
 @pytest.mark.parametrize(("slot", "preset", "affix"), _native_case_ids())
 def test_native_preset_beside_an_affix_paints_unit_and_affix_in_text_and_terminal(
     make_chart: Any, slot: str, preset: str, affix: str
 ) -> None:
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-    from dbt_charts.core.render.terminal_charts import render_kpi_terminal
-
     value = _NATIVE_PRESET_PAINT[preset][0]
     fmt = {"spec": preset, **_NATIVE_AFFIXES[affix]}
-    chart, resolved, data = _resolved_native_kpi(make_chart, slot, fmt, value)
     expected = _native_expected(preset, affix)
 
-    text_parts = _kpi_text_parts(resolved, data[0], None, [])
-    assert expected in text_parts["value" if slot == "headline" else "support"]
+    board = _to_yaml(_native_kpi_board(slot, fmt, value))
+    text = render_board_to_text(board)
+    assert expected in text_line(text, "value" if slot == "headline" else "support")
     if slot == "headline":
-        assert expected in render_kpi_terminal(
-            chart, data, "Revenue", formats=None, kpi_compact=_KPI_COMPACT
-        )
+        assert expected in render_board_to_terminal(board)
 
 
 # A prefix beside a suffix on one native preset, and a prefix that carries its own
@@ -1120,9 +1094,6 @@ def _native_pair_ids() -> list[Any]:
 def test_native_preset_beside_a_prefix_and_suffix_paints_both(
     make_chart: Any, slot: str, preset: str, pair: str
 ) -> None:
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-    from dbt_charts.core.render.terminal_charts import render_kpi_terminal
-
     affix = _NATIVE_AFFIX_PAIRS[pair]
     value = _NATIVE_PRESET_PAINT[preset][0]
     fmt = {"spec": preset, **affix}
@@ -1135,34 +1106,22 @@ def test_native_preset_beside_a_prefix_and_suffix_paints_both(
         f"slot={slot} preset={preset} pair={pair}: expected {expected!r} in {painted!r}"
     )
 
-    _, resolved, data = _resolved_native_kpi(make_chart, slot, fmt, value)
-    parts = _kpi_text_parts(resolved, data[0], None, [])
-    assert expected in parts["value" if slot == "headline" else "support"]
+    board = _to_yaml(_native_kpi_board(slot, fmt, value))
+    text = render_board_to_text(board)
+    assert expected in text_line(text, "value" if slot == "headline" else "support")
     if slot == "headline":
-        chart = make_chart(
-            "kpi", value="v", label="L", style={"value": {"format": fmt}}
-        )
-        assert expected in render_kpi_terminal(
-            chart,
-            [{"headline": 1.0, "v": value}],
-            "Revenue",
-            formats=None,
-            kpi_compact=_KPI_COMPACT,
-        )
+        assert expected in render_board_to_terminal(board)
 
 
 @pytest.mark.parametrize("slot", _NATIVE_SLOTS)
 def test_native_preset_negative_value_paints_sign_before_a_prefix(
     make_chart: Any, slot: str
 ) -> None:
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-
     fmt = {"spec": "percent_number", "prefix": "~"}
     svg = render_board_to_svg(_to_yaml(_native_kpi_board(slot, fmt, -12.3)))
     assert any("−~12.3%" in _TAG_RE.sub("", t) for t in _digit_texts(svg))
-    _, resolved, data = _resolved_native_kpi(make_chart, slot, fmt, -12.3)
-    parts = _kpi_text_parts(resolved, data[0], None, [])
-    assert "−~12.3%" in parts["value" if slot == "headline" else "support"]
+    text = render_board_to_text(_to_yaml(_native_kpi_board(slot, fmt, -12.3)))
+    assert "−~12.3%" in text_line(text, "value" if slot == "headline" else "support")
 
 
 # A d3 spec that paints its own unit (a magnitude letter, a percent sign) beside an
@@ -1196,12 +1155,11 @@ def test_unit_beside_an_authored_suffix_keeps_the_authored_gap_in_svg(
 def test_unit_beside_an_authored_suffix_paints_the_same_in_kpi_text(
     make_chart: Any, slot: str, case: str
 ) -> None:
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-
     fmt, value, expected = _UNIT_SUFFIX_PAINT[case]
-    _, resolved, data = _resolved_native_kpi(make_chart, slot, fmt, value)
-    parts = _kpi_text_parts(resolved, data[0], None, [])
-    assert re.search(expected, parts["value" if slot == "headline" else "support"])
+    text = render_board_to_text(_to_yaml(_native_kpi_board(slot, fmt, value)))
+    assert re.search(
+        expected, text_line(text, "value" if slot == "headline" else "support")
+    )
 
 
 _TABLE_SUFFIX_PAINT: dict[str, tuple[dict[str, str], float, str]] = {
@@ -1325,36 +1283,26 @@ def test_date_spec_beside_an_affix_paints_the_affix_around_the_date(
     ("slot", "affix"), _date_affix_cases(("kpi_headline", "kpi_support"))
 )
 def test_date_spec_beside_an_affix_paints_the_affix_in_kpi_text(
-    make_chart: Any, slot: str, affix: str
+    slot: str, affix: str
 ) -> None:
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-    )
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-
     fmt, aliases, expected, _ = _DATE_AFFIX[affix]
+    chart: dict[str, Any] = {"type": "kpi", "query": "t", "label": "L"}
     if slot == "kpi_headline":
-        chart = make_chart(
-            "kpi", value="d", label="L", style={"value": {"format": fmt}}
-        )
+        chart.update(value="d", style={"value": {"format": fmt}})
     else:
-        chart = make_chart(
-            "kpi",
+        chart.update(
             value="n",
-            label="L",
             support={"value": "d", "label": "since"},
             style={"support": {"format": fmt}},
         )
-    data = [{"d": "2026-01-15", "n": 1.0}]
-    resolved = resolve(
-        chart,
-        data,
-        chart_style_context=resolve_chart_style_context(get_theme_style()),
-    )
-    parts = _kpi_text_parts(resolved, data[0], aliases or None, [])
-    assert expected in parts["value" if slot == "kpi_headline" else "support"]
+    board = _board({"c": chart})
+    board["queries"] = {"t": {"columns": ["d", "n"], "values": [["2026-01-15", 1.0]]}}
+    if aliases:
+        board["style"] = {"formats": aliases}
+
+    text = render_board_to_text(_to_yaml(board))
+
+    assert expected in text_line(text, "value" if slot == "kpi_headline" else "support")
 
 
 # The `currency` preset below $1 paints plain digits ("$0.67", never d3's milli "$670m")

@@ -12,7 +12,7 @@ use measure::shaped::FontBook;
 use scene::{Attrs, Node, Role};
 
 use crate::plot::constants::ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER;
-use crate::plot::legend::toggle_next;
+use crate::legend_view::{clear_control, LegendView};
 use crate::contract::MoreSeries;
 use crate::plot::rail::{place_rail_labels, plan_rail_labels, rail_label, rail_more_label, rail_pane_width, rail_reserved_lines, warn_rail_plan, Floor, RailFace, RailFold, RailLabel, RailPlan, RailPlacement};
 use crate::text::line_height;
@@ -59,7 +59,7 @@ impl<'a> Face<'a> {
     /// A click on a label does what a click on its legend entry does.
     pub fn press(&self, attrs: Attrs, name: &str) -> Attrs {
         match &self.rail.toggle {
-            Some(toggle) => attrs.set("data-dbt-legend-var", toggle.param.as_str()).set("data-dbt-legend-next", toggle_next(name)),
+            Some(toggle) => LegendView::of_toggle(toggle).direct_label(attrs, name),
             None => attrs,
         }
     }
@@ -74,6 +74,8 @@ pub struct Measured<'a> {
     plans: HashMap<String, RailPlan>,
     /// The rail pane's width.
     pub pane_w: f64,
+    /// The legend label's ink, which a held view's clear control takes.
+    clear_ink: String,
 }
 
 impl<'a> Measured<'a> {
@@ -92,7 +94,8 @@ impl<'a> Measured<'a> {
             .collect();
         let plans = plan_rail_labels(&entries, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?;
         let pane_w = rail_pane_width(&rail_reserved_lines(&plans), &face.family, face.size, &face.weight, book, width).map_err(diag::err_internal)?;
-        Ok(Some(Measured { face, names, keys, plans, pane_w }))
+        let clear_ink = plane.naming().authored.style.base.label.element.font.color.as_ref().to_string();
+        Ok(Some(Measured { face, names, keys, plans, pane_w, clear_ink }))
     }
 
     /// The gap between the plot's pane and the rail's.
@@ -124,13 +127,16 @@ impl<'a> Measured<'a> {
         warn_rail_plan(chart_id, if self.face.rail.field.is_some() { "color" } else { "y" }, &keys, |key| key.to_string(), &plans, &forcing);
         let face = RailFace { family: &self.face.family, size: self.face.size, weight: &self.face.weight, style: "normal" };
         let mut nodes = Vec::new();
+        let mut extents: Vec<(f64, f64)> = Vec::new();
         for (name, value) in &placed {
             let at_end = self.names.iter().position(|n| n == name).expect("a placed label is one of the rail's");
             let end = &self.face.rail.ends[at_end];
             let fill = Face::fill(end);
             let label = RailLabel { plan: &plans[name], series_key: self.face.rail.keyed.then_some(self.keys[at_end]), fill: &fill, announces: self.face.rail.field.as_deref().map(|field| (field, name.as_str())) };
             let button = |attrs: Attrs| self.face.press(attrs, name);
-            nodes.push(rail_label(&face, &label, down(*value), button, book).map_err(diag::err_internal)?.0);
+            let (node, first_y) = rail_label(&face, &label, down(*value), button, book).map_err(diag::err_internal)?;
+            extents.push((first_y - face.size, first_y + plans[name].extra_px(line_height(face.size)) + 0.3 * face.size));
+            nodes.push(node);
         }
         if let Some(fold) = &fold {
             let hidden: Vec<MoreSeries> = fold
@@ -141,8 +147,15 @@ impl<'a> Measured<'a> {
                     MoreSeries { name: name.clone(), ink: Face::fill(end), value: self.face.rail.shows_values.then(|| end.value.clone()) }
                 })
                 .collect();
-            nodes.push(rail_more_label(&face, fold, down(fold.at), &self.face.rail.more_ink, &hidden, book).map_err(diag::err_internal)?.0);
+            let (more, extent) = rail_more_label(&face, fold, down(fold.at), &self.face.rail.more_ink, &hidden, book).map_err(diag::err_internal)?;
+            extents.push(extent);
+            nodes.push(more);
         }
+        let view = self.face.rail.toggle.as_ref().map(LegendView::of_toggle);
+        let font = (self.face.family.as_str(), self.face.size, self.face.weight.as_str(), "normal");
+        let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
+        let family = measure::stand_in_family(&self.face.family);
+        nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.painted_advance(text, family, size, axis)).map_err(diag::err_internal)?);
         Ok(Node::group(Role::Chrome, Attrs::new(), nodes))
     }
 }

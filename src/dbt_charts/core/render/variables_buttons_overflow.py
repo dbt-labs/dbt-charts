@@ -8,6 +8,8 @@ from contextlib import contextmanager
 
 from pydantic import BaseModel, ConfigDict
 
+from dbt_charts.core.execute.rows_wire import JsonDict
+
 
 class ButtonsOverflow(BaseModel):
     """One button row that drew as its menu form because it did not fit."""
@@ -41,3 +43,12 @@ def record_buttons_overflow(record: ButtonsOverflow) -> None:
     sinks = _sinks.get()
     if sinks:
         sinks[-1].append(record)
+
+
+def record_engine_buttons_overflow(params: JsonDict) -> None:
+    """Record the button row the engine drew as its menu form."""
+    record_buttons_overflow(
+        ButtonsOverflow.model_validate(
+            {key: params[key] for key in ("variable", "path", "needed", "available")}
+        )
+    )

@@ -11,7 +11,7 @@
 //! the composed SVG itself (`board.rs`'s own output, and every board a
 //! browser renders) is untouched.
 
-use crate::embed_fonts::xml_unescape_attr;
+use measure::italic::unescape_attr;
 use print::xml_escape_attr;
 use regex::{Captures, Regex};
 use std::collections::HashMap;
@@ -151,7 +151,7 @@ fn rewrite_inline_weight_tspans(svg: &str) -> String {
                 match weight_aliased_family(&family, &weight_match[1]) {
                     Some(aliased) => format!(
                         r#"<tspan font-family="{}"{}"#,
-                        xml_escape_attr(&xml_unescape_attr(&aliased)),
+                        xml_escape_attr(&unescape_attr(&aliased)),
                         &tag["<tspan".len()..]
                     ),
                     None => tag.to_string(),

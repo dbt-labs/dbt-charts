@@ -134,7 +134,7 @@ pub fn view_width(style: &Style, scale: ViewScale) -> ViewWidth {
 
 /// Whether production mirrors the value axis of a chart under `multiples` that neither its author nor
 /// its theme mirrors (`_apply_multiples_mirror`, `resolve/chart/_axes.py`): its panels stand in columns
-/// on a shared scale, and its one quantitative measure runs up the y axis of a chart with no layers. The
+/// on a shared scale, and its one quantitative measure (a single `y:`, not a list) runs up the y axis of a chart with no layers. The
 /// far columns sit away from the one value axis, so it is repeated on the grid's other edge.
 fn mirrors_by_default(multiples: &MultiplesConfig, measure_on_y: bool) -> bool {
     measure_on_y && multiples.columns.is_some() && multiples.scale == MultiplesScale::Shared

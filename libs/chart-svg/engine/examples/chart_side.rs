@@ -14,10 +14,11 @@
 //!   or the recording lacking what the engine asked for. It covers every chart of the board. A
 //!   chart the engine refuses alone is drawn as its error card, and its `ERR-ENGINE-REFUSED`
 //!   diagnostic carries the chart.
+//! - `{"board_error": {"code", "message"}}`: the board raised a user error of its own, as a board (not a chart's error card).
 //! - `{"uncompiled"}`: the board did not compile in the project it was given: a gap of this
 //!   harness (or a board production refuses too), never a refusal of the engine.
 //!
-//! Anything else (a panic, an engine error that is not a refusal) is a bug: the tool exits
+//! Anything else (a panic, an engine failure that is no user error) is a bug: the tool exits
 //! non-zero with the reason on stderr.
 //!
 //! The project's `overrides` are the variable values the case sets over the defaults.
@@ -81,14 +82,21 @@ fn answer(raw: &str, project: &Project) -> Result<Value, String> {
             let charts: serde_json::Map<String, Value> = rendered.charts.iter().map(|(key, svg)| (key.clone(), json!(svg))).collect();
             Ok(json!({"svg": rendered.svg, "charts": charts, "diagnostics": diagnostics, "boxes": boxes, "extent": extent}))
         }
-        Err((outcome, detail)) => {
-            let why = detail.map_or(outcome.clone(), |d| format!("{outcome}: {d}"));
-            match outcome.as_str() {
-                "compile-failed" => Ok(json!({"uncompiled": why})),
-                o if o.starts_with("refused:") || o == NEEDS_DATA || o == NO_RECORDING || o.starts_with("query-error:") => Ok(json!({"refused": why})),
-                _ => Err(why),
-            }
-        }
+        Err((outcome, detail)) => unrendered(&outcome, detail),
+    }
+}
+
+/// The answer for a board the engine did not draw: `outcome` is `recorded::outcome_of`'s label and `detail` its message.
+/// A board-level user error (`error: ERR-...`) is a result of the board, reported as such so a sweep goes on past it.
+fn unrendered(outcome: &str, detail: Option<String>) -> Result<Value, String> {
+    let why = detail.clone().map_or(outcome.to_string(), |d| format!("{outcome}: {d}"));
+    match outcome {
+        "compile-failed" => Ok(json!({"uncompiled": why})),
+        o if o.starts_with("refused:") || o == NEEDS_DATA || o == NO_RECORDING || o.starts_with("query-error:") => Ok(json!({"refused": why})),
+        o => match o.strip_prefix("error: ") {
+            Some(code) => Ok(json!({"board_error": {"code": code, "message": detail.unwrap_or_default()}})),
+            None => Err(why),
+        },
     }
 }
 
@@ -111,6 +119,14 @@ mod tests {
 
     const PIE: &str = "width: 400\nqueries:\n  q:\n    type: values\n    columns: [k, v]\n    values:\n      - [a, 1]\n      - [b, 2]\ncharts:\n  p:\n    query: q\n    type: pie\n    theta: v\n    color: k\nrows: [p]\n";
     const SCATTER: &str = "queries:\n  q:\n    type: values\n    columns: [x, y]\n    values:\n      - [1, 2]\ncharts:\n  s:\n    query: q\n    type: scatter\n    x: x\n    y: y\nrows: [s]\n";
+
+    #[test]
+    fn a_board_level_user_error_is_the_boards_answer_not_a_bug() {
+        let answer = unrendered("error: ERR-CUSTOM-RENDER", Some("ERR-CUSTOM-RENDER: chart_id=\"c\"".into())).unwrap();
+        assert_eq!(answer["board_error"]["code"], "ERR-CUSTOM-RENDER");
+        assert!(answer["board_error"]["message"].as_str().unwrap().contains("chart_id"));
+        assert!(unrendered("internal: something else", None).is_err());
+    }
 
     fn sidecar(queries: Value) -> String {
         json!({"source": "recorded text", "queries": queries, "rendered_at": "2026-01-15T12:00:00Z", "stylesheet": "svg text { font-variant-emoji: text; }"}).to_string()

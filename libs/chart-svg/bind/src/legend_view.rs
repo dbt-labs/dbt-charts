@@ -72,6 +72,21 @@ impl Variable {
         Variable { param: param.to_string(), multiple: true, cleared: Value::Null, domain: present.clone(), held, present }
     }
 
+    /// How many series the legend lists.
+    pub fn series_count(&self) -> usize {
+        self.domain.len()
+    }
+
+    /// Whether the variable takes several series at once.
+    pub fn is_multiple(&self) -> bool {
+        self.multiple
+    }
+
+    /// Whether the series its options name are exactly the series the rows hold, in the rows' order, and the value it holds (if any) is one of them.
+    pub fn seats_exactly_the_rows(&self) -> bool {
+        self.domain == self.present && self.held.as_ref().is_none_or(|held| held.iter().all(|name| self.domain.contains(name)))
+    }
+
     /// The series a linked legend lists whole, in legend order.
     pub fn domain(&self) -> &[String] {
         &self.domain
@@ -125,6 +140,8 @@ impl Variable {
         };
         match next.as_slice() {
             [] => self.cleared(),
+            // The runtime reads an empty series name (a null color's) as no value (`held_names`).
+            [one] if one.is_empty() => self.cleared(),
             [one] if !self.multiple => json!(one),
             next if next.len() == self.domain.len() => self.cleared(),
             next => json!(next),

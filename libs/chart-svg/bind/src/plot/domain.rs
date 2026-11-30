@@ -52,6 +52,8 @@ pub struct Axis {
     /// The authored `scale.nice`. A line or area whose domain is pinned reads only `nice` (chart-renderer's baked-domain arm
     /// never reads the authored leaf); every other measure axis lets it override `nice`.
     pub authored_nice: Option<bool>,
+    /// The low end an anchored ranged bar's domain fits instead of the zero its ladder reaches: the base rows' own lowest end.
+    pub floor: Option<f64>,
     pub mark: Mark,
 }
 
@@ -163,8 +165,8 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
         let min_pin = if axis.independent { None } else { baked.domain_min }.map(|value| Pin { value, reason: if anchored && lo < 0.0 && hi >= 0.0 { PinReason::FormatFloor } else { PinReason::Headroom } });
         let rounded = linear_bounds(axis, anchored, (lo, hi), authored, min_pin, max_pin)?;
         let ends = match rounded.reason {
-            BoundsReason::Niced => (baked.domain_min.map(|_| rounded.extent.lo()), baked.domain_max.map(|_| rounded.extent.hi())),
-            _ => (baked.domain_min, baked.domain_max),
+            BoundsReason::Niced => (baked.domain_min.or(axis.floor).map(|_| rounded.extent.lo()), baked.domain_max.map(|_| rounded.extent.hi())),
+            _ => (baked.domain_min.or(axis.floor), baked.domain_max),
         };
         // An independent panel owns its floor; only the authored domain reaches here.
         let min = if axis.independent { None } else { baked.domain_min };
@@ -235,7 +237,7 @@ fn linear_bounds(
     min: Option<Pin>,
     max: Option<Pin>,
 ) -> Result<Bounds, Invalid> {
-    let (near, far) = if anchored { (lo.min(0.0), hi.max(0.0)) } else { (lo, hi) };
+    let (near, far) = if anchored { (axis.floor.unwrap_or(lo.min(0.0)), hi.max(0.0)) } else { (lo, hi) };
     let pinned = min.is_some() || max.is_some();
     let flat = !pinned && authored.is_none() && axis.mark == Mark::Plotted && far <= near;
     let base = match authored {
@@ -533,6 +535,7 @@ pub fn is_scale_error(error: &Diagnostic) -> bool {
         diagnostic::codes::ERR_LOG_SCALE_REQUIRES_POSITIVE_X_DATA.id,
         diagnostic::codes::ERR_LOG_SIZE_SCALE_REQUIRES_POSITIVE_DATA.id,
         diagnostic::codes::ERR_BAR_LOG_SCALE_NOT_SUPPORTED.id,
+        diagnostic::codes::ERR_HISTOGRAM_LOG_SCALE_NOT_SUPPORTED.id,
         diagnostic::codes::ERR_SCALE_TYPE_SCATTER_ONLY.id,
         diagnostic::codes::ERR_AREA_STACKED_LOG_SCALE_NOT_SUPPORTED.id,
         diagnostic::codes::ERR_AREA_LOG_SCALE_INDEPENDENT_MULTIPLES.id,
@@ -591,7 +594,7 @@ mod tests {
     }
 
     fn axis(zero: Zero) -> Axis {
-        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, mark: Mark::Bar }
+        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, mark: Mark::Bar }
     }
 
     fn rung_values(domain: &ValueDomain) -> Vec<f64> {
@@ -765,6 +768,16 @@ mod tests {
             let domain = linear(&pinned, &[20000.0, 40000.0], &digits).unwrap().unwrap();
             assert_eq!(bounds(&domain), (18400.0, 41600.0, BoundsReason::Pinned));
         }
+    }
+
+    #[test]
+    fn an_anchored_ranged_bar_fits_its_floor_to_the_floor_it_is_given() {
+        let ranged = Axis { mark: Mark::Bar, count: Some(Count::N(5)), floor: Some(50.0), ..axis(Zero::Anchored) };
+        let domain = linear(&ranged, &[0.0, 50.0, 130.0], &digits).unwrap().unwrap();
+        assert_eq!(domain.bounds.extent.lo(), 50.0);
+        assert!(domain.min.is_none(), "a floor the rows fit is no baked pin: a layer's baseline still stands outside the domain");
+        let anchored = Axis { floor: None, ..ranged };
+        assert_eq!(linear(&anchored, &[0.0, 50.0, 130.0], &digits).unwrap().unwrap().bounds.extent.lo(), 0.0);
     }
 
     #[test]

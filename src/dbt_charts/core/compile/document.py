@@ -28,6 +28,8 @@ class DocumentQuery(TypedDict):
     type: Literal["sql", "values", "schema"]
     source: str | None
     sql: str | None
+    #: What search reads: what the query answers. Never run.
+    notes: str | None
     #: `board`: the board's own `queries:` or a variable's options; `chart`: written in a chart
     #: in place; `file`: another file's query, named `<file>#<name>`; `nested`: a nested board's own.
     origin: Literal["board", "chart", "file", "nested"]
@@ -86,6 +88,9 @@ class Document(TypedDict):
     title: str | None
     notes: str | None
     tags: list[str]
+    #: The source a query naming none runs on: the board's own `source:`, else the project's
+    #: implicit one.
+    default_source: str | None
     queries: list[DocumentQuery]
     charts: list[DocumentChart]
     variables: list[DocumentVariable]

@@ -38,6 +38,9 @@ pub struct RenderedBoard {
     width: f64,
     #[pyo3(get)]
     height: f64,
+    /// The documents the request asked for, in its order, each worded with what this render's layout drew.
+    #[pyo3(get)]
+    documents: Vec<String>,
 }
 
 #[pymethods]
@@ -105,6 +108,22 @@ impl Datasets {
 
 fn dataset_of(loaded: &chart_renderer::loaded_rows::LoadedRows) -> Dataset {
     Dataset { truncation: loaded.truncation, rows: loaded.rows.clone(), schema: loaded.schema.clone(), cell_text: loaded.cell_text.as_ref().clone(), lost: loaded.lost.as_ref().clone() }
+}
+
+/// A query a row or byte limit cut short: `reason` is `max_rows` or `max_result_bytes`, `kept_row_count` the rows that survived and
+/// `upstreams` the `{{ queries.X.cache }}` queries a composed result was built from.
+#[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub struct QueryCut(column_types::QueryCut);
+
+#[pymethods]
+impl QueryCut {
+    #[new]
+    #[pyo3(signature = (*, query_name, reason, kept_row_count, upstreams))]
+    fn new(query_name: String, reason: &str, kept_row_count: usize, upstreams: Vec<String>) -> PyResult<Self> {
+        let reason = serde_json::from_value(Value::String(reason.to_string())).map_err(|e| PyValueError::new_err(format!("truncation reason: {e}")))?;
+        Ok(Self(column_types::QueryCut { query_name, reason, kept_row_count, upstreams }))
+    }
 }
 
 /// The oldest cache hit among the board's queries, which the root's timestamp prints: `At(instant)` (RFC 3339), or `NoCacheHit`.
@@ -203,11 +222,12 @@ impl RunVariables {
     }
 }
 
-/// What the host measured about one render. `chart_errors` is `{chart id: execute error}`, `empty_filters` `{chart id: [(label, text)]}`,
+/// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`, `empty_filters` `{chart id: [(label, text)]}`,
 /// `automatic_links` `{chart id: link template}`, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
 /// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}`, `builtins` the host's
 /// directory variables a custom chart's template reads (`{name: JSON value}`), `derived_formats` `{plan key: {column: format}}` the formats the host
-/// read off the dbt columns each query selects, and `preset_windows` each daterange preset's `(start, end)` today. A `PreparedBoard` draws each chart
+/// read off the dbt columns each query selects, `preset_windows` each daterange preset's `(start, end)` today, and `geo` the geo sources the board's maps
+/// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map). A `PreparedBoard` draws each chart
 /// with its own `empty_filters` and `automatic_link`.
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct RunFacts {
@@ -219,10 +239,11 @@ pub struct RunFacts {
 #[pymethods]
 impl RunFacts {
     #[new]
-    #[pyo3(signature = (*, datasets, chart_errors, empty_filters, automatic_links, fk_column_links, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, preset_windows, default_view))]
+    #[pyo3(signature = (*, datasets, truncations, chart_errors, empty_filters, automatic_links, fk_column_links, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, preset_windows, geo, default_view, focused_item=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         datasets: Datasets,
+        truncations: IndexMap<String, QueryCut>,
         chart_errors: &Bound<'_, pyo3::types::PyDict>,
         empty_filters: IndexMap<String, Vec<(String, String)>>,
         automatic_links: IndexMap<String, String>,
@@ -236,11 +257,15 @@ impl RunFacts {
         builtins: &Bound<'_, pyo3::types::PyDict>,
         derived_formats: IndexMap<String, IndexMap<String, String>>,
         preset_windows: std::collections::BTreeMap<String, [String; 2]>,
+        geo: &str,
         default_view: DefaultView,
+        focused_item: Option<usize>,
     ) -> PyResult<Self> {
         let run_variables = variables.get();
         let mut facts = host::RunFacts::new(clock.rendered_at);
+        facts.focused_item = focused_item;
         facts.datasets = datasets.0;
+        facts.truncations = truncations.into_iter().map(|(key, cut)| (key, cut.0)).collect();
         facts.default_datasets = match default_view {
             DefaultView::SameAsRun {} => IndexMap::new(),
             DefaultView::Rows { datasets } => datasets.0,
@@ -254,6 +279,7 @@ impl RunFacts {
         facts.overridden = run_variables.overridden.clone();
         facts.derived_formats = derived_formats;
         facts.preset_windows = preset_windows;
+        facts.geo = bind::geo_source::geo_inputs(geo).map_err(PyValueError::new_err)?;
         facts.images = images;
         facts.image_failures = image_failures;
         facts.builtins = object_of(builtins)?;
@@ -283,18 +309,41 @@ impl RunFacts {
     }
 }
 
-/// How one render is painted. `stylesheet` is the body of the board's `<style>` (the `@font-face` block a host serves, and the board's rules); empty when the host draws the page's chrome.
+/// What paints the page's background rectangle: the board's own (`Own`), none (`Transparent`), or a fill the host names (`Override`: a color, or a paint server such as `url(#id)`).
+#[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub enum PageBackground {
+    Own {},
+    Transparent {},
+    Override { fill: String },
+}
+
+/// How one render is painted. `emoji_mode` is the board's (`monochrome`, `system-default` or `disabled`), which the engine writes the board's `<style>` from (the `@font-face` block a host serves, and the board's rules).
+/// `grid` draws the 100-pixel grid pattern as the page's background and `margins` the vertical guides at the page padding.
+/// `font_files` (served file name to its bytes) makes the render standalone: the `@font-face` block carries the bytes of the faces the board paints; `None` names the files a host serves.
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct Chrome {
     stylesheet: String,
+    emoji_monochrome: bool,
+    font_files: Option<std::collections::BTreeMap<String, Vec<u8>>>,
+    background: engine::Background,
+    grid: bool,
+    margins: bool,
 }
 
 #[pymethods]
 impl Chrome {
     #[new]
-    #[pyo3(signature = (*, stylesheet))]
-    fn new(stylesheet: String) -> Self {
-        Self { stylesheet }
+    #[pyo3(signature = (*, emoji_mode, background, grid, margins, font_files))]
+    fn new(emoji_mode: &str, background: PageBackground, grid: bool, margins: bool, font_files: Option<std::collections::BTreeMap<String, Vec<u8>>>) -> PyResult<Self> {
+        let stylesheet = engine::stylesheet::board_stylesheet(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let emoji_monochrome = engine::stylesheet::emoji_monochrome(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let background = match background {
+            PageBackground::Own {} => engine::Background::Own,
+            PageBackground::Transparent {} => engine::Background::Transparent,
+            PageBackground::Override { fill } => engine::Background::Override(fill),
+        };
+        Ok(Self { stylesheet, emoji_monochrome, font_files, background, grid, margins })
     }
 }
 
@@ -305,14 +354,15 @@ pub struct BoardRequest {
     #[pyo3(get)]
     run: Py<RunFacts>,
     chrome: Py<Chrome>,
+    formats: Vec<Format>,
 }
 
 #[pymethods]
 impl BoardRequest {
     #[new]
-    #[pyo3(signature = (board, *, run, chrome))]
-    fn new(board: Py<CompiledBoard>, run: Py<RunFacts>, chrome: Py<Chrome>) -> Self {
-        Self { board, run, chrome }
+    #[pyo3(signature = (board, *, run, chrome, formats = Vec::new()))]
+    fn new(board: Py<CompiledBoard>, run: Py<RunFacts>, chrome: Py<Chrome>, formats: Vec<Format>) -> Self {
+        Self { board, run, chrome, formats }
     }
 }
 
@@ -342,8 +392,13 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
         .detach(|| {
             host::check_presets(&board, &run_result)?;
             let mut facts = host::Facts::of(&board, styles, &resolved, nested, chrome.stylesheet.clone());
+            facts.chrome = engine::Chrome { background: chrome.background.clone(), grid: chrome.grid, margins: chrome.margins };
             let styles = std::mem::take(&mut facts.styles);
-            engine::render_board(&board, &styles, &run_result, book, &mut facts)
+            let mut rendered = engine::render_board(&board, &styles, &run_result, book, &mut facts)?;
+            if let Some(files) = &chrome.font_files {
+                rendered.svg = engine::embed::embed_fonts(&rendered.svg, chrome.emoji_monochrome, files)?;
+            }
+            Ok(rendered)
         })
         .map_err(|d| coded_error(py, &d))?;
     let diagnostics = rendered
@@ -364,7 +419,9 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
             json!({"x": r.x, "y": r.y, "width": r.width, "height": r.height}),
         );
     }
+    let documents = request.formats.iter().map(|format| py.detach(|| document(compiled, run.facts(), format, &rendered.y_rungs)).map_err(|d| coded_error(py, &d))).collect::<PyResult<Vec<_>>>()?;
     Ok(RenderedBoard {
+        documents,
         charts: Value::Object(rendered.charts.into_iter().map(|(key, svg)| (key, Value::String(svg))).collect()),
         svg: rendered.svg,
         diagnostics: Value::Array(diagnostics),
@@ -372,6 +429,36 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
         width: rendered.report.width,
         height: rendered.report.height,
     })
+}
+
+/// The document a render hands the host beside its picture, and the cap on the rows it embeds per query (head and tail kept, the
+/// record of what was dropped beside them). `Json` is the board as its layout nests it; `Yaml` carries the same tree for the host to write
+/// as board YAML; `Data` is the flat, name-keyed one; `Text` is the nested one with what a text or terminal host prints beside each chart.
+#[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
+#[derive(Clone)]
+pub enum Format {
+    Json { max_rows_per_query: usize },
+    Yaml { max_rows_per_query: usize },
+    Data { max_rows_per_query: usize },
+    Text { max_rows_per_query: usize },
+}
+
+/// `render_documents(board, run, format)`: the board as the document `format` names, over its run, with no drawing, so a board the engine
+/// cannot draw still has it. A host writes the text out (the `Yaml` tree it first reads as YAML).
+#[pyfunction]
+fn render_documents(py: Python<'_>, board: &Bound<'_, CompiledBoard>, run: &Bound<'_, RunFacts>, format: Format) -> PyResult<String> {
+    let compiled = &board.get().0;
+    let facts = run.get().facts();
+    py.detach(|| document(compiled, facts, &format, &Default::default())).map_err(|d| coded_error(py, &d))
+}
+
+/// The document `format` names, `y_rungs` being what a layout drew (none for a board that was not drawn).
+fn document(compiled: &normalize::CompiledBoard, facts: engine::host::RunFacts, format: &Format, y_rungs: &std::collections::BTreeMap<String, Vec<f64>>) -> Result<String, diagnostic::Diagnostic> {
+    match *format {
+        Format::Json { max_rows_per_query } | Format::Yaml { max_rows_per_query } => engine::documents::board(compiled, facts, max_rows_per_query),
+        Format::Data { max_rows_per_query } => engine::documents::data(compiled, facts, max_rows_per_query),
+        Format::Text { max_rows_per_query } => engine::documents::text(compiled, facts, max_rows_per_query, y_rungs),
+    }
 }
 
 /// One chart drawn in a cell: its own `<svg>`, that `<svg>`'s height and the chart's diagnostics
@@ -393,8 +480,8 @@ impl RenderedCell {
     }
 }
 
-/// `PreparedBoard(board, run, fonts, geo)`: one render's board and run, prepared once for every chart the host draws in a cell.
-/// `run` is the whole-board render's [`RunFacts`]; a `PreparedBoard` reads only the fields [`RunFacts`] lists, as each draw carries the rest. `geo` is the geo sources' JSON, `{source: {descriptor, document}}`.
+/// `PreparedBoard(board, run, fonts)`: one render's board and run, prepared once for every chart the host draws in a cell.
+/// `run` is the whole-board render's [`RunFacts`]; a `PreparedBoard` reads only the fields [`RunFacts`] lists, as each draw carries the rest.
 /// A refusal of the board raises `RenderDiagnosticError`; a wire text that is not `render_board`'s, a
 /// `ValueError`. The GIL is released while preparing.
 #[pyclass(frozen, module = "dbt_charts._engine")]
@@ -406,15 +493,15 @@ pub struct PreparedBoard {
 #[pymethods]
 impl PreparedBoard {
     #[new]
-    #[pyo3(signature = (board, run, fonts, geo))]
-    fn new(py: Python<'_>, board: &Bound<'_, CompiledBoard>, run: &Bound<'_, RunFacts>, fonts: Py<ShapedFonts>, geo: &str) -> PyResult<Self> {
+    #[pyo3(signature = (board, run, fonts))]
+    fn new(py: Python<'_>, board: &Bound<'_, CompiledBoard>, run: &Bound<'_, RunFacts>, fonts: Py<ShapedFonts>) -> PyResult<Self> {
         let (compiled, derived) = (&board.get().0, &board.get().1);
         let facts = run.get().facts();
         // `Ok` is the engine's diagnostic, `Err` a wire text that is the host's bug.
         let prepared = py.detach(|| -> Result<host::CellBoard, Result<diagnostic::Diagnostic, String>> {
             let (board, styles) = (derived.board(compiled).map_err(Ok)?, derived.styles(compiled).map_err(Ok)?);
             let board = host::widened(&board, &facts.derived_formats).map_err(Err)?.map_or(board, std::sync::Arc::new);
-            let board = host::CellBoard::new(compiled, board, styles, facts, geo).map_err(Err)?;
+            let board = host::CellBoard::new(compiled, board, styles, facts).map_err(Err)?;
             board.check_presets().map_err(Ok)?;
             Ok(board)
         });
@@ -467,17 +554,21 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RenderedBoard>()?;
     m.add_class::<Datasets>()?;
     m.add_class::<DataAsOf>()?;
+    m.add_class::<Format>()?;
     m.add_class::<LinkContext>()?;
     m.add_class::<DefaultView>()?;
     m.add_class::<Clock>()?;
     m.add_class::<Host>()?;
     m.add_class::<RunVariables>()?;
+    m.add_class::<QueryCut>()?;
     m.add_class::<RunFacts>()?;
+    m.add_class::<PageBackground>()?;
     m.add_class::<Chrome>()?;
     m.add_class::<BoardRequest>()?;
     m.add_class::<RenderedCell>()?;
     m.add_class::<PreparedBoard>()?;
     m.add_class::<ShapedFonts>()?;
     m.add_function(wrap_pyfunction!(load_shaped_fonts, m)?)?;
-    m.add_function(wrap_pyfunction!(render_board, m)?)
+    m.add_function(wrap_pyfunction!(render_board, m)?)?;
+    m.add_function(wrap_pyfunction!(render_documents, m)?)
 }

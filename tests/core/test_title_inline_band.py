@@ -65,7 +65,7 @@ _NESTED = """rows:
 def _svg(executor: Run, variables: dict[str, object] | None = None) -> str:
     """The board's SVG from the public render, which the router wraps the engine in."""
     rendered = render(
-        executor.ctx.board,
+        executor.board,
         executor.under(variables),
         executor.ledger,
         format="svg",

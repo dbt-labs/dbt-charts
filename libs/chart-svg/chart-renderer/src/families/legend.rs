@@ -612,7 +612,7 @@ impl SizeScale {
 
     /// The drawn mark AREA for `v` over `domain`: the value's place in the transformed domain,
     /// then linear onto the range. A zero-width domain maps to the range's middle
-    /// ([`unit_position`]). The engine's `layout::plot::points::size_area` ports this law.
+    /// ([`unit_position`]). The engine's `bind::bound::SizeScale::area` ports this law.
     pub fn area(self, (lo, hi): (f64, f64), v: f64) -> f64 {
         let transform = self.transform();
         let at = |x: f64| transform.apply(false, x);

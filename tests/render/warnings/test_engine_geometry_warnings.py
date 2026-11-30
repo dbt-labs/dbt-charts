@@ -342,3 +342,62 @@ def test_colliding_series_names_name_the_series_and_recommend_auto() -> None:
     assert diagnostic.path == "charts.c1.style.key.direct.position"
     assert "EMEA, APAC" in diagnostic.message
     assert diagnostic.fix is not None and "auto" in diagnostic.fix
+
+
+def _domain_ctx(layers: list[dict[str, Any]], params: dict[str, Any]) -> WarningContext:
+    chart = make_test_resolved_chart(
+        BarChart.model_validate(
+            {
+                "id": "c1",
+                "type": "bar",
+                "query_name": "q",
+                "x": "cat",
+                "y": "val",
+                "layers": layers,
+            }
+        ),
+        _ROWS,
+    )
+    return WarningContext(
+        board_spec=make_test_resolved_board(charts={"c1": chart}),
+        chart_results={"c1": _ROWS},
+        geometry_warnings={
+            "c1": {WARN_LAYER_DATA_OUTSIDE_DOMAIN.code: [{"chart_id": "c1", **params}]}
+        },
+    )
+
+
+def _domain_line(domain: list[float], position: str | None) -> dict[str, Any]:
+    axis: dict[str, Any] = {"scale": {"domain": domain}}
+    if position is not None:
+        axis["position"] = position
+    return {"type": "line", "y": "trend", "axis_y": axis}
+
+
+_CUT = {"layer_col": "trend", "data_min": 2.0, "data_max": 9.0, "lo": 0.0, "hi": 8.0}
+
+
+def test_a_cut_layer_on_its_own_scale_anchors_on_its_own_domain() -> None:
+    ctx = _domain_ctx([_domain_line([0, 8], "right")], _CUT)
+    diagnostic = _only(layer_data_outside_domain.detect(ctx))
+    assert diagnostic.path == "charts.c1.layers.0.axis_y.scale.domain"
+
+
+def test_a_layer_domain_on_the_shared_scale_is_never_the_anchor() -> None:
+    ctx = _domain_ctx([_domain_line([0, 8], None)], _CUT)
+    diagnostic = _only(layer_data_outside_domain.detect(ctx))
+    assert diagnostic.path == "charts.c1.style.axis_y.scale.continuous.domain"
+
+
+def test_two_layers_of_one_column_under_two_domains_are_two_findings() -> None:
+    ctx = _domain_ctx(
+        [_domain_line([0, 8], "right"), _domain_line([0, 9.5], "left")], _CUT
+    )
+    ctx.geometry_warnings["c1"][WARN_LAYER_DATA_OUTSIDE_DOMAIN.code].append(
+        {**_CUT, "chart_id": "c1", "hi": 9.5, "data_max": 12.0}
+    )
+    paths = [d.path for d in layer_data_outside_domain.detect(ctx)]
+    assert paths == [
+        "charts.c1.layers.0.axis_y.scale.domain",
+        "charts.c1.layers.1.axis_y.scale.domain",
+    ]

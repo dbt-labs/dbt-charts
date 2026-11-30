@@ -73,6 +73,7 @@ def test_dbt_jinja_resolves_to_the_dbt_target(
         sources=registry.sources,
         resolver=registry.resolver,
         dbt_context=registry.dbt_context,
+        board_sources={},
     )
 
     assert isinstance(resolved, DbtTargetSourceConfig)
@@ -93,6 +94,7 @@ def test_plain_sql_resolves_to_the_local_duckdb_warehouse(
         sources=registry.sources,
         resolver=registry.resolver,
         dbt_context=registry.dbt_context,
+        board_sources={},
     )
 
     assert resolved == DuckDBSourceConfig(type="duckdb", path=str(warehouse))
@@ -109,6 +111,7 @@ def test_plain_sql_with_no_local_warehouse_is_an_error(
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
 
     assert raised.value.code is ERR_DBT_PROJECT_NO_LOCAL_WAREHOUSE

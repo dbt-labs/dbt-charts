@@ -13,7 +13,7 @@ boundary ``core/AGENTS.md`` commits to — render as a pure function of
 
 **Deliberately absent**, because the post-resolve path does not use them:
 ``board``, ``link_schema`` and the other resolve-time reads. The resolve
-path takes ``ResolveDataProvider``, which adds them; ``QueryResults`` satisfies
+path takes ``ResolveDataProvider``, which adds them; ``DrawnResults`` satisfies
 it. ``render()`` collects its queries up front and reads ``QueryResults``, which
 never executes a query.
 
@@ -94,7 +94,7 @@ class ResolveDataProvider(ChartDataProvider, Protocol):
     """A ``ChartDataProvider`` plus the resolve-time context the board resolve
     path reads: the board's link settings, the schema and foreign keys auto-link
     needs (planned before render), and the dbt column formats lineage starts
-    from. ``QueryResults`` satisfies it."""
+    from. ``DrawnResults`` satisfies it."""
 
     @property
     def board(self) -> Board: ...

@@ -106,8 +106,32 @@ pub fn err_bar_duplicate_rows(chart_type: impl Into<Value>, chart_id: impl Into<
     Diagnostic::new(&codes::ERR_BAR_DUPLICATE_ROWS, [("chart_type", chart_type.into()), ("chart_id", chart_id.into()), ("field_list", field_list.into()), ("duplicate_preview", duplicate_preview.into())])
 }
 
+pub fn err_bar_grouped_time_support_table(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, [("chart_id", chart_id.into())])
+}
+
+pub fn err_bar_horizontal_top_axis_combo(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO, [("chart_id", chart_id.into())])
+}
+
+pub fn err_bar_layer_grouped_time_labels(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_LAYER_GROUPED_TIME_LABELS, [("chart_id", chart_id.into())])
+}
+
 pub fn err_bar_log_scale_not_supported(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_BAR_LOG_SCALE_NOT_SUPPORTED, [("chart_id", chart_id.into())])
+}
+
+pub fn err_bar_normalize_needs_color(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_NORMALIZE_NEEDS_COLOR, [("chart_id", chart_id.into())])
+}
+
+pub fn err_bar_normalize_no_share(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_NORMALIZE_NO_SHARE, [("chart_id", chart_id.into())])
+}
+
+pub fn err_bar_normalize_total_labels(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_BAR_NORMALIZE_TOTAL_LABELS, [("chart_id", chart_id.into())])
 }
 
 pub fn err_bar_overlap_continuous_axis(chart_id: impl Into<Value>, axis: impl Into<Value>) -> Diagnostic {
@@ -220,6 +244,10 @@ pub fn err_category_color_pin_conflict(field: impl Into<Value>, value: impl Into
 
 pub fn err_category_color_pin_duplicate(field: impl Into<Value>, first_value: impl Into<Value>, second_value: impl Into<Value>, color: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CATEGORY_COLOR_PIN_DUPLICATE, [("field", field.into()), ("first_value", first_value.into()), ("second_value", second_value.into()), ("color", color.into())])
+}
+
+pub fn err_chart_card_too_narrow(chart_id: impl Into<Value>, card_width: impl Into<Value>, min_width: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CHART_CARD_TOO_NARROW, [("chart_id", chart_id.into()), ("card_width", card_width.into()), ("min_width", min_width.into())])
 }
 
 pub fn err_chart_cell_type_mismatch(column: impl Into<Value>, declared: impl Into<Value>, value: impl Into<Value>) -> Diagnostic {
@@ -392,10 +420,6 @@ pub fn err_driver_platform_unsupported(driver: impl Into<Value>, arch: impl Into
 
 pub fn err_driver_too_large(url: impl Into<Value>, ceiling: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_DRIVER_TOO_LARGE, [("url", url.into()), ("ceiling", ceiling.into())])
-}
-
-pub fn err_duplicate_chart_id(chart_id: impl Into<Value>, format: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_DUPLICATE_CHART_ID, [("chart_id", chart_id.into()), ("format", format.into())])
 }
 
 pub fn err_duplicate_chart_name(name: impl Into<Value>, first: impl Into<Value>, second: impl Into<Value>) -> Diagnostic {
@@ -614,12 +638,28 @@ pub fn err_heatmap_color_no_values(field: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_HEATMAP_COLOR_NO_VALUES, [("field", field.into())])
 }
 
+pub fn err_heatmap_label_divides_unsupported(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_HEATMAP_LABEL_DIVIDES_UNSUPPORTED, [("chart_id", chart_id.into()), ("reason", reason.into())])
+}
+
 pub fn err_heatmap_sort_date_axes(sort_by: impl Into<Value>, x: impl Into<Value>, y: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_HEATMAP_SORT_DATE_AXES, [("sort_by", sort_by.into()), ("x", x.into()), ("y", y.into())])
 }
 
+pub fn err_heatmap_strip_key_unsupported(chart_id: impl Into<Value>, reason: impl Into<Value>, fix: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_HEATMAP_STRIP_KEY_UNSUPPORTED, [("chart_id", chart_id.into()), ("reason", reason.into()), ("fix", fix.into())])
+}
+
+pub fn err_heatmap_tints_no_ramp(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_HEATMAP_TINTS_NO_RAMP, [("chart_id", chart_id.into())])
+}
+
 pub fn err_histogram_axis_x_type(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_HISTOGRAM_AXIS_X_TYPE, [("chart_id", chart_id.into())])
+}
+
+pub fn err_histogram_log_scale_not_supported(chart_id: impl Into<Value>, axis: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_HISTOGRAM_LOG_SCALE_NOT_SUPPORTED, [("chart_id", chart_id.into()), ("axis", axis.into())])
 }
 
 pub fn err_histogram_non_numeric(chart_id: impl Into<Value>, field: impl Into<Value>, vl_type: impl Into<Value>) -> Diagnostic {
@@ -708,6 +748,10 @@ pub fn err_label_values_not_temporal(field: impl Into<Value>, cause: impl Into<V
 
 pub fn err_labels_anchor_unsupported(chart_id: impl Into<Value>, field_path: impl Into<Value>, r#where: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LABELS_ANCHOR_UNSUPPORTED, [("chart_id", chart_id.into()), ("field_path", field_path.into()), ("where", r#where.into())])
+}
+
+pub fn err_labels_expr_limit(what: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_LABELS_EXPR_LIMIT, [("what", what.into())])
 }
 
 pub fn err_labels_field_not_found(chart_id: impl Into<Value>, field: impl Into<Value>, source: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {
@@ -1124,6 +1168,38 @@ pub fn err_scale_domain_requires_continuous_x(chart_id: impl Into<Value>, vl_typ
 
 pub fn err_scale_type_scatter_only(chart_id: impl Into<Value>, chart_type: impl Into<Value>, axis: impl Into<Value>, scale_type: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_SCALE_TYPE_SCATTER_ONLY, [("chart_id", chart_id.into()), ("chart_type", chart_type.into()), ("axis", axis.into()), ("scale_type", scale_type.into())])
+}
+
+pub fn err_scatter_frame_axis(chart_id: impl Into<Value>, axis: impl Into<Value>, key: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_AXIS, [("chart_id", chart_id.into()), ("axis", axis.into()), ("key", key.into())])
+}
+
+pub fn err_scatter_frame_halo(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_HALO, [("chart_id", chart_id.into())])
+}
+
+pub fn err_scatter_frame_key(chart_id: impl Into<Value>, what: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_KEY, [("chart_id", chart_id.into()), ("what", what.into())])
+}
+
+pub fn err_scatter_frame_one_value(chart_id: impl Into<Value>, axis: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_ONE_VALUE, [("chart_id", chart_id.into()), ("axis", axis.into())])
+}
+
+pub fn err_scatter_frame_required(chart_id: impl Into<Value>, what: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_REQUIRED, [("chart_id", chart_id.into()), ("what", what.into())])
+}
+
+pub fn err_scatter_frame_scale(chart_id: impl Into<Value>, axis: impl Into<Value>, why: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_SCALE, [("chart_id", chart_id.into()), ("axis", axis.into()), ("why", why.into())])
+}
+
+pub fn err_scatter_frame_shape(chart_id: impl Into<Value>, what: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_SHAPE, [("chart_id", chart_id.into()), ("what", what.into())])
+}
+
+pub fn err_scatter_frame_symbols(chart_id: impl Into<Value>, why: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SCATTER_FRAME_SYMBOLS, [("chart_id", chart_id.into()), ("why", why.into())])
 }
 
 pub fn err_scatter_multi_y_not_numeric(chart_id: impl Into<Value>, y_field: impl Into<Value>) -> Diagnostic {
@@ -1846,8 +1922,8 @@ pub fn warn_point_map_out_of_projection(chart_id: impl Into<Value>, dropped_coun
     Diagnostic::new(&codes::WARN_POINT_MAP_OUT_OF_PROJECTION, [("chart_id", chart_id.into()), ("dropped_count", dropped_count.into()), ("total_count", total_count.into()), ("projection", projection.into())])
 }
 
-pub fn warn_query_result_truncated(subject: impl Into<Value>, reason: impl Into<Value>, kept_row_count: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_QUERY_RESULT_TRUNCATED, [("subject", subject.into()), ("reason", reason.into()), ("kept_row_count", kept_row_count.into())])
+pub fn warn_query_result_truncated(subject: impl Into<Value>, detail: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_QUERY_RESULT_TRUNCATED, [("subject", subject.into()), ("detail", detail.into())])
 }
 
 pub fn warn_query_returned_zero_rows(chart_id: impl Into<Value>) -> Diagnostic {

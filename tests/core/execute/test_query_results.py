@@ -35,9 +35,7 @@ def _collect(
     board = compile(f"title: T\nqueries:\n{queries or '  {}'}").board
     assert board is not None
     env = scripted_env(ScriptedBackend())
-    ctx = make_context(
-        board, plan_of(board, env, AT, all_queries=True), env, clock=lambda: AT
-    )
+    ctx = make_context(plan_of(board, env, AT, all_queries=True), env, clock=lambda: AT)
     ledger = Ledger(ages=[("cached", AT, Mock(), True)])
     return collect(ctx, ledger, Lookup(hits, (), {}), outcomes, VARS)
 

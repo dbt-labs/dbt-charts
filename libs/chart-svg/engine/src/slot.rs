@@ -111,7 +111,7 @@ pub(crate) struct Slot<'a> {
     /// The nested board that declares the chart, which its authored path starts from; a chart of
     /// the root has none.
     pub authored_in: Option<ItemId>,
-    /// A pie or donut whose own `width:` or `style:` `preferred_width` the author wrote: a statement
+    /// A chart whose own `width:` or `style:` `preferred_width` the author wrote: a statement
     /// about this one chart, which the hug never grows (`_chart_width_is_pinned`).
     pub width_pinned: bool,
     /// The card width whose tier picks the chart's title face, set when layout first asks the chart's height: the
@@ -120,8 +120,9 @@ pub(crate) struct Slot<'a> {
     title_width: Cell<Option<f64>>,
 }
 
-/// A pie in a closed tab, whose hug width grows to hold its plain title on one line (`_one_line_title_width`).
-pub(crate) struct ClosedPie<'a> {
+/// A mark chart in a closed tab, whose hug width grows to hold its plain title on one line (`_one_line_title_width`).
+pub(crate) struct ClosedTitled<'a> {
+    chart: &'a ModelChart,
     placed: &'a Style,
     body: &'a BoardBody,
     title: &'a str,
@@ -160,7 +161,7 @@ pub(crate) struct Slots<'a> {
     /// all its tabs.
     closed: BTreeMap<ItemId, Chart>,
     /// The unpinned pies in closed tabs whose plain title the hug widens them to hold: their style, title and board.
-    closed_pies: BTreeMap<ItemId, ClosedPie<'a>>,
+    closed_titled: BTreeMap<ItemId, ClosedTitled<'a>>,
     /// Each board's semantic heading level (`dispatch.py`'s `this_level`): the root's authored
     /// integer `style.title.level`, else the count of titled boards from the root down to it, itself
     /// included.
@@ -197,7 +198,7 @@ pub(crate) fn total_style(body: &BoardBody) -> Result<&Style, Diagnostic> {
 }
 
 pub(crate) fn plan<'a>(board: &'a Board, styles: &'a ChartStyles, bound: &'a bound::Board, reads_data: &'a BTreeMap<ItemId, ReadsData>, run: &RunResult, facts: &impl EngineFacts) -> Result<Slots<'a>, Diagnostic> {
-    let mut slots = Slots { by_placement: BTreeMap::new(), boards: BTreeMap::from([(ItemId::root(), &board.body)]), levels: BTreeMap::new(), drawn: bound.drawn(), closed: BTreeMap::new(), closed_pies: BTreeMap::new(), panes: BTreeMap::new(), styles, width_authored: board.width.is_some(), reads_data, controls: BTreeMap::new(), draws: layout::families::plot::DrawMemo::default() };
+    let mut slots = Slots { by_placement: BTreeMap::new(), boards: BTreeMap::from([(ItemId::root(), &board.body)]), levels: BTreeMap::new(), drawn: bound.drawn(), closed: BTreeMap::new(), closed_titled: BTreeMap::new(), panes: BTreeMap::new(), styles, width_authored: board.width.is_some(), reads_data, controls: BTreeMap::new(), draws: layout::families::plot::DrawMemo::default() };
     walk(&board.body, &ItemId::root(), 0, false, board, styles, bound, run, facts, &mut slots)?;
     Ok(slots)
 }
@@ -277,9 +278,9 @@ fn walk<'a>(
                 let chart = board.body.charts.get(id.as_str()).ok_or_else(|| diag::err_internal(format!("chart {id} is not in the board")))?;
                 let placed = styles.at(&placement.id)?;
                 out.closed.insert(placement.id.clone(), closed_chart(chart, placed, &placement.id, id)?);
-                let pinned = authored_width(chart).is_some() || styles.own_at(&placement.id)?.charts.pie.base.preferred_width.is_some();
-                if let (Some(title), false) = (pie_title(chart), out.width_authored || pinned) {
-                    out.closed_pies.insert(placement.id.clone(), ClosedPie { placed, body, title });
+                let pinned = own_width_pinned(chart, styles.own_at(&placement.id)?, styles.own_width_pinned.contains(&placement.id));
+                if let (Some(title), false) = (grown_title(chart), out.width_authored || pinned) {
+                    out.closed_titled.insert(placement.id.clone(), ClosedTitled { chart, placed, body, title });
                 }
             }
             LayoutItem::Chart { id, .. } => {
@@ -290,8 +291,10 @@ fn walk<'a>(
                 let mut slot = slot(body, chart, placed, own, &placement.id, id, drawn, facts.style(body)?)?;
                 slot.authored_in = styles.chart_boards.get(id).cloned();
                 slot.resolve_failed = run.chart_errors.contains_key(id);
+                // Production skips a shifted plot's re-render only where resolving it failed; one that resolves and then fails to draw keeps the row's shift inside its card.
+                slot.facts.absorbs &= !slot.resolve_failed;
                 slot.flat_export = run.env.flat_export;
-                slot.width_pinned = matches!(chart, ModelChart::Pie(_) | ModelChart::Donut(_)) && (authored_width(chart).is_some() || styles.own_at(&placement.id)?.charts.pie.base.preferred_width.is_some());
+                slot.width_pinned = own_width_pinned(chart, styles.own_at(&placement.id)?, styles.own_width_pinned.contains(&placement.id));
                 if let (ModelChart::Table(_), Ok(Family::Table(_))) = (chart, &drawn.family) {
                     let placed = bind::board::placement(board, styles, &placement.id, chart)?;
                     slot.canvas = Some(placed.canvas(&placed.own.charts.table.background, placed.scope())?);
@@ -372,7 +375,7 @@ fn closed_chart(chart: &ModelChart, placed: &Style, at: &ItemId, id: &ChartId) -
         },
     };
     let width = IntrinsicWidth { min: None, preferred: Some(preferred) };
-    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false })
+    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, estimate: None, absorbs: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false })
 }
 
 /// Whether a chart draws to the slot it is given (a plot, map or pie) and not to its content.
@@ -415,7 +418,6 @@ fn content_sized_type(chart: &ModelChart) -> bool {
 fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: Option<&'a StylePatch>, at: &ItemId, id: &ChartId, bound: &'a bound::Chart, style: &StylePatch) -> Result<Slot<'a>, Diagnostic> {
     let drawn = &bound.family;
     let failed = matches!(drawn, Err(_));
-    let at_render = matches!(drawn, Err(failure) if bind::checks::raised_at_render(&failure.diagnostic));
     let (preferred, content, table) = match chart {
         ModelChart::Kpi(_) => (Some(placed.charts.kpi.preferred_width), leaf(style.charts.kpi.default_height, "style.charts.kpi.default_height")?, false),
         ModelChart::Table(_) => (Some(placed.charts.table.preferred_width), leaf(style.charts.default_table_height, "style.charts.default_table_height")?, true),
@@ -439,21 +441,16 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         ModelChart::Histogram(_) if matches!(drawn, Ok(Family::Cartesian(_))) => (Some(placed.charts.histogram.cartesian.painted.base.preferred_width), 0.0, false),
         // A heatmap over no rows binds the cartesian "No results" card.
         ModelChart::Heatmap(_) if matches!(drawn, Ok(Family::Heatmap(_) | Family::Cartesian(_))) => (Some(placed.charts.heatmap.cartesian.painted.base.preferred_width), 0.0, false),
-        // An error production raises while it renders a plot is the card in the slot sizing gave the plot.
+        // A failed plot is the error card in a slot sized like any plot's, and the width hug counts it at its family's preferred
+        // width as production's measurer does (`config_chart_width` answers for every chart, a failed one included).
         // A template that fails to draw is the error card in the slot its aspect-ratio box sized.
-        ModelChart::Custom(_) if at_render || failed => (Some(placed.charts.preferred_width), 0.0, false),
-        ModelChart::Scatter(_) if at_render => (Some(placed.charts.scatter.cartesian.painted.base.preferred_width), 0.0, false),
-        ModelChart::Line(_) if at_render => (Some(placed.charts.line.cartesian.painted.base.preferred_width), 0.0, false),
-        ModelChart::Area(_) if at_render => (Some(placed.charts.area.cartesian.painted.base.preferred_width), 0.0, false),
-        ModelChart::Bar(_) if at_render => (Some(placed.charts.bar.cartesian.painted.base.preferred_width), 0.0, false),
-        ModelChart::Heatmap(_) if at_render => (Some(placed.charts.heatmap.cartesian.painted.base.preferred_width), 0.0, false),
-        // A failed plot is the error card in a slot sized like any plot's, on the board's width.
-        ModelChart::Scatter(_) if failed => (None, 0.0, false),
-        ModelChart::Bar(_) | ModelChart::Funnel(_) if failed => (None, 0.0, false),
-        ModelChart::Line(_) if failed => (None, 0.0, false),
-        ModelChart::Area(_) if failed => (None, 0.0, false),
-        ModelChart::Histogram(_) if failed => (None, 0.0, false),
-        ModelChart::Heatmap(_) if failed => (None, 0.0, false),
+        ModelChart::Custom(_) if failed => (Some(placed.charts.preferred_width), 0.0, false),
+        ModelChart::Scatter(_) if failed => (Some(placed.charts.scatter.cartesian.painted.base.preferred_width), 0.0, false),
+        ModelChart::Line(_) if failed => (Some(placed.charts.line.cartesian.painted.base.preferred_width), 0.0, false),
+        ModelChart::Area(_) if failed => (Some(placed.charts.area.cartesian.painted.base.preferred_width), 0.0, false),
+        ModelChart::Bar(_) | ModelChart::Funnel(_) if failed => (Some(placed.charts.bar.cartesian.painted.base.preferred_width), 0.0, false),
+        ModelChart::Histogram(_) if failed => (Some(placed.charts.histogram.cartesian.painted.base.preferred_width), 0.0, false),
+        ModelChart::Heatmap(_) if failed => (Some(placed.charts.heatmap.cartesian.painted.base.preferred_width), 0.0, false),
         // A failed spark_bar is the error card in its family's width, which every spark_bar placement
         // hugs, and its estimated height, read off the board's style: the resolved chart that would
         // carry the chart's own is what failed (`_unresolved_height`).
@@ -461,7 +458,8 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
             let titled = c.shared.title.as_ref().is_some_and(|title| !title.as_str().is_empty());
             (Some(placed.charts.spark_bar.preferred_width), spark_bar::estimated_height(&total_style(body)?.charts.spark_bar, titled), false)
         }
-        ModelChart::Geoshape(_) | ModelChart::Map(_) | ModelChart::PointMap(_) | ModelChart::BubbleMap(_) if failed => (None, 0.0, false),
+        ModelChart::Geoshape(_) | ModelChart::Map(_) if failed => (Some(placed.charts.geoshape.geo.base.preferred_width), 0.0, false),
+        ModelChart::PointMap(_) | ModelChart::BubbleMap(_) if failed => (Some(placed.charts.point_map.geo.base.preferred_width), 0.0, false),
         ModelChart::Geoshape(_) | ModelChart::Map(_) if matches!(drawn, Ok(Family::Geoshape(_))) => (Some(placed.charts.geoshape.geo.base.preferred_width), 0.0, false),
         ModelChart::PointMap(_) | ModelChart::BubbleMap(_) if matches!(drawn, Ok(Family::PointMap(_))) => (Some(placed.charts.point_map.geo.base.preferred_width), 0.0, false),
         // A custom chart has no family slot: it takes the board-wide `charts.preferred_width` (`preferred_chart_width`).
@@ -502,6 +500,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         }
         _ => None,
     };
+    let estimate = content + 2.0 * card_padding + padding.0 + padding.1;
     Ok(Slot {
         body,
         chart,
@@ -514,8 +513,8 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         subtitle: bound.subtitle.as_deref(),
         // kpi, table and callout draw to their content and take spare height only alone
         // (`NON_ASPECT_RATIO_TYPES`, `_takes_spare_height`).
-        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
-        estimate: content + 2.0 * card_padding + padding.0 + padding.1,
+        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
+        estimate,
         resolve_failed: false,
         flat_export: false,
         canvas: None,
@@ -942,8 +941,8 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         match self.slots.closed.get(at) {
             Some(closed) => {
                 let mut facts = closed.clone();
-                if let (Some(pie), Some(preferred)) = (self.slots.closed_pies.get(at), closed.intrinsic.preferred) {
-                    let grown = self.grown_pie_width(pie.placed, pie.body, pie.title, preferred)?;
+                if let (Some(pie), Some(preferred)) = (self.slots.closed_titled.get(at), closed.intrinsic.preferred) {
+                    let grown = self.grown_title_width(pie.chart, pie.placed, pie.body, pie.title, preferred)?;
                     facts.intrinsic.preferred = Some(grown);
                     facts.without_data.preferred = Some(grown);
                 }
@@ -955,13 +954,12 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
                 if let Some(width) = self.table_hug(at, slot)? {
                     facts.intrinsic.preferred = Some(width);
                 }
-                // An unpinned pie on a board with no `width:` widens until its plain title fits one line
+                // An unpinned mark chart on a board with no `width:` widens until its plain title fits one line
                 // (`config_chart_width`): the grown width can cross a title tier, which sets the title
                 // again, so it is grown a second time.
-                let pie = matches!(slot.chart, ModelChart::Pie(_) | ModelChart::Donut(_));
-                if pie && !self.slots.width_authored && !slot.width_pinned {
-                    if let (Some(preferred), Some(title)) = (facts.intrinsic.preferred, pie_title(slot.chart)) {
-                        let grown = self.grown_pie_width(slot.placed, slot.body, title, preferred)?;
+                if !self.slots.width_authored && !slot.width_pinned {
+                    if let (Some(preferred), Some(title)) = (facts.intrinsic.preferred, grown_title(slot.chart)) {
+                        let grown = self.grown_title_width(slot.chart, slot.placed, slot.body, title, preferred)?;
                         facts.intrinsic.preferred = Some(grown);
                         facts.without_data.preferred = Some(grown);
                     }
@@ -993,14 +991,62 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
     }
 }
 
-/// A pie's or donut's authored title when it is plain text: a templated one has none to measure before
-/// a render, so it never widens the hug.
-fn pie_title(chart: &ModelChart) -> Option<&str> {
-    let title = match chart {
-        ModelChart::Pie(c) | ModelChart::Donut(c) => c.radial.shared.title.as_ref()?.as_str(),
+/// The authored title of a chart that paints marks (`PAINTS_MARKS`) when it is plain text: a templated one has none to
+/// measure before a render, so it never widens the hug.
+fn grown_title(chart: &ModelChart) -> Option<&str> {
+    let shared = match chart {
+        ModelChart::Scatter(c) => &c.cartesian.shared,
+        ModelChart::Bar(c) | ModelChart::Histogram(c) | ModelChart::Funnel(c) => &c.cartesian.shared,
+        ModelChart::Line(c) => &c.cartesian.shared,
+        ModelChart::Area(c) => &c.cartesian.shared,
+        ModelChart::Heatmap(c) => &c.cartesian.shared,
+        ModelChart::Pie(c) | ModelChart::Donut(c) => &c.radial.shared,
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => &c.geo.shared,
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => &c.geo.shared,
         _ => return None,
     };
+    let title = shared.title.as_ref()?.as_str();
     (!title.is_empty() && !title.contains("{{") && !title.contains("{%")).then_some(title)
+}
+
+/// Whether the author wrote this chart's own `width:` or the family's `preferred_width` on its own `style:`: a
+/// statement about this one chart, which the hug never grows (`_chart_width_is_pinned`).
+fn own_width_pinned(chart: &ModelChart, own: &StylePatch, authored_funnel_pin: bool) -> bool {
+    let charts = &own.charts;
+    let styled = match chart {
+        ModelChart::Pie(_) | ModelChart::Donut(_) => charts.pie.base.preferred_width.is_some(),
+        ModelChart::Scatter(_) => charts.scatter.cartesian.painted.base.preferred_width.is_some(),
+        // A histogram's own `style:` is folded into the bar slot (`bind::style::Tiers::of`).
+        ModelChart::Bar(_) | ModelChart::Histogram(_) => charts.bar.cartesian.painted.base.preferred_width.is_some(),
+        // A funnel's own tier holds its whole recipe (`funnel_scope`), so a set `preferred_width` there says nothing of the author:
+        // read the chart's own `style:` before the recipe is folded under it.
+        ModelChart::Funnel(_) => false,
+        ModelChart::Line(_) => charts.line.cartesian.painted.base.preferred_width.is_some(),
+        ModelChart::Area(_) => charts.area.cartesian.painted.base.preferred_width.is_some(),
+        ModelChart::Heatmap(_) => charts.heatmap.cartesian.painted.base.preferred_width.is_some(),
+        ModelChart::Geoshape(_) | ModelChart::Map(_) => charts.geoshape.geo.base.preferred_width.is_some(),
+        ModelChart::PointMap(_) | ModelChart::BubbleMap(_) => charts.point_map.geo.base.preferred_width.is_some(),
+        _ => false,
+    };
+    styled || authored_funnel_pin || authored_width(chart).is_some()
+}
+
+/// The family's own side padding, which its card keeps beside the title (`getattr(ctx, slot).padding`).
+fn side_padding(chart: &ModelChart, placed: &Style) -> Option<f64> {
+    let charts = &placed.charts;
+    let padding = match chart {
+        ModelChart::Pie(_) | ModelChart::Donut(_) => &charts.pie.base.padding,
+        ModelChart::Scatter(_) => &charts.scatter.cartesian.painted.base.padding,
+        ModelChart::Bar(_) | ModelChart::Funnel(_) => &charts.bar.cartesian.painted.base.padding,
+        ModelChart::Histogram(_) => &charts.histogram.cartesian.painted.base.padding,
+        ModelChart::Line(_) => &charts.line.cartesian.painted.base.padding,
+        ModelChart::Area(_) => &charts.area.cartesian.painted.base.padding,
+        ModelChart::Heatmap(_) => &charts.heatmap.cartesian.painted.base.padding,
+        ModelChart::Geoshape(_) | ModelChart::Map(_) => &charts.geoshape.geo.base.padding,
+        ModelChart::PointMap(_) | ModelChart::BubbleMap(_) => &charts.point_map.geo.base.padding,
+        _ => return None,
+    };
+    Some(padding.left + padding.right)
 }
 
 /// `board.layout.items`: whether the board's authored layout holds any item, drawn or hidden
@@ -1020,11 +1066,11 @@ pub(crate) fn layout_has_items(layout: &board_model::board::Layout) -> bool {
 }
 
 impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
-    /// An unpinned pie's hug width grown to hold its plain `title` on one line (`config_chart_width`): the grown width
+    /// An unpinned mark chart's hug width grown to hold its plain `title` on one line (`config_chart_width`): the grown width
     /// can cross a title tier, which sets the title again, so it is grown a second time.
-    fn grown_pie_width(&self, placed: &Style, body: &BoardBody, title: &str, preferred: f64) -> Result<f64, Diagnostic> {
-        let padding = &placed.charts.pie.base.padding;
-        let chrome = 2.0 * leaf(self.facts.style(body)?.frame.card_padding, "style.frame.card_padding")? + padding.left + padding.right;
+    fn grown_title_width(&self, chart: &ModelChart, placed: &Style, body: &BoardBody, title: &str, preferred: f64) -> Result<f64, Diagnostic> {
+        let side = side_padding(chart, placed).ok_or_else(|| diag::err_internal("a chart whose title grows its hug has a family padding"))?;
+        let chrome = 2.0 * leaf(self.facts.style(body)?.frame.card_padding, "style.frame.card_padding")? + side;
         let need = |width: f64| layout::title::one_line_title_width(placed, &placed.charts.title, title, width, chrome, self.book);
         let grown = preferred.max(need(preferred)?);
         Ok(if grown > preferred { grown.max(need(grown)?) } else { grown })
@@ -1166,9 +1212,11 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let frame = plot_frame(slot)?;
                 let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
                 let key = (chart.id.clone(), width.to_bits());
+                let card = heatmap_card(slot, heat, card_padding, 0)?;
                 let height = match self.natural_heights.get(&key) {
                     Some(&first) => first.max(plot_height(frame, 0.0, card_padding, width)?),
-                    None => natural_pass(&heatmap_card(slot, heat, card_padding, 0)?, width, self.book)?,
+                    None if card.boxed_at_natural_estimate(width) => natural_pass(&card, width, self.book)?.max(plot_height(frame, 0.0, card_padding, width)?),
+                    None => natural_pass(&card, width, self.book)?,
                 };
                 self.natural_heights.insert(key, height);
                 let (left, right, top) = (card_padding + frame.padding.left, card_padding + frame.padding.right, card_padding + frame.padding.top);

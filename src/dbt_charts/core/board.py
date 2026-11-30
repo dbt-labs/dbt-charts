@@ -44,7 +44,7 @@ from dbt_charts.core.compile.config import (
     resolve_max_template_output_bytes,
 )
 from dbt_charts.core.compile.engine import (
-    engine_compile,
+    engine_compile_board,
     refusal_diagnostics,
 )
 from dbt_charts.core.compile.errors import CompilationError
@@ -74,7 +74,7 @@ from dbt_charts.core.execute.lookup import (
     warehouse_cache_hit_ats,
 )
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
-from dbt_charts.core.execute.plan_names import plan_key
+from dbt_charts.core.execute.plan_names import document_keys, plan_key
 from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.execute.planned import Planned, plan_board
 from dbt_charts.core.execute.query_results import execute
@@ -102,9 +102,9 @@ from dbt_charts.core.dbt_ref_check import check_manifest_refs
 from dbt_charts.core.link_targets import check_link_targets
 from dbt_charts.core.render import RenderError, render
 from dbt_charts.core.render.board_links import LinkContext
-from dbt_charts.core.render.board_to_dict import NO_ROW_CAP
 from dbt_charts.core.render.dir_context import eager_values, lazy_dir_context
 from dbt_charts.core.render.renderer import EVERY_TAB_FORMATS, prefetch_tab_queries
+from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render_format import RenderFormat
 from dbt_charts.core.session_time_zone_check import check_session_time_zones
 
@@ -335,6 +335,13 @@ def _compile_failed(
     )
 
 
+def _focus(chart: str | None, item: int | None) -> _engine.Focus | None:
+    """The one chart or top-level layout item a render draws alone, if either."""
+    if chart is not None:
+        return _engine.Focus.Chart(chart)
+    return None if item is None else _engine.Focus.Item(item)
+
+
 def plan_for_board(
     board: BoardFile,
     project: Project,
@@ -347,14 +354,14 @@ def plan_for_board(
     all_queries: bool = False,
     sources: ProjectSourcesConfig | None = None,
     markdown_metadata_table: bool = False,
-    chart_focus: str | None = None,
+    focus: _engine.Focus | None = None,
 ) -> Planned:
     """The engine's compile of *board* and its plan under the caller's values.
 
-    *chart_focus* is the one chart the caller draws alone: the engine compiles the board narrowed to it
-    (`focus_on_chart`). A chart the engine cannot narrow to (one a nested board declares, or reading a
-    variable one declares) is compiled with the whole board, and the plan stays restricted to it, which
-    the router sends to the current renderer.
+    *focus* is the one chart or top-level layout item (a markdown fence) the caller draws alone: the engine
+    compiles the board narrowed to it (`focus_on_chart`, `focus_on_item`). One the engine cannot narrow to (a
+    chart a nested board declares, or reading a variable one declares) is compiled with the whole board, and
+    the plan stays restricted to it, which the router sends to the current renderer.
 
     *sources* is the registry to compile against when the caller connects (``env_sources``); the
     plan carries it.
@@ -362,26 +369,20 @@ def plan_for_board(
     Raises ``_engine.CompileError`` when the engine refuses the board and
     ``ExecutionError`` when it refuses the values."""
 
-    def compile_board(focus: str | None) -> _engine.CompiledBoard:
-        return engine_compile(
-            board.path,
-            board.named,
-            board.content,
-            # A board with no location names no project: the caller's is the one it compiles against.
-            project if board.path is None else None,
+    def compile_board(narrowed_to: _engine.Focus | None) -> _engine.CompiledBoard:
+        return engine_compile_board(
+            board,
+            project,
             sources=sources,
-            # Where a pathless board's relative references resolve, as the Python compile anchored
-            # them: at the boards directory.
-            anchor=CHARTS_SUBDIR,
             markdown_metadata_table=markdown_metadata_table,
-            chart_focus=focus,
+            focus=narrowed_to,
         )
 
-    narrowed = chart_focus is not None
+    narrowed = focus is not None
     try:
-        compiled = compile_board(chart_focus)
+        compiled = compile_board(focus)
     except _engine.CompileError as refusal:
-        if chart_focus is None or any(
+        if not narrowed or any(
             d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics
         ):
             raise
@@ -395,10 +396,13 @@ def plan_for_board(
             now=now,
             strict=strict,
             active_tab_only=active_tab_only,
-            only_charts=only_charts,
+            only_charts=None
+            if isinstance(focus, _engine.Focus.Item) and narrowed
+            else only_charts,
             all_queries=all_queries,
         ),
         None if narrowed else only_charts,
+        focus.index if narrowed and isinstance(focus, _engine.Focus.Item) else None,
     )
 
 
@@ -491,7 +495,6 @@ def prefetch_dashboard(
             sources=env_sources(env),
         )
         ctx = make_context(
-            result.board,
             every_tab,
             env,
             result_cache=result_cache,
@@ -550,14 +553,13 @@ def window_dashboard(
             raise CompilationError(
                 "; ".join(d.message for d in refusal_diagnostics(refusal))
             ) from refusal
-        key = plan_key(planned.plan, compiled, query_name)
+        key = plan_key(planned.plan, document_keys(planned.compiled), query_name)
         if key is None:
             raise WindowError(
                 f"No query {query_name!r} in this board's plan "
                 f"(queries: {sorted(planned.plan['queries'])})."
             )
         ctx = make_context(
-            compiled,
             planned,
             env,
             result_cache=result_cache,
@@ -585,6 +587,7 @@ def render_dashboard(
     *,
     chart: str | None = None,
     only_charts: list[str] | None = None,
+    item: int | None = None,
     project: Project,
     env: ExecEnv | None = None,
     format: str = "json",
@@ -723,7 +726,7 @@ def render_dashboard(
             only_charts=[chart] if chart is not None else only_charts,
             sources=env_sources(env),
             markdown_metadata_table=markdown_metadata_table,
-            chart_focus=chart,
+            focus=_focus(chart, item),
         )
 
     alongside: AbstractContextManager[tuple[CompileResult, Callable[[], Planned]]]
@@ -828,7 +831,6 @@ def render_dashboard(
             )
         # A stored board's file slug goes on every cache entry it writes.
         ctx = make_context(
-            compiled_board,
             planned,
             env,
             use_cache=use_cache,
@@ -853,7 +855,7 @@ def render_dashboard(
                 only_charts=[chart] if chart is not None else only_charts,
                 sources=env_sources(env),
                 markdown_metadata_table=markdown_metadata_table,
-                chart_focus=chart,
+                focus=_focus(chart, item),
             )
             default_view_ctx = dataclasses.replace(
                 ctx, plan=default_planned.plan, compiled=default_planned.compiled

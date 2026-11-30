@@ -6,6 +6,7 @@ These tests verify the executor works correctly with the new architecture.
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -31,24 +32,8 @@ class TestExecutorBasic:
         Building one implicitly from cwd silently couples query execution to
         the process working directory; the entry point owns that decision.
         """
-        result = compile(
-            """
-title: Test
-queries:
-  q:
-    sql: SELECT 1 as v
-    source: s
-charts:
-  c:
-    query: q
-    type: kpi
-    value: v
-rows:
-  - c
-"""
-        )
         with pytest.raises(TypeError, match="env"):
-            make_context(result.board)  # type: ignore[call-arg]
+            make_context(Mock())  # type: ignore[call-arg]
 
     def test_executor_query_lookup(self):
         """Test executor resolves queries via execute_query with a mock adapter."""
@@ -581,8 +566,9 @@ rows:
             {"region": "North"},
             all_queries=True,
         )
+        executor.board = edited
         executor.ctx = replace(
-            executor.ctx, board=edited, plan=planned.plan, compiled=planned.compiled
+            executor.ctx, plan=planned.plan, compiled=planned.compiled
         )
 
         # Second call - should NOT use cache because SQL changed

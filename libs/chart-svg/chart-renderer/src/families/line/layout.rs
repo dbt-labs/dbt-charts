@@ -7212,7 +7212,7 @@ pub(super) fn fit(
             (0.0, plot_h),
             rail_pane_w,
             (&sl.font_family, sl.font_size, &sl.font_weight, &sl.font_style),
-            fonts,
+            |text, size| ::layout::chrome::font::measure_at_css_weight(fonts, text, &sl.font_family, size, &sl.font_weight),
         )?);
         Some(Node::group(Role::Chrome, Attrs::new(), rail).translate(rail_x, group_y))
     } else {

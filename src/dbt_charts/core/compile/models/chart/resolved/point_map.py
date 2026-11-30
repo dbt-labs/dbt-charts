@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from dbt_charts.core.compile.models.style.resolved import ResolvedPointMapStyle
 
@@ -53,6 +53,10 @@ class ResolvedPointMapChart(_GeoResolvedChartFields, _PatternResolvedFields):
     basemap_geo_url: str | None = Field(
         default=None,
         description="Resolved background geo data URL; None = no background layer.",
+    )
+    basemap_engine_source: dict[str, JsonValue] | None = Field(
+        default=None,
+        description="The engine's descriptor of the background layer's source, baked from the registry at resolve; None = no background layer.",
     )
     basemap_source_name: str = Field(
         default="",

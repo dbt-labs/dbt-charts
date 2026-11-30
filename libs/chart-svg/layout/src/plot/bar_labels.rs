@@ -615,7 +615,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
         let left = spot.x + text_ink::left(width, spot.align());
         let top = spot.y + text_ink::rise(layer.size, spot.baseline);
         let ink = Bounds { x1: left, y1: top, x2: left + width, y2: top + layer.size };
-        placed.push(Placed { site, spot, side, ink: Some(ink), blank, extent, ends, inner_segment });
+        placed.push(Placed { site, spot, side, ink: (!label.off_chart).then_some(ink), blank, extent, ends, inner_segment });
     }
     // A genuine-zero layer whose every label is blank at this size moves nothing.
     if layer.kind == LabelKind::Zero && placed.iter().all(|label| label.blank) {

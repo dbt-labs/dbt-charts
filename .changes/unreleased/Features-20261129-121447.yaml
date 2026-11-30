@@ -1,0 +1,3 @@
+kind: Features
+body: 'A scatter with frame: range draws its series symbols under a key, and says what to change for each setting it cannot draw.'
+time: 2026-11-29T12:14:47.210002659Z

@@ -43,6 +43,7 @@ pub mod support_table;
 pub mod support_table_columns;
 pub mod tear;
 pub mod top_rail;
+pub mod off_chart;
 pub mod torn_outlier;
 pub mod tilt;
 pub mod time_axis;

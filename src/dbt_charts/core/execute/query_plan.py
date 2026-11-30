@@ -92,11 +92,16 @@ class ChartQueries(TypedDict):
 
 class VariableQueries(TypedDict):
     """The plan keys of a variable's `query:`, `options.query:` and `enabled:` probe query, each
-    null when it has none."""
+    null when it has none, and what a query binding it needs of its declaration."""
 
     query: str | None
     options: str | None
     enabled: str | None
+    #: A select, radio or multiselect with no `data_type`: a query binding it takes the value's
+    #: type from the column `options` declares.
+    untyped_choice: bool
+    #: The `options.column` the variable authors.
+    options_column: str | None
 
 
 class QueryPlan(TypedDict):
@@ -118,6 +123,10 @@ class QueryPlan(TypedDict):
     chart_queries: dict[str, ChartQueries]
     #: By variable name, for the variables the plan shows; keys are those of `queries`.
     variable_queries: dict[str, VariableQueries]
+    #: The query keys whose rows under the variables' defaults a render also needs, in the
+    #: order met: a shown chart's own query when the chart can take category colors or reads
+    #: a variable.
+    default_view: list[str]
     queries: dict[str, PlannedQuery]
     variables: PlanVariables
     sources: PlanSources

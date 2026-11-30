@@ -318,6 +318,7 @@ class TestSourceLessQueriesOnALakeComputeTarget:
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
         assert resolved is not None
         assert resolved.type == "lakecompute"

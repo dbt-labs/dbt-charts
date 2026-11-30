@@ -9,7 +9,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dbt_charts import _engine
 from dbt_charts.agent_api.describe import VariableDescription, describe_variables
 from dbt_charts.agent_api.query import BoardFailure, load_board
 from dbt_charts.agent_api.search import (
@@ -18,9 +17,7 @@ from dbt_charts.agent_api.search import (
     brief as _brief,
     search_boards_hits,
 )
-from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.compile.engine import refusal_diagnostics
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, SqlQuery
+from dbt_charts.core.compile.document import DocumentQuery
 from dbt_charts.core.constants.find_queries import (
     CACHED_WINDOW_DAYS,
     INLINE_ROW_BUDGET,
@@ -34,10 +31,11 @@ from dbt_charts.core.execute.cache_backend import (
     CacheUser,
     QueryResultCache,
 )
-from dbt_charts.core.execute.duckdb_cache import compute_relevant_variables
+from dbt_charts.core.execute.duckdb_cache import relevant_to
 from dbt_charts.core.execute.env import ExecEnv
-from dbt_charts.core.execute.plan import make_context, plan, utc_now
+from dbt_charts.core.execute.plan import make_context, plan
 from dbt_charts.core.execute.plan_reader import plan_variables
+from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.project import Project, board_identity
 from dbt_charts.core.validate import normalize_data_for_json
 
@@ -181,9 +179,16 @@ def _inline_rows(
     return normalize_data_for_json(hit.rows) if hit is not None else None
 
 
+def _dependencies(plan: QueryPlan, key: str) -> list[str]:
+    """The variables a query's rows depend on; a query nothing reads has none."""
+    entry = plan["queries"].get(key)
+    return entry["variable_dependencies"] if entry and entry["type"] == "sql" else []
+
+
 def _query_answer(
     name: str,
-    query: AnyQuery,
+    query: DocumentQuery,
+    dependencies: list[str],
     slug: str,
     board_path: str,
     cache: BrowsableResultCache | None,
@@ -200,7 +205,7 @@ def _query_answer(
     # default slice can match.
     mine = [e for e in entries if user in e.used_by and e.key[:2] == current]
     window_start = now - timedelta(days=CACHED_WINDOW_DAYS)
-    default_slice = _json_normal(compute_relevant_variables(query, default_variables))
+    default_slice = _json_normal(relevant_to(dependencies, default_variables))
     # sorted() is stable: the default slice moves up, the rest stay newest first.
     recent = sorted(
         (e for e in mine if e.written_at >= window_start),
@@ -208,8 +213,8 @@ def _query_answer(
     )[:MAX_CACHED_VARIANTS]
     return QueryAnswer(
         name=name,
-        notes=_brief(query.notes) if query.notes else None,
-        source=query.source if isinstance(query, SqlQuery) else None,
+        notes=_brief(query["notes"]) if query["notes"] else None,
+        source=query["source"] if query["type"] == "sql" else None,
         columns=mine[0].columns if mine else None,
         cached=[
             CachedSlice(
@@ -270,30 +275,22 @@ def _board_answer(
     board = loaded.board
     now = datetime.now(UTC)
     try:
-        board_plan = plan_for_board(
-            loaded.board_file,
-            project,
-            {},
-            None,
-            utc_now(),
-            strict=True,
-            active_tab_only=False,
-            all_queries=True,
-        )
-    except _engine.CompileError as refusal:
-        errors = [d.message for d in refusal_diagnostics(refusal, hit.file_path)]
-        return BoardAnswer(**shown, variables=[], queries=[], errors=errors)
+        board_plan = loaded.plan({})
     except ExecutionError as exc:
         return BoardAnswer(**shown, variables=[], queries=[], errors=[str(exc)])
     defaults = plan_variables(board_plan.plan)
     slug = board_identity(hit.file_path)
-    # Synthetic queries (`_inline_query_*`, `_var_options_*`) have no
-    # `{{ queries.<name> }}` form, so SQL could not reach them.
-    named = [(n, q) for n, q in loaded.all_queries.items() if not n.startswith("_")]
+    # Synthetic queries (`_inline_query_*`, `_var_options_*`) and another file's
+    # (`<file>#<name>`) have no `{{ queries.<name> }}` form, so SQL could not reach them.
+    named = [
+        (n, q)
+        for n, q in loaded.queries.items()
+        if not n.startswith("_") and q["origin"] != "file"
+    ]
     # With no cache there are no entries, so no key to match them against.
     current: dict[str, tuple[str, str]] = {}
     if cache is not None:
-        ctx = make_context(board, board_plan, env)
+        ctx = make_context(board_plan, env)
         try:
             # A query nothing places or reads, a values one, is not in the plan and has no key.
             current = {
@@ -312,6 +309,7 @@ def _board_answer(
             _query_answer(
                 name,
                 query,
+                _dependencies(board_plan.plan, query["key"]),
                 slug,
                 hit.board_path,
                 cache,

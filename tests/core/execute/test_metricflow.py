@@ -186,7 +186,6 @@ def _run(
         registry,
         result.board.queries["q"],
         variables or {},
-        board=result.board,
         query_name="q",
     )
 
@@ -372,6 +371,7 @@ def test_the_layer_is_reused_while_the_bundle_is_unchanged(
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
         assert source is not None
         return semantic_layer(registry.project, source)

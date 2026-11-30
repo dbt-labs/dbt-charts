@@ -1,0 +1,3 @@
+kind: Features
+body: 'A scatter that sets series_symbols or a point halo without frame: range now says to set the frame or remove them.'
+time: 2026-11-29T18:00:00.000000000Z

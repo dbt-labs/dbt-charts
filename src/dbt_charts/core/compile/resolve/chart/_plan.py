@@ -70,6 +70,7 @@ from dbt_charts.core.compile.resolve.style.inherit_resolver import merge_unset
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_AXIS_DOMAIN_NOT_NUMBERS,
     ERR_DOMAIN_OPEN_END_UNSUPPORTED,
+    ERR_HISTOGRAM_LOG_SCALE_NOT_SUPPORTED,
     ERR_SCALE_TYPE_SCATTER_ONLY,
 )
 
@@ -251,6 +252,7 @@ def plan_cartesian(
         leave_auto_format=leave_auto_format,
     )
     _reject_bent_scale_off_scatter(normalized.id, normalized.type, baked)
+    _reject_log_scale_on_histogram(normalized.id, normalized.type, baked)
     _reject_unfitted_open_domain(normalized.id, normalized.type, baked)
     _reject_text_scatter_y_domain(normalized.id, normalized.type, baked)
     if horizontal is not None:
@@ -357,6 +359,22 @@ def _reject_bent_scale_off_scatter(
                 chart_type=chart_type,
                 axis=axis,
                 scale_type=continuous.type,
+            )
+
+
+def _reject_log_scale_on_histogram(
+    chart_id: str, chart_type: str, baked: BakedCartesianAxes
+) -> None:
+    """Raise when a histogram authors a log axis, which it would draw linear."""
+    if chart_type != "histogram":
+        return
+    for axis, style in (("axis_x", baked.x.style), ("axis_y", baked.y.style)):
+        continuous = style.scale.continuous if style.scale is not None else None
+        if continuous is not None and continuous.type == "log":
+            raise CompilationError.from_code(
+                ERR_HISTOGRAM_LOG_SCALE_NOT_SUPPORTED,
+                chart_id=chart_id,
+                axis=axis,
             )
 
 

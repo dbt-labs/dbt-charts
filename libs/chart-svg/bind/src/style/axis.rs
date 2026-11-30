@@ -55,7 +55,7 @@ pub enum AxisRung<'a> {
     /// `board.axis`, the total slot.
     Total(&'a BaseAxisStyle),
     /// The format the axis column's query declares.
-    Column(&'a FormatSpec),
+    Column(std::borrow::Cow<'a, FormatSpec>),
 }
 
 /// A rung and how it reads `null`. The chart's and the family's patches state it: a `null`
@@ -135,7 +135,7 @@ impl<'a> AxisRung<'a> {
             AxisRung::Quantitative(p) => p.base.labels.format.as_ref(),
             AxisRung::Band(p) => p.base.labels.format.as_ref(),
             AxisRung::Total(t) => absent(&t.labels.format),
-            AxisRung::Column(f) => Tri::Value(f),
+            AxisRung::Column(f) => Tri::Value(f.as_ref()),
         }
     }
 
@@ -304,7 +304,6 @@ impl<'a> AxisRung<'a> {
         let AxisRung::X(p) = self else { return None };
         [
             ("type", !reads_x_type && !matches!(p.r#type, Tri::Unset)),
-            ("type: nominal", matches!(&p.r#type, Tri::Value(Engine::Value(XAxisType::Nominal)))),
             ("ticks.time_unit", !reads_time_leaves && !matches!(p.ticks.time_unit, Tri::Unset)),
             ("labels.time_unit", !reads_time_leaves && !matches!(p.labels.time_unit, Tri::Unset)),
             ("labels.values", !reads_time_leaves && !matches!(p.labels.values, Tri::Unset)),
@@ -509,9 +508,9 @@ impl<'a> Scale<'a> {
         }
     }
 
-    fn unwalked_leaf(&self, reads_value_leaves: bool, reads_values: bool, reads_dates: bool) -> Option<&'static str> {
+    fn unwalked_leaf(&self, reads_value_leaves: bool, reads_values: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
         let reads_nice = reads_value_leaves;
-        let padded = |padding: Option<&f64>| padding.is_some_and(|p| *p != 0.0);
+        let padded = |padding: Option<&f64>| !reads_padding && padding.is_some_and(|p| *p != 0.0);
         match self {
             Scale::Patch(p, x_reverse) => [
                 ("scale.round", !matches!(p.round, Tri::Unset)),
@@ -595,6 +594,8 @@ pub struct AxisLadder<'a> {
     /// The axis belongs to a horizontal bar, whose category axis (`axis_x`) stands on a left or right edge and whose value axis
     /// (`axis_y`) runs along the top or bottom.
     pub(crate) horizontal_bar: bool,
+    /// The domain an outlier's tear bakes onto the axis (`_bake_measure_domain`): it seats only the ends the author left open.
+    baked_domain: Option<[DomainBound; 2]>,
 }
 
 impl<'a> AxisLadder<'a> {
@@ -612,7 +613,7 @@ impl<'a> AxisLadder<'a> {
         axis: AxisName,
         channel: ChannelType,
         tiers: &Tiers<'a>,
-        column_format: Option<&'a FormatSpec>,
+        column_format: Option<std::borrow::Cow<'a, FormatSpec>>,
         temporal_band: bool,
     ) -> Result<Self, Diagnostic> {
         let board = &tiers.charts;
@@ -655,6 +656,7 @@ impl<'a> AxisLadder<'a> {
             rungs: Ladder::new(rungs),
             ignores_visibility: false,
             horizontal_bar: false,
+            baked_domain: None,
         })
     }
 
@@ -662,15 +664,20 @@ impl<'a> AxisLadder<'a> {
         self.rungs.walk(|layer| layer.format_field(&select))
     }
 
-    /// The format the chart's own `axis_y` sets, alone: `auto` is the default, not a choice, and no
+    /// The format the chart's own `axis_x` or `axis_y` sets, alone: `auto` is the default, not a choice, and no
     /// other rung of the cascade speaks (`_measure_tooltip_format` reads `primary.axis_y`).
-    pub fn own_axis_y_format(tiers: &Tiers<'a>) -> Option<AuthoredFormat> {
+    pub fn own_axis_format(axis: AxisName, tiers: &Tiers<'a>) -> Option<AuthoredFormat> {
+        let rung = match axis {
+            AxisName::X => AxisRung::X(tiers.own.axis_x?),
+            AxisName::Y => AxisRung::Y(tiers.own.axis_y?),
+        };
         let only = Self {
-            axis: AxisName::Y,
+            axis,
             channel: ChannelType::Quantitative,
-            rungs: Ladder::new(vec![Layer::patch(AxisRung::Y(tiers.own.axis_y?)).owned()]),
+            rungs: Ladder::new(vec![Layer::patch(rung).owned()]),
             ignores_visibility: false,
             horizontal_bar: false,
+            baked_domain: None,
         };
         match only.rungs.walk(Layer::format)? {
             FormatSpec::Name(name) if name.as_str() == "auto" => None,
@@ -715,6 +722,15 @@ impl<'a> AxisLadder<'a> {
                 }),
             },
         })
+    }
+
+    /// Whether the walked `labels.format` is authored: anything but `auto`, which the range frame's end labels replace with their own rule.
+    pub fn labels_format_authored(&self) -> bool {
+        match self.rungs.walk(Layer::format) {
+            None => false,
+            Some(FormatSpec::Name(name)) => name.as_str() != "auto",
+            Some(FormatSpec::Block(_)) => true,
+        }
     }
 
     /// Whether the labels show, as walked: `auto` stays `Engine::Rule`, which Python's
@@ -893,11 +909,17 @@ impl<'a> AxisLadder<'a> {
 
     /// One end of the walked `scale.continuous.domain`: the ends merge one by one.
     fn domain_end(&self, max: bool) -> Option<&DomainBound> {
-        self.rungs.walk(|layer| layer.read(|rung| match rung.scale() {
+        let walked = self.rungs.walk(|layer| layer.read(|rung| match rung.scale() {
             Tri::Value(scale) => scale.domain_end(max),
             Tri::Null => Tri::Null,
             Tri::Unset => Tri::Unset,
-        }))
+        }));
+        walked.or_else(|| self.baked_domain.as_ref().map(|baked| &baked[usize::from(max)]))
+    }
+
+    /// Bakes `(low, high)` onto the axis where the author left an end open (`_bake_measure_domain`).
+    pub fn bake_domain(&mut self, (low, high): (f64, f64)) {
+        self.baked_domain = Some([DomainBound::Number(low), DomainBound::Number(high)]);
     }
 
     /// The authored numeric `scale.continuous.domain`, as walked; a bound that is not a number reads as
@@ -979,7 +1001,7 @@ impl<'a> AxisLadder<'a> {
     /// label grains, `labels.values`).
     /// No walk reads them yet, so a family that reads the axis refuses a chart that sets one.
     /// A `padding` of 0 pads nothing on any scale, so it is not counted.
-    pub fn unwalked_leaf(&self, reads_value_leaves: bool, reads_x_type: bool, gated: bool, reads_dates: bool) -> Option<&'static str> {
+    pub fn unwalked_leaf(&self, reads_value_leaves: bool, reads_x_type: bool, gated: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
         self.rungs.find_map(|layer| {
             // A non-numeric x axis of a family that runs the x gates reads its tick step and grains
             // (`check_x`): a step without its unit, a grain on an axis that has none, are production's errors.
@@ -991,7 +1013,7 @@ impl<'a> AxisLadder<'a> {
                 return Some(leaf);
             }
             match layer.rung.scale() {
-                Tri::Value(scale) => scale.unwalked_leaf(reads_value_leaves, reads_value_leaves && self.axis == AxisName::Y, reads_dates && self.axis == AxisName::X),
+                Tri::Value(scale) => scale.unwalked_leaf(reads_value_leaves, reads_value_leaves && self.axis == AxisName::Y, reads_dates && self.axis == AxisName::X, reads_padding && self.axis == AxisName::X),
                 Tri::Null | Tri::Unset => None,
             }
         })

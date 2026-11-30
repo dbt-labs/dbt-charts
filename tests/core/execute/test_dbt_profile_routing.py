@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
@@ -41,6 +42,10 @@ from dbt_charts.core.execute.compose import compose_pydantic
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+
+from ..._compile import plan_of
+
+AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -520,7 +525,9 @@ class TestDbtProfileBoardRenderRefResolution:
 
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
-        query_result = run_query(registry, board.queries["q"], board=board)
+        query_result = run_query(
+            registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+        )
         assert query_result.error is None, f"ref() query failed: {query_result.error}"
         assert query_result.data == [{"revenue": 100}]
 
@@ -566,7 +573,9 @@ class TestDbtProfileBoardRenderRefResolution:
 
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
-        query_result = run_query(registry, board.queries["q"], board=board)
+        query_result = run_query(
+            registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+        )
         assert query_result.error is not None
         assert "manifest" in str(query_result.error).lower()
         assert "undefined" not in str(query_result.error).lower()
@@ -627,7 +636,9 @@ class TestDbtProfileBoardRenderRefResolution:
         # empty variables dict, so `region` (declared but unbound) is
         # StrictUndefined in the render.
         with pytest.raises(JinjaError, match="region"):
-            run_query(registry, board.queries["q"], board=board)
+            run_query(
+                registry, board.queries["q"], plan=plan_of(board, registry, AT).plan
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1077,11 +1088,14 @@ class TestBoardPrepareSqlTargetPath:
         assert compiled.board is not None, compiled.errors
         registry = build_exec_env(local_project(tmp_path), read_only=True)
 
+        from dbt_charts.core.text.time_zones import UTC as TIME_ZONE_UTC
+
         prepared = compose_pydantic(
             compiled.query_registry["q"],
             {},
             None,
-            compiled.board,
+            None,
+            TIME_ZONE_UTC,
             DbtTargetSourceConfig(type="postgres", host="h", target_path="target/prod"),
             INLINE_PLACEHOLDERS,
             refs=registry.dbt_refs,

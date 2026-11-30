@@ -1,9 +1,4 @@
-"""``style.columns.<col>.type``: a column printed as text, number, date or datetime.
-
-The text preview (``board_to_dict._table_text_rows``) prints the cell the table
-paints; the painted side is pinned in
-``libs/chart-svg/chart-renderer/tests/it/table_format_knobs.rs``.
-"""
+"""A table column's declared type: the cast `resolve` applies to each cell and the format a typed column picks."""
 
 from __future__ import annotations
 
@@ -22,7 +17,6 @@ from dbt_charts.core.compile.models.style.authored import TableChartStylePatch
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.board_to_dict import _table_text_rows
 
 
 def _resolved(
@@ -47,53 +41,6 @@ def _resolved(
     return resolved, data, context
 
 
-def _preview(
-    cells: list[Any],
-    column: dict[str, Any],
-    defaults: dict[str, Any] | None = None,
-    query_formats: dict[str, str] | None = None,
-) -> list[str]:
-    resolved, data, context = _resolved(cells, column, defaults, query_formats)
-    return [row["v"] for row in _table_text_rows(resolved, data, context.formats)]
-
-
-def test_text_prints_every_cell_as_stored() -> None:
-    assert _preview(["2028-07-02", "1200.5", "Q1 2024"], {"type": "text"}) == [
-        "2028-07-02",
-        "1200.5",
-        "Q1 2024",
-    ]
-    assert _preview(["", None], {"type": "text"}) == ["—", "—"]
-    assert _preview([1234.5, 7], {"type": "text"}) == ["1234.5", "7"]
-
-
-def test_number_reads_text_cells_through_the_column_format() -> None:
-    column = {"type": "number", "format": "$,.2f"}
-    assert _preview(["1200.5", " 3 ", "1_000"], column) == [
-        "$1,200.50",
-        "$3.00",
-        "$1,000.00",
-    ]
-    assert _preview(["", None], column) == ["—", "—"]
-
-
-def test_date_and_datetime_print_as_a_date_column_does() -> None:
-    assert _preview(["2024-07-02"], {"type": "date"}) == ["2 Jul 2024"]
-    assert _preview(
-        ["2024-07-02", "2024-07-03T10:30:00"], {"type": "datetime", "format": "%b %Y"}
-    ) == [
-        "Jul 2024",
-        "Jul 2024",
-    ]
-
-
-def test_an_inherited_format_of_another_kind_does_not_apply_to_a_typed_column() -> None:
-    assert _preview(["2024-07-02"], {"type": "date"}, {"format": "$,.2f"}) == [
-        "2 Jul 2024"
-    ]
-    assert _preview(["1200.5"], {"type": "number"}, {"format": "%b %Y"}) == ["1.2K"]
-
-
 @pytest.mark.parametrize(
     ("column_type", "cell"),
     [
@@ -110,7 +57,7 @@ def test_a_cell_that_does_not_cast_is_an_error_naming_column_cell_and_type(
     column_type: str, cell: Any
 ) -> None:
     with pytest.raises(ChartDataError) as exc:
-        _preview([cell], {"type": column_type})
+        _resolved([cell], {"type": column_type})
     assert exc.value.code is not None
     assert exc.value.code.code == "ERR-TABLE-CELL-CAST"
     assert f"column 'v' has type {column_type}" in str(exc.value)
@@ -120,16 +67,7 @@ def test_a_cell_that_does_not_cast_is_an_error_naming_column_cell_and_type(
 def test_a_typed_column_resolves_whatever_format_its_values_or_query_would_pick() -> (
     None
 ):
-    # a query `formats:` currency entry, a number default on all-null cells and an
-    # alias the model cannot classify all leave the typed column's own kind alone
-    assert _preview(["x"], {"type": "text"}, query_formats={"v": "currency"}) == ["x"]
-    assert _preview([None, ""], {"type": "number"}, {"format": "$,.2f"}) == ["—", "—"]
-    assert _preview(["2024-07-02"], {"type": "date"}, {"format": "currency"}) == [
-        "2 Jul 2024"
-    ]
-    assert _preview(
-        ["2024-07-02"], {"type": "date"}, query_formats={"v": "currency"}
-    ) == ["2 Jul 2024"]
+    # an alias the model cannot classify leaves the typed column's own kind alone
     resolved, *_ = _resolved(["x"], {"type": "text"}, {"format": "unresolved_alias"})
     assert resolved.columns is not None
     assert resolved.columns["v"].format is None
@@ -181,10 +119,4 @@ def test_a_string_column_typed_date_resolves_right_aligned_but_datetime_does_not
 
 
 def test_date_keeps_every_other_date_spelling_as_written() -> None:
-    spellings = ["03/15/2024", "Mar 15", "2024-03"]
-    assert _preview(spellings, {"type": "date"}) == spellings
-    assert _preview(["Q1 2024", "2024"], {"type": "date", "format": "%b %Y"}) == [
-        "Q1 2024",
-        "2024",
-    ]
     assert cast_table_cell("Mar 15, 2024", "date", "v") == "Mar 15, 2024"

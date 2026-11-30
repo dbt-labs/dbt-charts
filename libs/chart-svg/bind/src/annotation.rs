@@ -327,7 +327,7 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
                         ),
                         _ => (bound::AnnotationConnector::None, None),
                     };
-                    let drawn = bound::Annotation { index, kind, plane, x: anchors.0, y: anchors.1, text, text_source, connector, enclose, trend: placement.trend, style, numbered: std::sync::OnceLock::new() };
+                    let drawn = bound::Annotation { index, kind, plane, x: anchors.0, y: anchors.1, text, text_source, connector, enclose, trend: placement.trend, style, layer: None, numbered: std::sync::OnceLock::new() };
                     if computed {
                         baked[panel].push(drawn);
                     } else {
@@ -469,6 +469,8 @@ pub(crate) struct Reads<'a> {
     pub reads_y: bool,
     pub computes_on_y: bool,
     pub computes_on_x: bool,
+    /// An `x:` anchor is set, a rule's, a band's or a note's.
+    pub anchors_x: bool,
 }
 
 pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
@@ -485,7 +487,7 @@ pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
         Some(Anchor::Range(range)) => [bound_of(&range.from), bound_of(&range.to)].into_iter().flatten().any(is_aggregate),
     };
     let (computes_on_y, computes_on_x) = (always_y || computes(&y), computes(&x));
-    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y, computes_on_x }
+    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y, computes_on_x, anchors_x: x.is_some() }
 }
 
 struct One<'a> {

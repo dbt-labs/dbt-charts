@@ -40,6 +40,9 @@ pub const LEGEND_VIEW_PREFIX: &str = "_dct_legend_";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Widget {
     Text,
+    /// `input: input` and `input: textarea` draw as the text field they alias, and publish their own name.
+    Input,
+    Textarea,
     Number,
     Checkbox,
     Slider,
@@ -79,7 +82,7 @@ impl Widget {
     pub fn sizing(self) -> Sizing {
         match self {
             Widget::Select | Widget::Radio | Widget::Date | Widget::Datepicker => Sizing::Content,
-            Widget::Text => Sizing::Text,
+            Widget::Text | Widget::Input | Widget::Textarea => Sizing::Text,
             Widget::Number => Sizing::Number,
             Widget::Checkbox => Sizing::Checkbox,
             Widget::Slider => Sizing::Slider,
@@ -100,6 +103,8 @@ impl Widget {
     pub fn name(self) -> &'static str {
         match self {
             Widget::Text => "text",
+            Widget::Input => "input",
+            Widget::Textarea => "textarea",
             Widget::Number => "number",
             Widget::Checkbox => "checkbox",
             Widget::Slider => "slider",
@@ -162,7 +167,7 @@ pub struct Control {
     /// The value in the form a host commits it (`_committed_value`), not the drawn text.
     pub committed: String,
     pub checked: bool,
-    /// False only for a control the board gated off with `enabled: false`.
+    /// False for a control the board gated off: `enabled: false`, or an expression or query probe that settles false.
     pub enabled: bool,
     /// Whether the drawn text is the placeholder standing in for a value.
     pub hint: bool,
@@ -290,6 +295,8 @@ fn control(
     };
     let widget = match input {
         InputType::Text => Widget::Text,
+        InputType::Input => Widget::Input,
+        InputType::Textarea => Widget::Textarea,
         InputType::Number => Widget::Number,
         InputType::Checkbox => Widget::Checkbox,
         InputType::Slider => Widget::Slider,
@@ -328,11 +335,8 @@ fn control(
     let enabled = match &variable.enabled {
         None | Some(Enabled::Static(true)) => true,
         Some(Enabled::Static(false)) => false,
-        Some(_) => {
-            return Err(Diagnostic::refused(refuse!(
-                "a variable's `enabled:` expression is not supported"
-            )))
-        }
+        Some(Enabled::Expression(expression)) => crate::board::expression_drawn(expression, "Variable enabled", run)?.0,
+        Some(Enabled::Probe(probe)) => crate::board::probe_drawn(probe, "Variable enabled", styles, run)?,
     };
     let current = match run.variables.get(name) {
         Some(VariableValue::Unset) => None,
@@ -404,7 +408,7 @@ fn control(
         calendar: None,
     };
     match widget {
-        Widget::Text | Widget::Number => {
+        Widget::Text | Widget::Input | Widget::Textarea | Widget::Number => {
             control.value = if blank {
                 placeholder.clone().unwrap_or_default()
             } else {

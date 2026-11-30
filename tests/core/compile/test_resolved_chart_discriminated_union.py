@@ -247,7 +247,12 @@ def test_point_map_constructs(point_map_style: ResolvedPointMapStyle) -> None:
 
 def test_geoshape_constructs(geoshape_style: ResolvedGeoshapeStyle) -> None:
     c = ResolvedGeoshapeChart(
-        id="g", chart_type="geoshape", style=geoshape_style, **_B, field_labels={}
+        id="g",
+        chart_type="geoshape",
+        style=geoshape_style,
+        **_B,
+        field_labels={},
+        engine_geo_source={},
     )
     assert c.chart_type == "geoshape"
 
@@ -577,6 +582,7 @@ _TABLE_STYLE_D = _default_resolved_table_style().model_dump()
                 "id": "g",
                 "chart_type": "geoshape",
                 "field_labels": {},
+                "engine_geo_source": {},
                 "style": {
                     "tooltip_format": "",
                 },

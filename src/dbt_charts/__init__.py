@@ -26,7 +26,7 @@ Quick Start:
     ...     from dbt_charts.core.execute.lookup import Ledger
     ...     from dbt_charts.core.execute.plan import make_context
     ...     env = build_exec_env(FilesystemProject(Path.cwd()))
-    ...     ctx = make_context(board, env, query_registry=result.query_registry)
+    ...     ctx = make_context(planned, env)
     ...     svg = render(board, ctx, Ledger(), format="svg")
 """
 

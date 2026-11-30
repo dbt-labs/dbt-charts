@@ -182,6 +182,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
             diagnostics: Vec::new(),
             magnitude_colored: false,
             empty: Some(empty),
+            no_marks: None,
             excess_categories: None,
         }))));
     }
@@ -194,10 +195,15 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let lon_field = candidate(chart.longitude.as_ref().map(|c| c.as_str()), &["longitude", "lng", "lon", "Longitude", "Lng", "Lon", "x"]);
     let size_field = chart.size.as_ref().map(|c| c.as_str());
     // A point map with neither leaves its marks at the view's center; with one Vega's projection reads a field the rows lack.
+    let mut no_marks = None;
     let fields = match (lat_field.as_deref(), lon_field.as_deref()) {
         (Some(lat), Some(lon)) => Some((lat, lon)),
         (None, None) => None,
-        _ if size_field.is_none() => return Err(Diagnostic::refused(refuse!("production errors too, ERR-CHART-PAINTED-NO-MARKS: a point map with one of latitude and longitude is not supported"))),
+        // Production draws no mark: the card's width, known at layout, completes `ERR-CHART-PAINTED-NO-MARKS`.
+        _ if size_field.is_none() => {
+            no_marks = Some(raw.len());
+            None
+        }
         _ => return Err(Diagnostic::refused(refuse!("production errors too, Vega's scenegraph throws: a sized point map with one of latitude and longitude is not supported"))),
     };
 
@@ -277,6 +283,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         diagnostics,
         magnitude_colored,
         empty: None,
+        no_marks,
         excess_categories,
     }))))
 }
@@ -694,7 +701,7 @@ impl Marks<'_> {
         // The formats a size's tooltip row wears (`style.tooltip.format`, the query's own `formats:` over it).
         let aliases = crate::formats::aliases(&placed.style.formats);
         let formats = Formats::new(Some(&aliases));
-        let declared = size_field.map(|field| declared_column_format(self.board, Some(self.query), field, formats, false)).transpose()?.flatten();
+        let declared = size_field.map(|field| declared_column_format(self.board, Some(self.query), &[field], formats, false)).transpose()?.flatten();
         let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
         // `_column_numeric_values(data, size)` over the query's own rows, kept at `v >= 0`: the vote sees the rows albersUsa drops.
         let measured: Vec<f64> = size_field.map(|field| self.raw.iter().filter_map(|row| row.get(field)).filter_map(|cell| cell.as_f64()).filter(|v| *v >= 0.0).collect()).unwrap_or_default();
@@ -891,7 +898,7 @@ impl Marks<'_> {
                 let lo = values.iter().copied().reduce(f64::min).unwrap_or(f64::NAN);
                 let hi = values.iter().copied().reduce(f64::max).unwrap_or(f64::NAN);
                 let scale = ContinuousColor::blues(lo, hi);
-                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true });
+                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None });
                 Ok((Coloring::Gradient { scale }, key, None))
             }
             VegaType::Temporal => {
@@ -900,7 +907,7 @@ impl Marks<'_> {
                 let hi = days.iter().copied().reduce(f64::max).unwrap_or(f64::NAN);
                 let aware = crate::temporal::date_column_aware(self.schema, rows, field).map_err(diag::err_internal)?;
                 let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, lo, hi, aware);
-                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true });
+                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None });
                 Ok((Coloring::Gradient { scale }, key, None))
             }
             VegaType::Nominal | VegaType::Ordinal => {

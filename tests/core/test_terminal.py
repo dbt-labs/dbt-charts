@@ -1,502 +1,346 @@
-from types import SimpleNamespace
+"""The terminal render format: the engine's text document, drawn with Plotext and Rich."""
 
-from dbt_charts.core.compile.models.primitives import BoardLinks
-
-"""Tests for terminal rendering functionality."""
-
+import json
 import logging
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.terminal_charts import (
-    _terminal_y_field,
-    render_chart_terminal,
-    render_kpi_terminal,
-    render_table_terminal,
-)
+from dbt_charts.core.diagnostics.ansi import strip_ansi
+from dbt_charts.core.render.terminal import board_terminal
+from dbt_charts.core.render.terminal_charts import render_chart_terminal
+from dbt_charts.core.text.format_d3 import NULL_DISPLAY
 
-_KPI_COMPACT = get_theme_style().charts.kpi.value.compact
+from ._svg_render import render_board_to_terminal
+
+Json = dict[str, Any]  # type-state: explicit_any — a parsed JSON document
 
 
-def test_render_kpi_terminal(make_chart):
-    """Test KPI rendering to terminal."""
-    chart = make_chart("kpi", value="revenue", label="Total Revenue")
-
-    data = [{"revenue": 1234567.89}]
-
-    output = render_kpi_terminal(
-        chart, data, "Total Revenue", formats=None, kpi_compact=_KPI_COMPACT
-    )
-    # Terminal must consume the finalized title argument; deriving a fallback
-    # here would reopen the normalized-to-render boundary.
-    assert "Total Revenue" in output
-    assert "1234567" in output or "1,234,567" in output
-
-
-def test_render_kpi_terminal_honors_authored_format_prefix_and_spec(make_chart):
-    """An authored style.value.format (spec + prefix) must reach terminal output, as it
-    does in the SVG renderer.
-    """
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"value": {"format": {"spec": ",.0f", "prefix": "EUR "}}},
-    )
-
-    output = render_kpi_terminal(
-        chart, [{"revenue": 154500}], "Revenue", formats=None, kpi_compact=_KPI_COMPACT
-    )
-
-    assert "EUR 154,500" in output
-    assert "154,500.00" not in output
+def _chart(
+    chart_type: str,
+    data: list[Json] | None = None,
+    *,
+    title: str | None = None,
+    channels: Json | None = None,
+    authored: Json | None = None,
+    kpi: str | None = None,
+) -> Json:
+    """A chart item as the engine's text document carries it."""
+    words: Json = {"chart_type": chart_type}
+    if title is not None:
+        words["title"] = title
+    if channels is not None:
+        words["channels"] = channels
+    if kpi is not None:
+        words["kpi"] = {"value": kpi}
+    item: Json = {
+        "type": "chart",
+        "id": "c",
+        "chart": {"type": chart_type, **(authored or {})},
+        "text": words,
+    }
+    if data is not None:
+        item["data"] = data
+    return item
 
 
-def test_render_kpi_terminal_spec_less_affix_matches_svg_finalized_format(
-    make_chart,
-):
-    """A spec-less FormatConfig ({prefix: "EUR "} alone, no spec authored) on a large
-    KPI value paints like the SVG renderer.
-    """
-    from dbt_charts.core.compile.format import finalize_kpi_value_format
-    from dbt_charts.core.compile.format_value import format_value
-    from dbt_charts.core.compile.models.primitives import FormatConfig
-
-    value_format = FormatConfig(prefix="EUR ")
-    value = -41500
-
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"value": {"format": {"prefix": "EUR "}}},
-    )
-    output = render_kpi_terminal(
-        chart, [{"revenue": value}], "Revenue", formats=None, kpi_compact=_KPI_COMPACT
-    )
-
-    finalized = finalize_kpi_value_format(
-        value_format, float(value), compact=_KPI_COMPACT
-    )
-    expected = format_value(value, finalized, None)
-
-    assert expected in output
-    assert "42k" in expected  # sanity: the SI compaction SVG also applies
-    assert "41500" not in output  # ungrouped digits must never reappear
+_ROWS = [{"region": "east", "revenue": 3}, {"region": "west", "revenue": 5}]
+_BARS = {"x": "region", "y": "revenue"}
 
 
-def test_render_kpi_terminal_money_prefix_below_one_falls_back(make_chart):
-    """A spec-less money prefix ({prefix: "£"} alone) on a sub-$1 KPI value
-    must print exact digits ("£0.67"), never d3's SI milli reading glued onto
-    the number ("£670m", 670 million pounds for 67 pence) -- the same
-    sub-unit-floor rule format_kpi_parts/format_value apply everywhere else,
-    reached through `finalize_kpi_value_format` (too small to compact, so it
-    stays spec-less) exactly like the large-value case above reaches the SI
-    branch. The engine's KPI card formats this same chart.format with the same
-    `format_kpi_parts` rules (only the tuple-vs-string return shape differs from
-    terminal's `format_value`), so asserting both here pins the card and the
-    terminal to the same digits.
-    """
-    from dbt_charts.core.compile.format import finalize_kpi_value_format
-    from dbt_charts.core.compile.format_value import format_kpi_parts, format_value
-    from dbt_charts.core.compile.models.primitives import FormatConfig
+def test_a_kpi_prints_the_headline_the_engine_drew() -> None:
+    output = render_chart_terminal(_chart("kpi", title="Revenue", kpi="$1.2M"))
 
-    value_format = FormatConfig(prefix="£")
-    value = 0.67
+    assert "Revenue" in output
+    assert "$1.2M" in output
 
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"value": {"format": {"prefix": "£"}}},
-    )
-    output = render_kpi_terminal(
-        chart, [{"revenue": value}], "Revenue", formats=None, kpi_compact=_KPI_COMPACT
-    )
 
-    finalized = finalize_kpi_value_format(value_format, value, compact=_KPI_COMPACT)
-    terminal_expected = format_value(value, finalized, None)
-    svg_prefix, svg_number, svg_suffix = format_kpi_parts(value, finalized)
-    svg_expected = svg_prefix + svg_number + svg_suffix
+def test_a_kpi_with_no_title_prints_only_its_headline() -> None:
+    output = render_chart_terminal(_chart("kpi", kpi="—"))
 
-    assert terminal_expected == "£0.67"
-    assert svg_expected == "£0.67"
-    assert terminal_expected in output
-    assert "670m" not in output
+    assert "—" in output
+    assert ":" not in output
+
+
+def test_a_table_lists_its_rows_under_its_title() -> None:
+    output = render_chart_terminal(_chart("table", _ROWS, title="Sales"), width=80)
+
+    assert output.startswith("Sales\n")
+    assert "Region" in output and "east" in output
+
+
+def test_a_table_with_no_rows_says_so() -> None:
+    assert render_chart_terminal(_chart("table", [])) == "Table\n[No results]"
+
+
+def test_a_null_cell_prints_the_null_display() -> None:
+    output = render_chart_terminal(_chart("table", [{"a": None}]), width=80)
+
+    assert NULL_DISPLAY in output
 
 
 @pytest.mark.parametrize(
-    ("value_format", "value", "painted"),
-    [
-        ({"spec": ",.0f", "prefix": "EUR "}, 154500, "EUR 154,500"),
-        ({"spec": ",.0f", "suffix": " EUR"}, -41500, "\u221241,500 EUR"),
-        (".3~s", 1234567, "1.23M"),
-        ("currency", 0.45, "$0.45"),
-    ],
+    "family", ["geoshape", "point_map", "heatmap", "pie", "callout", "custom"]
 )
-def test_render_kpi_terminal_paints_the_same_string_as_the_text_render(
-    make_chart, value_format, value, painted
-):
-    """--format terminal and --format text (board_to_dict's KPI text) format the
-    headline through the same flat-string path.
-    """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-    from dbt_charts.core.render.board_to_dict import _kpi_text_parts
-
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"value": {"format": value_format}},
-    )
-    data = [{"revenue": value}]
-    resolved = resolve(
-        chart,
-        data,
-        chart_style_context=resolve_chart_style_context(get_theme_style()),
+def test_a_family_plotext_cannot_draw_is_listed_as_a_table(family: str) -> None:
+    output = render_chart_terminal(
+        _chart(family, _ROWS, title="T", authored=_BARS), width=80
     )
 
-    assert _kpi_text_parts(resolved, data[0], None, [])["value"] == painted
-    assert painted in render_kpi_terminal(
-        chart, data, "Revenue", formats=None, kpi_compact=_KPI_COMPACT
+    assert "east" in output and "Revenue" in output
+
+
+def test_a_bar_chart_draws_the_channels_the_engine_bound() -> None:
+    output = render_chart_terminal(
+        _chart("bar", _ROWS, title="Bars", channels=_BARS), width=80, height=20
     )
 
-
-def test_render_kpi_terminal_survives_a_style_block_without_value(make_chart):
-    """A KPI authoring a style block that never touches `value:` (e.g. only `align`)
-    must not crash.
-    """
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"align": "center"},
-    )
-
-    output = render_kpi_terminal(
-        chart, [{"revenue": 154500}], "Revenue", formats=None, kpi_compact=_KPI_COMPACT
-    )
-
-    assert "154,500" in output
-    assert "Error" not in output
-
-
-def test_render_kpi_terminal_resolves_a_style_formats_alias(make_chart):
-    """style.value.format authored as a bare style.formats alias name (not
-    a literal spec) must resolve through the board's alias map, not fall
-    through to the inline-d3 path and hand the alias name straight to d3,
-    which would turn the KPI into an inline error line.
-    """
-    chart = make_chart(
-        "kpi",
-        value="revenue",
-        label="Revenue",
-        style={"value": {"format": "eur"}},
-    )
-
-    output = render_kpi_terminal(
-        chart,
-        [{"revenue": 154500}],
-        "Revenue",
-        formats={"eur": ",.0f"},
-        kpi_compact=_KPI_COMPACT,
-    )
-
-    assert "154,500" in output
-    assert "Error" not in output
-
-
-def test_render_kpi_terminal_raises_on_missing_column(make_chart):
-    """value: is always a column reference — missing column raises ChartDataError."""
-    chart = make_chart("kpi", value="revenue", label="Rev")
-    data = [{"total": 100}]
-    with pytest.raises(ChartDataError, match="revenue.*not found|not found.*revenue"):
-        render_kpi_terminal(chart, data, "Rev", formats=None, kpi_compact=_KPI_COMPACT)
-
-
-def test_render_kpi_terminal_honors_empty_final_display_title(make_chart):
-    chart = make_chart("kpi", value="revenue", label="{{ region }}")
-
-    output = render_kpi_terminal(
-        chart,
-        [{"revenue": 100}],
-        "",
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
-    )
-
-    assert "{{ region }}" not in output
-
-
-def test_render_table_terminal(make_chart):
-    """Test table rendering to terminal."""
-    chart = make_chart("table", title="Test Table")
-
-    data = [
-        {"name": "Alice", "age": 30, "score": 95.5},
-        {"name": "Bob", "age": 25, "score": 87.0},
-    ]
-
-    output = render_table_terminal(chart, data, "Test Table")
-    assert "Test Table" in output or "table" in output.lower()
-    # Should contain column names or data
-    assert "Alice" in output or "Bob" in output or "name" in output.lower()
-
-
-def test_render_chart_terminal_binds_columns_by_position(make_chart):
-    """A chart naming no channels draws the same as its explicit twin."""
-    data = [{"month": "Jan", "revenue": 1000}, {"month": "Feb", "revenue": 1500}]
-    outputs = [
-        render_chart_terminal(
-            chart,
-            data,
-            "Revenue by Month",
-            width=80,
-            height=20,
-            formats=None,
-            kpi_compact=_KPI_COMPACT,
-        )
-        for chart in (
-            make_chart("bar", x=None, y=None),
-            make_chart("bar", x="month", y="revenue"),
-        )
-    ]
-    assert outputs[0] == outputs[1]
-
-
-def _render_plotted(chart: Chart, data: list[dict[str, Any]]) -> str:
-    return render_chart_terminal(
-        chart,
-        data,
-        "Plotted",
-        width=80,
-        height=20,
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
-    )
-
-
-@pytest.mark.parametrize(
-    "channels",
-    [{"x": "latency"}, {"x": None}],
-    ids=["named", "shorthand"],
-)
-def test_render_chart_terminal_histogram_draws_bars(
-    make_chart: Callable[..., Chart], channels: dict[str, str | None]
-) -> None:
-    data = [{"latency": value} for value in (1, 2, 2, 3, 3, 3, 9)]
-
-    output = _render_plotted(make_chart("histogram", y=None, **channels), data)
-
-    assert "plotext" not in output
+    assert "Bars" in output
     assert "█" in output
 
 
-@pytest.mark.parametrize(
-    "channels",
-    [
-        {"x": "orders", "y": "region"},
-        {"x": None, "y": "region"},
-        {"x": None, "y": None},
-    ],
-    ids=["named", "y-only", "unnamed"],
-)
-def test_render_chart_terminal_spark_bar_reads_values_from_x(
-    make_chart: Callable[..., Chart], channels: dict[str, str | None]
-) -> None:
-    data = [
-        {"region": "East", "orders": 40},
-        {"region": "West", "orders": 25},
-    ]
-
-    output = _render_plotted(make_chart("spark_bar", **channels), data)
-
-    assert "plotext" not in output
-    assert "40.0" in output  # the value axis, scaled by the orders column
-    assert "West" in output
-
-
-def test_render_chart_terminal_no_numeric_values_does_not_blame_plotext(
-    make_chart: Callable[..., Chart],
-) -> None:
-    data = [{"month": "Jan", "revenue": "n/a"}]
-
-    output = _render_plotted(make_chart("bar", x="month", y="revenue"), data)
-
-    assert "plotext" not in output
-
-
-def test_render_kpi_terminal_binds_value_by_position(
-    make_chart: Callable[..., Chart],
-) -> None:
-    output = render_kpi_terminal(
-        make_chart("kpi", value=None),
-        [{"revenue": 1234567}],
-        "Revenue",
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
-    )
-
-    assert "1,234,567" in output
-
-
-def test_render_chart_terminal_bar(make_chart):
-    """Test bar chart rendering to terminal."""
-    chart = make_chart("bar", x="month", y="revenue", title="Revenue by Month")
-
-    data = [
-        {"month": "Jan", "revenue": 1000},
-        {"month": "Feb", "revenue": 1500},
-        {"month": "Mar", "revenue": 1200},
-    ]
-
-    # This will use fallback if plotext is not available
+def test_a_chart_the_engine_does_not_bind_reads_its_authored_channels() -> None:
     output = render_chart_terminal(
-        chart,
-        data,
-        "Revenue by Month",
+        _chart("spark_bar", _ROWS, authored={"x": "revenue", "y": "region"}),
         width=80,
         height=20,
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
-    )
-    assert output  # Should produce some output
-    assert "Revenue by Month" in output or "chart" in output.lower()
-
-
-def test_render_chart_terminal_uses_final_display_title(make_chart):
-    chart = make_chart("bar", x="month", y="revenue", title="{{ region }} revenue")
-    data = [{"month": "Jan", "revenue": 1000}]
-
-    output = render_chart_terminal(
-        chart,
-        data,
-        "West revenue",
-        width=80,
-        height=20,
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
     )
 
-    assert "West revenue" in output
-    assert "{{ region }}" not in output
+    assert "█" in output
 
 
-def test_render_chart_terminal_line(make_chart):
-    """Test line chart rendering to terminal."""
-    chart = make_chart("line", x="date", y="value", title="Value Over Time")
+def test_a_bar_chart_with_no_numeric_values_says_so() -> None:
+    rows = [{"region": "east", "revenue": "n/a"}]
+    output = render_chart_terminal(_chart("bar", rows, title="Bars", channels=_BARS))
 
-    data = [
-        {"date": "2024-01-01", "value": 10},
-        {"date": "2024-01-02", "value": 15},
-        {"date": "2024-01-03", "value": 12},
+    assert output == "Bars\n[No numeric values to plot]"
+
+
+def test_a_chart_with_no_rows_says_no_results() -> None:
+    assert (
+        render_chart_terminal(_chart("line", [], title="L", channels=_BARS))
+        == "L\n[No results]"
+    )
+
+
+def test_a_chart_that_names_no_channel_has_no_values_to_plot() -> None:
+    output = render_chart_terminal(_chart("line", _ROWS, title="L", channels={}))
+
+    assert output == "L\n[No numeric values to plot]"
+
+
+def test_a_line_chart_draws_a_line_per_color() -> None:
+    rows = [
+        {"region": "a", "revenue": 1, "kind": "x"},
+        {"region": "b", "revenue": 3, "kind": "x"},
+        {"region": "a", "revenue": 2, "kind": "y"},
+        {"region": "b", "revenue": 4, "kind": "y"},
     ]
-
     output = render_chart_terminal(
-        chart,
-        data,
-        "Value Over Time",
+        _chart("line", rows, channels={**_BARS, "color": "kind"}),
         width=80,
         height=20,
-        formats=None,
-        kpi_compact=_KPI_COMPACT,
     )
-    assert output  # Should produce some output
+
+    assert "x" in output and "y" in output
 
 
-def test_render_chart_terminal_empty_data(make_chart):
-    """Test chart rendering with empty data."""
-    chart = make_chart("bar", x="x", y="y")
-
-    data = []
-
+def test_a_literal_color_groups_nothing() -> None:
     output = render_chart_terminal(
-        chart, data, "", formats=None, kpi_compact=_KPI_COMPACT
+        _chart("line", _ROWS, channels={**_BARS, "color": {"value": "red"}}),
+        width=80,
+        height=20,
     )
-    assert output  # Should handle empty data gracefully
+
+    assert "┌" in output
 
 
-def test_terminal_y_field_warns_when_dropping_extra_series(make_chart, caplog):
-    """Terminal rendering should warn when a multi-series chart is reduced to one y."""
-    chart = make_chart("line", x="month", y=["revenue", "cost", "profit"])
+def test_a_gradient_color_is_refused_by_name() -> None:
+    gradient = {"column": "revenue", "scale": {"palette": ["red", "blue"]}}
 
+    with pytest.raises(ValueError, match="gradient"):
+        render_chart_terminal(
+            _chart("bar", _ROWS, channels={**_BARS, "color": gradient})
+        )
+
+
+def test_a_histogram_draws_the_bars_of_its_x_column() -> None:
+    rows = [{"v": float(n)} for n in range(10)]
+    output = render_chart_terminal(
+        _chart("histogram", rows, channels={"x": "v"}), width=80, height=20
+    )
+
+    assert "█" in output
+
+
+def test_a_scatter_with_a_text_x_falls_back_to_bars() -> None:
+    output = render_chart_terminal(
+        _chart("scatter", _ROWS, channels=_BARS), width=80, height=20
+    )
+
+    assert "█" in output
+
+
+def test_a_second_y_series_is_dropped_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rows = [{"region": "east", "a": 1, "b": 2}]
     with caplog.at_level(logging.WARNING):
-        y_field = _terminal_y_field(chart)
+        render_chart_terminal(
+            _chart("bar", rows, channels={"x": "region", "y": ["a", "b"]})
+        )
 
-    assert y_field == "revenue"
     assert "only supports one y series" in caplog.text
-    assert "dropping 2 additional series" in caplog.text
 
 
-def test_render_chart_item_terminal_isolates_a_bare_dbt_charts_error(make_chart):
-    """A DbtChartsError from the terminal chart pipeline degrades to an inline line.
+def _board(items: list[Json], kind: str = "rows", **layout: Any) -> Json:
+    return {
+        "id": "b",
+        "title": None,
+        "layout": {"kind": kind, **layout},
+        "items": items,
+    }
 
-    Pre-existing and unrelated to resolve-time isolation: the terminal branch
-    of ``render()`` sits outside every try/except, so an exception escaping
-    here propagated all the way out as a crash. ExecutionError/RenderError were
-    already softened one level further out; a *bare* DbtChartsError was not,
-    which is why that is the family this pins.
-    """
-    from unittest.mock import MagicMock
 
-    from dbt_charts.core.diagnostics import ERR_INTERNAL
-    from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.execute.query_results import QueryResults
-    from dbt_charts.core.render.terminal import render_chart_item_terminal
+def _nested(board: Json, **extra: Any) -> Json:
+    return {"type": "board", "board": board, **extra}
 
-    chart = make_chart("bar", x="month", y="revenue")
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query_result.side_effect = DbtChartsError.from_code(
-        ERR_INTERNAL, message="terminal pipeline blew up"
+
+def _kpi(name: str) -> Json:
+    return {**_chart("kpi", title=name, kpi="1"), "id": name}
+
+
+def _kpi_lines(output: str) -> list[str]:
+    """The KPI lines of `output`, without their ANSI styling and padding."""
+    return [
+        line.strip()
+        for line in strip_ansi(output).splitlines()
+        if line.strip()[:1] in "abc" and ": 1" in line
+    ]
+
+
+def _render(board: Json, width: int = 84, height: int = 40) -> str:
+    return board_terminal(json.dumps(board), width, height)
+
+
+def test_the_board_title_is_ruled_off_above_the_items() -> None:
+    lines = _render({**_board([_kpi("a")]), "title": "Sales"}).splitlines()
+
+    assert lines[:3] == ["=" * 80, " Sales", "=" * 80]
+    assert "a: 1" in strip_ansi(lines[4])
+
+
+def test_rows_stack_their_items() -> None:
+    assert _kpi_lines(_render(_board([_kpi("a"), _kpi("b")]))) == ["a: 1", "b: 1"]
+
+
+def test_cols_put_items_side_by_side_only_when_each_has_room() -> None:
+    board = _board([_kpi("a"), _kpi("b")], "cols")
+
+    assert len(_kpi_lines(_render(board, 160))) == 1
+    assert len(_kpi_lines(_render(board, 60))) == 2
+
+
+def test_cols_stack_when_one_item_is_a_table() -> None:
+    board = _board([_chart("table", _ROWS), _kpi("b")], "cols")
+
+    assert not [
+        line
+        for line in _render(board, 160).splitlines()
+        if "east" in line and "b: 1" in line
+    ]
+
+
+def test_a_grid_wraps_after_its_column_count() -> None:
+    board = _board([_kpi("a"), _kpi("b"), _kpi("c")], "grid", columns=2)
+
+    assert len(_kpi_lines(_render(board, 160))) == 2
+
+
+def test_tabs_print_every_tab_under_its_label_and_skip_a_hidden_one() -> None:
+    tabs = _board(
+        [
+            _nested(_board([_kpi("a")]), tab="First"),
+            _nested(_board([_kpi("b")]), tab="Second"),
+            _nested(_board([_kpi("c")]), tab="Gone"),
+        ],
+        "tabs",
+        hidden=[2],
     )
 
-    output = render_chart_item_terminal(
-        chart, executor, {}, 80, 20, formats=None, kpi_compact=_KPI_COMPACT
+    output = _render(tabs)
+    assert "┌─ First " in output and "┌─ Second " in output
+    assert "Gone" not in output
+
+
+def test_a_nested_board_prints_its_title_over_its_items() -> None:
+    inner = {**_board([_kpi("a")]), "title": "Inner"}
+
+    assert "─ Inner ─" in _render(_board([_nested(inner)]))
+
+
+def test_an_item_the_layout_hides_prints_nothing() -> None:
+    board = _board([_kpi("a"), _kpi("b")], hidden=[0])
+
+    assert _kpi_lines(_render(board)) == ["b: 1"]
+
+
+def test_a_failed_chart_prints_its_error_in_place() -> None:
+    failed = {"type": "chart", "id": "bad", "error": {"message": "boom" * 100}}
+
+    (line,) = _render(_board([failed])).splitlines()[:1]
+    assert line.startswith("[Error rendering bad: boomboom")
+    assert len(line) < 230
+
+
+def test_a_chart_that_cannot_be_drawn_prints_its_error_in_place() -> None:
+    gradient = {"column": "revenue", "scale": {"palette": ["red", "blue"]}}
+    chart = _chart("bar", _ROWS, channels={**_BARS, "color": gradient})
+
+    assert "[Error rendering c: Terminal renderer does not support" in _render(
+        _board([chart])
     )
 
-    assert output.startswith(f"[Error rendering {chart.id}:")
-    assert "terminal pipeline blew up" in output
+
+_BOARD = """
+title: Report for {{ region }}
+variables:
+  region:
+    input: select
+    options:
+      static: [east, west]
+    default: west
+queries:
+  q:
+    type: values
+    columns: [name, total]
+    values:
+      - [a, 1]
+      - [b, 5]
+  states:
+    type: values
+    columns: [id, total]
+    values:
+      - [6, 1]
+      - [48, 5]
+charts:
+  hidden_kpi: {query: q, type: kpi, value: total, label: Hidden, visible: false}
+  shown: {query: q, type: bar, x: name, y: total, title: "Totals {{ region }}"}
+  map: {query: states, type: geoshape, geo: us-states, lookup: id, value: total, title: "Map {{ region }}"}
+rows:
+  - hidden_kpi
+  - shown
+  - map
+"""
 
 
-def test_render_chart_item_terminal_still_isolates_bug_class_errors(make_chart):
-    """The four bug-class types stay caught — this widened, it did not replace."""
-    from unittest.mock import MagicMock
+def test_a_board_prints_filled_titles_and_leaves_out_what_visible_hides() -> None:
+    output = render_board_to_terminal(_BOARD)
 
-    from dbt_charts.core.execute.query_results import QueryResults
-    from dbt_charts.core.render.terminal import render_chart_item_terminal
-
-    chart = make_chart("bar", x="month", y="revenue")
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query_result.side_effect = ValueError("bad value")
-
-    output = render_chart_item_terminal(
-        chart, executor, {}, 80, 20, formats=None, kpi_compact=_KPI_COMPACT
-    )
-
-    assert output.startswith(f"[Error rendering {chart.id}:")
+    assert " Report for west" in output
+    assert "Totals west" in output
+    assert "Hidden" not in output
 
 
-def test_render_kpi_terminal_no_rows_prints_the_empty_dash(make_chart):
-    chart = make_chart("kpi", value="revenue")
-    output = render_kpi_terminal(
-        chart, [], "Rev", formats=None, kpi_compact=_KPI_COMPACT
-    )
-    assert "\u2014" in output
-
-
-def test_render_kpi_terminal_multirow_carries_code(make_chart):
-    from dbt_charts.core.diagnostics.codes_render import ERR_KPI_MULTIROW
-
-    chart = make_chart("kpi", value="revenue")
-    data = [{"revenue": 1}, {"revenue": 2}]
-    with pytest.raises(ChartDataError) as exc_info:
-        render_kpi_terminal(chart, data, "Rev", formats=None, kpi_compact=_KPI_COMPACT)
-    assert exc_info.value.code is ERR_KPI_MULTIROW
-    assert exc_info.value.fields == {"chart_id": chart.id, "row_count": 2}
+def test_a_map_prints_its_filled_title() -> None:
+    assert "Map west\n" in render_board_to_terminal(_BOARD)

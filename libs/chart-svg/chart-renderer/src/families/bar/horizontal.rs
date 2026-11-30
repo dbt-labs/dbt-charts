@@ -768,10 +768,7 @@ pub(super) fn render_horizontal_panel(
     if (mirror_active || val_edge == crate::common::XEdge::Top)
         && (facet.is_some() || support_table.is_some() || top_rail.is_some() || torn.is_some())
     {
-        return Err(diagnostic::refuse!(
-            "bar: chart {chart_id:?} puts a horizontal bar's value axis above the plot (axis_y.position: top or axis_y.mirror) with facets, a support table, a series label rail or a torn outlier, which is not supported"
-        )
-        .into());
+        return Err(diagnostic::diag::err_bar_horizontal_top_axis_combo(chart_id).into());
     }
     if reversed && (facet.is_some() || support_table.is_some()) {
         return Err(diagnostic::refuse!(

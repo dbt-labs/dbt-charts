@@ -57,6 +57,16 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         let total = family_titled(&folded, family)?;
         styles.placed.insert(at.clone(), total);
         styles.own.insert(at.clone(), own.clone());
+        let authored = compiled.structure.patch.body.charts.get(name).and_then(|chart| chart.as_ref());
+        let layer = authored.and_then(|chart| Some((chart.family_slot()?, normalize::compile::chart_layer(chart, scope_style)?)));
+        if let Some(palette) = layer.and_then(|(slot, layer)| bind::palette_warning::authored_palette(slot, &layer)) {
+            styles.own_palette_names.insert(at.clone(), palette);
+        }
+        if let Some(board_model::chart::ChartAuthored::Funnel(funnel)) = authored {
+            if model_core::ToPatch::to_patch(funnel.style.clone()).cartesian.painted.base.preferred_width.is_some() {
+                styles.own_width_pinned.insert(at.clone());
+            }
+        }
         let scope = compiled.placed_scope.get(at.as_str()).map_or_else(|| shared.clone(), |scoped| Arc::new(scoped.clone()));
         styles.scope.insert(at.clone(), scope);
         if let Some(ink) = bind::derived::board_ink(&scope_style.total).filter(|ink| bind::derived::charts_draw_in_ink(scope_style, ink)) {

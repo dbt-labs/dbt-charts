@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import traceback
 from collections.abc import Sequence
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 
 from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
@@ -18,6 +19,13 @@ if TYPE_CHECKING:
     from dbt_charts.core.diagnostics.registry import ErrorCode
 
 _log = logging.getLogger(__name__)
+
+
+class Operation(StrEnum):
+    """The host step a failed query ran through, whose wording leads the warehouse's text
+    on the error card (`operation_lead`, the engine's, is the one copy of the wording)."""
+
+    FILE_SOURCE = "file_source"
 
 
 class DbtChartsError(Exception):
@@ -41,6 +49,9 @@ class DbtChartsError(Exception):
     # error panels, `dct serve`'s error page); anything served to a browser or
     # stored drops it. See from_code's detail param.
     detail: str | None = None
+    # Set when the message is this step's lead over the warehouse's own text, under the
+    # classified `code`; the engine words such a card from the pair.
+    operation: Operation | None = None
 
     @classmethod
     def from_code(

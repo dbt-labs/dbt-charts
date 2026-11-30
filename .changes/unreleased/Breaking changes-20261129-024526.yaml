@@ -1,0 +1,3 @@
+kind: Breaking changes
+body: 'The `data` render format is now written by the engine: it carries a `version`, each chart holds the fields its author wrote, and the resolved-theme fields it used to dump are gone.'
+time: 2026-11-29T02:45:26.75675463Z

@@ -65,7 +65,7 @@ fn draw_plot_in_week(chart: &bound::Chart, (chart_id, placement): (&str, usize),
         return Err(diag::err_internal("a plot has a mark layer"));
     };
     let layered_lines = matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_)) && over.iter().all(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_) | Mark::BarLayer(_)));
-    let dots_over_points = matches!(layer.mark, Mark::Points { .. }) && over.iter().all(|layer| matches!(layer.mark, Mark::Dots(_) | Mark::Lines(_)));
+    let dots_over_points = matches!(layer.mark, Mark::Points { .. }) && over.iter().all(|layer| matches!(layer.mark, Mark::Dots(_) | Mark::Lines(_) | Mark::Areas(_) | Mark::BarLayer(_)));
     if !layered_lines && !dots_over_points && (over.iter().any(|layer| !matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_) | Mark::BarLayer(_))) || (!over.is_empty() && layer.mark != Mark::Bars)) {
         return Err(diag::err_internal("a plot of several mark layers is line, area, dot or bar layers under lines or an area, line or dot layers under points, or bars under line, dot, area or bar layers"));
     }
@@ -83,7 +83,7 @@ fn draw_plot_in_week(chart: &bound::Chart, (chart_id, placement): (&str, usize),
     let heading = (chart.title.is_some() || chart.subtitle.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width });
     let env = Env { book, locale: &locale, rule, card_padding, x_inset, chart_id, placement, legend: Strip::Decide, strip_hidden: false, band };
     let planned = plan(chart, heading.as_ref(), cell, &env)?;
-    let drawn = draw(&**plot, &planned, paint)?;
+    let drawn = draw(&**plot, &planned, |plot, size, _off| paint(plot, size), book)?;
     Ok((cell.height, drawn.nodes, [planned.diagnostics(), drawn.warnings].concat()))
 }
 
@@ -125,12 +125,14 @@ pub(crate) fn facet_box_height(chart: &bound::Chart, chart_id: &str, width: f64,
 }
 
 /// The height a plot with a support strip draws at: its natural card, grown around the strip, and in a `cols` row
-/// the canvas its row's fixing draws it at, which a row in a tab's pane does not size by (production's pane sums the natural canvas). `None` for a plot with none.
+/// the canvas its row's fixing draws it at, which a row in a tab's pane does not size by (production's pane sums the natural canvas). A single-layer
+/// railed line or area with no strip outside a `cols` row draws its natural canvas too, which a rail concat's probe wrap can grow. `None` for any other plot.
 pub(crate) fn strip_canvas_height(chart: &bound::Chart, chart_id: &str, width: f64, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, (in_cols, in_pane): (bool, bool), title_width: f64) -> Result<Option<f64>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
     };
-    if plot.support().is_none() {
+    // A plot with no strip has its estimate for a height, unless its rail concat's sizing render outgrows it.
+    if plot.support().is_none() && (in_cols || plot.naming().rail.is_none() || plot.panels() != &bound::Panels::Single || plot.layers().len() != 1) {
         return Ok(None);
     }
     let locale = active_number_locale();

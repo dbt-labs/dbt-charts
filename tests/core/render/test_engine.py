@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import html
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -565,60 +564,6 @@ def test_spark_bar_labels_print_str_of_the_cell() -> None:
     )
     labels = re.findall(r'fill="#[0-9a-f]+" font-family="[^"]*">([^<]+)</text>', svg)
     assert labels == ["2024-01-01 12:00:00", "2024-01-02 00:00:00"]
-
-
-@pytest.mark.parametrize(
-    ("fmt", "cell"),
-    [
-        ("currency", 4_820_000.0),
-        ("currency", 0.45),
-        ("number", 0.5),
-        ("number", 0.0023),
-        ("number", -1.2e-9),
-        ("number", 1234.5),
-        ("integer", 1234567),
-        ("percent", 0.184),
-        ("percent_delta", -0.034),
-        ("delta", -12),
-        ("$,.2f", -1234.5),
-        (None, 1234.5),
-        (None, 12.0),
-        (None, 4_820_000),
-        (None, "At risk"),
-        ("date_short", datetime.date(2026, 3, 4)),
-    ],
-)
-def test_the_engine_kpi_prints_the_text_board_to_dict_and_the_terminal_print(
-    fmt: str | None, cell: float | str | datetime.date
-) -> None:
-    """`kpi_value_text` is the second formatter for a KPI value; this pins it to the card."""
-    from dbt_charts.core.render.chart.kpi_value import kpi_value_text
-
-    style = {} if fmt is None else {"style": {"value": {"format": fmt}}}
-    chart_def = {"type": "kpi", "query": "q", "value": "v", "label": "L", **style}
-    rows = [{"v": cell}]
-    chart = _resolved(chart_def, rows)
-    svg, _ = render_native(
-        chart,
-        rows_result(rows),
-        width=400.0,
-        height=90.0,
-        padding=None,
-        board_style=_BOARD_RS,
-    )
-    value_run = re.search(r"<text[^>]*>(.*?)</text>", svg, re.S)
-    assert value_run is not None
-    painted = html.unescape(re.sub(r"<[^>]+>", "", value_run[1]))
-    expected = kpi_value_text(
-        cell,
-        chart.format,
-        chart.id,
-        _BOARD_RS.chart_defaults.formats,
-        native=chart.format_native,
-        format_may_be_cascaded=True,
-    )
-    # The card kerns an affix against the number; the flat text spells the gap.
-    assert "".join(painted.split()) == "".join(expected.split())
 
 
 def _with_overlay_weight(weight: str | float) -> ResolvedStyle:

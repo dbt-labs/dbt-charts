@@ -33,10 +33,9 @@ class RenderResult(BaseModel):
     ``stamp_diagnostics`` call) — a ``payload_errors`` consumer gets a
     diagnostic with no ``range``/authored path in that case.
 
-    ``terminal`` is grouped with the drawing-payload formats above (its
-    ``payload_errors`` equals ``chart_errors``) even though its own payload
-    is actually an independent walk that never touches ``svg_content`` —
-    structurally the same shape as a data-bearing format.
+    ``terminal`` is a data-bearing format: it draws from the engine's text
+    document, never ``svg_content``, so its ``payload_errors`` is the
+    walk's list, as for ``text``.
 
     Don't unify the two success gates: ``render_pipeline.py`` judges success
     by ``board_error is None and not payload_errors`` (copying YAML — a

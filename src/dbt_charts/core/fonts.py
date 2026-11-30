@@ -533,6 +533,20 @@ def served_faces() -> tuple[VendoredFace, ...]:
 STATIC_FONT_URL_PREFIX = "/static/fonts"
 
 
+@cache
+def _served_font_bytes() -> tuple[tuple[str, bytes], ...]:
+    return tuple(
+        (face.web_file, (get_fonts_dir() / face.web_file).read_bytes())
+        for face in served_faces()
+        if face.web_file is not None
+    )
+
+
+def served_font_files() -> dict[str, bytes]:
+    """Every served face's file name and bytes, read once: what an engine render embeds from."""
+    return dict(_served_font_bytes())
+
+
 def render_font_face_css(faces: Iterable[VendoredFace]) -> str:
     """Emit ``@font-face`` declarations naming each file by URL, for a host to serve.
 

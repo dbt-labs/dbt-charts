@@ -118,6 +118,73 @@ def test_a_callout_whose_project_image_is_missing_is_its_own_error_card(
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
 
 
+_PIE_UNKNOWN_CONDITIONAL_COLUMN = """\
+queries:
+  q:
+    columns: [region, rev]
+    values:
+      - [EMEA, 5]
+      - [APAC, 3]
+charts:
+  ok:
+    type: kpi
+    query: q
+    value: rev
+  pie:
+    type: pie
+    query: q
+    theta: rev
+    color: region
+    style:
+      conditional:
+        nope:
+          - eq: 1
+            marks:
+              slice:
+                color: "#1f4e99"
+rows:
+  - cols: [pie, ok]
+"""
+
+
+def test_a_chart_the_host_failed_with_an_unexpected_error_is_the_engines_mirrored_error_card(
+    local_project: Callable[..., Project], tmp_path: Path
+) -> None:
+    result = compile_board(_PIE_UNKNOWN_CONDITIONAL_COLUMN)
+    assert result.success and result.board is not None, result.errors
+    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
+    before = engine_router.routing_counts()["fallback"]
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert engine_router.routing_counts()["fallback"] == before
+    assert rendered.chart_errors
+    assert any("nope" in error.message for error in rendered.chart_errors)
+    assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
+
+
+def test_a_chart_the_host_failed_and_the_engine_drew_is_a_refusal_not_a_silent_draw(
+    local_project: Callable[..., Project],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = compile_board(_TWO_CHARTS)
+    assert result.success and result.board is not None, result.errors
+    monkeypatch.setattr(
+        engine_router, "_host_internal", lambda board: {"first": "ValueError: boom"}
+    )
+    run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
+    before = engine_router.routing_counts()["fallback"]
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert engine_router.routing_counts()["fallback"] == before + 1
+    engine_router.set_engine_mode(engine_router.EngineMode.ENGINE)
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is not None
+    assert "'first' failed to resolve and the engine drew it" in str(
+        rendered.board_error
+    )
+
+
 def test_a_markdown_boards_metadata_table_follows_the_flag_its_host_compiled_with(
     tmp_path: Path,
 ) -> None:
@@ -146,7 +213,7 @@ def test_a_markdown_boards_metadata_table_follows_the_flag_its_host_compiled_wit
     assert engine_router.routing_counts()["engine"] == before + 2
 
 
-def test_a_fence_drawn_alone_is_not_the_whole_pages_board(
+def test_a_fence_drawn_alone_is_the_engines_draw_of_its_own_item(
     local_project: Callable[..., Project], tmp_path: Path
 ) -> None:
     from dbt_charts.agent_api import ProjectSession
@@ -162,15 +229,17 @@ def test_a_fence_drawn_alone_is_not_the_whole_pages_board(
         "```charts\ntype: line\nquery: sales\nx: month\ny: revenue\n```\n"
     )
     project = local_project(tmp_path)
-    before = engine_router.routing_counts()["fallback"]
+    before = engine_router.routing_counts()
     with ProjectSession.from_project(project) as session:
         result = render_chart_fences(
             session, project.path("docs/post.md").read_board(named=True), False
         )
+    after = engine_router.routing_counts()
     assert result.errors == []
     assert "Revenue by month" in result.fences[0].svg
     assert "Revenue by month" not in result.fences[1].svg
-    assert engine_router.routing_counts()["fallback"] == before + 2
+    assert after["engine"] == before["engine"] + 2
+    assert after["fallback"] == before["fallback"]
 
 
 def _draw_chart(

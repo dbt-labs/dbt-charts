@@ -43,9 +43,10 @@ fn this_module_holds_the_only_date_parser() {
 #[test]
 fn only_readers_of_text_no_axis_holds_call_the_parser() {
     const PARSERS: [&str; 2] = ["date_text_day", "parse_iso_date"];
-    const PARSER_READERS: [(&str, &str); 14] = [
+    const PARSER_READERS: [(&str, &str); 15] = [
         ("annotation/model.rs", "days"),
         ("bind/annotation.rs", "day"),
+        ("bind/families/scatter.rs", "bind"),
         ("conditional.rs", "deserialize"),
         ("bind/conditional.rs", "date_cell_day"),
         ("bind/x_type.rs", "parse_date"),
@@ -60,7 +61,9 @@ fn only_readers_of_text_no_axis_holds_call_the_parser() {
         ("custom/d3_time.rs", "instant"),
     ];
     const DOMAIN_READS: [&str; 2] = ["Dates::read", "TimeAxis::over"];
-    const DOMAIN_READERS: [(&str, &str); 12] = [
+    const DOMAIN_READERS: [(&str, &str); 14] = [
+        ("bind/families/bar.rs", "date_labeled"),
+        ("bind/families/bar.rs", "horizontal_heads"),
         ("bind/temporal.rs", "rekey_rows"),
         ("bind/plot/missing_periods.rs", "series_skips"),
         ("bind/weekly.rs", "rows_week_start"),

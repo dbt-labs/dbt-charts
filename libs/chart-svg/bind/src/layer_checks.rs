@@ -3,6 +3,7 @@
 //! error card), then render (`cartesian_errors.rs::layers`, `multiples_conflicts`: the card in the plot's slot, see
 //! [`is_render_error`]). Every check reads the authored chart and the rows a layer reads, never a family's bound plot.
 
+use board_model::board::Board;
 use std::borrow::Cow;
 
 use board_model::chart::layer::AreaLayer;
@@ -104,7 +105,7 @@ fn pinned(layer: &Layer<'_>) -> bool {
 
 /// Raises the first error production raises about `layers` of the chart `host` (and about its `field_labels`, which a layer
 /// extends), in production's order.
-pub fn check_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
     let query = crate::hoisted(host.fields.shared.base.query.as_ref())?;
     // A run without the chart's data is the family's own needs-data error, raised where it reads the rows.
     let base = match query {
@@ -134,9 +135,9 @@ pub fn check_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &R
         ambiguous_y_domain(layers, placed)?;
         color_all_null(id, layers, base, run, placed.public_id)?;
         if host.horizontal {
-            horizontal(host, layers, base, placed)?;
+            horizontal(layers, placed)?;
         } else {
-            step_band(host, layers, base, placed)?;
+            step_band(host, board, layers, base, placed)?;
         }
         multiples(id, host, layers, base, run, placed)
     };
@@ -304,20 +305,12 @@ fn area_marks_step(placed: &Placed<'_>, layer: &AreaLayer) -> Result<bool, Diagn
 }
 
 /// A horizontal bar's layers (`cartesian_errors.rs::layers`): a side names an edge its measure, along the bottom, does not
-/// have; then, layer by layer, an area over a split base and a step curve have no horizontal drawing.
-fn horizontal(host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+/// have; then a step curve has no horizontal drawing.
+fn horizontal(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnostic> {
     if layers.iter().any(pinned) {
         return Err(diag::err_layer_axis_position_orientation(placed.public_id));
     }
-    let category = match host.fields.color.as_ref() {
-        Some(color) => matches!(infer_vega_type(&base.schema, &base.rows, color.as_str()).map_err(Diagnostic::refused)?, VegaType::Nominal | VegaType::Ordinal),
-        None => false,
-    };
-    let split = matches!(host.fields.y, Some(Columns::Many(_))) || category;
     for layer in layers {
-        if matches!(layer, Layer::Area(_)) && split {
-            return Err(Diagnostic::refused(refuse!("an area layer over a split horizontal bar chart is not supported")));
-        }
         if steps(layer, placed)? {
             return Err(diag::err_layer_step_orientation(placed.public_id));
         }
@@ -381,14 +374,14 @@ pub fn layer_x(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunRes
 
 /// `apply_step_band` rejects a data-driven color on a band-aware step, which is a single-series idiom. Every step layer is a
 /// refusal further on, so this reads the base's x type itself, and only when a colored step layer asks.
-fn step_band(host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Dataset, placed: &Placed<'_>) -> Result<(), Diagnostic> {
     let mut colored = false;
     for layer in layers {
         colored |= layer.base().color.is_some() && steps(layer, placed)?;
     }
     let (true, Some(Columns::One(_)), Some(x)) = (colored, &host.fields.y, host.fields.x.as_ref()) else { return Ok(()) };
     let x_type = field_channel(&base.schema, &base.rows, x.as_str(), Role::Dimension)?;
-    let p = crate::families::cartesian::Prelude::of(host.fields, x_type, ChannelType::Quantitative, true, crate::families::cartesian::Gated::Yes, placed)?;
+    let p = crate::families::cartesian::Prelude::of(host.fields, board, x_type, ChannelType::Quantitative, true, crate::families::cartesian::Gated::Yes, placed)?;
     let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, host.fields.color.as_ref().map(|color| color.as_str()), &[], |facts| x_errors::x_is_band(facts, &base.schema, &base.rows))?;
     if band {
         return Err(diag::err_step_band_multi_series(placed.public_id));

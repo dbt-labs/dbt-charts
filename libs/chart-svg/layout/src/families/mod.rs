@@ -8,6 +8,7 @@ pub mod heatmap_facet;
 pub mod kpi;
 pub mod pie;
 pub mod plot;
+pub mod scatter_frame;
 pub mod spark_bar;
 pub mod table;
 

@@ -303,7 +303,6 @@ def render_registered_view(
             sources=env_sources(env),
         )
         ctx = make_context(
-            compiled.board,
             planned,
             env,
             result_cache=result_cache,

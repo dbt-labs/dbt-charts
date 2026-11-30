@@ -39,11 +39,11 @@ ALLOWED: dict[tuple[str, int], str] = {
         "posix_relpath. Echoes the raw caller input, POSIX-normalized for "
         "display consistency, not a resolved project identity."
     ),
-    ("agent_api/describe.py", 513): (
+    ("agent_api/describe.py", 517): (
         "_describe_one_path() except ValueError: same shape as "
         "describe_board() above — resolution failed, nothing to relativize."
     ),
-    ("agent_api/describe.py", 583): (
+    ("agent_api/describe.py", 587): (
         "_board_name(): no file has the caller's path, so its raw "
         "text is compared as a board title, never used as a project identity."
     ),

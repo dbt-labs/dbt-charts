@@ -195,19 +195,6 @@ class TestFormatConversionFailureCarriesCode:
         assert "pip install vl-convert-python" in str(exc_info.value)
 
 
-class TestRenderKpiTemporalFormatInvalidCarriesCode:
-    def test_bad_strftime_alias_carries_code(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_KPI_TEMPORAL_FORMAT_INVALID,
-        )
-        from dbt_charts.core.render.chart.kpi_value import kpi_value_text
-
-        with pytest.raises(ChartDataError) as exc_info:
-            kpi_value_text("2026-11-15", "bad_date", "t", formats={"bad_date": "%v"})
-
-        assert exc_info.value.code is ERR_KPI_TEMPORAL_FORMAT_INVALID
-
-
 class TestRenderMapLookupKeyMismatchCarriesCode:
     def test_world_map_alpha_lookup_carries_code(self, make_chart) -> None:
         from dbt_charts.core.diagnostics.codes_render import (

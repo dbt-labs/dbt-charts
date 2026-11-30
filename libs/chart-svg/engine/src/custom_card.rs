@@ -5,60 +5,17 @@
 
 use std::collections::BTreeMap;
 
-use board_model::facet::FontWeightValue;
-use board_model::style::font::FontStyle;
 use board_model::style::style::Style;
 use custom::family::{CustomRun, CustomStyle};
 use bind::run::RunResult;
 use board_model::ids::ItemId;
 use diagnostic::{diag, Diagnostic};
-use layout::chrome::font::Font;
-use layout::chrome::title_style::{SubtitleStyle, TitlePosition, TitleStyle};
 use serde_json::{Map, Value as Json};
-
-fn weight(weight: &FontWeightValue) -> Json {
-    match weight {
-        FontWeightValue::Number(n) => Json::from(*n),
-        FontWeightValue::Name(name) => Json::from(name.as_str()),
-    }
-}
-
-fn font_of(font: &FontStyle) -> Font {
-    Font {
-        family: Some(font.family.as_str().to_string()),
-        color: Some(font.color.as_str().to_string()),
-        size: Some(font.size),
-        weight: Some(weight(&font.weight)),
-        line_height: Some(font.line_height),
-        case: Some(font.case.as_str().to_string()),
-        style: Some(font.style.as_str().to_string()),
-        tabular_figures: false,
-    }
-}
 
 /// What a custom chart's card reads from `placed` at card width `width` (the width tier picks the title
 /// font), inside `pad` (left, right, top, bottom).
 pub(crate) fn style_of(placed: &Style, width: f64, pad: (f64, f64, f64, f64)) -> Result<CustomStyle, Diagnostic> {
-    let slot = &placed.charts.title;
-    let (size, painted, family) = layout::title::chart_title_spec(placed, slot, width)?;
-    let font = &slot.font;
-    let title_font = Font {
-        family: Some(family),
-        color: Some(font.color.as_str().to_string()),
-        size: Some(size),
-        weight: Some(weight(&painted)),
-        line_height: Some(font.line_height),
-        case: Some(font.case.as_str().to_string()),
-        style: Some(font.style.as_str().to_string()),
-        tabular_figures: false,
-    };
-    let subtitle = &slot.base.subtitle;
-    let title_style = TitleStyle {
-        font: title_font.clone(),
-        position: Some(TitlePosition { offset: slot.base.position.offset }),
-        subtitle: Some(SubtitleStyle { font: font_of(&subtitle.font), max_lines: Some(subtitle.max_lines) }),
-        max_lines: Some(slot.base.max_lines),
-    };
+    let (title_font, title_style) = layout::title::vega_title_style(placed, width)?;
     Ok(CustomStyle { title_font, title_style, padding: pad })
 }
 

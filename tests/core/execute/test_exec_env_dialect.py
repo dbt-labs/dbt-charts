@@ -67,16 +67,8 @@ def _run(
     dialect: QueryDialect | None,
     **variables: object,
 ) -> QueryResult:
-    from dbt_charts.core.compile.compiler import compile
-
-    board = compile(
-        "queries:\n  q:\n    sql: select 1\n    source: wh\n"
-        "charts:\n  c:\n    type: table\n    query: q\nrows:\n  - c\n",
-        project_sources=ProjectSourcesConfig(sources={"wh": _SNOWFLAKE}),
-    ).board
-    assert board is not None
     query = SqlQuery(sql=sql, source="wh", dialect=dialect)
-    return run_query(registry, query, variables or None, board=board)
+    return run_query(registry, query, variables or None)
 
 
 def test_query_without_dialect_reaches_the_adapter_unchanged(
@@ -179,9 +171,7 @@ def test_ref_and_variables_run_end_to_end_on_a_different_warehouse(
     assert board is not None
     registry = build_exec_env(local_project(tmp_path), read_only=True)
 
-    result = run_query(
-        registry, board.queries["q"], {"cutoff": "it's"}, board=board, query_name="q"
-    )
+    result = run_query(registry, board.queries["q"], {"cutoff": "it's"}, query_name="q")
 
     assert result.error is None, result.error
     assert [row["note"] for row in result.data] == ["it's", "it's"]
@@ -208,7 +198,6 @@ def test_variable_value_that_looks_like_a_ref_arrives_verbatim(
         registry,
         board.queries["q"],
         {"v": "{{ ref('orders') }}"},
-        board=board,
         query_name="q",
     )
 

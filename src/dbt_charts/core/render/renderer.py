@@ -26,12 +26,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any
 
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
-    from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
-
+from dbt_charts import _engine
 from dbt_charts.core.compile.config import (
     get_rendering_config,
     resolve_max_workers,
@@ -47,6 +44,7 @@ from dbt_charts.core.compile.models.board.resolved import (
     ResolvedLayout,
 )
 from dbt_charts.core.compile.models.chart.normalized import NON_ASPECT_RATIO_TYPES
+from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
 from dbt_charts.core.compile.models.chart.resolved._layer import LayeredResolvedChart
 from dbt_charts.core.compile.models.primitives import PieMode
 from dbt_charts.core.compile.template.daterange import (
@@ -60,19 +58,17 @@ from dbt_charts.core.compile.template.variables import (
     parse_variable_json_strings,
     variable_value_is_absent,
 )
-from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
 from dbt_charts.core.execute.category_colors import DefaultView
-from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.collect import (
     collect_layout_chart_query_names,
 )
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
-from dbt_charts.core.execute.query_results import QueryResults, collect
+from dbt_charts.core.execute.query_results import DrawnResults, collect
 from dbt_charts.core.execute.run import Failed, run_misses
-from dbt_charts.core.render.board_to_dict import NO_ROW_CAP
 from dbt_charts.core.render.board_variables import (
     board_variables,
     context_variables,
@@ -164,6 +160,7 @@ from dbt_charts.core.render.errors import (
 from dbt_charts.core.render.font_selection import collect_painted_italic_families
 from dbt_charts.core.render.layout_sizing import RenderCache, build_chart_datasets
 from dbt_charts.core.render.render_result import RenderResult
+from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render.sizing import resolve_active_tab_index
 from dbt_charts.core.render.svg_utils import strip_pagination_chrome
 from dbt_charts.core.render.tab_scope import drop_hidden_tabs, scope_tabs
@@ -190,47 +187,20 @@ _logger = logging.getLogger(__name__)
 # Formats whose payload is a layout-tree walk instead of the drawn svg — every
 # format still draws the board once (below) so the measurement-warning family
 # and ERR-CHART-PAINTED-NO-MARKS are detected the same way regardless of format.
-_DATA_FORMATS = frozenset({"json", "text", "text-data", "yaml", "data"})
-# Formats whose payload prints every tab, not just the one a tabs layout shows.
-EVERY_TAB_FORMATS = _DATA_FORMATS | {"terminal"}
+#
+# Every one of them prints every tab, not just the one a tabs layout shows.
+EVERY_TAB_FORMATS = frozenset({"json", "text", "text-data", "yaml", "data", "terminal"})
 
 
-class DataFormatRenderer(Protocol):
-    """Signature every data-bearing format renderer shares.
-
-    Narrower than the implementations, deliberately: this dispatch always
-    supplies a collector and a cap, so neither is optional here.
-    """
-
-    def __call__(
-        self,
-        board: Board,
-        results: ResolveDataProvider,
-        variables: VariableValues,
-        error_collector: list[Diagnostic],
-        max_rows_per_query: int,
-    ) -> str: ...
-
-
-def _data_format_renderer(format: str) -> DataFormatRenderer:
-    """Resolve a data-bearing format (other than ``text``) to its renderer.
-
-    ``text`` is dispatched separately by its caller — ``render_board_text``
-    alone accepts ``include_data``, which would break this shared Protocol's
-    single signature for every other data-bearing format.
-
-    Imported here rather than at module scope so the serializer modules stay
-    off the import path of an SVG-only render.
-    """
-    from dbt_charts.core.render.data_format import render_board_data
-    from dbt_charts.core.render.json_format import render_board_json
-    from dbt_charts.core.render.yaml_format import render_board_yaml
-
-    return {
-        "json": render_board_json,
-        "yaml": render_board_yaml,
-        "data": render_board_data,
-    }[format]
+#: The formats the engine writes as documents, by the typed request each one is.
+_ENGINE_DOCUMENTS = {
+    "json": _engine.Format.Json,
+    "yaml": _engine.Format.Yaml,
+    "data": _engine.Format.Data,
+    "text": _engine.Format.Text,
+    "text-data": _engine.Format.Text,
+    "terminal": _engine.Format.Text,
+}
 
 
 def _collect_active_layout_charts(
@@ -300,7 +270,7 @@ def _tab_variables(layout: Layout) -> set[str]:
 def _collect_render_warnings(
     board: ResolvedBoard,
     authored_chart_heights: dict[str, float],
-    results: QueryResults,
+    results: DrawnResults,
     variables: VariableValues,
     table_overflows: dict[str, TableOverflow],
     table_numeric_align_lefts: dict[str, list[str]],
@@ -558,7 +528,9 @@ def _collect_default_view(
     found = lookup_names(default_ctx, ledger, names, resume_incremental=False)
     outcomes = run_misses(default_ctx, ledger, found, max_workers)
     return DefaultView(
-        collect(default_ctx, ledger, found, outcomes, default_variables),
+        DrawnResults.of(
+            collect(default_ctx, ledger, found, outcomes, default_variables), board
+        ),
         default_variables,
     )
 
@@ -791,7 +763,9 @@ def _render(
     # all three into the QueryResults render reads.
     found = lookup_names(ctx, ledger, query_names, resume_incremental=False)
     outcomes = run_misses(ctx, ledger, found, resolved_max_workers)
-    results = collect(ctx, ledger, found, outcomes, merged_variables)
+    results = DrawnResults.of(
+        collect(ctx, ledger, found, outcomes, merged_variables), board
+    )
     try:
         board, selected = drop_hidden_tabs(
             board,
@@ -811,7 +785,9 @@ def _render(
         # A hidden default moved its tab selection: the rows are the same, read
         # under the variables the render now draws with.
         merged_variables = selected
-        results = collect(ctx, ledger, found, outcomes, merged_variables)
+        results = DrawnResults.of(
+            collect(ctx, ledger, found, outcomes, merged_variables), board
+        )
     whole_board = board
     if format not in EVERY_TAB_FORMATS:
         try:
@@ -872,26 +848,26 @@ def _render(
         if board.links.auto
         else ({}, {})
     )
-    render_sinks.enter_context(
-        engine_board(
-            EngineBoard(
-                ctx.compiled,
-                ctx.plan,
-                results.results,
-                results.errors,
-                frozenset(parsed_variables),
-                {}
-                if builtin_variables is None
-                else engine_values(builtin_variables, board.model_dump_json),
-                ctx.rendered_at,
-                _link_context,
-                only_charts=ctx.only_charts,
-                fk_column_links=fk_column_links,
-                fk_errors=fk_errors,
-                default_view=default_view,
-            )
-        )
+    engine = EngineBoard(
+        ctx.compiled,
+        ctx.plan,
+        results.results,
+        results.errors,
+        frozenset(parsed_variables),
+        {}
+        if builtin_variables is None
+        else engine_values(builtin_variables, board.model_dump_json),
+        ctx.rendered_at,
+        _link_context,
+        only_charts=ctx.only_charts,
+        item_focus=ctx.item_focus,
+        fk_column_links=fk_column_links,
+        fk_errors=fk_errors,
+        default_view=default_view,
     )
+    if format in ("text", "text-data", "terminal"):
+        engine.formats = [_ENGINE_DOCUMENTS[format](max_rows_per_query)]
+    render_sinks.enter_context(engine_board(engine))
     render_sinks.enter_context(query_truncations(results.truncations))
     _filter_var_names = (
         frozenset(variable_registry) if variable_registry else frozenset()
@@ -1095,7 +1071,8 @@ def _render(
     # here, so _finalize_warnings can run on error paths too. A data format's
     # own payload comes from a separate, lightweight layout-tree walk below
     # (`_data_format_renderer` — resolves each chart's metadata and embeds its
-    # raw query rows, no spec, no drawing), and this pass's svg_content is
+    # raw query rows, no spec, no drawing; the `data` format is the engine's
+    # own document, written without a draw), and this pass's svg_content is
     # discarded for those formats — only the capture sinks and error_collector
     # populated below are kept.
     #
@@ -1227,7 +1204,7 @@ def _render(
             {**_sizing_truncations, **_text_truncations},
             # A data format ships no static file: its pagination is stated by
             # the payload itself (the text format's row/page line).
-            {} if format in _DATA_FORMATS else _static_paginations,
+            {} if format in EVERY_TAB_FORMATS else _static_paginations,
             _table_page_squeezes,
             {
                 chart_id: overflow
@@ -1242,12 +1219,11 @@ def _render(
             _buttons_overflows,
         )
 
-    if format in _DATA_FORMATS:
+    if format in EVERY_TAB_FORMATS:
         # svg_content above ran purely to populate the capture sinks and
         # error_collector; the actual payload is this separate, lightweight
         # walk of the normalized layout tree, which fails per chart into its
-        # own list (also embedded inline as `_error` in the payload, by
-        # board_to_dict). The two streams are merged by chart rather than
+        # own list (also embedded inline in the payload, by the engine). The two streams are merged by chart rather than
         # concatenated: they read the same collected error by different
         # doors — the draw keyed by query name, the walk by chart id (and
         # resolving runtime inputs on the way) — so a broken chart normally
@@ -1265,45 +1241,67 @@ def _render(
         # board_error, if one is already set, takes priority over a fresh one
         # from the walk, since the draw's failure is the more fundamental one.
         _data_format_errors: list[Diagnostic] = []
+        output: str | None = None
         try:
-            # 'text' and 'text-data' both render through render_board_text,
-            # called directly rather than through the shared
-            # DataFormatRenderer Protocol dispatch (which json/yaml/data's
-            # renderers use) since only render_board_text accepts
-            # include_data — 'text-data' is exactly 'text' with that True.
-            if format in ("text", "text-data"):
-                from dbt_charts.core.render.text_format import render_board_text
+            # json, yaml, data, text and terminal are the engine's documents; yaml,
+            # text and terminal are laid out by the host ('text-data' is 'text' with
+            # its queries' rows appended; terminal reads the text document).
+            if format in _ENGINE_DOCUMENTS:
+                document = engine.document(
+                    engine.formats[0]
+                    if engine.formats
+                    else _ENGINE_DOCUMENTS[format](max_rows_per_query)
+                )
+                if format == "yaml":
+                    from dbt_charts.core.render.yaml_format import board_yaml
 
-                output = render_board_text(
-                    board,
-                    results,
-                    merged_variables,
-                    error_collector=_data_format_errors,
-                    max_rows_per_query=max_rows_per_query,
-                    include_data=(format == "text-data"),
-                    static_paginations=_static_paginations,
-                )
-            else:
-                output = _data_format_renderer(format)(
-                    board,
-                    results,
-                    merged_variables,
-                    error_collector=_data_format_errors,
-                    max_rows_per_query=max_rows_per_query,
-                )
+                    output = board_yaml(document)
+                elif format == "terminal":
+                    from dbt_charts.core.render.terminal import board_terminal
+
+                    output = board_terminal(
+                        document, options.get("width"), options.get("height")
+                    )
+                elif format in ("text", "text-data"):
+                    from dbt_charts.core.render.engine_router import (
+                        engine_error,
+                        failure_diagnostic,
+                    )
+                    from dbt_charts.core.render.text_format import (
+                        board_text,
+                        text_chart_errors,
+                    )
+
+                    output = board_text(
+                        document,
+                        include_data=(format == "text-data"),
+                        static_paginations=_static_paginations,
+                    )
+                    for chart_id, code, fields in text_chart_errors(document):
+                        failed = failure_diagnostic(
+                            resolved_board, chart_id, engine_error(code, fields)
+                        )
+                        if failed is None:
+                            raise RenderError.from_code(
+                                ERR_INTERNAL,
+                                message=(
+                                    f"the text names an error for chart {chart_id!r}, "
+                                    "which the board does not hold"
+                                ),
+                            )
+                        _data_format_errors.append(failed)
+                else:
+                    output = document
         except DbtChartsError as e:
-            output = None
             if board_error is None:
                 board_error = e.to_diagnostic()
         except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
-            output = None
             if board_error is None:
                 board_error = RenderError.from_unexpected(e).to_diagnostic()
         if format in ("text", "text-data") and output is not None:
             # Warnings live in render_warnings (computed above, outside this
             # format-specific walk) — appended here rather than threaded into
-            # render_board_text so every _DATA_FORMATS renderer keeps the same
-            # DataFormatRenderer signature.
+            # board_text.
             from dbt_charts.core.render.text_format import render_warnings_section
 
             output += render_warnings_section(render_warnings)
@@ -1311,8 +1309,8 @@ def _render(
         # channel both streams stamp (chart_diagnostics.stamp_chart_diagnostic;
         # `Diagnostic.chart` is not set on either side of this merge), but a
         # chart id is unique only within one board, not across a nested-board
-        # tree (data_format.py), so two *different* charts sharing an id
-        # would collide on chart_id alone.
+        # tree, so two *different* charts sharing an id would collide on
+        # chart_id alone.
         _drawn_errors = {(d.fields.get("chart_id"), d.code) for d in error_collector}
         error_collector.extend(
             d
@@ -1332,9 +1330,7 @@ def _render(
 
     if board_error is not None:
         # No fallback payload for the SVG-family formats (svg/html/png/pdf) —
-        # the payload IS the drawing this pass failed to produce. terminal is
-        # grouped here too even though its own payload is actually an
-        # independent walk, same shape as a data format's.
+        # the payload IS the drawing this pass failed to produce.
         return RenderResult(
             query_ms=query_ms,
             prefetch_query_names=prefetch_query_names,
@@ -1350,7 +1346,6 @@ def _render(
 
     # Convert to requested format. svg/html/png/pdf: the payload IS the
     # drawing (svg_content), so payload_errors always equals chart_errors.
-    # terminal is the exception — see the board_error branch above.
     if format == "svg":
         return RenderResult(
             query_ms=query_ms,
@@ -1418,59 +1413,10 @@ def _render(
             suppressed_warnings=suppressed_warnings,
         )
 
-    elif format == "terminal":
-        return RenderResult(
-            query_ms=query_ms,
-            prefetch_query_names=prefetch_query_names,
-            output=_to_terminal(
-                board, results, merged_variables, resolved_board.style, **options
-            ),
-            chart_errors=error_collector,
-            payload_errors=error_collector,
-            warnings=render_warnings,
-            suppressed_warnings=suppressed_warnings,
-        )
-
     else:
         from dbt_charts.core.diagnostics import ERR_FORMAT_UNSUPPORTED
 
         raise FormatError.from_code(ERR_FORMAT_UNSUPPORTED, format=format)
-
-
-def _to_terminal(
-    board: Board,
-    results: ResolveDataProvider,
-    variables: VariableValues,
-    resolved_style: ResolvedStyle,
-    **options: Any,
-) -> str:
-    """Render board to terminal output.
-
-    Args:
-        board: Board to render
-        results: The collected query results
-        variables: Variable values for queries
-        resolved_style: Board-scoped resolved style (from resolved_board.style).
-        **options: Terminal-specific options
-            - width: Terminal width in characters
-            - height: Terminal height in characters
-            - colors: Whether to use ANSI colors (default: True)
-
-    Returns:
-        Terminal-formatted string
-    """
-    from dbt_charts.core.render.terminal import render_board_terminal
-
-    return render_board_terminal(
-        board,
-        results,
-        variables=variables,
-        width=options.get("width"),
-        height=options.get("height"),
-        colors=options.get("colors", True),
-        resolved_style=resolved_style,
-        **{k: v for k, v in options.items() if k not in ("width", "height", "colors")},
-    )
 
 
 __all__ = [

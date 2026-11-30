@@ -15,14 +15,14 @@ use scene::{Bounds, Transform};
 use super::{gutter_of, Grained, PlacedLabel, Placement};
 use crate::geom::Size;
 use crate::plot::label::{
-    flush_align, parity_advance, parity_visible, tilted_anchor, vega_space, Align, Baseline,
+    flush_align, parity_advance, parity_visible, vega_space, Align, Baseline,
 };
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::time_cadence::{
     cased, decision_width, label_rows, labeled, Date, Rows,
 };
 use crate::time_labels::{is_opener, none_label_text, opens_label_period};
-use crate::time_ladder::{interval_instants, native_tick_interval};
+use crate::time_ladder::{interval_instants, native_tick_interval, AuthoredTickCadence};
 
 /// The share of the tick spacing an end-point label leaves empty beside its neighbor
 /// (`EDGE_LABEL_MIN_GAP_RATIO`, `constants/axis.rs:10`).
@@ -58,6 +58,7 @@ impl TimeAxis<'_> {
         plot: Size,
     ) -> Result<Placement, Diagnostic> {
         let (ticks, slots) = self.tick_slots(grained)?;
+        let slots = self.worded_by_expr(grained, slots)?;
         // An authored cadence or `labels.values` pins its labels: no end point is named (`labels_unpinned`).
         let slots = if self.pinned() {
             slots
@@ -73,6 +74,27 @@ impl TimeAxis<'_> {
             interval: false,
             title: None,
         })
+    }
+
+    /// An authored `labels.expr` words each tick on its own (`datum.value` the instant, `datum.label` the data grain's text), the one row
+    /// under which the ladder's openers and context rows are gone.
+    fn worded_by_expr(&self, grained: &Grained, slots: Vec<Slot>) -> Result<Vec<Slot>, Diagnostic> {
+        let Some(expr) = &self.expr else { return Ok(slots) };
+        let count = slots.len();
+        slots
+            .into_iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let (y, m, d) = civil_from_days(slot.day.floor() as i64);
+                // The quarter reads `Q1 2024` here, where the `time_unit: none` text is `2024 Q1`.
+                let label = match grained.data {
+                    TimeUnit::YearQuarter => format!("Q{} {y}", (m - 1) / 3 + 1),
+                    data => none_label_text(y, m, d, data, None).map_err(diag::err_internal)?,
+                };
+                let text = crate::labels_expr::speak_instant(expr, slot.day * MS_PER_DAY, &label, index, count)?;
+                Ok(Slot { rows: (text, String::new()), ..slot })
+            })
+            .collect()
     }
 
     /// Whether the ladder lands on the data's own grain, which ticks every bucket. One bucket has no extent to tick or
@@ -108,13 +130,14 @@ impl TimeAxis<'_> {
         let native = self.native(grained);
         // A bar's or scatter's authored cadence ticks only where the ladder lands on the data's own grain; a thinner
         // ladder labels its own openers whatever the cadence (`TemporalXAxis::resolve`'s `native` arm). A line's axis
-        // ticks the cadence either way.
-        if let Some(cadence) = self.cadence.filter(|_| native || self.is_line()) {
+        // ticks the cadence either way, and an authored count over an authored domain ticks that domain.
+        let counted_domain = self.authored_domain && matches!(self.cadence, Some(AuthoredTickCadence::Count(_) | AuthoredTickCadence::UncappedCount(_)));
+        if let Some(cadence) = self.cadence.filter(|_| native || self.is_line() || counted_domain) {
             // Production ticks a bar's authored cadence over the rows' own dates, so no tick stands past
-            // the last bucket's start though the marks span to its end.
+            // the last bucket's start though the marks span to its end; an authored domain is the scale's own span.
             let last = span.last().map_or(hi, |&(y, m, d)| days_from_civil(y, m, d) as f64);
             let ticks = cadence
-                .bucketed_ticks(*data, (lo, if self.labels.spans_buckets { hi.min(last) } else { hi }))
+                .bucketed_ticks(*data, (lo, if self.labels.spans_buckets && !self.authored_domain { hi.min(last) } else { hi }))
                 .map_err(Diagnostic::refused)?;
             let slots = self.authored_slots(grained, &ticks)?;
             return Ok((ticks, slots));
@@ -399,7 +422,7 @@ impl TimeAxis<'_> {
                 (slot.day - lo) / (hi - lo)
             };
             let x = self.x_of(slot.day, width);
-            let (align, baseline) = if angle == 0.0 {
+            let anchor = if angle == 0.0 {
                 // A dropped grain's axis is a bare one: it flushes on the fraction of the whole plot
                 // (`bare_label_anchor`).
                 let align = if self.dropped.is_some() {
@@ -409,7 +432,7 @@ impl TimeAxis<'_> {
                 };
                 (align, Baseline::Top)
             } else {
-                tilted_anchor(angle.rem_euclid(360.0), true)
+                self.tilt_anchor(angle)
             };
             let cut = |text: &str| -> Result<String, Diagnostic> {
                 self.book.truncate(text, &font, limit).map_err(diag::err_internal)
@@ -419,57 +442,20 @@ impl TimeAxis<'_> {
             } else {
                 cut(&row1)?
             };
-            let turn = |b: Bounds| {
-                if angle == 0.0 {
-                    b
-                } else {
-                    let about = Some((x, offset));
-                    b.transformed(&Transform::Rotate { deg: angle, about }.affine())
-                }
-            };
-            let across = |w: f64| match align {
-                Align::Left => (x, x + w),
-                Align::Center => (x - w / 2.0, x + w / 2.0),
-                Align::Right => (x - w, x),
-            };
-            let (x1, x2) = across(ink_width);
-            let (v1, v2) = across(verdict_width);
-            // Production's box sits in the plot's frame, the row `offset` below its bottom edge, and
-            // turns about that anchor with `vega_bounds::Bounds::rotate`'s arithmetic; a gap that
-            // ties the separation is decided by its rounding.
-            let row = plot.height + offset;
-            vega.push(vega_space(
-                (v1, v2),
-                (x, row),
-                baseline,
-                font.size,
-                rows,
-                angle,
-            ));
-            let top = offset
-                - line
-                    * match baseline {
-                        Baseline::Top => 0.0,
-                        Baseline::Middle => 0.5,
-                        Baseline::Bottom => 1.0,
-                    };
+            let boxes = tilted(anchor, angle, x, (offset, plot.height), (font.size, line), rows, (ink_width, verdict_width));
+            vega.push(boxes.vega);
             placed.push(PlacedLabel {
                 text,
                 day: slot.day,
                 x,
                 y: offset,
-                align,
-                baseline,
+                align: boxes.align,
+                baseline: boxes.baseline,
                 angle,
                 visible: true,
                 span: (slot.day, if slot.edge { slot.day } else { f64::INFINITY }),
-                ink: turn(Bounds {
-                    x1,
-                    y1: top,
-                    x2,
-                    y2: top + rows as f64 * line,
-                }),
-                space: vega_space((x1, x2), (x, offset), baseline, font.size, rows, angle),
+                ink: boxes.ink,
+                space: boxes.space,
             });
         }
         // A bare axis also thins what still collides once the ladder has tried every strategy
@@ -487,5 +473,44 @@ impl TimeAxis<'_> {
             label.visible &= self.is_listed(label.day);
         }
         Ok(placed)
+    }
+}
+
+/// A label's boxes on one anchor.
+pub(super) struct Tilted {
+    pub align: Align,
+    pub baseline: Baseline,
+    pub ink: Bounds,
+    pub space: Bounds,
+    pub vega: Bounds,
+}
+
+/// A label's boxes on its anchor (Vega-Lite's for a turned label, [`TimeAxis::tilt_anchor`]), turned about the tick by `angle`. The ink is
+/// the painted run (`ink_width`), the parity box the one Vega measures (`verdict_width`); `offset` is the label row below the
+/// plot's bottom edge, `plot_height` the plot's.
+// Production's box sits in the plot's frame, the row `offset` below its bottom edge, and turns about that anchor with
+// `vega_bounds::Bounds::rotate`'s arithmetic; a gap that ties the separation is decided by its rounding.
+pub(super) fn tilted(anchor: (Align, Baseline), angle: f64, x: f64, (offset, plot_height): (f64, f64), (font_size, line): (f64, f64), rows: usize, (ink_width, verdict_width): (f64, f64)) -> Tilted {
+    let (align, baseline) = anchor;
+    let across = |w: f64| match align {
+        Align::Left => (x, x + w),
+        Align::Center => (x - w / 2.0, x + w / 2.0),
+        Align::Right => (x - w, x),
+    };
+    let (x1, x2) = across(ink_width);
+    let top = offset
+        - line
+            * match baseline {
+                Baseline::Top => 0.0,
+                Baseline::Middle => 0.5,
+                Baseline::Bottom => 1.0,
+            };
+    let flat = Bounds { x1, y1: top, x2, y2: top + rows as f64 * line };
+    Tilted {
+        align,
+        baseline,
+        ink: if angle == 0.0 { flat } else { flat.transformed(&Transform::Rotate { deg: angle, about: Some((x, offset)) }.affine()) },
+        space: vega_space((x1, x2), (x, offset), baseline, font_size, rows, angle),
+        vega: vega_space(across(verdict_width), (x, plot_height + offset), baseline, font_size, rows, angle),
     }
 }

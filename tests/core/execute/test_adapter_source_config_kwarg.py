@@ -7,6 +7,7 @@ and passes the typed SourceConfig to the backend.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -27,6 +28,10 @@ from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.execute.source_resolver import SourceResolver
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
+
+from ..._compile import plan_of
+
+AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class _CapturingBackend:
@@ -146,7 +151,9 @@ class TestAdapterReceivesTypedSourceConfig:
 
         registry, _ = _make_registry(local_project, resolver=mock_resolver)
         query = _sql_query(source="my_db")
-        run_query(registry, query, board=board)
+        plan = plan_of(board, registry, AT).plan
+        plan["sources"]["inline"] = board_sources
+        run_query(registry, query, plan=plan)
 
         resolver_call = mock_resolver.resolve.call_args
         assert resolver_call.kwargs.get("board_sources") == board_sources or (

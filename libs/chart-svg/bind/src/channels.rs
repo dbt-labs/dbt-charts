@@ -38,16 +38,19 @@ pub(crate) fn infers_quantitative(dataset: &Dataset, field: &str) -> Result<bool
     Ok(kind == VegaType::Quantitative)
 }
 
-/// A heatmap whose error production raises while it renders is still painted by a number or not: `ChartIdentity.from_resolved`
+/// A heatmap or bar whose error production raises while it renders is still painted by a number or not: `ChartIdentity.from_resolved`
 /// reads the resolved chart, which exists by then. A failure while production resolves the chart carries the normalized
-/// identity, never marked, so the caller gates on [`crate::checks::raised_at_render`]. Only a heatmap is read here: a bar or
-/// line card raised at render differs from production in the same way. A dataset the render-time error left unread is a bug.
+/// identity, never marked, so the caller gates on [`crate::checks::raised_at_render`]. Only a heatmap and a bar are read here: a line card
+/// raised at render differs from production in the same way. A dataset the render-time error left unread is a bug.
 pub fn failed_magnitude_colored(chart: &Chart, own: &Patch<Style>, run: &crate::run::RunResult) -> Result<bool, Diagnostic> {
-    let Chart::Heatmap(heat) = chart else { return Ok(false) };
+    let (cartesian, wide) = match chart {
+        Chart::Heatmap(heat) => (&heat.cartesian, matches!(&heat.cartesian.y, Some(Columns::Many(_)))),
+        Chart::Bar(bar) => (&bar.cartesian, matches!(&bar.cartesian.y, Some(Columns::Many(_)))),
+        _ => return Ok(false),
+    };
     let Some(query) = crate::query_id(chart)? else { return Ok(false) };
-    let dataset = run.datasets.get(query).ok_or_else(|| diag::err_internal("a heatmap raised at render has its query's result"))?;
-    let wide = matches!(&heat.cartesian.y, Some(Columns::Many(_)));
-    magnitude_colored(chart, own, dataset, heat.cartesian.color.as_ref().map(ColorColumn::as_str).filter(|_| !wide))
+    let dataset = run.datasets.get(query).ok_or_else(|| diag::err_internal("a chart raised at render has its query's result"))?;
+    magnitude_colored(chart, own, dataset, cartesian.color.as_ref().map(ColorColumn::as_str).filter(|_| !wide))
 }
 
 

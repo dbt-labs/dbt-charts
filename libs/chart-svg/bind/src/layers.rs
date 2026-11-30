@@ -9,7 +9,7 @@ use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 use serde_json::Value;
 
-use crate::bound::{AxisLabeling, Bounds, BoundsReason, DotRing, DotStyle, EdgeInk, Extent, FixedLadder, Invalid, Ladder, Rung, Scale, ScaleKind, ValueAxis, ValueDomain, ValueScale, Zero};
+use crate::bound::{Authored, AxisLabeling, Bounds, BoundsReason, DotRing, DotStyle, EdgeInk, Extent, FixedLadder, Invalid, Ladder, Rung, Scale, ScaleKind, ValueAxis, ValueDomain, ValueScale, Zero};
 use crate::derived::Placed;
 use crate::families::cartesian;
 use crate::formats::ResolvedFormat;
@@ -373,7 +373,7 @@ pub fn gradient_legends<'a>(asks: impl IntoIterator<Item = (&'a LayerColor, &'a 
         .filter_map(|(color, field, layer)| match color {
             LayerColor::Gradient(gradient) => {
                 let bar = matches!(layer, Layer::Scatter(_) | Layer::Bar(_)).then(|| gradient.scale.clone());
-                Some(gradient.scale.symbol_ladder().map(|entries| crate::bound::LayerGradient { entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
+                Some(gradient.scale.symbol_ladder().map(|entries| crate::bound::LayerGradient { authored: false, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
             }
             _ => None,
         })
@@ -745,7 +745,7 @@ pub fn scatter_dots(placed: &Placed<'_>, layer: &ScatterLayer, family: &str) -> 
         Engine::Rule(_) => None,
         Engine::Value(color) => Some(color.as_str().to_string()),
     };
-    Ok(ScatterDots { style: DotStyle { size, ring, link_open: board_model::primitives::LinkOpen::Page }, own, labels: labels_drawn(&point.labels.base.visible).then(|| point.labels.clone()) })
+    Ok(ScatterDots { style: DotStyle { size, ring, link_open: board_model::primitives::LinkOpen::Page, clip: false }, own, labels: labels_drawn(&point.labels.base.visible).then(|| point.labels.clone()) })
 }
 
 /// Whether the bars' zero baseline lies outside the domain resolve baked: the authored pair, else the baked edges, which
@@ -798,7 +798,7 @@ pub fn own_ticks(extent: (f64, f64), count: usize) -> ((f64, f64), Vec<f64>) {
 }
 
 /// The value scale over `bounds` a pinned layer draws on, its rungs `ticks` printed as `texts`.
-pub fn own_scale(bounds: (f64, f64), ticks: &[f64], texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
+pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), ticks: &[f64], texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
     let bounds = Extent::new(bounds.0, bounds.1)?;
     let rungs = ticks.iter().zip(texts).map(|(&value, text)| Rung { value, text, pad: None }).collect();
     let domain = ValueDomain {
@@ -806,11 +806,11 @@ pub fn own_scale(bounds: (f64, f64), ticks: &[f64], texts: Vec<String>, title: S
         extent: bounds,
         zero: Zero::Anchored,
         headroom: 0.0,
-        authored: None,
+        authored,
         ladder: Ladder::Fixed(FixedLadder::new(rungs, bounds)?),
         min: None,
         max: None,
-        bounds: Bounds { extent: bounds, reason: BoundsReason::Niced },
+        bounds: Bounds { extent: bounds, reason: if authored.is_some() { BoundsReason::Authored } else { BoundsReason::Niced } },
         gutter: None,
     };
     Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling }), title: Some(title) })

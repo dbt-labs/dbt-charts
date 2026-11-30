@@ -15,9 +15,14 @@ from dbt_charts.agent_api._paths import (
     resolve_board_path,
 )
 from dbt_charts.core.compile import compile_file
-from dbt_charts.core.compile.engine import refusal_diagnostics
+from dbt_charts.core.compile.document import DocumentQuery, parse_document
+from dbt_charts.core.compile.engine import (
+    engine_compile,
+    engine_compile_board,
+    refusal_diagnostics,
+)
 from dbt_charts.core.compile.models.board.normalized import Board
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, SqlQuery
+from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.models.source import ResolvedSourceConfig
 from dbt_charts.core.compile.normalize.queries import is_file_source_ref
 from dbt_charts.core.compile.sql_guard import (
@@ -42,15 +47,20 @@ from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.env import ExecEnv
-from dbt_charts.core.execute.plan_names import plan_key
-from dbt_charts.core.execute.plan_sources import resolve_source_config
-from dbt_charts.core.execute.planned import Planned
+from dbt_charts.core.execute.plan_names import document_keys, plan_key
+from dbt_charts.core.execute.plan_reader import planned_project_sources
+from dbt_charts.core.execute.plan_sources import (
+    resolve_authored_source,
+    resolve_source_config,
+)
+from dbt_charts.core.execute.planned import Planned, plan_board
+from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_result import QueryResult
-from dbt_charts.core.execute.run import run_query
+from dbt_charts.core.execute.run import UNRESOLVED, run_query
 from dbt_charts.core.execute.source_resolver import AD_HOC_QUERY_NAME
 from dbt_charts.core.execute.sql_translate import engine_dialect
 from dbt_charts.core.inspect.query_validator import QueryDiagnostic, validate_query
-from dbt_charts.core.project import BoardFile, InMemoryBoard, Project
+from dbt_charts.core.project import BoardFile, Project
 from dbt_charts.core.validate import normalize_data_for_json
 
 MAX_QUERY_LIMIT = 1000
@@ -128,10 +138,33 @@ class LoadedBoard:
     # What the engine compiles and plans from.
     board_file: BoardFile
     board: Board
-    query_registry: dict[str, AnyQuery]
+    # The engine's compile of the board: its document is where the names below come from.
+    compiled: _engine.CompiledBoard
     default_source: str | None
-    # Root queries plus every nested board's, resolved as the executor does.
-    all_queries: dict[str, AnyQuery]
+    # Root queries plus every nested board's, by the name the board's document stores each under.
+    queries: dict[str, DocumentQuery]
+
+    def plan(self, variables: dict[str, Any] | None) -> Planned:
+        """The plan of every query of the board under *variables*, from the compile this was loaded with.
+
+        Raises:
+            ExecutionError: The engine refuses the values.
+        """
+        from dbt_charts.core.execute.plan import utc_now
+
+        return Planned(
+            self.compiled,
+            plan_board(
+                self.compiled,
+                variables,
+                builtins=None,
+                now=utc_now(),
+                strict=True,
+                active_tab_only=False,
+                only_charts=None,
+                all_queries=True,
+            ),
+        )
 
 
 def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
@@ -166,13 +199,21 @@ def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
         )
     board = compile_result.board
     assert board is not None  # compile_result.success guarantees this
+    try:
+        compiled = engine_compile_board(board_file, project)
+    except _engine.CompileError as refusal:
+        diagnostics = refusal_diagnostics(refusal, str(display))
+        return BoardFailure(
+            display, [d.message for d in diagnostics], diagnostics[0].code
+        )
+    document = parse_document(compiled.document_json())
     return LoadedBoard(
         display,
         board_file,
         board,
-        compile_result.query_registry,
-        compile_result.default_source,
-        {**compile_result.query_registry, **board.queries},
+        compiled,
+        document["default_source"],
+        {query["name"]: query for query in document["queries"]},
     )
 
 
@@ -181,9 +222,9 @@ def _load_board_query(
 ) -> LoadedBoard | BoardFailure:
     """``load_board``, then find the query *name* in it."""
     loaded = load_board(path, project)
-    if isinstance(loaded, BoardFailure) or name in loaded.all_queries:
+    if isinstance(loaded, BoardFailure) or name in loaded.queries:
         return loaded
-    available = sorted(loaded.all_queries)
+    available = sorted(loaded.queries)
     return BoardFailure(
         loaded.path,
         [_query_not_found(loaded.path, name, available)],
@@ -268,14 +309,12 @@ def lookup_board_query_sql(
     need the rendered SQL text without executing it against a warehouse — the
     manifest is a file read, so this opens no connection.
     """
-    from dbt_charts.core.board import plan_for_board
     from dbt_charts.core.compile.errors import JinjaError
     from dbt_charts.core.compile.template.parameterized import (
         render_parameterized_with_queries,
     )
     from dbt_charts.core.dbt_ref_check import named_source_target_path
     from dbt_charts.core.execute.dbt_utils import DbtRefResolver
-    from dbt_charts.core.execute.plan import utc_now
     from dbt_charts.core.execute.plan_reader import (
         board_clock as planned_clock,
         cache_refs,
@@ -292,14 +331,14 @@ def lookup_board_query_sql(
             error_code=loaded.error_code,
             available_queries=loaded.available,
         )
-    board = loaded.board
 
-    query = loaded.all_queries[name]
-    if not isinstance(query, SqlQuery):
+    query = loaded.queries[name]
+    if query["type"] != "sql":
         return BoardQueryLookupResult(
             success=False,
             errors=[
-                f"Query '{name}' is not a SQL query (type: {type(query).__name__})."
+                f"Query '{name}' is not a SQL query "
+                f"(type: {query['type'].capitalize()}Query)."
             ],
         )
 
@@ -318,39 +357,15 @@ def lookup_board_query_sql(
     )
 
     dbt_refs = DbtRefResolver(project)
-    target_path = named_source_target_path(
-        query.source, board.sources, project.sources.sources
-    )
     try:
-        plan = plan_for_board(
-            loaded.board_file,
-            project,
-            vars,
-            None,
-            utc_now(),
-            strict=True,
-            active_tab_only=False,
-            all_queries=True,
-        ).plan
-    except _engine.CompileError as refusal:
-        diagnostics = refusal_diagnostics(refusal, str(loaded.path))
-        return BoardQueryLookupResult(
-            success=False,
-            errors=[d.message for d in diagnostics],
-            error_code=diagnostics[0].code,
-        )
+        plan = loaded.plan(vars).plan
     except ExecutionError as exc:
         return BoardQueryLookupResult(
             success=False, errors=[str(exc)], error_code=error_code_of(exc)
         )
-    try:
-        key = plan_key(plan, board, name)
-    except ExecutionError as exc:
-        return BoardQueryLookupResult(
-            success=False, errors=[str(exc)], error_code=error_code_of(exc)
-        )
+    key = plan_key(plan, document_keys(loaded.compiled), name)
     if key is None:
-        available = sorted(loaded.all_queries)
+        available = sorted(loaded.queries)
         return BoardQueryLookupResult(
             success=False,
             errors=[_query_not_found(loaded.path, name, available)],
@@ -358,8 +373,15 @@ def lookup_board_query_sql(
             available_queries=available,
         )
     registry = reachable(plan, key)
+    entry = plan["queries"][key]
+    assert entry["type"] == "sql"  # the document typed the name as SQL
+    target_path = named_source_target_path(
+        query["source"], plan["sources"]["project"], project.sources.sources
+    )
     try:
-        source_type = source_sql_dialect(query.source, project, board.sources, name)
+        source_type = source_sql_dialect(
+            query["source"], project, plan["sources"]["inline"], name
+        )
         warehouse = get_dialect(source_type) if source_type else None
         with board_clock(planned_clock(plan)):
             merged_vars = plan_variables(plan)
@@ -369,15 +391,15 @@ def lookup_board_query_sql(
             # left inside X's own SQL (a plain variable, `filter()`, a literal) reach
             # the single variable render instead of never.
             expanded = expanded_sql(plan, key)
-            if query.dialect is not None:
+            if entry["dialect"] is not None:
                 # Resolved the way execution resolves it, so the preview agrees with
                 # what runs for file and dbt_profile sources.
                 source_config = _resolve_source(
-                    query.source, board.sources, project, name
+                    query["source"], plan["sources"]["inline"], project, name
                 )
                 if source_config is None:
                     raise dialect_unsupported(
-                        query.dialect,
+                        entry["dialect"],
                         "the source's warehouse",
                         "no source resolved for this query",
                     )
@@ -386,23 +408,23 @@ def lookup_board_query_sql(
                 engine = (
                     "duckdb"
                     if reads_cache
-                    else engine_dialect(query.dialect, source_config)
+                    else engine_dialect(entry["dialect"], source_config)
                 )
-                if query.dialect != engine:
+                if entry["dialect"] != engine:
                     if is_file_source(source_config) and not reads_cache:
                         raise dialect_unsupported(
-                            query.dialect,
+                            entry["dialect"],
                             "duckdb",
                             "queries on a file source are not translated, so write "
                             "the SQL in duckdb",
                         )
                     translated_sql, translated_params = render_in_dialect(
                         expanded,
-                        query.dialect,
+                        entry["dialect"],
                         engine,
                         merged_vars,
                         registry,
-                        not query.lenient_variables,
+                        True,
                         dbt_refs,
                         target_path,
                         INLINE_PLACEHOLDERS,
@@ -415,7 +437,7 @@ def lookup_board_query_sql(
                             INLINE_PLACEHOLDERS,
                             get_dialect(engine),
                         ),
-                        source=query.source,
+                        source=query["source"],
                         dialect=engine,
                     )
             resolved_sql, _relations = dbt_refs.resolve(expanded, target_path)
@@ -427,7 +449,7 @@ def lookup_board_query_sql(
                 merged_vars,
                 queries=registry,
                 dialect=INLINE_PLACEHOLDERS,
-                strict=not query.lenient_variables,
+                strict=True,
                 warehouse=spelling,
             )
             # Same second resolve pass execution's own `compose` runs:
@@ -450,7 +472,7 @@ def lookup_board_query_sql(
         composed_sql, list(rendered.params), INLINE_PLACEHOLDERS, spelling
     )
     return BoardQueryLookupResult(
-        success=True, sql=sql, source=query.source, dialect=source_type
+        success=True, sql=sql, source=query["source"], dialect=source_type
     )
 
 
@@ -607,18 +629,28 @@ def _query_diagnostics(
         return []
 
 
-def _inline_file_source_board(source: str, project: Project) -> Board | Diagnostic:
-    """Compile a root-level board whose `source:` is the inline file path, so
-    the compiler's own resolver registers it. Its `select 1` never executes.
-    A path the compiler refuses comes back as its first compile error; the
-    board holds one source, so that is the only error it can carry."""
+def _inline_file_source_plan(source: str, project: Project) -> QueryPlan | Diagnostic:
+    """The plan of a root-level board whose `source:` is the file path *source*, so
+    the engine declares it; its `select 1` never executes. A path the engine
+    refuses comes back as its first diagnostic."""
+    from dbt_charts.core.execute.plan import utc_now
+
     text = json.dumps(
         {"title": source, "source": source, "queries": {"query": "select 1"}}
     )
-    result = compile_file(
-        InMemoryBoard(text, path=project.path("query.yml")), apply_meta=False
+    try:
+        compiled = engine_compile(project.path("query.yml"), content=text)
+    except _engine.CompileError as refusal:
+        return refusal_diagnostics(refusal, "query.yml")[0]
+    return plan_board(
+        compiled,
+        None,
+        builtins=None,
+        now=utc_now(),
+        strict=False,
+        active_tab_only=False,
+        only_charts=None,
     )
-    return result.errors[0] if result.board is None else result.board
 
 
 def execute_query(
@@ -654,23 +686,32 @@ def execute_query(
             limit=sample_rows,
             lenient_variables=lenient_variables,
         )
-        board = None
+        source_config = UNRESOLVED
         if source is not None and is_file_source_ref(source):
-            compiled = _inline_file_source_board(source, env.project)
-            if isinstance(compiled, Diagnostic):
+            inline_plan = _inline_file_source_plan(source, env.project)
+            if isinstance(inline_plan, Diagnostic):
                 return ExecuteQueryResult(
                     success=False,
                     data=[],
                     columns=[],
-                    errors=[compiled.message],
-                    error_code=compiled.code,
+                    errors=[inline_plan.message],
+                    error_code=inline_plan.code,
                     row_count=0,
                     truncated=False,
                     diagnostics=diagnostics,
                 )
-            board = compiled
+            source_config = resolve_authored_source(
+                source,
+                sql,
+                sources=env.sources,
+                project_sources=planned_project_sources(inline_plan, env),
+                resolver=env.resolver,
+                dbt_context=env.dbt_context,
+                board_sources=inline_plan["sources"]["inline"],
+                query_name=AD_HOC_QUERY_NAME,
+            )
 
-        result = run_query(env, query, variables=variables, board=board)
+        result = run_query(env, query, variables=variables, source_config=source_config)
 
         if result.error:
             return ExecuteQueryResult(
@@ -781,7 +822,7 @@ def _run_over_memory_cache(
     ledger = Ledger()
     try:
         # The sample limit bounds *name* alone: a shared cache holds each upstream whole.
-        ctx = make_context(board, planned, env, result_cache=result_cache)
+        ctx = make_context(planned, env, result_cache=result_cache)
         variables = plan_variables(planned.plan)
         held = execute(ctx, [name], variables, ledger=ledger).execute_query_result(
             name, variables
@@ -814,11 +855,7 @@ def query_board(
     when the caller passes one (callers sharing it share X's rows), else against
     an in-memory cache discarded on return.
     """
-    from dbt_charts.core.board import plan_for_board
-    from dbt_charts.core.execute.plan import (
-        untyped_choice_options,
-        utc_now,
-    )
+    from dbt_charts.core.execute.plan import untyped_choice_options
     from dbt_charts.core.execute.plan_reader import (
         board_clock as planned_clock,
         cache_refs,
@@ -842,34 +879,14 @@ def query_board(
     resolved_display = loaded.path
 
     try:
-        planned = plan_for_board(
-            loaded.board_file,
-            project,
-            vars,
-            None,
-            utc_now(),
-            strict=True,
-            active_tab_only=False,
-            all_queries=True,
-        )
-        plan = planned.plan
-    except _engine.CompileError as refusal:
-        diagnostics = refusal_diagnostics(refusal, str(resolved_display))
-        return _fail(
-            name,
-            resolved_display,
-            [d.message for d in diagnostics],
-            diagnostics[0].code,
-        )
+        planned = loaded.plan(vars)
     except ExecutionError as exc:
         return _fail(name, resolved_display, [str(exc)], error_code_of(exc))
+    plan = planned.plan
 
-    try:
-        key = plan_key(plan, loaded.board, name)
-    except ExecutionError as exc:
-        return _fail(name, resolved_display, [str(exc)], error_code_of(exc))
+    key = plan_key(plan, document_keys(loaded.compiled), name)
     if key is None:
-        available = sorted(loaded.all_queries)
+        available = sorted(loaded.queries)
         return _fail(
             name,
             resolved_display,
@@ -878,13 +895,11 @@ def query_board(
             available,
         )
     entry = plan["queries"][key]
-    query = loaded.all_queries[name]
+    query = loaded.queries[name]
     sql = expanded_sql(plan, key) if entry["type"] == "sql" else None
-    noted = query.notes
+    noted = query["notes"]
     composes_cache = sql is not None and bool(cache_refs(plan, key))
-    needs_upstreams = composes_cache or bool(
-        untyped_choice_options(plan, loaded.board, key)
-    )
+    needs_upstreams = composes_cache or bool(untyped_choice_options(plan, key))
 
     # A SQL query against a file source runs through run_planned's
     # own materializer dispatch (or its refusal, when no materializer is
@@ -932,7 +947,7 @@ def query_board(
         success=True,
         name=name,
         path=resolved_display,
-        query_type=query.query_type,
+        query_type=query["type"],
         sql=sql,
         notes=noted,
         columns=list(data[0].keys()) if data else [],

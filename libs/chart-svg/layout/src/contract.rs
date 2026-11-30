@@ -500,6 +500,16 @@ pub fn tick_stubs_under_marks(nodes: Vec<Node>) -> Vec<Node> {
     out
 }
 
+/// `nodes` with the tick stubs group [`tick_stubs_under_marks`] made led by the gridlines.
+pub fn tick_stubs_first(mut nodes: Vec<Node>) -> Vec<Node> {
+    let is_stubs = |node: &Node| node.attrs.get("class").is_some_and(|class| class == "mark-rule role-axis-tick");
+    if let Some(at) = nodes.iter().position(is_stubs) {
+        let stubs = nodes.remove(at);
+        nodes.insert(0, stubs);
+    }
+    nodes
+}
+
 fn nested(mut node: Node) -> Node {
     node.shape = match node.shape {
         Shape::Group(children) => Shape::Group(tick_stubs_under_marks(children)),

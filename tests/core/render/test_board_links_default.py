@@ -19,7 +19,6 @@ from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_cont
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.board_resolve import build_resolved_board
-from dbt_charts.core.render.board_to_dict import board_to_dict
 
 from ..._run import Run
 
@@ -244,18 +243,3 @@ def test_an_inactive_tab_column_link_takes_the_board_default() -> None:
     assert isinstance(table, ResolvedTableChart)
     assert table.columns is not None
     assert table.columns["region"].link_open == "modal"
-
-
-def test_the_board_dict_column_link_takes_the_board_default() -> None:
-    board, executor = _inactive_tab_board()
-    dumped = board_to_dict(board, executor, board.variable_defaults)
-
-    def linked(node: object) -> list[object]:
-        if isinstance(node, dict):
-            own = [node["link_open"]] if node.get("link") == "/d/{{ region }}" else []
-            return own + [o for v in node.values() for o in linked(v)]
-        if isinstance(node, list):
-            return [o for v in node for o in linked(v)]
-        return []
-
-    assert linked(dumped) == ["modal"]

@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 use crate::column_kind::{field_channel, y_is_numeric, ChannelType, Role};
-use column_types::{ColumnTypes, Dataset};
+use column_types::{ColumnTypes, Dataset, QueryCut};
 
 /// Production's `_MAX_DISTINCT` and `_MIN_POINTS_PER_VALUE`.
 const MAX_DISTINCT: usize = 5;
@@ -147,6 +147,12 @@ pub fn centered_no_baseline(id: &str, chart: &Chart) -> Option<Diagnostic> {
     })
 }
 
+/// `bar_category_ticks.py`: a vertical bar chart whose category axis draws a tick under every bar. The caller reads the resolved
+/// `axis_x.ticks.visible` and the x scale's kind, which only the bar's bind has.
+pub fn bar_category_ticks(id: &str) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_BAR_CATEGORY_TICKS, []).with_sink_param("chart_id", id.into()).at_path(ModelPath(vec!["charts".into(), id.into(), "style".into(), "axis_x".into(), "ticks".into(), "visible".into()]))
+}
+
 /// `trend_on_bars.py`: one warning per `trend` annotation that fits a bar mark.
 pub fn trend_on_bars(id: &str, chart: &Chart) -> Vec<Diagnostic> {
     let annotations: &[Annotation] = match chart {
@@ -209,6 +215,34 @@ pub fn too_many_x_categories(id: &str, x: &str, rows: &[Map<String, Value>], tem
         let warning = diag::warn_too_many_x_categories(id, x, distinct, MAX_X_CATEGORIES).at_path(at(id, "x"));
         if temporal { warning.with_sink_param("temporal", true.into()) } else { warning }
     })
+}
+
+/// `WARN-QUERY-RESULT-TRUNCATED` for a query `cut`: `chart` names the chart that reads it, `None` a query no chart reads (a cache-ref
+/// upstream). A result built from `{{ queries.X.cache }}` upstreams keeps a row count that says nothing about the cut (a `count(*)` keeps
+/// one row), so it names what it reads instead of the count.
+pub fn query_result_truncated(chart: Option<&str>, cut: &QueryCut) -> Diagnostic {
+    let repr = |name: &str| py_repr(&name.into());
+    let subject = match chart {
+        Some(id) => format!("Chart {}", repr(id)),
+        None => format!("Query {}", repr(&cut.query_name)),
+    };
+    let reason = cut.reason.as_str();
+    let detail = if cut.upstreams.is_empty() {
+        format!("query result exceeded the {reason} limit; truncated to {} rows.", cut.kept_row_count)
+    } else {
+        let upstreams = cut.upstreams.iter().map(|name| repr(name)).collect::<Vec<_>>().join(", ");
+        format!(
+            "query {} is built from {upstreams}, and its data was cut by the {reason} limit, so the values shown are incomplete.",
+            repr(&cut.query_name)
+        )
+    };
+    let warning = diag::warn_query_result_truncated(subject, detail);
+    match chart {
+        Some(id) => warning.with_sink_param("chart_id", id.into()).at_path(at(id, "query")),
+        None => warning
+            .with_sink_param("query_name", cut.query_name.as_str().into())
+            .at_path(ModelPath(vec!["queries".to_string(), cut.query_name.clone()])),
+    }
 }
 
 /// `y_encoding_mostly_null.py`: one warning per `y` measure that is null (or absent) in more than half of a non-empty
@@ -434,7 +468,7 @@ pub fn raised_at_table_render(error: &Diagnostic) -> bool {
 /// Whether production raises `error` after its data detectors ran over the chart's rows (`validate_color_series` at render), so the
 /// chart reports their warnings ahead of it.
 pub fn raised_after_detectors(error: &Diagnostic) -> bool {
-    error.code == diagnostic::codes::ERR_COLOR_NULL_SERIES.id
+    error.code == diagnostic::codes::ERR_COLOR_NULL_SERIES.id || error.code == diagnostic::codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id
 }
 
 /// Whether production raises `error` while it renders a plot, after sizing placed the chart as one: the
@@ -442,5 +476,29 @@ pub fn raised_after_detectors(error: &Diagnostic) -> bool {
 /// template fails the same way: its card takes the slot of the chart's aspect-ratio box.
 pub fn raised_at_render(error: &Diagnostic) -> bool {
     use diagnostic::codes;
-    [&codes::ERR_BAR_DUPLICATE_ROWS, &codes::ERR_HISTOGRAM_PREAGGREGATED, &codes::ERR_STEP_BAND_MULTI_SERIES, &codes::ERR_BAND_STEP_MULTI_METRIC, &codes::ERR_CUSTOM_RENDER, &codes::ERR_CUSTOM_SVG, &codes::ERR_COLOR_NULL_SERIES, &codes::ERR_LEGEND_ALIGN_UNSUPPORTED, &codes::ERR_CHART_PAINTED_NO_MARKS].iter().any(|code| error.code == code.id) || crate::x_errors::is_x_error(error) || crate::mirror::is_render_error(error) || crate::layer_checks::is_render_error(error)
+    [&codes::ERR_CHART_MEASURE_IS_TEXT, &codes::ERR_BAR_DUPLICATE_ROWS, &codes::ERR_BAR_NORMALIZE_NEEDS_COLOR, &codes::ERR_BAR_NORMALIZE_NO_SHARE, &codes::ERR_BAR_NORMALIZE_TOTAL_LABELS, &codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, &codes::ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO, &codes::ERR_HISTOGRAM_PREAGGREGATED, &codes::ERR_STEP_BAND_MULTI_SERIES, &codes::ERR_BAND_STEP_MULTI_METRIC, &codes::ERR_CUSTOM_RENDER, &codes::ERR_CUSTOM_SVG, &codes::ERR_COLOR_NULL_SERIES, &codes::ERR_LEGEND_ALIGN_UNSUPPORTED, &codes::ERR_CHART_PAINTED_NO_MARKS, &codes::ERR_LABELS_FIELD_NOT_FOUND, &codes::ERR_SPAN_MIDDLE_ALIGNED_LABELS, &codes::ERR_STACKED_MIDDLE_ALIGNED_LABELS, &codes::ERR_ANNOTATION_UNSUPPORTED].iter().any(|code| error.code == code.id) || crate::x_errors::is_x_error(error) || crate::mirror::is_render_error(error) || crate::layer_checks::is_render_error(error)
+}
+
+/// How far a stack group's total may sit from 1 and still read as a share (`_SUMS_TO_ONE_TOLERANCE`): a share rounded for display
+/// accumulates its error per segment, a raw count lands orders of magnitude away.
+const SUMS_TO_ONE_TOLERANCE: f64 = 0.05;
+
+/// What counts as a zero total, where a share is undefined (`_ZERO_EPSILON`): float epsilon, so a per-mille measure summing to
+/// 0.008 is still reported.
+const ZERO_EPSILON: f64 = 1e-9;
+
+/// `normalize_percent_format_reads_raw_value.py`: a normalized stack whose measure format carries a percent sign reads the RAW value
+/// in its hover rows and labels, so a count of 20 prints as `2000%`. The first (panel, x) group whose signed raw total is neither
+/// zero nor within [`SUMS_TO_ONE_TOLERANCE`] of 1 is the proof. `panels` are the row indices of each small-multiples panel, `field`
+/// the measure name the message shows (a wide chart's measures joined) and `value_field` the column the sums read.
+pub fn normalize_percent_reads_raw(id: &str, format: &str, field: &str, (x_field, value_field): (&str, &str), rows: &[Map<String, Value>], panels: &[&[usize]]) -> Option<Diagnostic> {
+    let total = panels.iter().find_map(|panel| {
+        let mut sums: indexmap::IndexMap<String, f64> = indexmap::IndexMap::new();
+        for row in panel.iter().map(|&at| &rows[at]) {
+            let (Some(x), Some(value)) = (row.get(x_field).filter(|x| !x.is_null()), crate::rows::coerce_numeric_cell(row.get(value_field))) else { continue };
+            *sums.entry(crate::multiples::canonical_key(x)).or_insert(0.0) += value;
+        }
+        sums.into_values().find(|total| total.abs() > ZERO_EPSILON && (total - 1.0).abs() > SUMS_TO_ONE_TOLERANCE)
+    })?;
+    Some(diag::warn_normalize_percent_format_reads_raw_value(id, format, field, d3rs::py_float::format_g(total)).at_path(at(id, "style.axis_y.labels.format")).with_field(field))
 }

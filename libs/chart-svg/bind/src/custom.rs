@@ -53,7 +53,7 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
     let first = dataset.rows.first();
     let mut column_formats = BTreeMap::new();
     for column in first.into_iter().flat_map(|row| row.keys()) {
-        let declared = declared_column_format(board, query, column, formats, false)?;
+        let declared = declared_column_format(board, query, &[column], formats, false)?;
         let tiers = Tiers { column: declared.as_ref(), ..Tiers::default() };
         column_formats.insert(column.clone(), column_format(Kind::Number, tiers, formats, None, None, &[])?);
     }
@@ -63,7 +63,10 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         .iter()
         .map(|(column, binding)| (column.clone(), binding.values.iter().map(|(value, color)| (value.clone(), color.as_str().to_string())).collect()))
         .collect();
-    let link = links::chart_link(chart.shared.base.link.as_ref(), links::automatic(run, public), board)?.map(|(template, open)| CustomLink { template: template.to_string(), open });
+    // A per-row link (one that names placeholders) is the template's own `<a>`, which always navigates the page: the
+    // board's default `links.open` never reaches it, only an `open` the chart authors.
+    let per_row_open = |template: &str, open| if template.contains("{{") { links::authored_open(chart.shared.base.link.as_ref()).unwrap_or(board_model::primitives::LinkOpen::Page) } else { open };
+    let link = links::chart_link(chart.shared.base.link.as_ref(), links::automatic(run, public), board)?.map(|(template, open)| CustomLink { template: template.to_string(), open: per_row_open(template, open) });
     let fill = |text: &Option<board_model::facet::DisplayText>| crate::display_text::filled_chart_text(id, text.as_ref().map(|text| text.as_str()), styles, run, &aliases);
     let (title, subtitle) = (fill(&chart.shared.title)?, fill(&chart.shared.subtitle)?);
     let family = Ok(Family::Custom(Box::new(Custom {

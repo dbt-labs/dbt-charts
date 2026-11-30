@@ -82,6 +82,7 @@ pub mod pattern;
 pub mod pie;
 pub mod positional;
 pub mod restated;
+pub mod palette_warning;
 pub mod placeholder;
 pub mod plot;
 pub mod py_cell;
@@ -363,7 +364,7 @@ pub(crate) fn placements(board: &Board) -> Vec<(ItemId, ItemId, &ChartId)> {
 /// The charts the board renders, in layout order, one per chart: a chart placed twice
 /// draws the same values both times, and counting it twice would carry a single-chart
 /// board over the two-chart threshold.
-pub(crate) fn placed_charts(board: &Board) -> Result<Vec<(&ChartId, ItemId, &Chart)>, Diagnostic> {
+pub fn placed_charts(board: &Board) -> Result<Vec<(&ChartId, ItemId, &Chart)>, Diagnostic> {
     fn walk<'a>(
         board: &'a Board,
         body: &'a BoardBody,

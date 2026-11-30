@@ -118,6 +118,8 @@ pub struct Placed {
     pub in_cols: bool,
     /// Whether a `grid` layout holds it (`tree::Chart::in_grid`).
     pub in_grid: bool,
+    /// Where sizing's frame puts it above its drawn place (`height::Boxed::sized_dy`).
+    pub sized_dy: f64,
 }
 
 /// One board's drawn items in layout order, each in the box its layout gives it.
@@ -147,6 +149,8 @@ pub struct PlacedBoard {
     pub height: f64,
     /// Where its `cols` row moves its title and body.
     pub shift: TitleShift,
+    /// Where sizing's frame puts it above its drawn place (`height::Boxed::sized_dy`), and every item inside it.
+    pub sized_dy: f64,
     pub layout: LaidBoard,
 }
 
@@ -277,6 +281,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                 grown: boxed.grown,
                 in_cols: facts.in_cols,
                 in_grid: facts.in_grid,
+                sized_dy: boxed.sized_dy,
             })),
             (Content::Board(inner_node), Held::Board(inner_ids), Some(inner_boxes)) => {
                 items.push(LaidItem::Board(PlacedBoard {
@@ -286,6 +291,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                     width: boxed.width,
                     height: boxed.height,
                     shift: boxed.shift,
+                    sized_dy: boxed.sized_dy,
                     layout: collect(inner_node, id, inner_ids, inner_boxes, card_gap, true),
                 }))
             }
@@ -298,6 +304,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                     width: boxed.width,
                     height: boxed.height,
                     shift: boxed.shift,
+                    sized_dy: boxed.sized_dy,
                     layout: LaidBoard { at: id.clone(), kind: inner_node.kind, pitch: inner_node.gap + card_gap, items: Vec::new() },
                 }))
             }

@@ -20,8 +20,9 @@ use bind::legend_position::Placement;
 use bind::bound::{GradientKey, Grid, HeatColoring, Side as Edge};
 use bind::legend::runs_vertical;
 use board_model::rule::Auto;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
+use board_model::style::legend::LegendStyleBase;
 use model_core::Engine;
 use scene::Node;
 
@@ -32,7 +33,7 @@ use crate::chrome::wrap::wrap_axis_title;
 use crate::contract::axis_frame;
 use crate::facet::solve::fit_box;
 use crate::facet::budget::{extra_axis_is_affordable, facet_panel_width, facet_title_boxes};
-use crate::facet::chrome::{facet_legend_edge, FacetChrome, LegendChrome, LegendOrient};
+use crate::facet::chrome::{facet_legend_edge, FacetChrome, LegendChrome};
 use crate::facet::compose::{compose_facet_full, ghost_label, FacetAxes, FacetBox, FacetSpec, FacetXAxis, GhostCaption, GhostStyle, PanelGeometry, XLabels};
 use crate::facet::panel::{PanelInk, RowAxisSpec};
 use crate::family::{Constraints, Height, Layout};
@@ -411,6 +412,28 @@ pub(crate) fn draw_boxed(card: &HeatmapCard, c: &Constraints<Decisions>, env: &E
     Ok(laid)
 }
 
+/// The legend's style as the card draws it: a card of the tiny width tier runs it across its top strip whatever direction was
+/// authored (`tiny_top_legend`).
+fn legend_base(heat: &bind::bound::Heatmap, placement: &Placement, width: f64) -> LegendStyleBase {
+    if crate::tier::WidthTier::of(width) == crate::tier::WidthTier::Tiny && !placement.overlay {
+        LegendStyleBase { direction: Engine::Rule(Auto::Auto), ..heat.legend.style.base.clone() }
+    } else {
+        heat.legend.style.base.clone()
+    }
+}
+
+/// Whether a color bar stands upright on the strip above the panels at this card width. Production sizes such a card's box at its
+/// natural estimate, though the chart draws shorter (`_fix_slot_heights_in_tree` clamps a box only where the sizing render
+/// overshoots it).
+pub(crate) fn stands_upright_on_top(heat: &bind::bound::Heatmap, width: f64) -> bool {
+    let placement = crate::plot::legend::tiny_top(heat.placement, width);
+    heat.legend.visible
+        && !placement.overlay
+        && placement.edge == board_model::style::legend::LegendEdge::Top
+        && !matches!(heat.coloring, HeatColoring::Categories { .. })
+        && runs_vertical(&legend_base(heat, &placement, width), placement.edge)
+}
+
 /// The faceted heatmap drawn in a card `height` tall; a `sizing` render is the estimate's own.
 fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBook, placement: Placement, (height, sizing): (f64, bool)) -> Result<Layout<Decisions>, Diagnostic> {
     let heat = card.heat;
@@ -545,12 +568,10 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let canvas = crate::plot::cartesian::canvas_hex(card.frame);
     let side = placement.edge;
     let legend_edge = facet_legend_edge(&placement);
-    let across = !runs_vertical(&heat.legend.style.base, side);
+    let legend_base = legend_base(heat, &placement, width);
+    let across = !runs_vertical(&legend_base, side);
     let drawn = heat.legend.visible;
-    if drawn && !across && legend_edge == LegendOrient::Top && !matches!(heat.coloring, HeatColoring::Categories { .. }) {
-        return Err(Diagnostic::refused(refuse!("a faceted heatmap whose color bar stands upright on the top strip is not supported")));
-    }
-    let legend_title = heat.legend_title.as_deref().filter(|_| !bind::legend::hides_title(&heat.legend.style.base, side, !across));
+    let legend_title = heat.legend_title.as_deref().filter(|_| !bind::legend::hides_title(&legend_base, side, !across));
     // The bar's length follows the unit it sits beside: an upright one its height, one across a strip its width. A category's
     // squares are the same at any unit.
     let bar_at = |unit: Size| -> Result<Key, Diagnostic> {
@@ -558,24 +579,24 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
             // A mirror's ghost rules stroke the cells' colors, which turns the bar into a disc per rung of its ladder.
             HeatColoring::Gradient { min, max, ticks, colors } if mirror => {
                 let entries = heat.gradient_labels.iter().zip(ticks).map(|(label, &tick)| Ok((label.clone(), colors.at(*min, *max, tick).map_err(diag::err_internal)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
-                let flow = entry_flow(&heat.legend.style.base, !across, || wrap_columns(&heat.legend.style.base, &[] as &[&str], width, book))?;
-                Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?))
+                let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
+                Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
             HeatColoring::Dates { scale, ends } if mirror => {
-                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), SYMBOL_LEGEND_TICK_COUNT)?;
+                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
                 let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
-                let flow = entry_flow(&heat.legend.style.base, !across, || wrap_columns(&heat.legend.style.base, &[] as &[&str], width, book))?;
-                Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?))
+                let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
+                Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
-            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder((colors, (*min, *max)), (ticks, &heat.gradient_labels), (&heat.legend.style.base, legend_title), (placement, across), &gradient_id, book, unit)?)),
+            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder((colors, (*min, *max)), (ticks, &heat.gradient_labels), (&legend_base, legend_title), (placement, across), &gradient_id, book, unit)?)),
             HeatColoring::Dates { scale, ends } => {
-                let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement };
+                let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: legend_base.clone(), plain: true, placement, format: None };
                 Ok(Key::Bar(GradientLegend::lay_out(&key, &gradient_id, book, unit)?.labels_outside_block()))
             }
             HeatColoring::Categories { domain, fills } => {
                 let entries = heat.legend_order.iter().map(|&at| (domain[at].clone(), fills[at].clone())).collect::<Vec<_>>();
-                let flow = entry_flow(&heat.legend.style.base, !across, || wrap_columns(&heat.legend.style.base, &heat.wrap_entries, width, book))?;
-                Ok(Key::Symbols(SideLegend::squares(placement, flow, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?))
+                let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &heat.wrap_entries, width, book))?;
+                Ok(Key::Symbols(SideLegend::squares(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
         }
     };

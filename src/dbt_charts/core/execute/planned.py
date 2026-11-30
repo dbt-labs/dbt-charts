@@ -68,6 +68,8 @@ class Planned:
     # The charts the plan was restricted to while the compile holds charts outside them: the engine
     # would draw those too. None where the plan covers the whole board or the compile is narrowed to them.
     only_charts: list[str] | None = None
+    # The top-level layout item the compile was narrowed to (a markdown fence): it keeps the position it was authored at.
+    item_focus: int | None = None
 
 
 def _sql_entry(plan: QueryPlan, name: str) -> PlannedSqlQuery | QueryResult:

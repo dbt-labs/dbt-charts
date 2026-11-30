@@ -33,8 +33,6 @@ from .conftest import (
     project_with_db_source,
 )
 
-_KPI_COMPACT = get_theme_style().charts.kpi.value.compact
-
 _BOARD_STYLE = resolve_chart_style_context(get_theme_style())
 
 _chart_patch_adapter = TypeAdapter(AuthoredChart)
@@ -278,25 +276,17 @@ rows:
         assert "{{ region }}" not in svg
 
     def test_kpi_label_jinja_resolves_in_terminal_path(self):
-        from dbt_charts.core.render.terminal import render_chart_item_terminal
+        from dbt_charts.core.render import render
 
         from ..._run import Run
 
         board = _compile_one(self._BOARD_YAML)
-        chart = board.charts["rev"]
         executor = Run(board, env=build_exec_env(project_with_db_source()))
-        # Terminal renderer must mirror the SVG path: chart.label is jinja-
-        # resolved before being passed to render_kpi_terminal. Without this,
-        # the literal ``{{ region }}`` would print to the terminal.
-        output = render_chart_item_terminal(
-            chart,
-            executor,
-            variables={"region": "EMEA"},
-            available_width=80,
-            available_height=20,
-            formats=None,
-            kpi_compact=_KPI_COMPACT,
-        )
+        # The terminal format mirrors the SVG path: the label is filled before
+        # it prints, never the literal ``{{ region }}``.
+        output = render(
+            board, executor.under(None), executor.ledger, format="terminal"
+        ).output
         assert "EMEA revenue" in output
         assert "{{ region }}" not in output
 

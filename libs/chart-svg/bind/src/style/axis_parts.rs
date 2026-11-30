@@ -201,6 +201,18 @@ impl AxisRung<'_> {
 }
 
 impl AxisLadder<'_> {
+    fn y_position(&self) -> Option<&Engine<ValueAxisPosition, board_model::rule::Auto>> {
+        self.rungs.walk(|layer| match &layer.rung {
+            AxisRung::Y(p) => sparse(&p.position),
+            _ => Tri::Unset,
+        })
+    }
+
+    /// Whether the highest rung that sets `position` puts the value axis above the plot.
+    pub(crate) fn value_axis_top(&self) -> bool {
+        matches!(self.y_position(), Some(Engine::Value(ValueAxisPosition::Top)))
+    }
+
     /// Where the axis sits: `position` off the highest rung that sets it. A y axis' `auto` flips
     /// to the right for endpoint labels, which no ported family draws, and where the family has no
     /// rail to yield the right side to (`y_auto_right`, a scatter or a line:
@@ -216,22 +228,13 @@ impl AxisLadder<'_> {
                     (false, Some(XAxisPosition::Left | XAxisPosition::Right)) => {
                         Err(unsupported(format!("a {family} x axis sits on the top or bottom edge, never `position: left` or `right`")))
                     }
-                    (true, Some(XAxisPosition::Top | XAxisPosition::Bottom)) => {
-                        Err(unsupported(refuse!("a horizontal {family}'s category axis with `position: top` or `bottom` is not supported")))
-                    }
+                    (true, Some(XAxisPosition::Top | XAxisPosition::Bottom)) => Ok(Side::Left),
                 }
             }
             AxisName::Y => {
-                let set = self.rungs.walk(|layer| match &layer.rung {
-                    AxisRung::Y(p) => sparse(&p.position),
-                    _ => Tri::Unset,
-                });
-                match set {
+                match self.y_position() {
                     Some(Engine::Value(ValueAxisPosition::Top)) if self.horizontal_bar => {
                         Err(unsupported(refuse!("a horizontal {family} with its value axis above the plot (`axis_y.position: top`) is not supported")))
-                    }
-                    Some(Engine::Value(ValueAxisPosition::Left | ValueAxisPosition::Right)) if self.horizontal_bar => {
-                        Err(unsupported(refuse!("a horizontal {family}'s value axis with `position: left` or `right` is not supported")))
                     }
                     _ if self.horizontal_bar => Ok(Side::Bottom),
                     Some(Engine::Value(ValueAxisPosition::Right)) => Ok(Side::Right),
@@ -244,6 +247,51 @@ impl AxisLadder<'_> {
                 }
             }
         }
+    }
+
+    /// A horizontal bar's `position` naming an edge its orientation gives the other axis
+    /// (`settle_axis_edges`): the chart's own is `ERR-AXIS-POSITION-WRONG-EDGE`; a board's or theme's
+    /// is dropped (the axis keeps its own edge, `side`) with `WARN-AXIS-POSITION-NOT-APPLIED`.
+    pub(crate) fn wrong_edge(&self, chart_id: &str) -> Result<Option<Diagnostic>, Diagnostic> {
+        if !self.horizontal_bar {
+            return Ok(None);
+        }
+        fn y_position<'l>(layer: &'l super::axis::Layer<'_>) -> Tri<&'l Engine<ValueAxisPosition, board_model::rule::Auto>> {
+            match &layer.rung {
+                AxisRung::Y(p) => sparse(&p.position),
+                _ => Tri::Unset,
+            }
+        }
+        let (axis, other, role, other_role, allowed, merged, own) = match self.axis {
+            AxisName::X => (
+                "axis_x", "axis_y", "category", "value", "left or right",
+                self.position_x().map(|p| p.as_str()),
+                self.rungs.rungs().filter(|l| l.own).find_map(|l| match &l.rung {
+                    AxisRung::X(p) => match p.position.as_ref() {
+                        Tri::Value(p) => Some(p.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+            ),
+            AxisName::Y => (
+                "axis_y", "axis_x", "value", "category", "top or bottom",
+                self.rungs.walk(y_position).and_then(|p| match p { Engine::Value(p) => Some(p.as_str()), Engine::Rule(_) => None }),
+                self.rungs.rungs().filter(|l| l.own).find_map(|l| match y_position(l) {
+                    Tri::Value(Engine::Value(p)) => Some(p.as_str()),
+                    _ => None,
+                }),
+            ),
+        };
+        let wrong = |position: &str| match self.axis {
+            AxisName::X => matches!(position, "top" | "bottom"),
+            AxisName::Y => matches!(position, "left" | "right"),
+        };
+        if let Some(position) = own.filter(|p| wrong(p)) {
+            let hint = format!("To move the {other_role} axis there, use `{other}.position: {position}`.");
+            return Err(diag::err_axis_position_wrong_edge(chart_id, axis, position, role, "horizontal", allowed, hint));
+        }
+        Ok(merged.filter(|p| wrong(p)).map(|position| diag::warn_axis_position_not_applied(chart_id, format!("{axis}.position: {position}"), format!("{other}.position: {position}")).with_field(format!("{axis}.position"))))
     }
 
     /// The x axis's `position` as the rungs walk it.
@@ -422,11 +470,9 @@ impl AxisLadder<'_> {
             Some(AxisMirror::Off) | None => {}
         }
         if self.axis == AxisName::X && self.channel != ChannelType::Quantitative {
-            // A count of 0 is authored as is: Vega-Lite hands it to d3, whose time ticks at 0 are none.
+            // A count of 0 is authored as is: Vega-Lite hands it to d3, whose time ticks at 0 are none, and so are those at a negative count.
             let ticks_count = match self.ticks_count() {
-                Some(Engine::Value(n)) => Some(usize::try_from(*n).map_err(|_| {
-                    unsupported(refuse!("a {family} x axis with a negative `ticks.count` is not supported"))
-                })?),
+                Some(Engine::Value(n)) => Some(usize::try_from(*n).unwrap_or(0)),
                 Some(Engine::Rule(_)) | None => None,
             };
             parts.crowding = Some(label_crowding(&resolved.total.charts, ticks_count, self.hours24(), self.tick_cadence(), self.label_unit(), self.label_values())?);

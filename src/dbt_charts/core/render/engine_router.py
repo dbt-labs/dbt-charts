@@ -1,11 +1,13 @@
 """Routes a board's drawing between the whole-board engine and the current renderer.
 
 The engine draws the board first. A refusal (`ERR-ENGINE-REFUSED`, for any chart, or
-for a render option the engine cannot honor) sends the whole board down the current
-path: the engine lays a board out as a whole, so a board is never split between the
-two. Every such fallback is logged with its code, reason and chart and counted
+for an input the engine cannot take) sends the whole board down the current path: the
+engine lays a board out as a whole, so a board is never split between the two. Every
+such fallback is logged with its code, reason and chart and counted
 (`routing_counts`). Any other engine error is not a gap: `ERR-INTERNAL` and a crash
-raise, and a user error is logged and counted, then drawn by the current path as the
+raise, and a chart's data error is that chart's error card in the engine's own board,
+published to the render's error collector as the current path publishes it. A
+board-level user error is logged and counted, then drawn by the current path as the
 same error.
 
 The host picks the mode once, at its entry point (`set_engine_mode`, as
@@ -17,7 +19,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
@@ -34,13 +35,18 @@ from dbt_charts.core.compile.template.daterange import (
 from dbt_charts.core.compile.template.output_budget import (
     remaining_template_output_bytes,
 )
-from dbt_charts.core.diagnostics import ERR_INTERNAL
+from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
+from dbt_charts.core.diagnostics.codes_render import (
+    ERR_ENGINE_REFUSED,
+    ERR_IMAGE_REF_UNRESOLVED,
+)
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.execute.rows_wire import dumps_rows, json_default
+from dbt_charts.core.execute.rows_wire import JsonDict, dumps_rows, json_default
+from dbt_charts.core.fonts import served_font_files
 from dbt_charts.core.render.board_variables import LEGEND_VIEW_PREFIX
-from dbt_charts.core.render.contrast_warning import record_engine_ink_contrast
+from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
+from dbt_charts.core.render.conditions import item_is_drawn
 from dbt_charts.core.render.controls import (
     controls_are_interactive,
     is_flat_export,
@@ -51,24 +57,24 @@ from dbt_charts.core.render.engine import (
     authored_texts,
     chart_data_error,
     chart_truncation,
+    geo_wire,
     has_warning_sink,
-    is_board_ink_warning,
+    is_board_warning,
+    query_cuts,
+    record_board_warning,
     record_engine_warnings,
 )
 from dbt_charts.core.render.engine_cell import (
     EngineBoard,
+    board_text_images,
     chart_images,
     current_board,
     engine_link_context,
+    failure_wire,
     shaped_fonts,
     unwired_fields,
 )
 from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.font_selection import (
-    board_font_face_css,
-    painted_italic_families_in,
-)
-from dbt_charts.core.render.svg_utils import generate_svg_styles
 from dbt_charts.core.render.variables_resolve import (
     board_variable_defs,
     empty_filters,
@@ -129,42 +135,105 @@ def draw_board_svg(
     margins: bool,
     embed_fonts: bool,
     data_as_of: datetime | None,
+    error_collector: list[Diagnostic] | None,
 ) -> str | None:
     """The board's SVG as the engine draws it, or None when the current path draws it
-    (the `legacy` mode, an engine refusal in `auto`, or an engine user error, which
-    that path draws as the same error)."""
+    (the `legacy` mode, an engine refusal in `auto`, or a board-level user error, which
+    that path draws as the same error). A chart's data error is that chart's card in
+    the SVG, and its diagnostic goes to `error_collector`."""
     mode = _mode
     if mode is EngineMode.LEGACY:
         return None
     engine = current_board()
     _require_plan_under(engine, board, values)
     unsupported = (
-        _unsupported(engine, board, background, grid, margins)
-        or _partial(engine)
-        or _unwired_error(engine)
-        or _unresolved(engine, board)
+        _partial(engine) or _unwired_error(engine) or _unresolved(engine, board)
     )
     if unsupported is not None:
         return _refused(mode, board, None, "ERR-ENGINE-REFUSED", unsupported)
     try:
-        rendered = _render(engine, board, values, data_as_of)
+        rendered = _render(
+            engine, board, values, data_as_of, background, grid, margins, embed_fonts
+        )
     except _engine.RenderDiagnosticError as exc:
         return _route_error(mode, board, exc)
-    # A chart the engine cannot draw is reported, not raised: its card is in the SVG.
+    # A chart whose data is wrong is its error card, already in the SVG;
+    # the rest of the board draws.
+    failures: list[Diagnostic] = []
+    host_failed = _host_internal(board)
+    engine_failed: set[str | None] = set()
     for failure in rendered.diagnostics:
-        if not failure["code"].startswith("WARN-"):
-            error = _engine.RenderDiagnosticError(
-                f"{failure['code']}: {failure['params']}"
-            )
-            error.code = failure["code"]
-            error.params = failure["params"]
-            error.cause_params = None
+        if failure["code"].startswith("WARN-"):
+            continue
+        error = engine_error(failure["code"], failure["params"])
+        chart = failure["chart"]
+        # The engine mirrors a production exception a chart's resolution raised as
+        # ERR-INTERNAL: the same text on a chart the host failed the same way is the
+        # chart's error card, not the engine's bug.
+        mirrored = (
+            error.code == ERR_INTERNAL.code
+            and chart in host_failed
+            and failure["params"].get("message") == host_failed[chart]
+        )
+        if error.code in (ERR_ENGINE_REFUSED.code, ERR_INTERNAL.code) and not mirrored:
             return _route_error(mode, board, error)
+        if mirrored and chart in engine_failed:
+            continue
+        engine_failed.add(chart)
+        if (diagnostic := failure_diagnostic(board, chart, error)) is None:
+            return _refused(
+                mode,
+                board,
+                chart,
+                ERR_ENGINE_REFUSED.code,
+                f"the engine failed the chart {chart!r}, which the board does not hold under that id",
+            )
+        failures.append(diagnostic)
+    if unfailed := host_failed.keys() - engine_failed:
+        return _refused(
+            mode,
+            board,
+            None,
+            ERR_ENGINE_REFUSED.code,
+            f"the chart {sorted(unfailed)[0]!r} failed to resolve and the engine drew it",
+        )
     if (unrecordable := _unrecordable(board, rendered)) is not None:
         return _refused(mode, board, None, ERR_ENGINE_REFUSED.code, unrecordable)
     _record_warnings(board, rendered)
+    if error_collector is not None:
+        error_collector.extend(failures)
     _count("engine", "")
-    return _with_embedded_fonts(board, rendered.svg) if embed_fonts else rendered.svg
+    return rendered.svg
+
+
+def engine_error(code: str, params: JsonDict) -> _engine.RenderDiagnosticError:
+    """The engine's finding `code` with `params`, as the error a host raises for it."""
+    error = _engine.RenderDiagnosticError(f"{code}: {params}")
+    error.code = code
+    error.params = params
+    error.cause_params = None
+    return error
+
+
+def failure_diagnostic(
+    board: ResolvedBoard, chart: str | None, error: _engine.RenderDiagnosticError
+) -> Diagnostic | None:
+    """The diagnostic the current renderer publishes for the chart the engine failed (a finding
+    of the board's own text, for no chart), or None when the board holds no chart under that id: a chart the host resolved publishes its own
+    error, and one it failed to resolve keeps the failure it recorded."""
+    if chart is None and error.code == ERR_IMAGE_REF_UNRESOLVED.code:
+        # The board's own text (a title or prose image the host could not read) names no chart.
+        return chart_data_error(error).to_diagnostic()
+    if chart in board.charts:
+        return stamp_chart_diagnostic(
+            chart_data_error(error), chart, board.charts[chart].source_path
+        )
+    for nested in _boards(board):
+        for item in nested.layout.items:
+            failed = item.chart_error
+            if failed is not None and failed.identity.id == chart:
+                return failed.diagnostic
+    return None
 
 
 _PLAN_COMPARABLE = frozenset({"bool", "int", "float", "text", "multiselect"})
@@ -245,13 +314,33 @@ def _partial(engine: EngineBoard) -> str | None:
 def _unresolved(engine: EngineBoard, board: ResolvedBoard) -> str | None:
     """Why a chart the host failed to resolve cannot go to the engine, or None: the
     engine, resolving nothing, draws it as it would any chart, so the current renderer
-    draws its error card. A chart whose query failed is the engine's own error."""
+    draws its error card. A chart whose query failed is the engine's own error, and a
+    chart that raised an unexpected exception is one the engine mirrors ([`_host_internal`])."""
     for nested in _boards(board):
         for item in nested.layout.items:
             error = item.chart_error
-            if error is not None and error.identity.id not in engine.chart_errors:
+            if (
+                error is not None
+                and error.diagnostic.code != ERR_INTERNAL.code
+                and error.identity.id not in engine.chart_errors
+            ):
                 return f"the chart {error.identity.id!r} failed to resolve"
     return None
+
+
+def _host_internal(board: ResolvedBoard) -> dict[str, str]:
+    """The charts the host failed to resolve with an unexpected exception (`ERR-INTERNAL`
+    over its text): the engine mirrors those exceptions, and must fail each of them as
+    the host did, one it draws being the current renderer's error card."""
+    return {
+        error.identity.id: error.diagnostic.message.removesuffix(
+            f" (element: {error.identity.id})"
+        )
+        for nested in _boards(board)
+        for item in nested.layout.items
+        if (error := item.chart_error) is not None
+        and error.diagnostic.code == ERR_INTERNAL.code
+    }
 
 
 def _route_error(
@@ -280,23 +369,6 @@ def _route_error(
     return None
 
 
-def _unsupported(
-    engine: EngineBoard,
-    board: ResolvedBoard,
-    background: str | None,
-    grid: bool,
-    margins: bool,
-) -> str | None:
-    """Why the engine cannot draw this render, or None: it draws the board's own
-    background and no debug overlay."""
-    own = None if board.style.background == "transparent" else board.style.background
-    if grid or margins:
-        return "the engine draws no grid or margin overlay"
-    if background != own:
-        return "the engine draws only the board's own background"
-    return None
-
-
 def _loaded(
     results: Mapping[str, ResultRows], cuts: Mapping[str, str]
 ) -> _engine.Datasets:
@@ -312,29 +384,44 @@ def _loaded(
     )
 
 
-def _default_view(engine: EngineBoard, board: ResolvedBoard) -> _engine.DefaultView:
-    """The default view's rows of every query a chart that takes category colors, or reads a variable
-    (a chart whose own palette dropped the board's scale still moves the ranking), reads, as
-    `datasets` carries them, or `SameAsRun` where the render runs under the defaults. The colors
-    rank from these rows (`plan_board_category_colors`), so a filter changes which rows a
+def _default_view(engine: EngineBoard) -> _engine.DefaultView:
+    """The default view's rows of every query the plan names in `default_view` (a chart that
+    takes category colors, or reads a variable), as `datasets` carries them, or `SameAsRun`
+    where the render runs under the defaults. The colors rank from these rows (`plan_board_category_colors`), so a filter changes which rows a
     chart draws and never which color a value owns. A query whose default read fails is
     left out: its chart ranks from the rows it draws, as production does."""
     view = engine.default_view
     if view is None:
         return _engine.DefaultView.SameAsRun()
-    keys: dict[str, None] = {}
-    for chart_id, chart in board.charts.items():
-        if chart.category_colors or chart.variable_dependencies:
-            queries = engine.plan["chart_queries"].get(chart_id)
-            if queries is not None:
-                keys.update((key, None) for key in (queries["query"],) if key)
     found: dict[str, ResultRows] = {}
-    for key in keys:
+    for key in engine.plan["default_view"]:
         try:
             found[key] = view.results.execute_query_result(key, view.variables)
         except DbtChartsError:
             continue
     return _engine.DefaultView.Rows(_loaded(found, {}))
+
+
+def _drawn_boards(
+    board: ResolvedBoard, values: VariableValues
+) -> Iterator[ResolvedBoard]:
+    """The board and every nested one whose text is drawn: a hidden item and a collapsed
+    `details:` section draw none (an inactive tab is already empty). A details section whose
+    state the values do not name counts as collapsed, so a text it does draw is left for the
+    engine to refuse by name."""
+    pending = [board]
+    for node in pending:
+        yield node
+        for item in node.layout.items:
+            expanded = not item.details_variable or (
+                str(values.get(item.details_variable)).lower() == "true"
+            )
+            if (
+                item.board is not None
+                and item_is_drawn(item.visible, values)
+                and expanded
+            ):
+                pending.append(item.board)  # noqa: B909 — queue growth: BFS over the board tree
 
 
 def _boards(board: ResolvedBoard) -> Iterator[ResolvedBoard]:
@@ -398,38 +485,17 @@ def _atom_wire(
     )
 
 
-_STYLE_BODY = re.compile(r"<style\b[^>]*>(.*?)</style>", re.DOTALL)
-
-
-def _stylesheet(board: ResolvedBoard) -> str:
-    """The body of the `<style>` the current renderer writes into a board's SVG."""
-    emoji_mode = board.style.emoji_mode
-    sheet = generate_svg_styles(
-        emoji_mode=emoji_mode,
-        font_face_css=board_font_face_css("", emoji_mode, set(), embed=False),
-    )
-    found = _STYLE_BODY.search(sheet)
-    if found is None:
-        raise RenderError.from_code(
-            ERR_INTERNAL, message="svg/styles.css writes no <style> element"
-        )
-    return found.group(1)
-
-
-def _with_embedded_fonts(board: ResolvedBoard, svg: str) -> str:
-    """`svg` with the `@font-face` block `_stylesheet` names served files in swapped for the
-    one carrying the bytes of the faces the board paints, as the current renderer writes it."""
-    emoji_mode = board.style.emoji_mode
-    served = board_font_face_css("", emoji_mode, set(), embed=False)
-    if served not in svg:
-        raise RenderError.from_code(
-            ERR_INTERNAL, message="the engine's stylesheet lost its @font-face block"
-        )
-    painted = svg.replace(served, "")
-    embedded = board_font_face_css(
-        painted, emoji_mode, painted_italic_families_in(svg), embed=True
-    )
-    return svg.replace(served, embedded)
+def _page_background(
+    board: ResolvedBoard, background: str | None
+) -> _engine.PageBackground:
+    """What paints the page's rectangle: the board's own background when `background` is it
+    (no rectangle for a transparent one), else none (`None`) or the fill the caller names."""
+    own = None if board.style.background == "transparent" else board.style.background
+    if background == own:
+        return _engine.PageBackground.Own()
+    if background is None:
+        return _engine.PageBackground.Transparent()
+    return _engine.PageBackground.Override(background)
 
 
 def _render(
@@ -437,13 +503,16 @@ def _render(
     board: ResolvedBoard,
     values: VariableValues,
     data_as_of: datetime | None,
+    background: str | None,
+    grid: bool,
+    margins: bool,
+    embed_fonts: bool,
 ) -> _engine.RenderedBoard:
     """`_engine.render_board` over this render's run. `data_as_of` is the stalest cache hit
     among the board's queries, which the root's timestamp prints (the render's own instant
-    when none hit one). The host map it cannot yet supply from the render (`image_failures`) is
-    empty, the images are the charts' own, and the stylesheet is the body of the `<style>` the
-    current renderer writes, its `@font-face` block naming the files a host serves
-    (`_with_embedded_fonts` swaps it for the bytes of a standalone export)."""
+    when none hit one). The images are the charts' own and the board text's (read or reported unreadable), and the engine writes the `<style>` from the
+    board's emoji mode, its `@font-face` block naming the files a host serves, or carrying the
+    bytes of the faces it paints when `embed_fonts` makes the render a standalone export."""
     render_values = engine.plan["variables"]["render"]
     defs = board_variable_defs(board)
     filters = {
@@ -454,10 +523,24 @@ def _render(
     images: dict[str, str] = {}
     for chart in board.charts.values():
         images.update(chart_images(chart))
+    text_images, image_failures = board_text_images(
+        [
+            (text, nested.base_dir)
+            for nested in _drawn_boards(board, values)
+            for text in (nested.title, nested.text)
+        ]
+    )
+    images.update(text_images)
     cuts = _truncations(engine, board)
+    geo_text, geo_failures = geo_wire(board.charts, engine.chart_errors)
     run = _engine.RunFacts(
         datasets=_loaded(engine.datasets, cuts),
-        chart_errors=engine.chart_errors,
+        truncations=query_cuts(engine.plan["queries"]),
+        focused_item=engine.item_focus,
+        chart_errors={
+            **engine.chart_errors,
+            **{id: failure_wire(None, e) for id, e in geo_failures.items()},
+        },
         empty_filters=filters,
         automatic_links={id: c.link for id, c in board.charts.items() if c.link},
         fk_column_links=engine.fk_column_links,
@@ -490,7 +573,7 @@ def _render(
             template_output_bytes=remaining_template_output_bytes(),
         ),
         images=images,
-        image_failures={},
+        image_failures=image_failures,
         builtins=json.loads(
             json.dumps(
                 {
@@ -502,16 +585,27 @@ def _render(
         ),
         derived_formats=engine.derived_formats,
         preset_windows=_preset_windows(board, defs, engine),
-        default_view=_default_view(engine, board),
+        geo=geo_text,
+        default_view=_default_view(engine),
     )
-    return _engine.render_board(
+    rendered = _engine.render_board(
         _engine.BoardRequest(
             engine.compiled,
             run=run,
-            chrome=_engine.Chrome(stylesheet=_stylesheet(board)),
+            chrome=_engine.Chrome(
+                emoji_mode=board.style.emoji_mode,
+                background=_page_background(board, background),
+                grid=grid,
+                margins=margins,
+                font_files=served_font_files() if embed_fonts else None,
+            ),
+            formats=engine.formats,
         ),
         shaped_fonts(),
     )
+    if engine.formats:
+        engine.drawn_documents = rendered.documents
+    return rendered
 
 
 def _truncations(engine: EngineBoard, board: ResolvedBoard) -> dict[str, str]:
@@ -550,7 +644,12 @@ def _preset_windows(
 
 
 def _recorded(rendered: _engine.RenderedBoard) -> list[_engine.CellDiagnostic]:
-    return [d for d in rendered.diagnostics if d["code"] not in REPORTED_BY_DETECTORS]
+    """The engine's warnings the host records: a chart's error is its card, published apart."""
+    return [
+        d
+        for d in rendered.diagnostics
+        if d["code"].startswith("WARN-") and d["code"] not in REPORTED_BY_DETECTORS
+    ]
 
 
 def _unrecordable(board: ResolvedBoard, rendered: _engine.RenderedBoard) -> str | None:
@@ -563,7 +662,7 @@ def _unrecordable(board: ResolvedBoard, rendered: _engine.RenderedBoard) -> str 
         if not has_warning_sink(warning["code"]):
             return f"the engine warning {warning['code']} has no host sink"
         chart = warning["chart"]
-        if chart is None and is_board_ink_warning(warning):
+        if chart is None and is_board_warning(warning):
             continue
         if chart is None:
             return f"the engine warned {warning['code']} for no chart"
@@ -580,8 +679,8 @@ def _record_warnings(board: ResolvedBoard, rendered: _engine.RenderedBoard) -> N
     `_unrecordable` found every one has a sink and a chart."""
     by_chart: dict[str, list[_engine.CellDiagnostic]] = {}
     for diagnostic in _recorded(rendered):
-        if is_board_ink_warning(diagnostic):
-            record_engine_ink_contrast(diagnostic["params"])
+        if is_board_warning(diagnostic):
+            record_board_warning(diagnostic)
         elif (chart := diagnostic["chart"]) is not None:
             by_chart.setdefault(chart, []).append(diagnostic)
     for chart_id, diagnostics in by_chart.items():

@@ -569,7 +569,7 @@ const MAX_SEQUENCE: usize = 2_000_000;
 const MERGE_ENTRY_BYTES: usize = 192;
 
 fn sequence_too_long() -> EvalError {
-    EvalError::Unmodeled(diagnostic::refuse!("labels.expr building a sequence of more than {MAX_SEQUENCE} items is not supported"))
+    EvalError::Limit(format!("labels.expr building a sequence of more than {MAX_SEQUENCE} items"))
 }
 
 /// The board's time vocabulary, which production stamps into the Vega config `timeFormat` and `timeParse` read.
@@ -672,7 +672,7 @@ fn ascending(u: &Val, v: &Val) -> i32 {
 fn v8_sort(items: Vec<Val>, cmp: fn(&Val, &Val) -> i32) -> Res<Vec<Val>> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     d3rs::js_sort::js_sort(&mut order, |a, b| f64::from(cmp(&items[a], &items[b])))
-        .map_err(|_| EvalError::Unmodeled(diagnostic::refuse!("labels.expr sorting 64 or more items is not supported")))?;
+        .map_err(|_| EvalError::Limit(format!("labels.expr sorting 64 or more items")))?;
     Ok(order.into_iter().map(|i| items[i].clone()).collect())
 }
 
@@ -700,7 +700,7 @@ fn pan_zoom(name: &str, args: &Args) -> Res<Val> {
         "pow" => Transform::Pow(param),
         _ => Transform::Symlog(param),
     };
-    let (lift, ground) = crate::zoom::lift_ground(transform, domain[0]);
+    let (lift, ground) = d3rs::zoom::lift_ground(transform, domain[0]);
     let coerce = |v: &Val| if matches!(v, Val::Null | Val::Undefined) || matches!(v, Val::Str(s) if s.is_empty()) { 0.0 } else { v.to_number() };
     let d_first = if kind == "linear" { coerce(args.get(0).clone().as_array_first()) } else { lift(domain[0]) };
     let d_last = if kind == "linear" { coerce(args.get(0).clone().as_array_last()) } else { lift(*domain.last().unwrap_or(&f64::NAN)) };

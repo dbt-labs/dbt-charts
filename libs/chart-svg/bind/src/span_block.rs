@@ -21,6 +21,7 @@ pub struct Ends<'a> {
 }
 
 /// One value row of the block: a column of the datum's row under a title, swatched when every named layer claims one paint.
+#[derive(Clone)]
 pub struct BlockRow<'a> {
     pub title: String,
     pub field: &'a str,

@@ -5,7 +5,7 @@
 //!
 //! `plan(&CompiledBoard, given, builtins, now_epoch, all_queries, active_tab_only, strict,
 //! only_charts) -> Result<String, Diagnostic>` returns the wire JSON `{version, board_id, time_zone, today,
-//! week_start, fiscal_year_start_month, prefetch, reads, chart_queries, variable_queries, queries, variables: {query, render}, sources:
+//! week_start, fiscal_year_start_month, prefetch, reads, chart_queries, variable_queries, default_view, queries, variables: {query, render}, sources:
 //! {project, inline}}` that execute reads instead of the board.
 //!
 //! The clock is the board's own: `regional.time_zone` (UTC when the board has no `regional`)
@@ -41,8 +41,15 @@
 //! when it draws the chart's. `variable_queries` is `{variable name: {query, options, enabled}}`
 //! for every declared variable the plan shows, nested boards' included (a name is unique across
 //! the board): the keys of its `query:`, its `options.query:` and its `enabled:` probe, each
-//! `null` when it has none. Both cover only what the plan plans: a chart or variable on a hidden
+//! `null` when it has none, then `untyped_choice` (a select, radio or multiselect with no
+//! `data_type`) and its authored `options_column`. Both cover only what the plan plans: a chart or variable on a hidden
 //! tab under `active_tab_only`, or not focused by `only_charts`, is absent.
+//!
+//! `default_view` lists, in the order met, the own query of each shown chart whose rows a render
+//! also needs under the variables' defaults: a chart that can seat a category-color scale (an authored
+//! `color:` on a family that paints from it) or that reads a variable. The colors rank from those
+//! rows, so a filter changes which rows a chart draws and never which color a value owns. It is
+//! a superset of the charts whose scale binds, which needs the rows.
 //!
 //! Every entry carries its authored `formats` and its `cache`, the resolved policy
 //! `{enabled, ttl, prefetch}` (project root, source, board, query: `Structure.policies`). A SQL
@@ -105,7 +112,7 @@ const VERSION: u32 = 2;
 
 /// A field always on the wire, null when absent.
 #[cfg(feature = "schema")]
-fn nullable_text(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn nullable_text(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["string", "null"]})
 }
 
@@ -128,6 +135,12 @@ pub struct VariableQueries {
     pub options: Option<String>,
     #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
     pub enabled: Option<String>,
+    /// A select, radio or multiselect with no `data_type`: a query binding it takes the value's
+    /// type from the column `options` declares.
+    pub untyped_choice: bool,
+    /// The `options.column` the variable authors, null when it has none.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
+    pub options_column: Option<String>,
 }
 
 /// The wire document; `dbt_charts.core.execute.query_plan.QueryPlan` mirrors it field for field.
@@ -144,6 +157,7 @@ pub struct Plan<'a> {
     pub reads: Vec<String>,
     pub chart_queries: IndexMap<String, ChartQueries>,
     pub variable_queries: IndexMap<String, VariableQueries>,
+    pub default_view: Vec<String>,
     pub queries: IndexMap<String, PlannedQuery<'a>>,
     pub variables: PlanVariables,
     pub sources: PlanSources<'a>,
@@ -296,6 +310,7 @@ pub fn plan_on(
         live: true,
         chart_queries: IndexMap::new(),
         variable_queries: IndexMap::new(),
+        default_view: IndexSet::new(),
         choice: open.as_ref(),
     };
     match only_charts {
@@ -304,6 +319,7 @@ pub fn plan_on(
     }
     let (all, open_names) = (walk.all, walk.open);
     let (chart_queries, variable_queries) = (walk.chart_queries, walk.variable_queries);
+    let default_view: Vec<String> = walk.default_view.into_iter().collect();
     let scoped = active_tab_only && only_charts.is_none();
     let mut names = if scoped { open_names } else { all.clone() };
     if all_queries {
@@ -376,6 +392,7 @@ pub fn plan_on(
         reads,
         chart_queries,
         variable_queries,
+        default_view,
         queries,
         variables: PlanVariables {
             query: wire(&resolved.query),
@@ -537,6 +554,8 @@ struct Walk<'a> {
     /// Each shown chart's queries by public id, and each shown variable's by name.
     chart_queries: IndexMap<String, ChartQueries>,
     variable_queries: IndexMap<String, VariableQueries>,
+    /// The own queries of the shown charts whose colors rank from the default view's rows.
+    default_view: IndexSet<String>,
     /// The tab each tabs layout shows, when scoping; every tab is shown otherwise.
     choice: Option<&'a BTreeMap<ItemId, BTreeSet<usize>>>,
 }
@@ -623,8 +642,9 @@ impl Walk<'_> {
 
     /// Declares `var` and reads its queries: `query`, `options.query` and an `enabled` probe.
     fn variable(&mut self, name: &str, var: &Variable) -> Result<(), Diagnostic> {
-        self.declared
-            .push(Declared::of(name, var).map_err(diag::err_internal)?);
+        let declared = Declared::of(name, var).map_err(diag::err_internal)?;
+        let untyped_choice = declared.is_untyped_choice();
+        self.declared.push(declared);
         let query = match &var.query {
             Some(VariableQuery::Name(q)) => Some(self.want_name(q.as_str())),
             _ => None,
@@ -644,6 +664,8 @@ impl Walk<'_> {
                     query,
                     options,
                     enabled,
+                    untyped_choice,
+                    options_column: var.options.as_ref().and_then(|o| o.column.clone()),
                 },
             );
         }
@@ -690,6 +712,18 @@ impl Walk<'_> {
             layers.into_iter().map(&mut key).collect::<Vec<_>>(),
         );
         if self.live {
+            let reads_variable = self
+                .compiled
+                .structure
+                .deps
+                .charts
+                .get(id)
+                .is_some_and(|names| !names.is_empty());
+            if let Some(own) = own.as_ref().filter(|_| {
+                reads_variable || chart.categorical_color_field().is_some()
+            }) {
+                self.default_view.insert(own.clone());
+            }
             let public = self
                 .compiled
                 .structure

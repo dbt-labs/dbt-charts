@@ -1,0 +1,3 @@
+kind: Features
+body: Boards with a layer axis that has a descending or overrun domain, a tiny heatmap legend, or an area layer over a split horizontal bar now draw in the engine.
+time: 2026-11-29T03:17:38.841127736Z

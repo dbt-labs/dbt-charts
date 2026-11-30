@@ -52,8 +52,13 @@ impl Raised {
 /// name.
 pub fn text_datasets(text: &str, chart: Option<&board_model::ids::ChartId>, styles: &crate::board::ChartStyles, run: &crate::run::RunResult) -> Result<IndexMap<String, Dataset>, Diagnostic> {
     let mut queries = IndexMap::new();
-    // A text that does not parse reads nothing: `render_text` refuses it.
-    let Ok(info) = template::parse(text, Kind::Text) else { return Ok(queries) };
+    // A text that does not parse reads nothing: `render_text` refuses it. A closed code fence is literal, so what it spells reads nothing either.
+    let mut parsed = None;
+    let Ok(_) = template::mask::resolve_outside_fences(text, |masked| {
+        parsed = Some(template::parse(masked, Kind::Text));
+        Ok::<_, std::convert::Infallible>(masked.to_string())
+    });
+    let Some(Ok(info)) = parsed else { return Ok(queries) };
     if info.queries_nonliteral {
         return Err(Diagnostic::refused(refuse!("display text that reads a query by a computed name is not supported")));
     }

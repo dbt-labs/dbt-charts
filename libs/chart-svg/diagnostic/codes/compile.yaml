@@ -548,6 +548,16 @@
     dataset name the chart does not hold. The message quotes the expression and the compiler''s own reason.'
   summary: Fired when an axis `labels.expr` cannot be compiled.
   docs_topic: charts
+- code: ERR-LABELS-EXPR-LIMIT
+  level: error
+  title: An axis `labels.expr` reaches a limit of the expression evaluator
+  template: '{what} is not supported'
+  doc: 'Fired when an axis `labels.expr` needs more than the evaluator allows (a sequence, a sort, a regular expression, a nesting
+    depth, a tick count or a memory budget past its cap), reads state the chart does not give an axis label (a scale it does not
+    register, a derived dataset, the drawn marks, a selection, another axis'' labels), or throws on a line, area or scatter axis
+    label. The message names what the expression did.'
+  summary: Fired when an axis `labels.expr` reaches a limit of the expression evaluator.
+  docs_topic: charts
 - code: ERR-DIRECT-OVERLAY-X-INVALID
   level: error
   title: A `style.key.direct.overlay_x` value cannot be resolved against the chart
@@ -689,6 +699,17 @@
     is `ERR-BAR-LOG-SCALE-NOT-SUPPORTED`). See the axis scales page in the docs, charts/axis-scales.'
   summary: Fired when a line, area, bar or histogram sets a pow, sqrt or symlog axis scale,
     which only a scatter draws.
+  docs_topic: charts
+- code: ERR-HISTOGRAM-LOG-SCALE-NOT-SUPPORTED
+  level: error
+  title: Log scale is not supported on histograms
+  template: 'Chart {chart_id!r} (histogram): {axis}.scale.continuous.type: log is not supported:
+    a histogram draws its {axis} axis linear, so the axis would be labeled with a log scale
+    it does not use. Remove the scale type.'
+  doc: 'Fired when a histogram''s `axis_x` or `axis_y` sets `scale.continuous.type: log`.
+    A histogram draws both axes linear, so a log type would label a linear axis as logarithmic.
+    Remove the scale type. A line or area y axis, or a scatter, takes `log`.'
+  summary: Fired when a histogram's x or y axis uses a log scale, which it draws linear.
   docs_topic: charts
 - code: ERR-DOMAIN-OPEN-END-INVERTED
   level: error

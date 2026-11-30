@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import logging
 import re
+import xml.etree.ElementTree as ET
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -23,11 +24,21 @@ from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import engine_router, render
 from dbt_charts.core.render.chart import automatic_link
 from dbt_charts.core.render.errors import RenderError
+from dbt_charts.core.render.font_selection import (
+    DECLARES_ITALIC,
+    _declared_family as declared_family,
+    board_font_face_css,
+)
 
 from ..._paths import DBT_CHARTS_DIR
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env, typed_rows
 from ..._svg_normalize import normalize_same_run_svg
+
+
+def _clock() -> datetime:
+    return datetime(2026, 11, 6, tzinfo=UTC)
+
 
 _YAML = """
 title: Router
@@ -92,7 +103,7 @@ def draw(
     run = Run(
         result.board,
         build_exec_env(FilesystemProject(tmp_path)),
-        clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
+        clock=_clock,
     )
     return render(result.board, run.ctx, run.ledger, format="svg"), calls
 
@@ -245,7 +256,7 @@ rows:
 """
 
 
-def test_a_table_whose_foreign_key_lookup_fails_is_the_engines_user_error_for_that_chart(
+def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def lookup(query: object, schema: object) -> dict[str, str]:
@@ -261,8 +272,12 @@ def test_a_table_whose_foreign_key_lookup_fails_is_the_engines_user_error_for_th
     rendered = real_render(tmp_path, _TABLE)
     after = engine_router.routing_counts()
     assert "warehouse unreachable" in rendered.output
-    assert after["user_error"] == before["user_error"] + 1
+    assert after["engine"] == before["engine"] + 1
+    assert after["user_error"] == before["user_error"]
     assert after["fallback"] == before["fallback"]
+    assert [d.code for d in rendered.chart_errors] == [
+        d.code for d in legacy.chart_errors
+    ]
     assert _words(rendered.output) == _words(legacy.output)
 
 
@@ -340,7 +355,7 @@ def test_a_chart_view_the_caller_holds_reaches_the_engine_as_a_variable(
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
     result = compile_board(_YAML)
     assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
+    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
     render(
         result.board,
         run.ctx,
@@ -366,7 +381,7 @@ def test_a_cleared_chart_view_is_not_sent_to_the_engine(
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
     result = compile_board(_YAML)
     assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
+    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
     render(
         result.board,
         run.ctx,
@@ -472,7 +487,7 @@ def test_the_engine_draws_a_pivot_table_as_the_current_renderer_does(
     assert after["engine"] == before["engine"] + 1
     assert after["fallback"] == before["fallback"]
     assert after["user_error"] == before["user_error"]
-    assert _without_clock(rendered.output) == _without_clock(legacy.output)
+    assert _words(rendered.output) == _words(legacy.output)
     assert sorted(_text_faces(rendered.output)) == sorted(_text_faces(legacy.output))
 
 
@@ -486,15 +501,10 @@ def _text_faces(svg: str) -> list[tuple[str, str]]:
     ]
 
 
-def _without_clock(svg: str) -> str:
-    """The drawn words, less the footer's `Data as of` time, which two renders a minute apart disagree on."""
-    return re.sub(r"Data as of \d\d:\d\d", "Data as of", _words(svg))
-
-
 def real_render(tmp_path: Path, yaml: str, **options: Any) -> Any:
     result = compile_board(yaml)
     assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
+    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
     return render(result.board, run.ctx, run.ledger, format="svg", **options)
 
 
@@ -506,6 +516,58 @@ def test_the_real_engine_draws_a_kpi_board(tmp_path: Path) -> None:
     assert 'data-chart-id="revenue"' in rendered.output
     assert after["engine"] == before["engine"] + 1
     assert after["fallback"] == before["fallback"]
+
+
+_ONE_CHART_FAILS = """
+title: Router
+queries:
+  one_row:
+    columns:
+      - revenue
+    values:
+      - - 4820
+  two_rows:
+    columns:
+      - revenue
+    values:
+      - - 1
+      - - 2
+charts:
+  good:
+    query: one_row
+    type: kpi
+    value: revenue
+  bad:
+    query: two_rows
+    type: kpi
+    value: revenue
+rows:
+  - good
+  - bad
+"""
+
+
+def test_a_chart_whose_data_is_wrong_is_that_charts_error_card_and_the_rest_draw(
+    tmp_path: Path,
+) -> None:
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy = real_render(tmp_path, _ONE_CHART_FAILS)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    rendered = real_render(tmp_path, _ONE_CHART_FAILS)
+    after = engine_router.routing_counts()
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    assert after["user_error"] == before["user_error"]
+    assert 'data-chart-id="good"' in rendered.output
+    assert 'data-chart-id="bad"' in rendered.output
+    assert [(d.code, d.fields["chart_id"]) for d in rendered.chart_errors] == [
+        ("ERR-KPI-MULTIROW", "bad")
+    ]
+    assert [(d.code, d.fields["chart_id"], d.path) for d in rendered.chart_errors] == [
+        (d.code, d.fields["chart_id"], d.path) for d in legacy.chart_errors
+    ]
+    assert rendered.board_error is None
 
 
 def _words(svg: str) -> str:
@@ -598,28 +660,22 @@ text: hello
 
 
 @pytest.mark.parametrize(
-    ("options", "reason"),
+    ("options", "painted"),
     [
-        ({"grid": True}, "grid or margin"),
-        ({"margins": True}, "grid or margin"),
-        ({"background": "#123456"}, "background"),
+        ({"grid": True}, 'fill="url(#grid-pattern)"'),
+        ({"margins": True}, 'stroke="rgba(219, 112, 147, 0.45)"'),
+        ({"background": "#123456"}, 'fill="#123456"'),
     ],
 )
-def test_a_render_option_the_engine_cannot_honor_goes_to_the_current_renderer(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    options: dict[str, object],
-    reason: str,
+def test_a_render_option_is_drawn_by_the_engine(
+    tmp_path: Path, options: dict[str, object], painted: str
 ) -> None:
-    def refuse(*args: object) -> None:
-        raise AssertionError("the engine ran")
-
-    monkeypatch.setattr(engine_router._engine, "render_board", refuse)
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered = real_render(tmp_path, _YAML, **options)
-    assert 'data-chart-id="revenue"' in rendered.output
-    assert reason in caplog.text
+    before = engine_router.routing_counts()
+    rendered = real_render(tmp_path, _YAML, **options)
+    after = engine_router.routing_counts()
+    assert painted in rendered.output
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
 
 
 def test_a_user_error_the_engine_reports_is_logged_and_counted(
@@ -665,7 +721,7 @@ def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
     result = compile_board(_YAML)
     assert result.success and result.board is not None, result.errors
-    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
+    run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)), clock=_clock)
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert 'data-from="engine"' in rendered.output
     assert recorded == [("revenue", 321.0)]
@@ -833,7 +889,7 @@ def test_a_board_with_an_all_null_axis_column_renders_as_legacy_does(
         run = Run(
             result.board,
             env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
-            clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
+            clock=_clock,
         )
         rendered = render(result.board, run.ctx, run.ledger, format="svg")
         assert rendered.board_error is None, rendered.board_error
@@ -842,7 +898,22 @@ def test_a_board_with_an_all_null_axis_column_renders_as_legacy_does(
 
     legacy = draw_in(engine_router.EngineMode.LEGACY)
     auto = draw_in(engine_router.EngineMode.AUTO)
-    assert normalize_same_run_svg(auto) == normalize_same_run_svg(legacy)
+    if name in _ENGINE_DRAWN_ALL_NULL_BOARDS:
+        # The engine draws this board itself, so its serialization (attribute order,
+        # number spelling, axis wrapper offsets that net to zero) is its own; what
+        # must match legacy is every drawn label and aria description.
+        assert _drawn_words(auto) == _drawn_words(legacy)
+    else:
+        assert normalize_same_run_svg(auto) == normalize_same_run_svg(legacy)
+
+
+# Boards the engine draws instead of refusing to legacy: compared by drawn words, not bytes.
+_ENGINE_DRAWN_ALL_NULL_BOARDS = {"scatter_x"}
+
+
+def _drawn_words(svg: str) -> tuple[list[str], list[str]]:
+    texts = re.findall(r"<text\b[^>]*>([^<]*)</text>", svg)
+    return texts, re.findall(r'aria-label="([^"]*)"', svg)
 
 
 _INK_FIXTURES = DBT_CHARTS_DIR / "tests" / "visual" / "fixtures" / "ink"
@@ -873,7 +944,7 @@ def test_an_ink_board_renders_as_legacy_does(
         run = Run(
             result.board,
             env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: [])),
-            clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
+            clock=_clock,
         )
         rendered = render(result.board, run.ctx, run.ledger, format="svg")
         assert rendered.board_error is None, rendered.board_error
@@ -944,3 +1015,242 @@ def test_the_plan_guard_raises_on_a_plan_value_that_is_not_a_tagged_object(
         engine_router._require_plan_under(engine, board, {"v": 1})  # noqa: SLF001
     assert raised.value.code == ERR_INTERNAL
     assert "'v'" in str(raised.value)
+
+
+def test_a_transparent_background_draws_no_page_rectangle_in_the_engine(
+    tmp_path: Path,
+) -> None:
+    before = engine_router.routing_counts()
+    own = real_render(tmp_path, _YAML)
+    transparent = real_render(tmp_path, _YAML, background="transparent")
+    after = engine_router.routing_counts()
+    assert after["engine"] == before["engine"] + 2
+    assert after["fallback"] == before["fallback"]
+    assert 'data-dbt-page-background="' in transparent.output
+    page_rectangle = re.compile(
+        r'<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="'
+    )
+    assert page_rectangle.search(own.output)
+    assert not page_rectangle.search(transparent.output)
+
+
+_BUTTONS_OVERFLOW = """
+width: 320
+style:
+  variables:
+    overflow: menu
+variables:
+  first:
+    input: radio
+    options:
+      static: [Alpha segment, Bravo segment, Charlie segment, Delta segment]
+  second:
+    input: radio
+    options:
+      static: [Alpha segment, Bravo segment, Charlie segment, Delta segment]
+text: Buttons.
+"""
+
+
+def test_a_button_row_that_overflows_is_the_engines_warning_not_a_fallback(
+    tmp_path: Path,
+) -> None:
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy = real_render(tmp_path, _BUTTONS_OVERFLOW)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    rendered = real_render(tmp_path, _BUTTONS_OVERFLOW)
+    after = engine_router.routing_counts()
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    found = [w for w in rendered.warnings if w.code == "WARN-VARIABLE-BUTTONS-OVERFLOW"]
+    assert {w.path for w in found} == {"variables.first", "variables.second"}
+    assert sorted((w.code, w.path, w.message) for w in rendered.warnings) == sorted(
+        (w.code, w.path, w.message) for w in legacy.warnings
+    )
+
+
+_NAVY_TEXT_ROW = """
+rows:
+  - text: |
+      # Sales overview
+
+      Body line here.
+    style:
+      background: "#0B1F3A"
+"""
+
+
+def test_a_text_blocks_contrast_warnings_are_the_engines_not_a_fallback(
+    tmp_path: Path,
+) -> None:
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy = real_render(tmp_path, _NAVY_TEXT_ROW)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    rendered = real_render(tmp_path, _NAVY_TEXT_ROW)
+    after = engine_router.routing_counts()
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    found = [w for w in rendered.warnings if w.code == "WARN-LOW-TEXT-CONTRAST"]
+    assert len(found) == 2, rendered.warnings
+    assert sorted((w.code, w.path, w.message) for w in rendered.warnings) == sorted(
+        (w.code, w.path, w.message) for w in legacy.warnings
+    )
+
+
+def test_the_default_view_executes_exactly_the_queries_the_plan_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dbt_charts.core.diagnostics.base import DbtChartsError
+
+    asked: list[str] = []
+
+    class _Results:
+        def execute_query_result(self, key: str, variables: object) -> str:
+            asked.append(key)
+            if key == "broken":
+                raise DbtChartsError("default read failed")
+            return key
+
+    loaded: dict[str, object] = {}
+
+    def load(results: dict[str, object], cuts: dict[str, str]) -> _engine.Datasets:
+        loaded.update(results)
+        return _engine.Datasets({})
+
+    monkeypatch.setattr(engine_router, "_loaded", load)
+    engine: Any = SimpleNamespace(
+        plan={"default_view": ["colored", "broken", "filtered"]},
+        default_view=SimpleNamespace(results=_Results(), variables={}),
+    )
+
+    engine_router._default_view(engine)
+
+    assert asked == ["colored", "broken", "filtered"]
+    assert list(loaded) == ["colored", "filtered"]
+
+
+@pytest.mark.parametrize("emoji_mode", ["monochrome", "system-default", "disabled"])
+def test_the_engines_stylesheet_is_the_one_the_current_renderer_writes(
+    emoji_mode: Literal["monochrome", "system-default", "disabled"],
+) -> None:
+    from dbt_charts.core.render.font_selection import board_font_face_css
+    from dbt_charts.core.render.svg_utils import generate_svg_styles
+
+    sheet = generate_svg_styles(
+        emoji_mode=emoji_mode,
+        font_face_css=board_font_face_css("", emoji_mode, set(), embed=False),
+    )
+    body = re.search(r"<style\b[^>]*>(.*?)</style>", sheet, re.DOTALL)
+    assert body is not None
+    assert _engine.board_stylesheet(emoji_mode) == body.group(1)
+
+
+def test_the_engine_refuses_an_unknown_emoji_mode() -> None:
+    with pytest.raises(ValueError, match="unknown emoji_mode"):
+        _engine.board_stylesheet("sepia")
+
+
+_EMPHASIS_BOARD = """
+title: Italic *emphasis* in a title
+text: Some *emphasized* words and `code`.
+queries:
+  totals:
+    columns: [revenue]
+    values:
+      - [4820]
+charts:
+  revenue:
+    query: totals
+    type: kpi
+    value: revenue
+rows:
+  - revenue
+"""
+
+
+_CLASS_RULE = re.compile(r"\.([\w-]+)\s*\{([^{}]*)\}")
+_STYLE_ITALIC = re.compile(DECLARES_ITALIC)
+
+
+def _painted_italic_families_in(svg: str) -> frozenset[str]:
+    """The retired Python reading of the italics mdsvg painted, kept as the engine's oracle: families
+    whose italic mdsvg painted into an XML document, read from its markup.
+
+    The current renderer's mdsvg reports the faces it consumed
+    (`record_painted_faces`); a document drawn elsewhere has only its markup. An mdsvg
+    italic `<tspan>` wears the `md-<hash>-text` class of the `<text>` it sits in, whose
+    rule names the family, unless its own style names one (inline code). Only mdsvg's
+    classes count: an italic in a custom chart's own markup is `italic_families_in`'s
+    to find, as it is for the current renderer.
+    """
+    root = ET.fromstring(svg)  # noqa: S314 — the board's own svg
+    rules = "\n".join(
+        el.text or ""  # type-state: silent_fallback — an empty <style> carries no rules
+        for el in root.iter()
+        if el.tag.endswith("}style")
+    )
+    class_family = {
+        name: declared_family(body)
+        for name, body in _CLASS_RULE.findall(rules)
+        if name.startswith("md-") and "font-family" in body
+    }
+    found: set[str] = set()
+
+    def walk(el: ET.Element, inherited: frozenset[str]) -> None:
+        # The current renderer measures a callout's emphasis in roman and leaves the slant to
+        # the browser, so no italic face is painted there.
+        if el.get("data-chart-type") == "callout":
+            return
+        family = inherited
+        classes = el.get(
+            "class", ""
+        )  # type-state: silent_fallback — an element may wear no class
+        for name in classes.split():
+            # mdsvg measures a heading's italic run against the body's italic face.
+            family = class_family.get(
+                re.sub(r"-heading$", "-text", name), family
+            )  # type-state: silent_fallback — a class with no family rule leaves the inherited one
+        style = el.get(
+            "style", ""
+        )  # type-state: silent_fallback — an element may carry no style
+        family = (
+            declared_family(style) or family
+        )  # type-state: silent_fallback — no own family inherits the parent's
+        if _STYLE_ITALIC.search(style):
+            found.update(family)
+        for child in el:
+            walk(child, family)
+
+    walk(root, frozenset())
+    return frozenset(found)
+
+
+def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    drawn: list[str] = []
+    real = _engine.render_board
+
+    def spy(*args: Any, **kwargs: Any) -> _engine.RenderedBoard:
+        rendered = real(*args, **kwargs)
+        drawn.append(rendered.svg)
+        return rendered
+
+    monkeypatch.setattr(_engine, "render_board", spy)
+    real_render(tmp_path, _EMPHASIS_BOARD)
+    real_render(tmp_path, _EMPHASIS_BOARD, standalone=True)
+    plain, standalone = drawn
+    served = board_font_face_css("", "monochrome", set(), embed=False)
+    assert served in plain
+    embedded = board_font_face_css(
+        plain.replace(served, ""),
+        "monochrome",
+        _painted_italic_families_in(plain),
+        embed=True,
+    )
+    assert "data:font/woff2;base64," in embedded
+    expected = plain.replace(served, embedded)
+    assert standalone == expected

@@ -16,9 +16,16 @@ pub type Images = BTreeMap<String, String>;
 /// The run of a board's queries under one variable state.
 #[derive(Debug, Clone)]
 pub struct RunResult {
+    /// The top-level layout item the host drew alone (a markdown fence): the board holds only it, and its authored path still
+    /// names the position it was written at.
+    pub focused_item: Option<usize>,
     /// Each executed query's rows and declared column types. A query from an imported
     /// file has its own id, so same-named queries of two files never collide.
     pub datasets: IndexMap<QueryId, Dataset>,
+    /// The queries a row or byte limit cut short, with what the host's ledger knows of each: a chart reading one warns
+    /// (`WARN-QUERY-RESULT-TRUNCATED`), and one no chart reads (a cache-ref upstream) warns for itself. Run input, not the
+    /// dataset's own `truncation`, which only a table's pager reads.
+    pub truncations: IndexMap<QueryId, column_types::QueryCut>,
     /// The rows of the queries a colored chart reads under the board's variable defaults, which rank the category colors so
     /// a filter never reshuffles them (`plan_board_category_colors`'s `default_view`). A query it holds none for, or no
     /// default view at all (the render runs under the defaults), ranks from the rows it draws.

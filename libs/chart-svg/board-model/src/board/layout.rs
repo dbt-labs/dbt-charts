@@ -244,6 +244,12 @@ fn position_steps(at: &ItemId) -> Vec<(&str, Option<usize>)> {
 /// The authored path of the item at `at` below `body`, segment by segment (`rows`, `3`; `tabs`,
 /// `Overview`, `rows`, `2`): a position's indices become segments, and a tab is its label.
 pub fn authored_path(body: &BoardBody, at: &ItemId) -> Result<Vec<String>, String> {
+    authored_path_in(body, at, None)
+}
+
+/// [`authored_path`] below a root narrowed to its top-level item `first` (a host's `focus_on_item`): the narrowed
+/// layout holds that item alone, which the path still calls by the position it was authored at.
+pub fn authored_path_in(body: &BoardBody, at: &ItemId, first: Option<usize>) -> Result<Vec<String>, String> {
     let missing = || format!("the position {at} names no layout item");
     let mut out = Vec::new();
     let mut layout = &body.layout;
@@ -255,6 +261,8 @@ pub fn authored_path(body: &BoardBody, at: &ItemId) -> Result<Vec<String>, Strin
         out.push(key.to_string());
         let Some(i) = index else { continue };
         let item = match (key, layout) {
+            // The narrowed layout holds the one item, which an inline chart's id still calls by its authored position.
+            ("rows", Layout::Rows(v)) if out.len() == 1 && first.is_some() => v.first(),
             ("rows", Layout::Rows(v)) | ("cols", Layout::Cols(v)) => v.get(i),
             ("items", Layout::Grid(g)) => g.items.get(i).map(|cell| &cell.item),
             ("tabs", Layout::Tabs(t)) => {
@@ -265,7 +273,7 @@ pub fn authored_path(body: &BoardBody, at: &ItemId) -> Result<Vec<String>, Strin
             }
             _ => None,
         };
-        out.push(i.to_string());
+        out.push(if out.len() == 1 && key == "rows" { first.unwrap_or(i) } else { i }.to_string());
         match item.ok_or_else(missing)? {
             LayoutItem::Board(nested) => layout = &nested.body.layout,
             LayoutItem::Chart { .. } => {}

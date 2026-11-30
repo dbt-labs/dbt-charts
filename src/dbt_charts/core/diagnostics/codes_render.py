@@ -277,6 +277,18 @@ ERR_LEGEND_ALIGN_UNSUPPORTED = REGISTRY.register(
     )
 )
 
+ERR_CHART_CARD_TOO_NARROW = REGISTRY.register(
+    ErrorCode(
+        code="ERR-CHART-CARD-TOO-NARROW",
+        domain="render",
+        title="A chart's card is too narrow to hold a plot",
+        message_template="Chart {chart_id!r} has {card_width}px of card left after the board's margins and the chart's own columns, which leaves its plot no width. A scatter needs a card wider than twice the card padding, {min_width}px: raise the board's `width:` or give the chart more columns.",
+        doc="Fired when a scatter's card is no wider than twice `style.frame.card_padding`, so the padding leaves its plot no width. The width the message names is the card's own, what remains of the board's `width:` after its margins and the chart's columns, not the `width:` the board authored. The card must be wider than the minimum the message names.",
+        summary="Fired when a scatter's card is no wider than twice the card padding, so its plot has no width; the card must be wider than that minimum, which the message names.",
+        docs_topic="charts",
+    )
+)
+
 ERR_MAP_LOOKUP_KEY_MISMATCH = REGISTRY.register(
     ErrorCode(
         code="ERR-MAP-LOOKUP-KEY-MISMATCH",
@@ -351,17 +363,6 @@ ERR_RESOLVED_PIE_DATA_MISMATCH = REGISTRY.register(
         message_template="Resolved pie {chart_id!r} was finalized from different query rows. Resolve the chart against the rows it renders.",
         doc="Fired when the rows a pie renders differ from the rows used to finalize its label and attached-table policy. Resolve and render must read the same query rows.",
         docs_topic="charts",
-    )
-)
-
-ERR_DUPLICATE_CHART_ID = REGISTRY.register(
-    ErrorCode(
-        code="ERR-DUPLICATE-CHART-ID",
-        domain="render",
-        title="Two charts share an id across nested boards",
-        message_template="Two charts share the id {chart_id!r} across nested boards, which the flat {format!r} format cannot represent without dropping one. Rename one of them, or use --format json, which keeps the layout nesting.",
-        doc="Chart ids are unique within a board but not across a board tree: two imported partials, including the same partial imported twice, can declare the same id. The flat output formats key charts by id, so a collision would silently drop every chart but the last. Rename the colliding chart, or render with a format that preserves the layout.",
-        docs_topic="errors",
     )
 )
 
@@ -675,6 +676,42 @@ ERR_ENDPOINT_LABELS_NEGATIVE_STACK = REGISTRY.register(
         title="negative values are not supported for stacked endpoint labels",
         message_template="Chart {chart_id!r}: negative values are not supported for stacked bar/area endpoint labels — they break the cumulative-midpoint computation. Set style.key.type: legend on this chart.",
         doc="Fired when a stacked bar or area chart's data carries a negative measure while its endpoint-label rail is visible. The rail anchors each label at its segment's cumulative midpoint, a computation that assumes every segment in the stack contributes in the same direction; a negative value crosses zero and breaks it. Turn the rail off with `style.key.type: legend`.",
+        docs_topic="charts",
+    )
+)
+
+ERR_BAR_NORMALIZE_NEEDS_COLOR = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-NORMALIZE-NEEDS-COLOR",
+        domain="render",
+        title="a normalized stack needs a color series",
+        message_template="Chart {chart_id!r}: a normalized (percent) stack needs a `color:` series to split each column into shares; with no `color:` there is nothing to normalize. Add `color:` or use `style.stack: zero`.",
+        doc="Fired when a bar chart sets `style.stack: normalize` with no `color:`. A normalized stack draws each series as its share of the column's total, and a chart with one series has no shares to draw. Split the bars with `color:`, or stack them as raw values with `style.stack: zero`.",
+        summary="Raised when a bar chart sets a normalized stack with no color series to split into shares.",
+        docs_topic="charts",
+    )
+)
+
+ERR_BAR_NORMALIZE_NO_SHARE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-NORMALIZE-NO-SHARE",
+        domain="render",
+        title="a normalized stack column has no share to draw",
+        message_template="Chart {chart_id!r}: a normalized (percent) stack column totals 0, so its segments have no share of it to draw. Filter the empty column out of the query or use `style.stack: zero`.",
+        doc="Fired when a bar chart sets `style.stack: normalize` and a column's segments sum to 0. A normalized segment is its share of the column's total, and a total of 0 divides by zero. Drop the empty column in the query, or stack the raw values with `style.stack: zero`.",
+        summary="Raised when a normalized stack column totals 0, so its segments have no share to draw.",
+        docs_topic="charts",
+    )
+)
+
+ERR_BAR_NORMALIZE_TOTAL_LABELS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-NORMALIZE-TOTAL-LABELS",
+        domain="render",
+        title="total labels are not supported on a normalized stack",
+        message_template="Chart {chart_id!r}: total labels are not supported on a normalized (percent) stack, whose columns all total 100%. Hide `style.marks.bar.total_label` or use `style.stack: zero`.",
+        doc="Fired when a bar chart sets `style.stack: normalize` with a visible `style.marks.bar.total_label`. A normalized column always totals 100%, so a total label has nothing to say and would be placed at the raw total on the 0-to-1 share scale. Hide the total label, or stack the raw values with `style.stack: zero`.",
+        summary="Raised when a bar chart asks for total labels on a normalized stack.",
         docs_topic="charts",
     )
 )
@@ -1146,7 +1183,7 @@ WARN_QUERY_RESULT_TRUNCATED = REGISTRY.register(
         code="WARN-QUERY-RESULT-TRUNCATED",
         domain="render",
         title="Chart query result truncated",
-        message_template="{subject}: query result exceeded the {reason} limit; truncated to {kept_row_count} rows.",
+        message_template="{subject}: {detail}",
         fix_template="Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
         doc="Fires when a query's result exceeded the execution.max_rows or max_result_bytes safety ceiling and was truncated before it ever reached the result cache. A query that reads a truncated result through `{{ queries.X.cache }}` is flagged too, on every render, cached or not, naming the queries it reads, since its own row count says nothing about the cut. The chart still renders with the truncated data; this is a safety net against an unbounded query exhausting memory or bloating the cache, not a hard error.",
         summary="Fired when a query result exceeded the max_rows/max_result_bytes safety ceiling and was truncated.",
@@ -2035,6 +2072,110 @@ ERR_ENGINE_REFUSED = REGISTRY.register(
     )
 )
 
+ERR_SCATTER_FRAME_SHAPE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-SHAPE",
+        domain="render",
+        title="A range-frame scatter has a shape the frame draws no ink for",
+        message_template="Scatter chart {chart_id} sets `style.frame: range` beside {what}, which the range frame has no ink for. Remove {what}, or remove `frame: range`.",
+        fix_template="Change the chart to plain points on a number x and y, or remove `frame: range` from its style.",
+        doc="Fired when a scatter with `style.frame: range` sets a channel, layer, panel or mark the frame does not draw: `layers:`, `multiples:`, a date or category x or y, several `y:` measures, `size:`, `shape:`, a numeric `color:`, annotations, conditional style, point value labels, an unfilled or reshaped point, a point opacity or a mirrored axis. The range frame draws one plain point mark over two number axes.",
+        summary="Fired when a range-frame scatter sets something the frame does not draw.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_AXIS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-AXIS",
+        domain="render",
+        title="A range-frame scatter sets an axis key the frame draws itself",
+        message_template="Scatter chart {chart_id} sets `style.frame: range` and `{axis}.{key}`, but the range frame draws its own line, end ticks and end labels, so it cannot honor `{axis}.{key}`. Remove `{axis}.{key}`, or remove `frame: range`.",
+        fix_template="Remove the named axis key, or remove `frame: range`.",
+        doc="Fired when a scatter with `style.frame: range` sets an axis key the frame replaces: a position other than bottom (x) or left (y), a hidden line or ticks or labels, a tick length other than 4, ticks that differ from the line in color or width, tick steps, label expressions, angles, maximum widths, alignment, flush, values, a grid, a ruler, a scale type other than linear, or authored scale values.",
+        summary="Fired when a range-frame scatter sets an axis key the frame replaces.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_SCALE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-SCALE",
+        domain="render",
+        title="A range-frame scatter has a scale that does not end on ticks",
+        message_template="Scatter chart {chart_id} sets `style.frame: range`, which needs a scale that ends on ticks, and {axis} {why}. Remove the setting, or remove `frame: range`.",
+        fix_template="Remove the scale setting the message names, or give an authored domain whose ends are ticks and which contains the data.",
+        doc="Fired when the scale of a framed axis pads or fits the data off its ticks: `scale.padding` or `scale.headroom`, `scale.nice: false` or an authored domain without `nice: true`, or an authored `scale.continuous.domain` that does not contain the data or does not end on ticks.",
+        summary="Fired when a framed axis has a scale that does not end on ticks.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_ONE_VALUE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-ONE-VALUE",
+        domain="render",
+        title="A range-frame scatter has an axis that holds one value",
+        message_template="Scatter chart {chart_id} sets `style.frame: range`, and {axis} holds one value, so its frame has no range to draw. Plot more than one value, or remove `frame: range`.",
+        fix_template="Plot at least two different values on the axis, or remove `frame: range`.",
+        doc="Fired when every value of a framed axis is equal (after the scale joins zero), so the line from its least to its greatest value has no length.",
+        summary="Fired when a framed axis holds one value.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_KEY = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-KEY",
+        domain="render",
+        title="A range-frame scatter has a key the frame does not draw",
+        message_template="Scatter chart {chart_id} sets `style.frame: range` with {what}, which the frame's key does not draw. Remove it, or remove `frame: range`.",
+        fix_template="Put the legend on the top edge with its default look, shorten the names or the y title, or remove `frame: range`.",
+        doc="Fired when a framed scatter of several series has a legend that is not one left-aligned horizontal row above the plot (a legend off the top edge, or `position.align`, `position.overlay`, `direction`, `columns`, a visible `title`, `symbol.shape`, `symbol.fill`, a `limit` below the series count or a `label.max_width` a name exceeds), or a key or y title wider than its card.",
+        summary="Fired when a range-frame scatter has a key or y title the frame cannot draw.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_SYMBOLS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-SYMBOLS",
+        domain="render",
+        title="A range-frame scatter has series without a symbol each",
+        message_template="Scatter chart {chart_id} sets `style.frame: range` and {why}. Give each series a symbol in `style.series_symbols`, or remove `frame: range`.",
+        fix_template="List one symbol per series in `style.series_symbols`.",
+        doc="Fired when a framed scatter of several series has no `series_symbols`, or a series takes a palette slot past the symbols listed.",
+        summary="Fired when a range-frame scatter has series with no symbol to draw.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_HALO = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-HALO",
+        domain="render",
+        title="A range-frame scatter has no halo",
+        message_template="Scatter chart {chart_id} sets `style.frame: range` with `marks.point.halo` unset, and the frame rings every point in the canvas. Set `marks.point.halo` (for example 1), or remove `frame: range`.",
+        fix_template="Set `style.marks.point.halo`.",
+        doc="Fired when a scatter with `style.frame: range` leaves `marks.point.halo` unset, which the frame needs to ring every point in the canvas.",
+        summary="Fired when a range-frame scatter leaves the point halo unset.",
+        docs_topic="charts",
+    )
+)
+
+ERR_SCATTER_FRAME_REQUIRED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-SCATTER-FRAME-REQUIRED",
+        domain="render",
+        title="A scatter sets ink only the range frame draws",
+        message_template="Scatter chart {chart_id} sets {what} without `style.frame: range`, and only the range frame draws it. Set `style.frame: range`, or remove {what}.",
+        fix_template="Set `style.frame: range`, or remove `style.series_symbols` and `style.marks.point.halo`.",
+        doc="Fired when a scatter without `style.frame: range` sets `style.series_symbols` or `style.marks.point.halo`. The series symbols and the canvas ring around each point belong to the range frame.",
+        summary="Fired when a scatter sets series symbols or a point halo without the range frame.",
+        docs_topic="charts",
+    )
+)
+
 ERR_ENGINE_NEEDS_DATA = REGISTRY.register(
     ErrorCode(
         code="ERR-ENGINE-NEEDS-DATA",
@@ -2092,6 +2233,30 @@ ERR_BAND_STEP_MULTI_METRIC = REGISTRY.register(
     )
 )
 
+ERR_BAR_GROUPED_TIME_SUPPORT_TABLE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-GROUPED-TIME-SUPPORT-TABLE",
+        domain="render",
+        title="Grouped bars on a date axis cannot carry a support table",
+        message_template="Bar chart {chart_id!r}: grouped bars (a `color:` with `style.stack: none`) on a date axis cannot be drawn under a `support_table:` -- the strip needs one column per bar group, and a date axis has none. Drop the `support_table:`, stack the bars, or group the dates into a category.",
+        doc="Fired when a bar chart with a `color:` that is not stacked stands on a date axis and also authors a `support_table:`.",
+        summary="Fired when grouped bars on a date axis author a support table.",
+        docs_topic="charts",
+    )
+)
+
+ERR_BAR_LAYER_GROUPED_TIME_LABELS = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-LAYER-GROUPED-TIME-LABELS",
+        domain="render",
+        title="A bar layer cannot sit over grouped value labels on a date axis",
+        message_template="Bar chart {chart_id!r}: a bar layer cannot be drawn over grouped bars (a `color:` with `style.stack: none`) whose value labels sit on a date axis -- value labels turn the dates into bands, which the layer's own dates do not size. Drop the bar layer, drop the value labels, stack the bars, or group the dates into a category.",
+        doc="Fired when a bar chart with a `color:` that is not stacked stands on a date axis with value labels and also authors a bar layer.",
+        summary="Fired when a bar layer sits over grouped, value-labeled bars on a date axis.",
+        docs_topic="charts",
+    )
+)
+
 ERR_BAR_OVERLAP_CONTINUOUS_AXIS = REGISTRY.register(
     ErrorCode(
         code="ERR-BAR-OVERLAP-CONTINUOUS-AXIS",
@@ -2112,6 +2277,18 @@ ERR_BAR_OVERLAP_SERIES_COUNT = REGISTRY.register(
         message_template="Bar chart '{chart_id}': positive overlap is only supported for exactly 2 series (got {n_series}) -- 3+ series buries the middle one. Use 'none'/'flush', or rely on the 'auto' default.",
         doc="Fired when a positive `style.overlap` is authored on a bar chart that does not have exactly two series.",
         summary="Fired when a positive bar overlap is authored without exactly two series.",
+        docs_topic="charts",
+    )
+)
+
+ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO = REGISTRY.register(
+    ErrorCode(
+        code="ERR-BAR-HORIZONTAL-TOP-AXIS-COMBO",
+        domain="render",
+        title="A horizontal bar's value axis above the plot cannot sit with facets, a support table, a series label rail or a torn outlier",
+        message_template="Chart {chart_id!r} (bar): a horizontal bar's value axis above the plot (axis_y.position: top or axis_y.mirror) would cross the facet strips, support table header, series label rail or torn outlier caps that stand there. Drop axis_y.position: top and axis_y.mirror, or drop the multiples, support_table, endpoint labels or style.outliers.variant: torn_with_cap.",
+        doc="Fired when a horizontal bar puts its value axis above the plot (`axis_y.position: top` or `axis_y.mirror`) on a chart that also has facets (`multiples:`), a support table, a series label rail (a stacked bar's endpoint labels) or a torn outlier cap. Each of those stands in the band above the plot, which the axis would cross. Keep the value axis at the bottom, or drop the other feature.",
+        summary="Fired when a horizontal bar's value axis above the plot is combined with facets, a support table, a series label rail or a torn outlier.",
         docs_topic="charts",
     )
 )
@@ -2192,6 +2369,42 @@ ERR_HEATMAP_SORT_DATE_AXES = REGISTRY.register(
         message_template="The heatmap sorts by {sort_by!r}, but its x {x!r} and y {y!r} are both dates, which always keep their date order, so the sort would change nothing. To fix: drop sort:, or put a category column on x or y.",
         doc="Fired when a heatmap authors `sort:` while both its x and y are date columns. A heatmap's sort ranks only its category axis; a date axis always keeps its date order, so its labels stay under the cells they name. With two date axes there is nothing to rank, and a sort that silently did nothing would claim an order the chart does not draw.",
         summary="Fired when a heatmap authors sort while both its x and y are dates.",
+        docs_topic="charts",
+    )
+)
+
+ERR_HEATMAP_LABEL_DIVIDES_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-HEATMAP-LABEL-DIVIDES-UNSUPPORTED",
+        domain="render",
+        title="heatmap label_divides does not apply here",
+        message_template="Chart {chart_id!r} sets `style.label_divides`, which is not supported {reason}. To fix: remove `label_divides`.",
+        doc="Fired when a heatmap sets `style.label_divides` on a date x axis, which draws its own calendar ladder (divide labels are for a category x of time buckets), or under `multiples:`, whose panels share one centered x label row.",
+        summary="Fired when a heatmap sets label_divides on a date x axis or under small multiples.",
+        docs_topic="charts",
+    )
+)
+
+ERR_HEATMAP_STRIP_KEY_UNSUPPORTED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-HEATMAP-STRIP-KEY-UNSUPPORTED",
+        domain="render",
+        title="heatmap strip_key does not apply here",
+        message_template="Chart {chart_id!r} sets `style.strip_key`, which is not supported {reason}. To fix: {fix}, or remove `strip_key`.",
+        doc="Fired when a heatmap sets `style.strip_key` where the strip cannot be drawn. The strip steps a sequential `style.pattern` ramp over a numeric color, so it needs `tints` over such a ramp and a color column that holds numbers, and it is not drawn under `multiples:`, which keeps the side key.",
+        summary="Fired when a heatmap sets strip_key on small multiples, on a non-numeric color, or without a sequential pattern ramp.",
+        docs_topic="charts",
+    )
+)
+
+ERR_HEATMAP_TINTS_NO_RAMP = REGISTRY.register(
+    ErrorCode(
+        code="ERR-HEATMAP-TINTS-NO-RAMP",
+        domain="render",
+        title="heatmap tints has no pattern ramp",
+        message_template="Chart {chart_id!r} sets `style.tints`, but no `style.pattern` ramp is active, so there are no tints to draw. To fix: set a sequential `style.pattern` ramp, or remove `tints`.",
+        doc="Fired when a heatmap sets `style.tints` with no active pattern ramp. Each cell takes the tint of its `style.pattern` ramp step, so without a ramp there is nothing to take.",
+        summary="Fired when a heatmap sets tints with no style.pattern ramp active.",
         docs_topic="charts",
     )
 )

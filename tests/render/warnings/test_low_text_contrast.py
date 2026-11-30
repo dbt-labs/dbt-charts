@@ -489,7 +489,6 @@ def test_quick_guide_example_reports_the_real_backgrounds(
     assert result.board is not None
     env = build_exec_env(project)
     ctx = make_context(
-        result.board,
         plan_for_board(
             board_file,
             project,

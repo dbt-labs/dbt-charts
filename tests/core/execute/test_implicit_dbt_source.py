@@ -106,6 +106,7 @@ def test_declaring_a_source_disables_the_implicit_one(tmp_path: Path) -> None:
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
     assert exc_info.value.code is ERR_SOURCE_NOT_NAMED
 
@@ -125,6 +126,7 @@ def test_a_project_without_dbt_project_yml_still_needs_a_named_source(
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
     assert exc_info.value.code is ERR_SOURCE_NOT_NAMED
 
@@ -159,6 +161,7 @@ def test_implicit_source_does_not_swallow_a_named_unknown_source(
             sources=registry.sources,
             resolver=registry.resolver,
             dbt_context=registry.dbt_context,
+            board_sources={},
         )
     assert exc_info.value.code is ERR_SOURCE_NOT_FOUND
 

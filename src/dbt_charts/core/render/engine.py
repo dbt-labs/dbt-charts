@@ -11,12 +11,21 @@ warning sinks the Python renderers write for a warning. An engine refusal
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
 from types import MappingProxyType
 from typing import Literal, NamedTuple
+
+from pydantic import JsonValue
 
 from dbt_charts import _engine
 from dbt_charts.core.compile.format import (
@@ -135,11 +144,14 @@ from dbt_charts.core.render.chart.x_domain_paint_order import (
     XDomainPaintOrder,
     record_x_domain_paint_order,
 )
-from dbt_charts.core.render.contrast_warning import record_engine_ink_contrast
+from dbt_charts.core.render.contrast_warning import record_engine_contrast
 from dbt_charts.core.render.controls import is_flat_export, ships_page_runtime
 from dbt_charts.core.render.geo.loader import load_geometry_text
 from dbt_charts.core.render.sizing import TABLE_PAGINATION_CONTROL_HEIGHT
 from dbt_charts.core.render.svg_utils import css_color
+from dbt_charts.core.render.variables_buttons_overflow import (
+    record_engine_buttons_overflow,
+)
 from dbt_charts.core.render.variables_resolve import empty_filters
 from dbt_charts.core.text.format_d3 import (
     HouseLocale,
@@ -360,6 +372,43 @@ def chart_geometries(chart: ResolvedChart) -> dict[str, str] | None:
     return {url: load_geometry_text(url)}
 
 
+def geo_wire(
+    charts: Mapping[str, ResolvedChart], failed: Collection[str]
+) -> tuple[str, dict[str, ChartDataError]]:
+    """The geo sources `charts` (by id) draw, as `_engine.RunFacts`' `geo` text: each
+    source's baked descriptor and its document, under the name a chart authors for it
+    (its registry key, else its URL). A chart in `failed` already has its error and
+    loads nothing. A source that cannot be loaded is left out and fails each chart
+    that names it with ERR-GEO-SOURCE-UNAVAILABLE."""
+    sources: dict[str, JsonValue] = {}
+    unavailable: dict[str, ChartDataError] = {}
+    failures: dict[str, ChartDataError] = {}
+    for chart_id, chart in charts.items():
+        if chart_id in failed:
+            continue
+        if isinstance(chart, ResolvedGeoshapeChart):
+            name = chart.geo_source_name or chart.geo_url
+            descriptor = chart.engine_geo_source
+        elif (
+            isinstance(chart, ResolvedPointMapChart)
+            and chart.basemap_engine_source is not None
+        ):
+            descriptor = chart.basemap_engine_source
+            name = chart.basemap_source_name or str(descriptor["url"])
+        else:
+            continue
+        if name not in sources and name not in unavailable:
+            try:
+                document = load_geometry_text(str(descriptor["url"]))
+            except ChartDataError as error:
+                unavailable[name] = error
+            else:
+                sources[name] = {**descriptor, "document": document}
+        if name in unavailable:
+            failures[chart_id] = unavailable[name]
+    return json.dumps(sources), failures
+
+
 def engine_datasets(
     chart: ResolvedChart, datasets: dict[str | None, ResultRows]
 ) -> dict[str | None, ResultRows]:
@@ -393,6 +442,22 @@ def chart_truncation(chart: ResolvedChart) -> JsonDict | None:
     if cut is None:
         return None
     return {"reason": cut.reason}
+
+
+def query_cuts(plan_keys: Iterable[str]) -> dict[str, _engine.QueryCut]:
+    """Each query of the plan a limit cut, by plan key, as the engine takes it: it warns for
+    the chart that reads one, and for one no chart reads."""
+    cuts = _QUERY_TRUNCATIONS.get()
+    return {
+        key: _engine.QueryCut(
+            query_name=cut.query_name,
+            reason=cut.reason,
+            kept_row_count=cut.kept_row_count,
+            upstreams=list(cut.upstreams),
+        )
+        for key in plan_keys
+        if (cut := cuts.get(key)) is not None
+    }
 
 
 def build_chart_layout(
@@ -673,6 +738,7 @@ _GEOMETRY_WARNINGS = (
     "WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM",
     "WARN-LAYOUT-MIN-EXCEEDS-HEIGHT",
     "WARN-LAYER-DATA-OUTSIDE-DOMAIN",
+    "WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH",
     "WARN-LEGEND-OVERLAY-COVERS-MARKS",
     "WARN-OUTLIERS-TORN-UNSUPPORTED",
     "WARN-PATTERN-FALLBACK-FLAT",
@@ -712,7 +778,8 @@ _PLACEMENT_WARNINGS = frozenset(
 )
 
 _WARNING_SINKS: dict[str, Callable[[JsonDict], None]] = {
-    "WARN-LOW-TEXT-CONTRAST": record_engine_ink_contrast,
+    "WARN-LOW-TEXT-CONTRAST": record_engine_contrast,
+    "WARN-VARIABLE-BUTTONS-OVERFLOW": record_engine_buttons_overflow,
     "WARN-ANNOTATION-NOTHING-DRAWN": lambda p: record_annotation_nothing_drawn(
         p["chart_id"], p["index"], p["reason"]
     ),
@@ -1046,22 +1113,35 @@ def authored_texts(chart: ResolvedChart) -> dict[str, str | None] | None:
 REPORTED_BY_DETECTORS = frozenset(
     {
         "WARN-AREA-UNSTACKED-READS-AS-STACKED",
+        "WARN-BAR-CATEGORY-TICKS",
+        "WARN-BAR-CENTERED-NO-BASELINE",
         "WARN-DUAL-AXIS-COMPETING-SCALES",
+        "WARN-LEGEND-VALUES-UNRESOLVED",
+        "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+        "WARN-PALETTE-UNSUPPORTED",
         "WARN-PIE-DOMINANT-SEGMENT",
+        "WARN-QUERY-RESULT-TRUNCATED",
         "WARN-QUERY-RETURNED-ZERO-ROWS",
         "WARN-REDUNDANT-ENCODING",
+        "WARN-TEMPORAL-SINGLE-POINT",
         "WARN-TOO-MANY-COLOR-CATEGORIES",
         "WARN-TOO-MANY-X-CATEGORIES",
     }
 )
 
 
-def is_board_ink_warning(warning: _engine.RenderDiagnostic) -> bool:
-    """The engine's warning that the board ink misses its canvas: it names no chart."""
-    return (
-        warning["code"] == "WARN-LOW-TEXT-CONTRAST"
-        and warning["params"]["key"] == "style.roles.ink"
+def is_board_warning(warning: _engine.RenderDiagnostic) -> bool:
+    """A warning of the board itself, naming no chart: its ink, or a text block's heading or
+    body ink, misses its canvas, or a variable's button row is wider than its slot."""
+    return warning["code"] in (
+        "WARN-VARIABLE-BUTTONS-OVERFLOW",
+        "WARN-LOW-TEXT-CONTRAST",
     )
+
+
+def record_board_warning(warning: _engine.RenderDiagnostic) -> None:
+    """The engine's warning of the board itself, into the sink its code has."""
+    _WARNING_SINKS[warning["code"]](warning["params"])
 
 
 def has_warning_sink(code: str) -> bool:

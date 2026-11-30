@@ -492,6 +492,7 @@ dependencies = [
 name = "engine"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "bind",
  "board-model",
  "column-types",
@@ -508,6 +509,8 @@ dependencies = [
  "model-core",
  "normalize",
  "print",
+ "regex",
+ "roxmltree",
  "scene",
  "serde",
  "serde_json",
@@ -1028,6 +1031,7 @@ version = "0.0.1"
 dependencies = [
  "d3rs",
  "once_cell",
+ "regex",
  "rustybuzz",
  "serde",
  "sha2",

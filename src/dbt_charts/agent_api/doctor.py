@@ -305,6 +305,7 @@ def _adapter_check(
             sources=env.sources,
             resolver=env.resolver,
             dbt_context=env.dbt_context,
+            board_sources={},
         )
         if config is None:
             raise RuntimeError(f"source {name!r} resolved to no config")

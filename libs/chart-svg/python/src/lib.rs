@@ -145,6 +145,12 @@ fn pie_layout<'py>(
     Ok((layout.mode.name().to_string(), layout.radius, layout.free_radius, layout.min_radius))
 }
 
+/// The body of a board's `<style>` for its `emoji_mode` (`monochrome`, `system-default` or `disabled`).
+#[pyfunction]
+fn board_stylesheet(emoji_mode: &str) -> PyResult<String> {
+    engine::stylesheet::board_stylesheet(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
 /// The width a table needs to show every column, columns and outer padding
 /// only (`measure_natural_width`): `None` with nothing to hug. `layout_json` is
 /// the table's resolved chart and `fonts_dir`, `rows` its result. A table the engine
@@ -327,10 +333,21 @@ fn apply_case(lang: &str, text: &str, case: &str) -> PyResult<String> {
     display_text::case::apply_case_in(lang, text, case).map_err(PyValueError::new_err)
 }
 
+/// The words ahead of the warehouse's text on the error card of a query that failed in host step `name`
+/// (`file_source`); an unknown step raises `ValueError`.
+#[pyfunction]
+fn operation_lead(name: &str) -> PyResult<&'static str> {
+    diagnostic::Operation::parse(name)
+        .map(diagnostic::Operation::lead)
+        .ok_or_else(|| PyValueError::new_err(format!("{name} is not an operation")))
+}
+
 #[pymodule]
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Rows>()?;
     m.add_function(wrap_pyfunction!(load_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(operation_lead, m)?)?;
+    m.add_function(wrap_pyfunction!(board_stylesheet, m)?)?;
     m.add_function(wrap_pyfunction!(render_chart, m)?)?;
     m.add_function(wrap_pyfunction!(pie_layout, m)?)?;
     m.add_function(wrap_pyfunction!(measure_table_natural_width, m)?)?;

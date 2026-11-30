@@ -18,7 +18,7 @@ use board_model::style::table::{SupportTablePosition, SupportTableStyle as Suppo
 use model_core::Engine;
 use crate::plot::support_table::{LabelStyle, RowPadding, RowStyle, clear_left_stubs, clear_right_stubs, band_columns, axis_offset, composed_ink, composed_left_overhang, composed_rows_nodes, fit_strip, strip_height, strip_rows, thinned_strip, warn_cell_overflow, CellAria, Column, ComposedRow, SupportTableStyle};
 use crate::vega_bounds::Bounds;
-use bind::bound::{Mark, Orient, Plane, Pos, ScaleKind, SeriesKey};
+use bind::bound::{Mark, Orient, Plane, Pos, ScaleKind};
 use crate::plot::points::x_at;
 use bind::support_table::SupportStrip;
 use diagnostic::{diag, refuse, Diagnostic};
@@ -125,27 +125,15 @@ impl<'a> StripPlan<'a> {
         };
         match (&plane.x().kind, line) {
             (ScaleKind::Band(_) | ScaleKind::Time(_), false) => {}
-            (ScaleKind::Point { .. } | ScaleKind::Time(_), true) => {}
+            (ScaleKind::Point { .. } | ScaleKind::Plateau { .. } | ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Padded(_), true) => {}
             _ => return Err(diag::err_internal("a strip's category axis is a band or a point scale")),
         }
-        // A stacked or grouped bar whose strip names its series stands in for their legend, which bind drops; any other colored bar shares the
-        // margins with its legend or rail in a way that is not ported.
-        let named_stack = plane.mark_style().bars.as_ref().is_some_and(|bars| bars.stack.is_some() || bars.column_steps.is_some()) && strip.body.retires_series_legend && plane.naming().rail.is_none();
-        let shown_legend = !plane.legends().is_empty() && !crate::plot::legend::hidden(&plane.naming().authored);
-        let grouped = plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some() || bars.stack.is_some());
-        if !line && !(plane.series().iter().filter(|series| !matches!(series.key, SeriesKey::Layer(_))).count() == 1 || named_stack || grouped) || shown_legend && !line && !grouped {
-            return Err(Diagnostic::refused(refuse!("a bar with `color:` and `support_table:` is not supported")));
-        }
-        // A strip whose rows name the series stands for their legend, which bind drops; a legend still standing, or the
-        // rail naming them at the ends, shares the margins with a strip in a way that is not ported.
+        // A bar's rail beside a strip shares the margins in a way that is not ported.
         if !line && plane.naming().rail.is_some() {
             return Err(Diagnostic::refused(refuse!("a bar with an endpoint rail and `support_table:` is not supported")));
         }
         if line && plane.naming().rail.is_some() {
             return Err(Diagnostic::refused(refuse!("a line with an endpoint rail and `support_table:` is not supported")));
-        }
-        if line && !plane.legends().is_empty() {
-            return Err(Diagnostic::refused(refuse!("a line with a legend and `support_table:` is not supported")));
         }
         let style = style_of(&strip.style)?;
         let below = match style.position.as_str() {
@@ -158,13 +146,23 @@ impl<'a> StripPlan<'a> {
     }
 
     /// Where each category stands on a plot `width` wide: a bar's band center, a line's point.
-    pub(crate) fn band_columns(&self, width: f64, period_centers: Option<&[Option<f64>]>) -> Result<Vec<Column>, Diagnostic> {
+    pub(crate) fn band_columns(&self, width: f64, period_centers: Option<&[Option<f64>]>, inset: f64) -> Result<Vec<Column>, Diagnostic> {
         let centers = match &self.plane.x().kind {
             ScaleKind::Band(_) => {
                 let (band, _) = band_of(self.plane, 0, width)?;
                 (0..band.n).map(|i| period_centers.and_then(|centers| centers[i]).map_or(band.position(i) + band.bandwidth / 2.0, |at| crate::plot::band_axis::bucket_x(&band, band.n, at))).collect::<Vec<_>>()
             }
-            ScaleKind::Point { domain, .. } => (0..domain.keys().len()).map(|slot| x_at(self.plane.x(), &Pos::Band(slot), 0.0, 0.0, width)).collect::<Result<Vec<_>, _>>()?,
+            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => (0..domain.keys().len()).map(|slot| x_at(self.plane.x(), &Pos::Band(slot), 0.0, 0.0, width)).collect::<Result<Vec<_>, _>>()?,
+            ScaleKind::Linear(_) | ScaleKind::Padded(_) => self
+                .strip
+                .body
+                .domain
+                .iter()
+                .map(|text| {
+                    let value = text.parse::<f64>().map_err(|_| diag::err_internal(format!("the numeric axis read every x, but {text:?} is no number")))?;
+                    x_at(self.plane.x(), &Pos::Num(value), 0.0, inset, width)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(diag::err_internal("a strip's category axis is a band or a point scale")),
         };
         Ok(band_columns(centers.into_iter().map(Some)))
@@ -238,7 +236,7 @@ impl<'a> StripPlan<'a> {
             ScaleKind::Time(domain) if domain.grain_drop.is_none() || matches!(self.plane.layers()[0].mark, Mark::Bars) => domain,
             // A line's dated point scale (an authored `type: ordinal`) texts a bucket as its grain prints it; a bar's dated band
             // keeps the bucket's ISO start.
-            ScaleKind::Point { domain, .. } if domain.grain().is_some() => {
+            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } if domain.grain().is_some() => {
                 let grain = domain.grain();
                 return self
                     .strip
@@ -318,6 +316,8 @@ pub(crate) struct AxisPass {
     pub(crate) legend_top: f64,
     /// How far a side legend's column reaches past the right ink, which the strip's own ink is placed before.
     pub(crate) legend_right: f64,
+    /// How far a bottom legend's band reaches below the axes, which the strip stands above.
+    pub(crate) legend_bottom: f64,
 }
 
 /// A plot padded around its strip: the plot box and canvas, the strip's nodes, the title block at the corrected
@@ -333,6 +333,8 @@ pub(crate) struct Padded {
     pub(crate) strip_top: f64,
     /// How far the strip's own ink reaches past the plot's right edge, which a side legend stands beyond.
     pub(crate) strip_right: f64,
+    /// How far the strip's own ink reaches below the plot past the axes' own ink: a bottom legend stands below it.
+    pub(crate) strip_below_axes: f64,
 }
 
 /// `plan`'s plot padded to land on `cell` (see [`crate::plot::pad`]). `axes_at` is the ink the axes reach past a plot of the
@@ -358,16 +360,16 @@ pub(crate) fn pad_strip(
         // A strip below the plot leaves the title as an unstripped padded plot has it.
         let correction = |title: &ChartTitle| if plan.below.is_some() || plan.hidden { 0.0 } else { support_table_title_offset_correction(title.size) };
         let title_rise = title.as_ref().map_or(0.0, |title| title.band.height() + correction(title));
-        let AxisPass { axes, label_block, columns, keep, legend_top, legend_right } = axes_at(view)?;
+        let AxisPass { axes, label_block, columns, keep, legend_top, legend_right, legend_bottom } = axes_at(view)?;
         let (rows, gap) = plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)?;
         let strip = plan.reach(&rows, view, label_block);
-        let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(strip.ink.right) + legend_right, bottom: axes.bottom.max(strip.ink.bottom), left: axes.left.max(strip.ink.left) };
-        *last.borrow_mut() = Some((rows, gap, ink, title, label_block, (strip.ink.top, strip.ink.right)));
+        let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(strip.ink.right) + legend_right, bottom: axes.bottom.max(strip.ink.bottom) + legend_bottom, left: axes.left.max(strip.ink.left) };
+        *last.borrow_mut() = Some((rows, gap, ink, title, label_block, (strip.ink.top, strip.ink.right, (strip.ink.bottom - axes.bottom).max(0.0))));
         Ok(Reach { ink, bottom_box: strip.bottom_box })
     })?;
-    let (rows, gap, ink, title, label_block, (strip_top, strip_right)) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
+    let (rows, gap, ink, title, label_block, (strip_top, strip_right, strip_below_axes)) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
     plan.warn_crowded(chart_id, gap);
     let nodes = plan.nodes(&rows, padded.plot, label_block)?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { padded.margins.top - ink.top.max(0.0) } else { 0.0 });
-    Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top, strip_right })
+    Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top, strip_right, strip_below_axes })
 }

@@ -343,6 +343,12 @@ queries:
     columns: [state_id, secs]
     values:
       - [6, 3600]
+  declared:
+    columns: [day, grp, secs]
+    formats:
+      secs: NAME
+    values:
+      - [a, x, 3600]
 """
 
 _NO_ARM_CHARTS = {
@@ -357,6 +363,13 @@ _NO_ARM_CHARTS = {
 """,
     "heatmap tooltip": """
     query: grid
+    type: heatmap
+    x: day
+    y: grp
+    color: secs
+""",
+    "heatmap column format": """
+    query: declared
     type: heatmap
     x: day
     y: grp
@@ -381,12 +394,12 @@ def test_a_native_is_rejected_in_a_slot_with_no_d3_spec_form(
     # These families read the board's tooltip format, not a chart-local one.
     board_style = (
         ""
-        if slot == "support table"
+        if slot in ("support table", "heatmap column format")
         else f"style:\n  charts:\n    tooltip:\n      format: {name}\n"
     )
     board = (
         f"title: T\n{board_style}{_NO_ARM_QUERIES}charts:\n  c:{chart}rows:\n  - c\n"
-    )
+    ).replace("NAME", name)
     [error] = render_board_svg_result(board).chart_errors
     assert "is a native formatter with no d3 spec form" in error.message
 

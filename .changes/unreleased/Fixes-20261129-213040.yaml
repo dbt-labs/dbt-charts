@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap that sets tints, strip_key or label_divides where it cannot draw them now names what to change.
+time: 2026-11-29T21:30:40.877228495Z

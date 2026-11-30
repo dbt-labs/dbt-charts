@@ -140,6 +140,7 @@ def test_a_project_whose_own_target_is_trino_resolves_to_the_driver_source(
         sources=registry.sources,
         resolver=registry.resolver,
         dbt_context=registry.dbt_context,
+        board_sources={},
     )
 
     assert isinstance(resolved, TrinoSourceConfig)

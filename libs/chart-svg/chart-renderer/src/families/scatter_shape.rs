@@ -243,47 +243,26 @@ pub enum SeriesSymbol {
 }
 
 impl SeriesSymbol {
-    pub fn path(self, r: f64) -> PathData {
-        let d = r * 1.05;
+    fn model(self) -> board_model::style::scatter::ScatterSeriesSymbol {
+        use board_model::style::scatter::ScatterSeriesSymbol as M;
         match self {
-            SeriesSymbol::HollowCircle => {
-                let rr = r - HOLLOW_INSET;
-                PathData::new().move_to(rr, 0.0).arc_to(rr, true, -rr, 0.0).arc_to(rr, true, rr, 0.0).close()
-            }
-            SeriesSymbol::Plus => PathData::new().move_to(-d, 0.0).line_to(d, 0.0).move_to(0.0, -d).line_to(0.0, d),
-            SeriesSymbol::OpenTriangle => {
-                PathData::new().move_to(0.0, -d * 1.1).line_to(d, d * 0.75).line_to(-d, d * 0.75).close()
-            }
-            SeriesSymbol::Cross => {
-                let c = d * 0.85;
-                PathData::new().move_to(-c, -c).line_to(c, c).move_to(-c, c).line_to(c, -c)
-            }
-            SeriesSymbol::Diamond => PathData::new().move_to(0.0, -d * 1.2).line_to(d, 0.0).line_to(0.0, d * 1.2).line_to(-d, 0.0).close(),
-            SeriesSymbol::Tripod => PathData::new()
-                .move_to(0.0, 0.0)
-                .line_to(0.0, -d)
-                .move_to(0.0, 0.0)
-                .line_to(0.87 * d, 0.5 * d)
-                .move_to(0.0, 0.0)
-                .line_to(-0.87 * d, 0.5 * d),
-            SeriesSymbol::Square => {
-                let c = 0.8 * d;
-                PathData::new().move_to(-c, -c).line_to(c, -c).line_to(c, c).line_to(-c, c).close()
-            }
-            SeriesSymbol::Asterisk => {
-                let (arm, x, y) = (0.9 * d, 0.866 * 0.9 * d, 0.5 * 0.9 * d);
-                PathData::new().move_to(0.0, -arm).line_to(0.0, arm).move_to(-x, -y).line_to(x, y).move_to(-x, y).line_to(x, -y)
-            }
+            SeriesSymbol::HollowCircle => M::HollowCircle,
+            SeriesSymbol::Plus => M::Plus,
+            SeriesSymbol::OpenTriangle => M::OpenTriangle,
+            SeriesSymbol::Cross => M::Cross,
+            SeriesSymbol::Diamond => M::Diamond,
+            SeriesSymbol::Tripod => M::Tripod,
+            SeriesSymbol::Square => M::Square,
+            SeriesSymbol::Asterisk => M::Asterisk,
         }
+    }
+
+    pub fn path(self, r: f64) -> PathData {
+        ::layout::families::scatter_frame::series_path(self.model(), r)
     }
 
     pub fn stroke_width(self) -> f64 {
-        match self {
-            SeriesSymbol::HollowCircle | SeriesSymbol::OpenTriangle | SeriesSymbol::Diamond | SeriesSymbol::Square => 1.25,
-            SeriesSymbol::Plus | SeriesSymbol::Cross | SeriesSymbol::Tripod | SeriesSymbol::Asterisk => 1.5,
-        }
+        ::layout::families::scatter_frame::series_stroke(self.model())
     }
 }
 
-/// How far inside the radius a hollow circle's stroke is centered, so its ring matches a solid dot's size.
-const HOLLOW_INSET: f64 = 0.5;

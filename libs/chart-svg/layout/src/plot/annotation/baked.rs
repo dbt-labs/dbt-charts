@@ -24,6 +24,8 @@ pub struct Maps<'a> {
     /// The pixels the x range keeps off each plot edge.
     pub pad: f64,
     pub y: &'a ValueDomain,
+    /// The y domain of each `layers:` entry that pins its own axis, indexed by layer; empty when no layer does.
+    pub layers: Vec<&'a ValueDomain>,
     /// The tear the y axis states, which squeezes its range.
     pub tear: Option<crate::plot::tear::LineTear>,
     /// The area of each point the line draws, px squared; `None` when it draws none.
@@ -146,7 +148,7 @@ fn annotation(ann: &bound::Annotation, maps: &Maps) -> Result<Annotation, Diagno
         },
         panel: None,
         series: None,
-        y_axis: YAxis::Base,
+        y_axis: ann.layer.map_or(YAxis::Base, YAxis::Layer),
         x: ann.x.as_ref().map(anchor).transpose()?,
         y: ann.y.as_ref().map(anchor).transpose()?,
         text: ann.text.clone(),
@@ -239,7 +241,19 @@ fn context<'a>(maps: &'a Maps, annotations: &'a [Annotation], occupied: Vec<Data
         plot: PlotRect { x: 0.0, y: 0.0, w, h },
         reach: maps.reach,
         x,
-        layer_y: Vec::new(),
+        layer_y: maps
+            .layers
+            .iter()
+            .map(|layer| {
+                let (start, stop) = crate::plot::value_axis::direction(layer);
+                let range = if horizontal { (0.0, w) } else { (h, 0.0) };
+                match layer.scale {
+                    bound::ValueScale::Linear => AxisMap::Linear { domain: (start, stop), range },
+                    bound::ValueScale::Log { .. } => AxisMap::Log { domain: (start, stop), range },
+                    scale => AxisMap::Bent { transform: scale.transform(), domain: (start, stop), range },
+                }
+            })
+            .collect(),
         y,
         orientation: if horizontal { Orientation::Horizontal } else { Orientation::Vertical },
         fonts: maps.book,
@@ -250,10 +264,12 @@ fn context<'a>(maps: &'a Maps, annotations: &'a [Annotation], occupied: Vec<Data
     }
 }
 
-/// How far the annotation text reaches past each edge of the plot: a fit-shape chart grows its margin by it.
-pub fn overhang(maps: &Maps, baked: &[bound::Annotation]) -> Result<Insets, Diagnostic> {
+/// How far the annotation text reaches past each edge of the plot, which a fit-shape chart grows its margin by, and how far above the
+/// plot it pushes a top legend (`text_y1`, as a positive reach).
+pub fn overhang(maps: &Maps, baked: &[bound::Annotation]) -> Result<(Insets, f64), Diagnostic> {
     let anns = annotations(maps, baked)?;
-    Ok(overhang_of(maps, &context(maps, &anns, Vec::new())))
+    let ctx = context(maps, &anns, Vec::new());
+    Ok((overhang_of(maps, &ctx), -super::text_y1(&ctx)))
 }
 
 fn overhang_of(maps: &Maps, ctx: &AnnotationCtx) -> Insets {
@@ -292,43 +308,58 @@ pub fn name_obstacles(maps: &Maps, baked: &[bound::Annotation]) -> Result<Vec<cr
 }
 
 /// A bar plot's annotation scales on a plot of `size`; none when the plot has no annotation.
-fn bar_maps<'a>(plot: &'a bound::Plane, size: Size, reach: Reach, (book, chart_id, canvas, scope): (&'a FontBook, &'a str, &'a str, &'a str)) -> Result<Option<Maps<'a>>, Diagnostic> {
-    if plot.annotations(0).is_empty() {
+fn bar_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach, (book, chart_id, canvas, scope): (&'a FontBook, &'a str, &'a str, &'a str)) -> Result<Option<Maps<'a>>, Diagnostic> {
+    if plot.annotations(panel).is_empty() {
         return Ok(None);
     }
-    let bound::ScaleKind::Band(domain) = &plot.x().kind else {
-        unreachable!("bind refuses annotations on a bar over a time x");
-    };
+    let domain = match &plot.x_scale(panel).kind {
+        bound::ScaleKind::Band(domain) => Some(domain),
+        _ => None,
+    }
+    .ok_or_else(|| diag::err_internal("a bar's annotations need its x scale to be a band"))?;
     let horizontal = plot.orient() == bound::Orient::Horizontal;
-    let (geometry, _) = crate::plot::bars::band_of(plot, 0, if horizontal { size.height } else { size.width })?;
-    let y = &crate::plot::points::linear(&plot.y()[0], "y")?.domain;
-    Ok(Some(Maps { x: XMap::Bands { domain: domain.text(), geometry, horizontal }, pad: 0.0, y, tear: None, point: None, size, chart_id, panel: 0, canvas, scope, book, reserved: plot.naming().rail.is_some().then_some(Reserved { top: false, right: !horizontal }), reach }))
+    let (geometry, _) = crate::plot::bars::band_of(plot, panel, if horizontal { size.height } else { size.width })?;
+    let y = &crate::plot::points::linear(&plot.y()[if plot.panels_own_scales() { panel } else { 0 }], "y")?.domain;
+    // Once a layer pins its own axis every layer reads its own scale; the base's answers for the annotations on the base axis.
+    let own_axes = (1..plot.layers().len()).any(|at| matches!(plot.layer_scale(at, panel), Some(bound::LayerScale::Own { .. })));
+    let layers = if own_axes {
+        (1..plot.layers().len())
+            .map(|at| match plot.layer_scale(at, panel) {
+                Some(bound::LayerScale::Own { scale, .. }) => Ok(&crate::plot::points::linear(scale, "y")?.domain),
+                _ => Ok(y),
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(Some(Maps { x: XMap::Bands { domain: domain.text(), geometry, horizontal }, pad: 0.0, y, layers, tear: None, point: None, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then_some(Reserved { top: false, right: !horizontal }), reach }))
 }
 
 /// How far a bar or scatter plot's annotation text reaches past each edge of a plot of `size`: the room its margin
-/// grows by, and the right edge of the text, which a side legend stands beyond (`text_x2`).
-pub fn text_reach(plot: &bound::Plane, size: Size, reach: Reach, (book, chart_id, canvas): (&FontBook, &str, &str)) -> Result<(Insets, f64), Diagnostic> {
+/// grows by, the right edge of the text, which a side legend stands beyond (`text_x2`), and how far above the plot the text
+/// pushes a top legend (`text_y1`, as a positive reach).
+pub fn text_reach(plot: &bound::Plane, size: Size, reach: Reach, (book, chart_id, canvas): (&FontBook, &str, &str)) -> Result<(Insets, f64, f64), Diagnostic> {
     // The reach reads no id, so the chart's own scope stands in for the placement's.
     let scope = crate::knockout::safe_scope(chart_id);
     let chart = (book, chart_id, canvas, scope.as_str());
-    let maps = if plot.mark_style().bars.is_some() { bar_maps(plot, size, reach, chart)? } else { point_maps(plot, size, reach, chart)? };
-    let Some(maps) = maps else { return Ok((Insets::ZERO, 0.0)) };
+    let maps = if plot.mark_style().bars.is_some() { bar_maps(plot, 0, size, reach, chart)? } else { point_maps(plot, size, reach, chart)? };
+    let Some(maps) = maps else { return Ok((Insets::ZERO, 0.0, 0.0)) };
     let anns = annotations(&maps, plot.annotations(0))?;
     let ctx = context(&maps, &anns, Vec::new());
-    Ok((overhang_of(&maps, &ctx), text_x2(&ctx)))
+    Ok((overhang_of(&maps, &ctx), text_x2(&ctx), -super::text_y1(&ctx)))
 }
 
 /// A bar plot's annotations laid over its `painted` marks: the background plane after the knockout undercoat and ahead
 /// of the bars, the foreground plane over the axes.
-pub fn over_bars(plot: &bound::Plane, size: Size, reach: Reach, chart: (&FontBook, &str, &str, &str), painted: &mut crate::plot::cartesian::Painted) -> Result<(), Diagnostic> {
-    let Some(maps) = bar_maps(plot, size, reach, chart)? else { return Ok(()) };
+pub fn over_bars(plot: &bound::Plane, panel: usize, size: Size, reach: Reach, chart: (&FontBook, &str, &str, &str), painted: &mut crate::plot::cartesian::Painted) -> Result<(), Diagnostic> {
+    let Some(maps) = bar_maps(plot, panel, size, reach, chart)? else { return Ok(()) };
     let under = painted.marks.iter().take_while(|node| crate::knockout::is_undercoat(node)).count();
-    let planes = background(&maps, plot.annotations(0))?;
+    let planes = background(&maps, plot.annotations(panel))?;
     painted.marks.splice(under..under, planes);
     // The value labels are ink the text clears, in the plot's own frame.
     let mut occupied = DataMark::plot_marks(&painted.marks);
     occupied.extend(DataMark::labels_in(&painted.labels, (0.0, 0.0)));
-    painted.foreground.extend(foreground(&maps, plot.annotations(0), occupied)?);
+    painted.foreground.extend(foreground(&maps, plot.annotations(panel), occupied)?);
     Ok(())
 }
 
@@ -338,9 +369,13 @@ fn point_maps<'a>(plot: &'a bound::Plane, size: Size, reach: Reach, (book, chart
     if plot.annotations(0).is_empty() {
         return Ok(None);
     }
-    let x = XMap::Linear { extent: crate::plot::value_axis::direction(&crate::plot::points::linear(plot.x(), "x")?.domain) };
+    let x_domain = match &plot.x().kind {
+        bound::ScaleKind::Padded(padded) => padded.domain_at(size.width)?,
+        _ => crate::plot::points::linear(plot.x(), "x")?.domain.clone(),
+    };
+    let x = XMap::Linear { extent: crate::plot::value_axis::direction(&x_domain) };
     let y = &crate::plot::points::linear(&plot.y()[0], "y")?.domain;
-    Ok(Some(Maps { x, pad: 0.0, y, tear: None, point: Some(crate::plot::points::annotated_area(plot)?), size, chart_id, panel: 0, canvas, scope, book, reserved: None, reach }))
+    Ok(Some(Maps { x, pad: 0.0, y, layers: Vec::new(), tear: None, point: Some(crate::plot::points::annotated_area(plot)?), size, chart_id, panel: 0, canvas, scope, book, reserved: None, reach }))
 }
 
 /// A scatter plot's annotations laid over its `painted` points: the background plane ahead of the baseline rules and the

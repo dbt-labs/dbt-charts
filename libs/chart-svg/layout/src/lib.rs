@@ -2,6 +2,7 @@
 //!
 //! It reads bind's active time zone and locale scopes. Laws: `docs/laws-labels-expr.md`.
 
+pub mod axis_unit;
 pub mod board;
 pub mod chrome;
 pub mod contract;
@@ -18,6 +19,7 @@ pub mod labels_expr;
 pub(crate) mod legacy;
 pub mod legend_view;
 pub mod markdown_style;
+pub mod observed;
 pub mod pattern;
 pub mod placeholder;
 pub mod plot;
@@ -30,4 +32,3 @@ pub mod time_labels;
 pub mod time_ladder;
 pub mod title;
 pub mod vega_bounds;
-pub mod zoom;

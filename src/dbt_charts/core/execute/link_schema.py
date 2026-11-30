@@ -135,7 +135,7 @@ class LinkProbe:
             result = run_query(
                 self._ctx.env,
                 SchemaQuery(source=source, schema=schema, table=table),
-                board=self._ctx.board,
+                plan=self._ctx.plan,
             )
             if result.error:
                 raise result.error
@@ -161,7 +161,7 @@ class LinkProbe:
             # target's dialect.
             resolved = env.resolver.resolve(
                 authored=source,
-                board_sources=self._ctx.board.sources,
+                board_sources=self._ctx.plan["sources"]["inline"],
                 project_sources=env.sources.runtime_config(),
                 dbt_context=env.dbt_context,
             )

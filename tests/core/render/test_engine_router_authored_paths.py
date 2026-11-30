@@ -100,6 +100,35 @@ def test_a_board_that_borrows_from_another_file_is_drawn_by_the_engine_without_a
     assert after["fallback"] == before["fallback"]
 
 
+_NESTED_BORROWING = """
+title: Parent
+rows:
+  - child.yml
+"""
+
+_CHILD_BORROWING = """
+charts:
+  z: shared.yml.charts.z
+rows: [z]
+"""
+
+
+def test_a_nested_board_that_borrows_a_chart_is_drawn_by_the_engine_as_the_legacy_path_draws_it(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "shared.yml").write_text(_SHARED)
+    (tmp_path / "child.yml").write_text(_CHILD_BORROWING)
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy = stamps(tmp_path, _NESTED_BORROWING, base_dir=tmp_path)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    found = stamps(tmp_path, _NESTED_BORROWING, base_dir=tmp_path)
+    after = engine_router.routing_counts()
+    assert found == legacy
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+
+
 _INLINE_ROWS = """
 title: Inline
 queries:

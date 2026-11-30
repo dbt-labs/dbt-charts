@@ -57,6 +57,7 @@ def run_facts(
 ) -> _engine.RunFacts:
     return _engine.RunFacts(
         datasets=datasets,
+        truncations={},
         chart_errors=chart_errors or {},
         empty_filters={},
         automatic_links={},
@@ -80,6 +81,7 @@ def run_facts(
         builtins={},
         derived_formats={},
         preset_windows={},
+        geo="{}",
         default_view=_engine.DefaultView.SameAsRun(),
     )
 
@@ -93,7 +95,17 @@ def render(
 ) -> _engine.RenderedBoard:
     run = run_facts(datasets_of(datasets), chart_errors, presets, data_as_of)
     return _engine.render_board(
-        _engine.BoardRequest(board, run=run, chrome=_engine.Chrome(stylesheet="")),
+        _engine.BoardRequest(
+            board,
+            run=run,
+            chrome=_engine.Chrome(
+                emoji_mode="system-default",
+                background=_engine.PageBackground.Own(),
+                grid=False,
+                margins=False,
+                font_files=None,
+            ),
+        ),
         _engine.load_shaped_fonts(str(get_fonts_dir())),
     )
 
@@ -112,6 +124,7 @@ def test_an_image_that_is_not_a_data_uri_text_is_refused_at_the_edge() -> None:
     with pytest.raises(TypeError, match="images"):
         _engine.RunFacts(
             datasets=_engine.Datasets({}),
+            truncations={},
             chart_errors={},
             empty_filters={},
             automatic_links={},
@@ -133,6 +146,7 @@ def test_an_image_that_is_not_a_data_uri_text_is_refused_at_the_edge() -> None:
             builtins={},
             derived_formats={},
             preset_windows={},
+            geo="{}",
             default_view=_engine.DefaultView.SameAsRun(),
         )
 
@@ -313,7 +327,7 @@ def in_cell(
 ) -> _engine.RenderedCell:
     run = run_facts(datasets_of({"q": KPI_ROWS}))
     return _engine.PreparedBoard(
-        board, run, _engine.load_shaped_fonts(str(get_fonts_dir())), "{}"
+        board, run, _engine.load_shaped_fonts(str(get_fonts_dir()))
     ).draw(placement, [], None, 268.0, height, (16.0, 16.0, 16.0, 16.0), (0.0, 0.0), {})
 
 

@@ -314,7 +314,7 @@ def render_inspect_dashboard(
         active_tab_only=True,
         sources=env_sources(env),
     )
-    ctx = make_context(result.board, planned, env)
+    ctx = make_context(planned, env)
 
     html_output = render(
         result.board,

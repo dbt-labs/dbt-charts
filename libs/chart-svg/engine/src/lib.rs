@@ -19,16 +19,20 @@
 
 mod compose;
 mod custom_card;
+pub mod documents;
+pub mod embed;
 mod facts;
 pub mod host;
 pub mod plan;
 mod plot;
 mod scope;
 mod slot;
+mod font_faces;
+pub mod stylesheet;
 mod styles;
 mod texts;
 
-pub use facts::EngineFacts;
+pub use facts::{Background, Chrome, EngineFacts};
 pub use plan::{plan, plan_on};
 pub use styles::chart_styles;
 
@@ -49,6 +53,8 @@ pub struct Rendered {
     /// Each drawn chart's own `<svg>`, keyed as `Report.boxes` is: see [`host::chart_svgs`].
     pub charts: Vec<(String, String)>,
     pub report: Report,
+    /// The rungs each chart's value axis drew, by chart id: what a host that words a chart's range labels it with.
+    pub y_rungs: BTreeMap<String, Vec<f64>>,
 }
 
 /// What a render says beside its picture.
@@ -84,13 +90,19 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
     // as one the bind cannot read is: the rest of the board is laid out and drawn without it.
     // Each attempt redraws every custom chart, so each starts from what the texts charged.
     let texts_spent = run.env.template_spent.load(std::sync::atomic::Ordering::Relaxed);
-    let (laid, boxes, nodes, drawn) = loop {
+    let (settled, y_rungs) = layout::observed::collecting(|| loop {
         run.env.template_spent.store(texts_spent, std::sync::atomic::Ordering::Relaxed);
+        layout::observed::restart();
         match lay_out_and_draw(board, styles, &bound, &reads_data, &templated, run, book, &*facts) {
-            Ok(done) => break done,
-            Err(refusal) => refuse_chart(board, styles, &mut bound, refusal)?,
+            Ok(done) => break Ok(done),
+            Err(refusal) => {
+                if let Err(unplaced) = refuse_chart(board, styles, &mut bound, refusal) {
+                    break Err(unplaced);
+                }
+            }
         }
-    };
+    });
+    let (laid, boxes, nodes, drawn): Drawn = settled?;
     let mut diagnostics: Vec<Diagnostic> = bound
         .charts()
         .values()
@@ -109,6 +121,7 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
         charts: host::chart_svgs(&nodes),
         svg: print::print(&nodes),
         report: Report { diagnostics, boxes, width: laid.width, height: laid.height },
+        y_rungs,
     })
 }
 

@@ -344,13 +344,13 @@ pub(crate) struct HeatmapStyle {
 }
 
 impl HeatmapResolved {
-    pub(crate) fn from_payload(payload: &Payload) -> Result<Self, String> {
+    pub(crate) fn from_payload(payload: &Payload) -> Result<Self, Diagnostic> {
         let mut r: Self = Deserialize::deserialize(&payload.resolved).map_err(|e| format!("heatmap payload: {e}"))?;
         r.series_palette = payload.series_palette(&r.palette);
         r.patterns = crate::pattern::plan(&payload.resolved)?;
         if r.style.tints {
             if !r.patterns.is_active() {
-                return Err(diagnostic::refuse!("heatmap: `tints` without a pattern ramp is not supported"));
+                return Err(::bind::families::heatmap::Unsupported::TintsWithoutRamp.raised(&r.id));
             }
             r.patterns = std::mem::take(&mut r.patterns).tinted();
         }

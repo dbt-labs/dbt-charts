@@ -28,13 +28,13 @@ pub fn composite_over_canvas(background: &str, parent: Option<&str>) -> Option<S
     Some(rgb01_to_hex(r, g, b))
 }
 
-/// The canvas a layout's items paint on: its own background over the canvas it sits on (`_build_board_content_items`),
+/// The canvas a layout's items paint on: its own background over the canvas it sits on, `parent` (`_build_board_content_items`),
 /// which is that canvas itself when the background is empty.
-pub fn items_canvas(background: &str, own: Option<&str>) -> Option<String> {
+pub fn items_canvas(background: &str, parent: Option<&str>) -> Option<String> {
     if background.is_empty() {
-        return own.map(str::to_string);
+        return parent.map(str::to_string);
     }
-    composite_over_canvas(background, own)
+    composite_over_canvas(background, parent)
 }
 
 /// `is_large_text`.

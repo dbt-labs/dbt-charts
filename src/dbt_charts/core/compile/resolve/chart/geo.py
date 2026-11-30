@@ -91,6 +91,7 @@ _PROJECTION_ADAPTER: TypeAdapter[ProjectionType | Projection] = TypeAdapter(
 )
 
 __all__ = [
+    "_geo_source_descriptor",
     "_resolve_geo_projection",
     "_resolve_geo_source_fields",
     "_resolve_geoshape",
@@ -209,6 +210,42 @@ def _resolve_geo_source_fields(
     )
 
 
+def _geo_source_descriptor(
+    source: str | None, geo_info: ConfigNode | None
+) -> dict[str, JsonValue]:
+    """The engine's descriptor of `source` (a registry key, else a raw URL) without any
+    chart's own `feature` or `key`, which the engine applies. It depends on the source
+    alone, as every chart naming the source shares one entry. `projection` is the
+    registry's, which a chart that authors none draws with; one that does not validate
+    is left out, as a chart that needs it already failed at resolve and a chart with
+    its own never reads it."""
+    fields = _resolve_geo_source_fields(geo_info, source, None, None)
+    registry_projection = None if geo_info is None else geo_info.get("projection")
+    if registry_projection is not None:
+        plain = (
+            registry_projection
+            if isinstance(registry_projection, str)
+            else registry_projection.to_plain_dict()
+        )
+        try:
+            _PROJECTION_ADAPTER.validate_python(plain)
+        except ValidationError:
+            registry_projection = None
+    return {
+        "url": fields.geo_url,
+        "format_type": fields.geo_format_type,
+        "feature": fields.geo_feature,
+        "property": fields.geo_property,
+        "join_key": fields.geo_join_key,
+        "key_format": fields.geo_key_format,
+        "key_examples": list(fields.geo_key_examples),
+        "source_name": fields.geo_source_name,
+        "projection": registry_projection
+        if registry_projection is None or isinstance(registry_projection, str)
+        else registry_projection.to_plain_dict(),
+    }
+
+
 def _resolve_geo_projection(
     normalized: GeoshapeChart | PointMapChart,
     geo_source: str | None,
@@ -321,6 +358,7 @@ def _geoshape_kwargs(
         "geo_key_format": fields.geo_key_format,
         "geo_key_examples": list(fields.geo_key_examples),
         "geo_source_name": fields.geo_source_name,
+        "engine_geo_source": _geo_source_descriptor(geo_source, geo_info),
     }
 
 
@@ -519,6 +557,7 @@ def _resolve_point_map(
     bg_geo_info = geo_sources.get(bg_source) if bg_source else None
     basemap_geo_url: str | None = None
     basemap_geo_format: dict[str, Any] | None = None
+    basemap_engine_source: dict[str, JsonValue] | None = None
     # The registry key the author wrote; empty for a raw URL.
     basemap_source_name = bg_source if bg_geo_info is not None and bg_source else ""
     if bg_source is not None:
@@ -533,6 +572,7 @@ def _resolve_point_map(
         if bg_property is not None:
             bg_fmt["property"] = bg_property
         basemap_geo_format = bg_fmt
+        basemap_engine_source = _geo_source_descriptor(bg_source, bg_geo_info)
 
     # Bake basemap fill/stroke from the authored basemap (source already folded into basemap_geo_url).
     # Only the two color slots resolve as colors: `source` is a registry key
@@ -594,6 +634,7 @@ def _resolve_point_map(
         basemap_stroke=basemap_stroke,
         basemap_geo_url=basemap_geo_url,
         basemap_geo_format=basemap_geo_format,
+        basemap_engine_source=basemap_engine_source,
         basemap_source_name=basemap_source_name,
         geo_projection_type=proj_type,
         geo_projection_params=proj_params,

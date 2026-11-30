@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import string
 from collections import Counter
-from collections.abc import Collection, Generator, Mapping
+from collections.abc import Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -24,7 +24,10 @@ from functools import cache, cached_property
 from typing import NamedTuple
 
 from dbt_charts import _engine
-from dbt_charts.core.compile.image_assets import project_images
+from dbt_charts.core.compile.errors import CompilationError
+from dbt_charts.core.compile.file_refs import is_local_image
+from dbt_charts.core.compile.image_assets import project_images, resolve_image_ref
+from dbt_charts.core.compile.markdown_blocks import image_urls
 from dbt_charts.core.compile.models.board.normalized import (
     NO_TITLE_SHIFT,
     Board,
@@ -43,9 +46,9 @@ from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.category_colors import DefaultView
 from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
-from dbt_charts.core.execute.plan_names import plan_key
+from dbt_charts.core.execute.plan_names import document_keys, plan_key
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
-from dbt_charts.core.execute.query_results import QueryResults
+from dbt_charts.core.execute.query_results import DrawnResults
 from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.render.board_links import LinkContext
@@ -61,6 +64,7 @@ from dbt_charts.core.render.engine import (
 )
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.variables_resolve import empty_filters
+from mdsvg import parse as parse_markdown
 
 
 def failed_query(queries: ChartQueries, failed: Collection[str]) -> str | None:
@@ -96,40 +100,74 @@ def _template_params(error: DbtChartsError) -> set[str]:
     }
 
 
+def _detail(error: DbtChartsError) -> str | None:
+    """The warehouse's text: `detail`, or what follows the operation's lead in the message."""
+    if error.operation is None:
+        return error.detail
+    return str(error).removeprefix(_engine.operation_lead(error.operation.value))
+
+
+def _wire_fields(error: DbtChartsError) -> JsonDict:
+    """The values of the template's params an error carries: its `fields`, and the warehouse's
+    own text, which `from_code` keeps out of `fields` (it is foreign text a host that persists
+    `fields` must not carry) and holds as `detail`. Fields the template does not use
+    (a SQL position) stay with the host."""
+    wanted = _template_params(error)
+    have = {**error.fields, "detail": _detail(error)}
+    return {name: have[name] for name in wanted if have.get(name) is not None}
+
+
 def unwired_fields(error: DbtChartsError) -> str | None:
-    """Why the engine's error wire cannot take `error`, or None: it needs exactly the
-    fields the error's code registers (`query_name` and `chart_id` it stamps itself).
-    A warehouse error classified by its text carries a code and a message but not the
-    template's `detail`; a SQL syntax error carries a position the code does not
-    register."""
+    """Why the engine's error wire cannot take `error`, or None: the engine words the card
+    from the code's template over the wire fields, so it needs every field the template
+    names (`query_name` and `chart_id` it stamps itself) and the template over them must be
+    the error's own text. An error raised without its fields (`plain_error`), one whose text
+    the host extended (a dialect's notes, a memoized error's query suffix), or one whose
+    warehouse text a failure-cache replay could not recover, would print differently."""
     params = _template_params(error)
+    if error.operation is not None and params != {"detail"}:
+        return "carries an operation over a code with other fields"
     if params == {"message"}:
-        return None
-    if missing := params - error.fields.keys():
+        wired = error.fields["message"] if "message" in error.fields else str(error)
+        return _unworded(wired, error)
+    fields = _wire_fields(error)
+    if missing := params - fields.keys():
         return f"carries no {', '.join(sorted(missing))} field"
-    if extra := error.fields.keys() - params - {"query_name", "chart_id"}:
-        return f"carries the field {', '.join(sorted(extra))}, which its code does not register"
-    return None
+    assert error.code is not None
+    if error.operation is not None:
+        return _unworded(
+            _engine.operation_lead(error.operation.value) + str(fields["detail"]), error
+        )
+    return _unworded(error.code.message_template.format(**fields), error)
 
 
-def failure_wire(query_name: str, error: DbtChartsError) -> JsonDict:
-    """A query's execute error as the engine takes it (`engine::host::failure`): its code,
-    its template's fields and its message. An error raised without its template's
-    fields (`plain_error`) can only be a `{message}` code, whose one field is the text."""
+def _unworded(text: str, error: DbtChartsError) -> str | None:
+    return None if text == str(error) else "carries text its template does not word"
+
+
+def failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict:
+    """A chart's error as the engine takes it (`engine::host::failure`): its code,
+    its template's fields and its message, and the query it ran when that failed. An
+    error raised without its template's fields (`plain_error`) can only be a
+    `{message}` code, whose one field is the text."""
     if error.code is None:
         raise TypeError(f"{query_name}: {type(error).__name__} carries no code")
     params = _template_params(error)
     fields = (
         {"message": str(error)}
         if params == {"message"} and not params <= error.fields.keys()
-        else error.fields
+        else _wire_fields(error)
     )
-    return {
-        "query_name": query_name,
+    wire: JsonDict = {
         "code": error.code.code,
         "fields": fields,
         "message": str(error),
     }
+    if error.operation is not None:
+        wire["operation"] = error.operation.value
+    if query_name is not None:
+        wire["query_name"] = query_name
+    return wire
 
 
 @cache
@@ -152,6 +190,7 @@ class EngineBoard:
     rendered_at: datetime
     link_context: LinkContext | None
     only_charts: list[str] | None
+    item_focus: int | None = None
     # Each table's foreign-key drill link by column (`fk_table_links`); empty where the render plans none.
     fk_column_links: Mapping[str, Mapping[str, str]] = dataclasses.field(
         default_factory=dict
@@ -164,19 +203,26 @@ class EngineBoard:
     # The formats the host read off the dbt columns each query selects (`dbt_column_formats`), by
     # plan key: set where the render resolves, before the engine's first draw reads them.
     derived_formats: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    # The documents the engine's draw also writes (its layout words a percent range at the ticks' precision), and
+    # the ones it wrote: none where the draw was refused.
+    formats: list[_engine.Format] = dataclasses.field(default_factory=list)
+    drawn_documents: list[str] | None = None
 
     @cached_property
-    def chart_failures(self) -> dict[str, tuple[str, Exception]]:
+    def query_keys(self) -> dict[str, str]:
+        return document_keys(self.compiled)
+
+    @cached_property
+    def chart_failures(self) -> dict[str, tuple[str | None, Exception]]:
         """Each failed chart's query name and error: its query's execute error, else
-        its table's foreign-key lookup error."""
-        failures: dict[str, tuple[str, Exception]] = {}
+        its table's foreign-key lookup error, which names no query."""
+        failures: dict[str, tuple[str | None, Exception]] = {}
         for chart, queries in self.plan["chart_queries"].items():
             key = failed_query(queries, self.errors.keys())
             if key is not None:
                 failures[chart] = (key, self.errors[key])
             elif chart in self.fk_errors:
-                assert queries["query"] is not None, "a table with a lookup has a query"
-                failures[chart] = (queries["query"], self.fk_errors[chart])
+                failures[chart] = (None, self.fk_errors[chart])
         return failures
 
     @cached_property
@@ -192,51 +238,62 @@ class EngineBoard:
             for chart, (key, error) in self.chart_failures.items()
         }
 
+    def run_facts(self) -> _engine.RunFacts:
+        """What this render measured about its run, as a cell or a document reads it."""
+        return _engine.RunFacts(
+            datasets=_engine.Datasets(
+                {key: result.engine_rows for key, result in self.datasets.items()}
+            ),
+            truncations={},
+            focused_item=self.item_focus,
+            chart_errors=self.chart_errors,
+            empty_filters={},
+            automatic_links={},
+            fk_column_links={},
+            variables=_engine.RunVariables(
+                values={
+                    name: value
+                    for name, value in self.plan["variables"]["render"].items()
+                    if name not in self.builtins
+                },
+                presets=self.plan["variables"]["presets"],
+                overridden=sorted(self.overridden),
+            ),
+            clock=_engine.Clock(
+                rendered_at=self.rendered_at.isoformat(),
+                data_as_of=_engine.DataAsOf.NoCacheHit(),
+            ),
+            link_context=engine_link_context(self),
+            host=_engine.Host(
+                page_runtime=ships_page_runtime(),
+                interactive_controls=False,
+                flat_export=False,
+                template_output_bytes=UNLIMITED_TEMPLATE_OUTPUT,
+            ),
+            images={},
+            image_failures={},
+            builtins={},
+            derived_formats=self.derived_formats,
+            preset_windows={},
+            geo="{}",
+            default_view=_engine.DefaultView.SameAsRun(),
+        )
+
     @cached_property
     def prepared(self) -> _engine.PreparedBoard:
         """The engine's board and run, prepared on the first cell the render draws and
         shared by every later one. A board the engine refuses raises
         `RenderDiagnosticError`, and is tried again on the next cell."""
-        return _engine.PreparedBoard(
-            self.compiled,
-            _engine.RunFacts(
-                datasets=_engine.Datasets(
-                    {key: result.engine_rows for key, result in self.datasets.items()}
-                ),
-                chart_errors=self.chart_errors,
-                empty_filters={},
-                automatic_links={},
-                fk_column_links={},
-                variables=_engine.RunVariables(
-                    values={
-                        name: value
-                        for name, value in self.plan["variables"]["render"].items()
-                        if name not in self.builtins
-                    },
-                    presets=self.plan["variables"]["presets"],
-                    overridden=sorted(self.overridden),
-                ),
-                clock=_engine.Clock(
-                    rendered_at=self.rendered_at.isoformat(),
-                    data_as_of=_engine.DataAsOf.NoCacheHit(),
-                ),
-                link_context=engine_link_context(self),
-                host=_engine.Host(
-                    page_runtime=ships_page_runtime(),
-                    interactive_controls=False,
-                    flat_export=False,
-                    template_output_bytes=UNLIMITED_TEMPLATE_OUTPUT,
-                ),
-                images={},
-                image_failures={},
-                builtins={},
-                derived_formats=self.derived_formats,
-                preset_windows={},
-                default_view=_engine.DefaultView.SameAsRun(),
-            ),
-            shaped_fonts(),
-            "{}",
-        )
+        return _engine.PreparedBoard(self.compiled, self.run_facts(), shaped_fonts())
+
+    def document(self, format: _engine.Format) -> str:
+        """This render's board as the document `format` names, written by the engine: by the draw
+        when it was asked for it, else without one."""
+        if self.drawn_documents is not None:
+            for asked, written in zip(self.formats, self.drawn_documents, strict=True):
+                if asked is format:
+                    return written
+        return _engine.render_documents(self.compiled, self.run_facts(), format)
 
 
 UNLIMITED_TEMPLATE_OUTPUT = 2**64 - 1
@@ -266,7 +323,7 @@ def engine_board(board: EngineBoard) -> Generator[None]:
         _current.reset(token)
 
 
-def note_derived_formats(board: Board, by_query: Mapping[str, dict[str, str]]) -> None:
+def note_derived_formats(by_query: Mapping[str, dict[str, str]]) -> None:
     """The formats `by_query` (query name -> column -> format) the render in progress gives the engine's
     queries; outside an engine render, nothing."""
     engine = _current.get()
@@ -278,7 +335,7 @@ def note_derived_formats(board: Board, by_query: Mapping[str, dict[str, str]]) -
             message="a cell was drawn before the render's derived formats were set",
         )
     for name, formats in by_query.items():
-        key = plan_key(engine.plan, board, name)
+        key = plan_key(engine.plan, engine.query_keys, name)
         if key is None:
             raise RenderError.from_code(
                 ERR_INTERNAL,
@@ -403,6 +460,33 @@ def chart_images(chart: ResolvedChart) -> dict[str, str]:
     }
 
 
+def board_text_images(
+    texts: Iterable[tuple[str, str | None]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The project images the boards' own titles and text write: each as the `data:` URI
+    the host read, else why it could not (`reason` of `ERR-IMAGE-REF-UNRESOLVED`), which the
+    engine words as the error marker standing where the image was. `texts` is each text with
+    the directory of the file it was written in. An image a template builds is the engine's
+    to refuse by name, so one that names a template is left out, and so is a reference two
+    directories read differently: the engine keys an image by what the text wrote, so it
+    cannot draw each its own, and refuses the board by name."""
+    read: dict[str, set[tuple[str, str]]] = {}
+    for markdown, base_dir in texts:
+        for ref in image_urls(list(parse_markdown(markdown))):
+            if not is_local_image(ref) or "{{" in ref or "{%" in ref:
+                continue
+            try:
+                outcome = ("uri", resolve_image_ref(ref, base_dir))
+            except CompilationError as exc:
+                outcome = ("reason", str(exc.fields["reason"]))
+            read.setdefault(ref, set()).add(outcome)
+    settled = {ref: next(iter(found)) for ref, found in read.items() if len(found) == 1}
+    return (
+        {ref: value for ref, (kind, value) in settled.items() if kind == "uri"},
+        {ref: value for ref, (kind, value) in settled.items() if kind == "reason"},
+    )
+
+
 def _draw(placement: str, args: CellArgs) -> _engine.RenderedCell:
     """The engine's draw of the chart placed as `placement` in the cell `args`; an
     engine error, a refusal included, raises `ChartDataError`."""
@@ -452,7 +536,7 @@ def measure_in_cell(
 
 
 def fk_table_links(
-    board: Board, results: QueryResults, variables: VariableValues
+    board: Board, results: DrawnResults, variables: VariableValues
 ) -> tuple[dict[str, dict[str, str]], dict[str, Exception]]:
     """Each drawn table's foreign-key drill links the way the resolve applies them
     (`_table.py`): none on the one column that identifies a row. The second is what

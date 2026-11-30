@@ -8,7 +8,7 @@ use d3rs::ticks::nice_tick_values;
 
 use super::domain::{authored, clip_to_domain, fixed, fixed_to, headroom_top, nice_bounds, Axis, Mark, RungText};
 use crate::bound::{
-    Authored, Bounds, BoundsReason, Extent, Invalid, Ladder, Pin, PinReason, ValueDomain,
+    Authored, Bounds, BoundsReason, Extent, Gutter, Invalid, Ladder, Pin, PinReason, ValueDomain,
     ValueScale, Zero,
 };
 
@@ -90,6 +90,15 @@ fn pinned_top(tallest: f64, annotations: &[f64], axis: &Axis, floor: f64) -> Opt
     (total > 0.0).then(|| headroom_top(total, axis.headroom, axis.percent, (floor, total)))
 }
 
+/// Whether the format's `min_step` leaves a negative floor no baked ladder (production's `_resolve_stacked_bar_ticks` returns `()`): the floored ladder
+/// reaches below the unfloored one, or its first step is the floor's own and a negative reach under half of it is a zero, not a row.
+fn ladder_dropped(ticks: &[f64], (tick_min, tick_max, target): (f64, f64, usize), min_step: Option<f64>) -> bool {
+    let Some(min_step) = min_step.filter(|_| tick_min < 0.0) else { return false };
+    let unfloored = nice_tick_values(tick_min, tick_max, target, None);
+    let phantom = ticks.windows(2).next().is_some_and(|w| w[1] - w[0] <= min_step && -tick_min < (w[1] - w[0]) / 2.0);
+    ticks[0] < unfloored[0] || phantom
+}
+
 /// The stacked domain: zero to the headroom top of the tallest total. `values` is every
 /// number on the measure columns (the ladder's floor and data max), `domain_floor` the lowest end the
 /// stack reaches (`Stack::floor`), `panel_max` the folded tallest total (`None` falls back to the data
@@ -119,8 +128,20 @@ pub fn linear(
         Some(authored) => Bounds { extent: authored.extent, reason: BoundsReason::Authored },
         None => {
             let top = max.map_or(tallest, |pin| pin.value);
-            // An area stack whose zero is not pinned takes production's `d3_nice(floor, total, 10)` floor whatever its ladder steps (`line/layout.rs`'s stacked domain); a zero-pinned one takes the ladder's first rung and is refused.
-            let low = if axis.mark == Mark::Plotted && flush_top && axis.values.is_none() && domain_floor < 0.0 { d3rs::ticks::d3_nice(domain_floor, tallest, 10).0 } else { domain_floor };
+            // An area stack whose zero is not pinned takes production's `d3_nice(floor, total, 10)` floor whatever its ladder steps (`line/layout.rs`'s stacked domain); a zero-pinned one takes the baked ladder's lowest rung (`y_zero_scale`: `zero_anchor_floor`), which rounds below the pile, and the data's floor where no ladder is baked.
+            let area_floor = axis.mark == Mark::Plotted && flush_top && axis.values.is_none() && domain_floor < 0.0;
+            let low = match (area_floor, axis.zero == Zero::Pinned(true), axis.count) {
+                (false, ..) => domain_floor,
+                (true, false, _) => d3rs::ticks::d3_nice(domain_floor, tallest, 10).0,
+                (true, true, Some(count)) => {
+                    let (tick_max, target) = (headroom_top(tallest, axis.headroom, axis.percent, (floor, tallest)), count.target());
+                    let ticks = nice_tick_values(floor, tick_max, target, axis.min_step);
+                    // A ladder the format's step drops bakes no rung to pin the floor to.
+                    let dropped = ladder_dropped(&ticks, (floor, tick_max, target), axis.min_step);
+                    ticks.first().copied().filter(|_| !dropped).unwrap_or(domain_floor)
+                }
+                (true, true, None) => domain_floor,
+            };
             Bounds { extent: Extent::new(low, top)?, reason: BoundsReason::Stacked }
         }
     };
@@ -140,7 +161,7 @@ pub fn linear(
             bounds,
             // A zero area stack's baked top stays at its tallest total under an authored domain, and only the rungs up to it size the right axis's gutter.
             gutter: match (authored_domain, max) {
-                (Some(authored), Some(pin)) if axis.mark == Mark::Plotted => Some(Extent::new(authored.extent.lo().min(pin.value), pin.value)?),
+                (Some(authored), Some(pin)) if axis.mark == Mark::Plotted => Some(Gutter { bounds: Extent::new(authored.extent.lo().min(pin.value), pin.value)?, rungs: None }),
                 _ => None,
             },
         }))
@@ -161,13 +182,8 @@ pub fn linear(
     if axis.domain.is_some() {
         return domain(fixed(clip_to_domain(&ticks, (tick_min, tick_max)), (None, None), authored_domain.map(|a| a.extent), text)?);
     }
-    if let Some(min_step) = axis.min_step.filter(|_| tick_min < 0.0) {
-        let unfloored = nice_tick_values(tick_min, tick_max, target, None);
-        // At the floor's own step, a negative reach under half of it is a zero, not a row.
-        let phantom = ticks.windows(2).next().is_some_and(|w| w[1] - w[0] <= min_step && -tick_min < (w[1] - w[0]) / 2.0);
-        if ticks[0] < unfloored[0] || phantom {
-            return domain(Ladder::BySize { min_step: axis.min_step, count: None });
-        }
+    if ladder_dropped(&ticks, (tick_min, tick_max, target), axis.min_step) {
+        return domain(Ladder::BySize { min_step: axis.min_step, count: None });
     }
     // The ruler's anchor is the last rung drawn: a flush-pinned top drops the rungs past the pin (`max`), and an area's pile is
     // drawn up to its bounds, so the baked ladder's rungs past them are spelled but not drawn.
@@ -189,7 +205,7 @@ mod tests {
     }
 
     fn axis() -> Axis {
-        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, mark: Mark::Bar }
+        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, mark: Mark::Bar }
     }
 
     fn rungs(domain: &ValueDomain) -> Vec<f64> {
@@ -287,6 +303,28 @@ mod tests {
         assert_eq!(domain.min, Some(Pin { value: -1000.0, reason: PinReason::FormatFloor }), "{rungs:?}");
         let free = linear(&axis(), &[1200.0, 800.0, -300.0], -300.0, &[], Some(2000.0), false, &digits).unwrap().unwrap();
         assert_eq!(free.min, None);
+    }
+
+    #[test]
+    fn a_zero_pinned_area_stack_floors_at_the_ladders_lowest_rung() {
+        let area = Axis { mark: Mark::Plotted, ..axis() };
+        let pinned = Axis { zero: Zero::Pinned(true), mark: Mark::Plotted, ..axis() };
+        let (values, top) = ([150.0, 120.0, -120.0], 300.0);
+        let floor = |axis: &Axis| linear(axis, &values, -120.0, &[], Some(top), true, &digits).unwrap().unwrap().bounds.extent.lo();
+        assert_eq!(floor(&pinned), nice_tick_values(-120.0, top, 5, None)[0]);
+        assert!(floor(&pinned) < -120.0);
+        assert_eq!(floor(&area), d3rs::ticks::d3_nice(-120.0, top, 10).0);
+        let unbaked = Axis { count: None, ..pinned };
+        assert_eq!(floor(&unbaked), -120.0, "no ladder is baked, so the data's floor stands");
+    }
+
+    #[test]
+    fn a_zero_pinned_area_stack_whose_format_step_drops_the_ladder_keeps_the_data_floor() {
+        let pinned = Axis { zero: Zero::Pinned(true), mark: Mark::Plotted, min_step: Some(0.01), ..axis() };
+        let (values, top) = ([0.01, 0.015, -0.004], 0.025);
+        let domain = linear(&pinned, &values, -0.004, &[], Some(top), true, &digits).unwrap().unwrap();
+        assert_eq!(domain.bounds.extent.lo(), -0.004, "a dropped ladder bakes no rung to floor at");
+        assert!(matches!(domain.ladder, Ladder::BySize { .. }), "{:?}", domain.ladder);
     }
 
     #[test]

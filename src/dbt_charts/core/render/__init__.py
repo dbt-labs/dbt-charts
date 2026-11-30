@@ -39,18 +39,7 @@ from dbt_charts.core.render.errors import (
 )
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.renderer import render
-
-# Terminal rendering
-from dbt_charts.core.render.terminal import (
-    render_board_terminal,
-    render_chart_item_terminal,
-    render_layout_item_terminal,
-)
-from dbt_charts.core.render.terminal_charts import (
-    render_chart_terminal,
-    render_kpi_terminal,
-    render_table_terminal,
-)
+from dbt_charts.core.render.terminal import board_terminal
 from dbt_charts.core.render.variables_strip import render_variables_strip_svg
 
 __all__ = [
@@ -68,10 +57,5 @@ __all__ = [
     "controls_stylesheet",
     "slug_to_text",
     # Terminal rendering
-    "render_board_terminal",
-    "render_layout_item_terminal",
-    "render_chart_item_terminal",
-    "render_chart_terminal",
-    "render_table_terminal",
-    "render_kpi_terminal",
+    "board_terminal",
 ]

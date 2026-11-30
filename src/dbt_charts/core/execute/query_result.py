@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+from dbt_charts import _engine
 from dbt_charts.core.column_types import (
     ColumnType,
     TruncatedReason,
@@ -25,7 +26,7 @@ from dbt_charts.core.column_types import (
 )
 from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.connections import classify_connection_error
-from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
 from dbt_charts.core.diagnostics.codes_execute import (
     ERR_ADAPTER_UNAVAILABLE,
     ERR_BINDER_GROUP_BY,
@@ -261,7 +262,7 @@ def interrupted() -> QueryResult:
     return QueryResult(data=[], error=QueryError.from_code(ERR_QUERY_INTERRUPTED))
 
 
-def handle_adapter_error(operation: str, error: Exception) -> QueryResult:
+def handle_adapter_error(operation: str | Operation, error: Exception) -> QueryResult:
     """Standard error handling for adapters.
 
     Provides consistent error handling across all adapters, ensuring
@@ -272,7 +273,7 @@ def handle_adapter_error(operation: str, error: Exception) -> QueryResult:
     template, not this function's operation-prefixed wrapping.
 
     Args:
-        operation: Description of the operation that failed (e.g., "SQL execution", "schema inspection")
+        operation: Description of the operation that failed (e.g., "SQL execution", "schema inspection"), or the `Operation` whose lead the engine words itself
         error: The exception that occurred
 
     Returns:
@@ -293,6 +294,13 @@ def handle_adapter_error(operation: str, error: Exception) -> QueryResult:
             ),
         )
     code = dbt_charts_error.code if dbt_charts_error is not None else None
+    if isinstance(operation, Operation):
+        failed = QueryError(
+            f"{_engine.operation_lead(operation.value)}{error}", code=code
+        )
+        # An error with no code is ERR-INTERNAL, which words its own message.
+        failed.operation = operation if code is not None else None
+        return QueryResult(data=[], error=failed)
     return QueryResult(
         data=[], error=QueryError(f"{operation} failed: {str(error)}", code=code)
     )

@@ -6,7 +6,9 @@ use crate::rule::Auto;
 use crate::string_enum;
 use crate::unit::Px;
 use diagnostic::{diag, Diagnostic};
-use model_core::{Bounds, Cx, Engine, FromNode, Keywords, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr};
+use model_core::{
+    Bounds, Cx, Engine, FromNode, Keywords, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr,
+};
 use model_derive::Model;
 use regex::Regex;
 use serde_json::Value;
@@ -93,7 +95,10 @@ impl LineLimit {
     pub fn from_resolved(value: &Value) -> Result<Self, String> {
         let limit = match value {
             Value::String(word) if word == "all" => Some(Self::All),
-            Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).and_then(Self::lines),
+            Value::Number(n) => n
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .and_then(Self::lines),
             _ => None,
         };
         limit.ok_or_else(|| {
@@ -153,7 +158,10 @@ impl Leaf for LineLimit {
     const EXPR: TypeExpr = TypeExpr::Either(
         &<LimitWord as Leaf>::EXPR,
         &TypeExpr::Keyed(
-            &Keywords::bounded(Bounds { ge: Some(1.0), ..Bounds::NONE }),
+            &Keywords::bounded(Bounds {
+                ge: Some(1.0),
+                ..Bounds::NONE
+            }),
             &TypeExpr::Scalar(Scalar::Int),
         ),
     );
@@ -337,10 +345,8 @@ fn spacing_css(node: &model_core::Node, cx: &mut model_core::Cx) -> model_core::
         }
         Kind::Scalar(n @ Value::Number(_)) => sides(n.clone(), n.clone(), n.clone(), n.clone()),
         Kind::Scalar(Value::Str(text)) => {
-            let lengths: Option<Vec<f64>> = text
-                .split(' ')
-                .map(crate::unit::pixel_length)
-                .collect();
+            let lengths: Option<Vec<f64>> =
+                text.split(' ').map(crate::unit::pixel_length).collect();
             let Some(v) = lengths.filter(|v| (1..=4).contains(&v.len())) else {
                 let got = diagnostic::py_repr(&serde_json::Value::String(text.clone()));
                 cx.invalid(
@@ -679,7 +685,10 @@ pub struct AreaRange {
 }
 
 const AREA: TypeExpr = TypeExpr::Keyed(
-    &Keywords::bounded(Bounds { ge: Some(0.0), ..Bounds::NONE }),
+    &Keywords::bounded(Bounds {
+        ge: Some(0.0),
+        ..Bounds::NONE
+    }),
     &TypeExpr::Scalar(Scalar::Float),
 );
 
@@ -690,10 +699,17 @@ impl ReadScalar for AreaRange {
             return None;
         };
         let [low_node, high_node] = items.as_slice() else {
-            let side = if items.len() < 2 { "at least" } else { "at most" };
+            let side = if items.len() < 2 {
+                "at least"
+            } else {
+                "at most"
+            };
             cx.invalid(
                 node.span,
-                format!("Tuple should have {side} 2 items after validation, not {}", items.len()),
+                format!(
+                    "Tuple should have {side} 2 items after validation, not {}",
+                    items.len()
+                ),
             );
             return None;
         };
@@ -702,7 +718,10 @@ impl ReadScalar for AreaRange {
             return None;
         };
         if low < 0.0 || high < 0.0 {
-            cx.invalid(node.span, "Input should be greater than or equal to 0".to_string());
+            cx.invalid(
+                node.span,
+                "Input should be greater than or equal to 0".to_string(),
+            );
             return None;
         }
         if low >= high {

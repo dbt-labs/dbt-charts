@@ -30,5 +30,6 @@ pub mod text_ink;
 pub mod tier;
 pub mod time_labels;
 pub mod time_ladder;
+pub mod time_part;
 pub mod title;
 pub mod vega_bounds;

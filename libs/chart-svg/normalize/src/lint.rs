@@ -10,7 +10,7 @@ use crate::board_warnings;
 use crate::sql::QueryFacts;
 use crate::tree::{nested, Nested};
 use board_model::board::value::VisibleAuthored;
-use board_model::ids::{ItemId, QueryId};
+use board_model::ids::{ChartId, ItemId, QueryId};
 use board_model::variable::{Enabled, OptionsQuery, VariableAuthored, VariablePatch};
 use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
@@ -185,6 +185,7 @@ fn single_chart_redundant_title(
     patch: &Patch,
     placed: &BTreeMap<ItemId, String>,
     below: &[Nested<'_>],
+    public: &BTreeMap<ChartId, String>,
 ) -> Option<Diagnostic> {
     let title = filled(match &patch.body.title {
         Tri::Value(t) => Some(t.as_str()),
@@ -198,10 +199,12 @@ fn single_chart_redundant_title(
     if prose || below.iter().any(|n| filled(n.title).is_some()) {
         return None;
     }
+    let id = board_warnings::public_name(public, chart).unwrap_or(chart);
     let chart = patch.body.charts.get(chart)?.as_ref()?;
     let chart_title = filled(chart.title())?;
     Some(
         diag::warn_single_chart_redundant_title(title, chart_title)
+            .with_sink_param("chart_id", id.into())
             .at_path(board_warnings::path(&["title"])),
     )
 }
@@ -224,7 +227,7 @@ pub fn lint(
     out.extend(double);
     out.extend(board_warnings::untitled_sections(patch, in_slot));
     if !focused {
-        out.extend(single_chart_redundant_title(patch, placed, &below));
+        out.extend(single_chart_redundant_title(patch, placed, &below, facts.public_ids));
     }
     out.extend(board_warnings::adjacent_text_rows(patch, prose_imports));
     let placed: BTreeSet<&str> = placed.values().map(String::as_str).collect();

@@ -254,6 +254,9 @@
         return _children(table, 'data-dbt-pager')[0] || null;
     }
 
+    /*{# A scrolling body parks its far rows too (table_scroll.js), so the page #}*/
+    /*{# is `state.onPage`, never which rows are attached. Every row of the page #}*/
+    /*{# is attached here, and the event hands the scroll runtime the page in order. #}*/
     function _placeRows(state, onPage) {
         state.rows.forEach(function(row) {
             if (onPage.indexOf(row) === -1) row.el.remove();
@@ -262,6 +265,8 @@
         onPage.forEach(function(row) {
             if (!row.el.parentNode) state.host.insertBefore(row.el, anchor);
         });
+        state.onPage = onPage;
+        state.host.dispatchEvent(new CustomEvent('dbt-table-rows', { detail: onPage.map(function(row) { return row.el; }) }));
     }
 
     /*{# A serialized board is the engine's picture: every row in query order, #}*/
@@ -279,7 +284,7 @@
             var anchor = host === target ? _pagerAnchor(target) : null;
             state.rows.forEach(function(row) {
                 var clone = row.el.cloneNode(true);
-                if (!row.el.parentNode) clone.setAttribute('display', 'none');
+                if (state.onPage.indexOf(row) === -1) clone.setAttribute('display', 'none');
                 host.insertBefore(clone, anchor);
             });
         });
@@ -712,6 +717,7 @@
                 row.el.remove();
             }
         });
+        state.onPage = state.rows.filter(function(row) { return row.el.parentNode !== null; });
         table.querySelectorAll('[data-dbt-sortable]').forEach(function(header) {
             var col = header.getAttribute('data-col');
             var type = header.getAttribute('data-dbt-sort-type');
@@ -734,7 +740,7 @@
             header.setAttribute('aria-haspopup', 'menu');
             header.setAttribute('aria-expanded', 'false');
         });
-        _markAffixes(state, state.rows.filter(function(row) { return row.el.parentNode !== null; }));
+        _markAffixes(state, state.onPage);
         /*{# Compact-only pagers open unlabeled: size them to the open page now. #}*/
         if (!state.perPagePagers && _children(table, 'data-dbt-pager').length) _layout(state);
         table.addEventListener('click', function(event) {

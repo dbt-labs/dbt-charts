@@ -2,9 +2,8 @@
 
 Fires when a table's layout slot fits fewer rows than the page its own
 pagination settled on — the sizer and the paginator disagreeing, with the
-paginator winning in silence. The detector is policy-only: it reads the real
-squeeze the renderer recorded (``WarningContext.table_page_squeezes``) and
-emits one warning per squeezed table. Capturing that state from a real render
+paginator winning in silence. The detector words the squeeze the engine reported
+(``WarningContext.geometry_warnings``), one warning per squeezed table. Capturing that state from a real render
 is covered by ``tests/core/render/chart/test_table_page_squeeze_capture.py``.
 """
 
@@ -16,7 +15,6 @@ from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
 from dbt_charts.core.diagnostics import WARN_TABLE_PAGE_SQUEEZED
-from dbt_charts.core.render.chart.table_page_squeeze import TablePageSqueeze
 from dbt_charts.core.render.warnings import (
     WarningContext,
     table_page_squeezed as detector,
@@ -43,7 +41,13 @@ def _table_board() -> tuple[str, WarningContext]:
     return chart.id, WarningContext(
         board_spec=board,
         chart_results={chart.id: []},
+        geometry_warnings={},
+        bound_diagnostics=[],
     )
+
+
+def _squeeze(chart_id: str, **counts: int) -> dict[str, object]:
+    return {"chart_id": chart_id, **counts}
 
 
 def test_fires_when_slot_squeezed_the_page() -> None:
@@ -51,8 +55,12 @@ def test_fires_when_slot_squeezed_the_page() -> None:
     chart_id, ctx = _table_board()
     ctx = ctx.model_copy(
         update={
-            "table_page_squeezes": {
-                chart_id: TablePageSqueeze(drawn_rows=1, page_rows=4, total_rows=4)
+            "geometry_warnings": {
+                chart_id: {
+                    WARN_TABLE_PAGE_SQUEEZED.code: [
+                        _squeeze(chart_id, drawn_rows=1, page_rows=4, total_rows=4)
+                    ]
+                }
             }
         }
     )
@@ -82,11 +90,19 @@ def test_one_warning_per_table() -> None:
     chart_id, ctx = _table_board()
     ctx = ctx.model_copy(
         update={
-            "table_page_squeezes": {
-                chart_id: TablePageSqueeze(drawn_rows=1, page_rows=4, total_rows=4),
-                "connections": TablePageSqueeze(
-                    drawn_rows=13, page_rows=113, total_rows=113
-                ),
+            "geometry_warnings": {
+                chart_id: {
+                    WARN_TABLE_PAGE_SQUEEZED.code: [
+                        _squeeze(chart_id, drawn_rows=1, page_rows=4, total_rows=4)
+                    ]
+                },
+                "connections": {
+                    WARN_TABLE_PAGE_SQUEEZED.code: [
+                        _squeeze(
+                            "connections", drawn_rows=13, page_rows=113, total_rows=113
+                        )
+                    ]
+                },
             }
         }
     )

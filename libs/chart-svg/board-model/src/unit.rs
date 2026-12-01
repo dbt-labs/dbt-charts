@@ -8,7 +8,9 @@ pub(crate) fn pixel_length(text: &str) -> Option<f64> {
     let digits = text.strip_suffix("px").unwrap_or(text);
     let (whole, frac) = digits.split_once('.').unwrap_or((digits, "0"));
     let ok = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
-    (ok(whole) && ok(frac)).then(|| digits.parse().ok()).flatten()
+    (ok(whole) && ok(frac))
+        .then(|| digits.parse().ok())
+        .flatten()
 }
 
 macro_rules! unit {

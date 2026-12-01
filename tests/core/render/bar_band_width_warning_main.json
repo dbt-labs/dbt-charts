@@ -1,0 +1,74 @@
+{
+ "a time scale, narrow card": [],
+ "a time scale, wide card": [],
+ "a yearmonth bucket of 48 months, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 48 bands x 1 series across 150px (~3.12px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "a yearmonth bucket of 48 months, wide card": [],
+ "a yearmonth bucket, narrow card": [],
+ "a yearmonth bucket, wide card": [],
+ "an ordinal temporal x, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 100 bands x 1 series across 150px (~1.50px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "an ordinal temporal x, wide card": [],
+ "colored dates, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 100 bands x 1 series across 150px (~1.50px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "colored dates, wide card": [],
+ "date objects, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 100 bands x 1 series across 150px (~1.50px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "date objects, wide card": [],
+ "faceted dates, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 100 bands x 1 series across 30px (~0.30px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "faceted dates, wide card": [],
+ "horizontal dates, narrow card": [],
+ "horizontal dates, wide card": [],
+ "iso date strings, narrow card": [
+  {
+   "chart": "c",
+   "field": "day",
+   "fields": {},
+   "fix": "Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
+   "message": "Chart 'c' has 100 bands x 1 series across 150px (~1.50px per bar); 4px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+   "path": "charts.c.x"
+  }
+ ],
+ "iso date strings, wide card": []
+}

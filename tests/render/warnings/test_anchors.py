@@ -13,123 +13,15 @@ in ``test_registry.py``, not here.
 
 from __future__ import annotations
 
-from typing import Any
-
 from dbt_charts.core.compile.models.chart.normalized import (
-    BarChart,
-    LineChart,
-    PieChart,
     PointMapChart,
-    ScatterChart,
 )
-from dbt_charts.core.compile.models.style.authored.bar import BarChartStylePatch
 from dbt_charts.core.render.warnings import (
     WarningContext,
-    pie_dominant_segment,
     point_map_out_of_projection,
-    query_returned_zero_rows,
-    redundant_encoding,
-    temporal_single_point,
-    too_many_color_categories,
-    too_many_x_categories,
-    y_encoding_mostly_null,
 )
 
 from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
-
-
-def _ctx(chart: Any, rows: list[dict[str, Any]]) -> WarningContext:
-    resolved = make_test_resolved_chart(chart, rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
-    return WarningContext(
-        board_spec=board,
-        chart_results={resolved.id: rows},
-    )
-
-
-def test_too_many_x_categories_anchors_on_x() -> None:
-    rows = [{"cat": f"c{i}", "val": i} for i in range(51)]
-    chart = BarChart(
-        id="c1",
-        type="bar",
-        query_name="q",
-        x="cat",
-        y="val",
-        style=BarChartStylePatch.model_construct(orientation="vertical"),
-    )
-    ctx = _ctx(chart, rows)
-
-    (w,) = too_many_x_categories.detect(ctx)
-    assert w.path == "charts.c1.x"
-
-
-def test_temporal_single_point_anchors_on_x() -> None:
-    rows = [{"day": "2026-01-01", "val": 1}]
-    chart = LineChart(id="c1", type="line", query_name="q", x="day", y="val")
-    ctx = _ctx(chart, rows)
-
-    (w,) = temporal_single_point.detect(ctx)
-    assert w.path == "charts.c1.x"
-
-
-def test_too_many_color_categories_anchors_on_color() -> None:
-    rows = [{"cat": f"c{i}", "val": i, "series": f"s{i}"} for i in range(40)]
-    chart = LineChart(
-        id="c1", type="line", query_name="q", x="cat", y="val", color="series"
-    )
-    ctx = _ctx(chart, rows)
-
-    warnings = too_many_color_categories.detect(ctx)
-    assert [w.path for w in warnings] == ["charts.c1.color"]
-
-
-def test_y_encoding_mostly_null_anchors_on_y() -> None:
-    rows = [{"cat": f"c{i}", "val": None} for i in range(10)]
-    chart = BarChart(id="c1", type="bar", query_name="q", x="cat", y="val")
-
-    (w,) = y_encoding_mostly_null.detect(_ctx(chart, rows))
-    assert w.path == "charts.c1.y"
-
-
-def test_pie_dominant_segment_anchors_on_type_because_the_fix_is_a_different_chart() -> (
-    None
-):
-    """The warning is answered by "this should not be a pie" — the fix text
-    says so — so the mark belongs on `type:`, not on the data channel."""
-    chart = PieChart(id="c1", type="pie", query_name="q", color="seg", theta="val")
-    dominant = [{"seg": "a", "val": 999}, {"seg": "b", "val": 1}]
-    (w,) = pie_dominant_segment.detect(_ctx(chart, dominant))
-    assert w.path == "charts.c1.type"
-
-
-def test_query_returned_zero_rows_anchors_on_the_query_not_the_chart() -> None:
-    """Nothing about the chart definition is wrong — the query returned
-    nothing, so the mark belongs on `query:`."""
-    chart = BarChart(id="c1", type="bar", query_name="q", x="cat", y="val")
-
-    (w,) = query_returned_zero_rows.detect(_ctx(chart, []))
-    assert w.path == "charts.c1.query"
-
-
-def test_redundant_encoding_marks_one_channel_and_relates_the_other() -> None:
-    """The complaint is about a *pair* of channels, so one squiggle is half the
-    story: the second channel rides along as a related location."""
-    rows = [{"cat": "a", "val": 1}]
-    chart = ScatterChart(
-        id="c1", type="scatter", query_name="q", x="cat", y="val", size="val"
-    )
-    ctx = _ctx(chart, rows)
-
-    warnings = redundant_encoding.detect(ctx)
-    assert len(warnings) == 1
-    w = warnings[0]
-    assert w.path is not None
-    assert w.path.startswith("charts.c1.")
-    assert len(w.related) == 1
-    assert w.related[0].path is not None
-    assert w.related[0].path.startswith("charts.c1.")
-    assert w.related[0].path != w.path
-    assert w.related[0].message is not None
 
 
 def test_point_map_out_of_projection_anchors_on_projection() -> None:
@@ -147,6 +39,8 @@ def test_point_map_out_of_projection_anchors_on_projection() -> None:
     ctx = WarningContext(
         board_spec=board,
         chart_results={resolved.id: rows},
+        geometry_warnings={},
+        bound_diagnostics=[],
     )
 
     for w in point_map_out_of_projection.detect(ctx):
@@ -171,10 +65,11 @@ class TestDeepStyleAnchorsNameRealAuthoredPaths:
 
     def _source_map_keys(self, yaml: str) -> frozenset[str]:
         from dbt_charts.core.compile import compile
+        from dbt_charts.core.compile.parse.source_map import build_source_index
 
         result = compile(yaml, file="f.yaml")
         assert result.success, result.errors
-        return frozenset(result.source_map)
+        return frozenset(build_source_index(yaml, "f.yaml").source_map)
 
     def test_palette_anchor_is_a_real_authored_path(self) -> None:
         keys = self._source_map_keys(

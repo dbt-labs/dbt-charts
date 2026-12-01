@@ -272,28 +272,20 @@ def _resolve_with_runtime_inputs(
     ``_require_resolved`` records it, and a caller that only measures drops it.
     """
     from dbt_charts.core.compile.resolve import (  # noqa: PLC0415
-        automatic_link_excludes_x,
         should_fetch_table_fk_links,
-        should_synthesize_automatic_link,
     )
     from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415
+        automatic_link_candidate,
         get_filter_variables_context,
-        synthesize_automatic_link,
     )
 
     qn = chart.query_name
     data = results.execute_query(qn, variables) if qn else []
 
     links = results.board.links
-    automatic_link_candidate: AutomaticLinkCandidate = None
-    if should_synthesize_automatic_link(chart, data, links.auto):
-        synthesized = synthesize_automatic_link(
-            chart,
-            results.link_schema,
-            exclude_x=automatic_link_excludes_x(chart, data),
-        )
-        if synthesized:
-            automatic_link_candidate = synthesized
+    link_candidate: AutomaticLinkCandidate = automatic_link_candidate(
+        chart, data, results
+    )
 
     table_column_links: dict[str, str] = {}
     table_column_rows: list[dict[str, str]] = []
@@ -319,7 +311,7 @@ def _resolve_with_runtime_inputs(
         width,
         results,
         variables,
-        automatic_link_candidate=automatic_link_candidate,
+        automatic_link_candidate=link_candidate,
         table_column_links=table_column_links,
         table_column_rows=table_column_rows,
         pie_title_font=pie_title_font,

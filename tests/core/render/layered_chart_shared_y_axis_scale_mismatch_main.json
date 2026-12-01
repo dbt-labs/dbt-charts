@@ -1,0 +1,326 @@
+{
+ "a bar and a line at wildly different scales": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a bar measured on the axis it renders": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'sales' and 'conv' share a y-axis, and 'conv' reaches only 5.8% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'conv' reaches 5.8% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a bar torn at an outlier": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a constant series on a flat axis": null,
+ "a decimal measure beside a float": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a faceted bar and line": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a horizontal bar": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a horizontal bar with a colored area layer": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a horizontal normalized stack with a layer": null,
+ "a layer with its own query": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a mirrored line axis": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a normalized area with a layer": null,
+ "a normalized stack": null,
+ "a scatter base": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a stacked bar over a color": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "a wide base": null,
+ "a y label expression": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "an all-negative pair": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "an all-null layer column": null,
+ "an area base": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "an integer and a float x": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "fires: a bar and a line fifteen to one": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'sales' and 'conv' share a y-axis, and 'conv' reaches only 5.5% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'conv' reaches 5.5% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "fires: a layer topping out at four of a hundred": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'sales' and 'conv' share a y-axis, and 'conv' reaches only 3.7% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'conv' reaches 3.7% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "fires: two lines fifteen to one": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'sales' and 'conv' share a y-axis, and 'conv' reaches only 5.3% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'conv' reaches 5.3% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "layer queries reusing one column name": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'value' and 'value' share a y-axis, and 'value' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'value' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "silent: a constant target over a zoomed line": null,
+ "silent: a constant target over bars": null,
+ "silent: a goal line beside a zoomed line": null,
+ "silent: a goal line tracking its bars on an authored domain": null,
+ "silent: a layer pins its own axis": null,
+ "silent: a layer query at the same scale": null,
+ "silent: a layer query pinning its axis": null,
+ "silent: a layer query that fails": null,
+ "silent: a layer topping out at eight of a hundred": null,
+ "silent: a log axis": null,
+ "silent: a pinned layer beside an unpinned small one": null,
+ "silent: a shared-scale layer": null,
+ "silent: a steady bar under a larger line": null,
+ "silent: a target just above a rounded tick floor": null,
+ "silent: a target just above a zoomed line's floor": null,
+ "silent: an authored domain the small series fills": null,
+ "silent: both series at a million": null,
+ "silent: no layers": null,
+ "silent: overlapping lines": null,
+ "symmetric signed data": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'pnl' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "the advice never suggests a dual axis": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'rate' share a y-axis, and 'rate' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'rate' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "twelve months with long column names": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue_annual_recurring_revenue' and 'arr' share a y-axis, and 'arr' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'arr' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ },
+ "two layers, the small one named": {
+  "field": null,
+  "fields": {},
+  "fix": "Put the series in the same units (e.g. index to percent change, or 100 = first period in the query), or split them into two charts stacked so they share the x-axis.",
+  "message": "Chart 'c': y columns 'revenue' and 'count' share a y-axis, and 'count' reaches only 0.0% of it: the smaller series will be visually crushed to a flat line.",
+  "path": "charts.c.y",
+  "related": [
+   [
+    "charts.c.layers.0.y",
+    "'count' reaches 0.0% of the axis \u2014 this is the series that flattens"
+   ]
+  ]
+ }
+}

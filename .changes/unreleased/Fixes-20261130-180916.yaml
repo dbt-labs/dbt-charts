@@ -1,0 +1,5 @@
+kind: Fixes
+body: Installing dbt-charts no longer installs the outdated PyPI `uuid` package, which shadowed Python's standard-library `uuid` module.
+time: 2026-11-30T18:09:16.769271786Z
+custom:
+    DbtChartsIssue: "146"

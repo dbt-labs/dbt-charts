@@ -54,11 +54,10 @@ from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_cont
 from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.render.warnings import (
-    WarningContext,
     legend_position_width_fallback,
 )
 
-from ..._board_utils import make_test_resolved_board
+from ..._board_utils import legend_width_fallback_context
 
 _FAMILIES = ("bar", "line", "area", "scatter", "heatmap", "histogram")
 
@@ -549,12 +548,7 @@ class TestAuthoredLegendPositionSurvivesTopLegendRoutes:
             f"render-stage detector to read "
             f"(position_overridden_by_width={resolved.legend.position_overridden_by_width!r})"
         )
-        board = make_test_resolved_board(charts={resolved.id: resolved})
-        ctx = WarningContext(
-            board_spec=board,
-            chart_results={resolved.id: _SERIES_DATA},
-            layout_charts={resolved.id: resolved},
-        )
+        ctx = legend_width_fallback_context(resolved, _SERIES_DATA)
         warnings = legend_position_width_fallback.detect(ctx)
         assert len(warnings) == 1, (
             f"{family}: tiny-width legend fallback overrode an authored position "

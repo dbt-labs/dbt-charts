@@ -92,6 +92,7 @@ _PROJECTION_ADAPTER: TypeAdapter[ProjectionType | Projection] = TypeAdapter(
 
 __all__ = [
     "_geo_source_descriptor",
+    "geo_source_entry",
     "_resolve_geo_projection",
     "_resolve_geo_source_fields",
     "_resolve_geoshape",
@@ -246,6 +247,53 @@ def _geo_source_descriptor(
     }
 
 
+def _geoshape_source(
+    normalized: GeoshapeChart,
+) -> tuple[str | None, str | None, str | None]:
+    """A geoshape's authored geo source and its own `feature` and `key` overrides."""
+    geo = normalized.geo
+    geo_source = normalized.geo_source
+    geo_feature_override: str | None = None
+    explicit_key: str | None = None
+    if isinstance(geo, str):
+        # String form of geo IS the source name (model: "Named geographic data source").
+        geo_source = geo_source or geo
+    elif isinstance(geo, dict):
+        if "source" in geo:
+            geo_source = geo["source"]
+        geo_feature_override = geo.get("feature")
+        explicit_key = geo.get("key")
+    return geo_source, geo_feature_override, explicit_key
+
+
+def _basemap_source(normalized: PointMapChart) -> str | None:
+    """The source a point map draws its basemap from: its basemap's, else its geo source."""
+    basemap = normalized.basemap
+    if basemap is not None and basemap.source is not None:
+        return basemap.source
+    return normalized.geo_source
+
+
+def geo_source_entry(
+    chart: GeoshapeChart | PointMapChart,
+) -> tuple[str, dict[str, JsonValue]] | None:
+    """The geo source a chart draws from, as the engine takes it: the name the chart authors
+    for it (its registry key, else its URL) and its descriptor. None for a point map with no
+    basemap. The one place the engine's geo sources are read off a chart; the resolved
+    charts bake the same descriptor."""
+    registry = get_config().geo_sources
+    if isinstance(chart, GeoshapeChart):
+        source = _geoshape_source(chart)[0]
+    else:
+        source = _basemap_source(chart)
+        if source is None:
+            return None
+    info = registry.get(source) if source else None
+    descriptor = _geo_source_descriptor(source, info)
+    name = source if info is not None and source else str(descriptor["url"])
+    return name, descriptor
+
+
 def _resolve_geo_projection(
     normalized: GeoshapeChart | PointMapChart,
     geo_source: str | None,
@@ -314,17 +362,7 @@ def _geoshape_kwargs(
     needs no compile.config reach-back.
     """
     # --- Extract geo_source / geo_feature / explicit_key from normalized.geo ---
-    geo = normalized.geo
-    geo_source = normalized.geo_source
-    geo_feature_override: str | None = None
-    explicit_key: str | None = None
-    if isinstance(geo, str):
-        # String form of geo IS the source name (model: "Named geographic data source").
-        geo_source = geo_source or geo
-    elif isinstance(geo, dict):
-        geo_source = geo.get("source", geo_source)
-        geo_feature_override = geo.get("feature")
-        explicit_key = geo.get("key")
+    geo_source, geo_feature_override, explicit_key = _geoshape_source(normalized)
 
     geo_sources = get_config().geo_sources
     geo_info = geo_sources.get(geo_source) if geo_source else None
@@ -548,12 +586,7 @@ def _resolve_point_map(
     # Resolve background geo layer (geo_source or basemap.source).
     geo_sources = get_config().geo_sources
     basemap = normalized.basemap
-    raw_geo_source: str | None = normalized.geo_source
-    bg_source: str | None = (
-        basemap.source
-        if basemap is not None and basemap.source is not None
-        else raw_geo_source
-    )
+    bg_source = _basemap_source(normalized)
     bg_geo_info = geo_sources.get(bg_source) if bg_source else None
     basemap_geo_url: str | None = None
     basemap_geo_format: dict[str, Any] | None = None
@@ -629,7 +662,7 @@ def _resolve_point_map(
         longitude=lon_field,
         size=normalized.size,
         collapse=normalized.collapse,
-        geo_source=raw_geo_source,
+        geo_source=normalized.geo_source,
         basemap_fill=basemap_fill,
         basemap_stroke=basemap_stroke,
         basemap_geo_url=basemap_geo_url,

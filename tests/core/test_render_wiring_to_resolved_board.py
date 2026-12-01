@@ -12,6 +12,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from dbt_charts.core.column_types import ColumnType
+from dbt_charts.core.execute.cache_backend import ResultRows
+
 from .._lookup import render_via
 from ._svg_render import PINNED_RENDER_TIME
 
@@ -46,6 +49,10 @@ def _make_mock_executor() -> Any:
     exc = MagicMock()
     exc.render_with_range_filters.return_value = None
     exc.execute_query.return_value = [{"cat": "A", "val": 10}]
+    exc.execute_query_result.return_value = ResultRows(
+        [{"cat": "A", "val": 10}],
+        {"cat": ColumnType(kind="string"), "val": ColumnType(kind="integer")},
+    )
     exc._query_results = {}
     # No cache in play here — the real Executor.cache_hit_ats contract is an
     # empty list until a persistent-cache hit occurs, which never happens

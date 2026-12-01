@@ -1,0 +1,15 @@
+{
+  "cells at 300": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Widen the chart, show fewer categories, or shorten the values with a more compact format.",
+      "message": "Chart 'c': support_table cells do not fit (6px needed between cells, -5px available), so adjacent values run together or the strip is hidden.",
+      "path": "charts.c.support_table"
+    }
+  ],
+  "cells at 450": [],
+  "cells at 700": [],
+  "cells that fit at 1400": []
+}

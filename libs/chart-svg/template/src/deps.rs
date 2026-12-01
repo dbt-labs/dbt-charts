@@ -40,14 +40,16 @@ pub struct Deps {
     pub unanalyzed: Option<&'static str>,
     /// `format` is applied as a filter or named as a constant (`map('format', …)`).
     pub format: bool,
-    /// Some expression adds, subtracts, multiplies, divides or raises.
-    pub arithmetic: bool,
+    /// Every `+ - * / // % **`, one site each (`a + b * c` is two, the product nested in the sum), in walk order.
+    pub arithmetics: Vec<OperatorSite>,
     /// Every `~` join, one site per run of `~` (`a ~ b ~ c` is one), in walk order.
     pub concats: Vec<OperatorSite>,
     /// Every comparison with an ordering operator, a chain (`a < b == c`) as one site, in walk order.
     pub orderings: Vec<OperatorSite>,
     /// Every `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one site).
     pub equalities: Vec<OperatorSite>,
+    /// Every `base._name` attribute read, with an underscore name that is no dunder, in walk order.
+    pub underscore_attrs: Vec<AttrSite>,
     /// The name of every test (`is <name>`) and filter (`| <name>`) applied.
     pub tests: BTreeSet<String>,
     pub filters: BTreeSet<String>,
@@ -62,6 +64,14 @@ pub struct Deps {
 pub struct OperatorSite {
     pub operands: Vec<(u32, u32)>,
     pub ops: Vec<&'static str>,
+}
+
+/// One `base._name` read: the base's byte range, where the whole read ends, and the attribute.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttrSite {
+    pub base: (u32, u32),
+    pub end: u32,
+    pub name: String,
 }
 
 #[derive(Default)]
@@ -88,10 +98,13 @@ struct Walk<'a> {
     listing_literal: usize,
     unanalyzed: Option<&'static str>,
     format: bool,
-    arithmetic: bool,
+    arithmetics: Vec<OperatorSite>,
+    /// Where each unary minus already has its site (see [`Walk::negation`]), by the offset of its `-`.
+    negated: BTreeSet<u32>,
     concats: Vec<OperatorSite>,
     orderings: Vec<OperatorSite>,
     equalities: Vec<OperatorSite>,
+    underscore_attrs: Vec<AttrSite>,
     tests: BTreeSet<String>,
     filters: BTreeSet<String>,
     emitted: usize,
@@ -148,10 +161,11 @@ impl<'a> Walk<'a> {
             listings_nonliteral: self.listing_uses != self.listing_literal,
             unanalyzed: self.unanalyzed,
             format: self.format,
-            arithmetic: self.arithmetic,
+            arithmetics: self.arithmetics,
             concats: self.concats,
             orderings: self.orderings,
             equalities: self.equalities,
+            underscore_attrs: self.underscore_attrs,
             tests: self.tests,
             filters: self.filters,
             emitted: self.emitted,
@@ -434,7 +448,26 @@ impl<'a> Walk<'a> {
         call.args.iter().for_each(|a| self.arg(a));
     }
 
+    /// A unary minus site. jinja2 negates a whole attribute, item or call chain (`-r.amount` is `-(r.amount)`),
+    /// where minijinja negates its base and reads the chain off that (`(-r).amount`): the operand runs to the end of the
+    /// outermost link of the chain `negation` is first met at, the `-`'s own operand being only where the chain starts.
+    fn negation(&mut self, chain: Option<&ast::Expr<'a>>, minus: &ast::Spanned<ast::UnaryOp<'a>>) {
+        let at = minus.span().start_offset;
+        if self.negated.insert(at) {
+            let start = extent(&minus.expr).0;
+            let end = chain.map_or_else(|| extent(&minus.expr).1, |outermost| extent(outermost).1);
+            self.arithmetics.push(OperatorSite { operands: vec![(at, at), (start, end)], ops: vec!["-"] });
+        }
+    }
+
     pub(crate) fn expr(&mut self, expr: &ast::Expr<'a>) {
+        if matches!(expr, ast::Expr::GetAttr(_) | ast::Expr::GetItem(_) | ast::Expr::Slice(_) | ast::Expr::Call(_)) {
+            if let ast::Expr::UnaryOp(minus) = chain_base(expr) {
+                if matches!(minus.op, ast::UnaryOpKind::Neg) {
+                    self.negation(Some(expr), minus);
+                }
+            }
+        }
         match expr {
             ast::Expr::Var(v) => self.read(v.id, false),
             ast::Expr::Const(c) => self.format |= c.value.as_str() == Some("format"),
@@ -444,12 +477,27 @@ impl<'a> Walk<'a> {
                 self.opt(&s.stop);
                 self.opt(&s.step);
             }
-            ast::Expr::UnaryOp(o) => self.expr(&o.expr),
+            ast::Expr::UnaryOp(o) => {
+                // `-x` is a site whose first operand is the empty extent at the `-`: the operator is the gap between them.
+                if matches!(o.op, ast::UnaryOpKind::Neg) {
+                    self.negation(None, o);
+                }
+                self.expr(&o.expr)
+            }
             ast::Expr::BinOp(o) => {
                 use ast::BinOpKind as K;
                 match o.op {
                     K::Add | K::Sub | K::Mul | K::Div | K::FloorDiv | K::Rem | K::Pow => {
-                        self.arithmetic = true
+                        let op = match o.op {
+                            K::Add => "+",
+                            K::Sub => "-",
+                            K::Mul => "*",
+                            K::Div => "/",
+                            K::FloorDiv => "//",
+                            K::Rem => "%",
+                            _ => "**",
+                        };
+                        self.arithmetics.push(OperatorSite { operands: vec![extent(&o.left), extent(&o.right)], ops: vec![op] });
                     }
                     K::Lt | K::Lte | K::Gt | K::Gte => {
                         let op = match o.op {
@@ -541,6 +589,9 @@ impl<'a> Walk<'a> {
                 t.args.iter().for_each(|a| self.arg(a));
             }
             ast::Expr::GetAttr(g) => {
+                if g.name.starts_with('_') && !g.name.starts_with("__") {
+                    self.underscore_attrs.push(AttrSite { base: extent(&g.expr), end: extent(expr).1, name: g.name.to_string() });
+                }
                 self.query_read(&g.expr, g.name);
                 self.expr(&g.expr);
             }
@@ -625,6 +676,17 @@ fn level_names<'a>(body: &[ast::Stmt<'a>]) -> HashSet<&'a str> {
 /// The byte range an expression covers in its source. A postfix node (`a.b`, `a[0]`,
 /// `f(x)`, `x | f`) carries the span of its last operator only, so the extent is taken
 /// over the whole subtree.
+/// The base of a chain of attribute, item, slice and call reads.
+fn chain_base<'e, 'a>(expr: &'e ast::Expr<'a>) -> &'e ast::Expr<'a> {
+    match expr {
+        ast::Expr::GetAttr(x) => chain_base(&x.expr),
+        ast::Expr::GetItem(x) => chain_base(&x.expr),
+        ast::Expr::Slice(x) => chain_base(&x.expr),
+        ast::Expr::Call(x) => chain_base(&x.expr),
+        _ => expr,
+    }
+}
+
 fn extent(expr: &ast::Expr<'_>) -> (u32, u32) {
     let own = expr.span();
     let mut range = (own.start_offset, own.end_offset);

@@ -559,6 +559,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
             });
             let info = info(&slots);
             let build = build_impl(name, &authored, &patch, &reads);
+            let path_ops = path_ops(&reads);
             if let Some(k) = container.shorthand.as_deref() {
                 if !reads.iter().any(|r| r.key == k || r.fa.flatten) {
                     return Err(Error::new_spanned(
@@ -672,6 +673,7 @@ pub fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     type Patch = #patch;
                     const MERGE: ::model_core::Merge = ::model_core::Merge::Deep;
                     const EXPR: ::model_core::TypeExpr = ::model_core::TypeExpr::Ref(#name_s, <#name as ::model_core::Model>::info);
+                    #path_ops
                 }
                 impl ::model_core::Model for #name {
                     #info
@@ -862,6 +864,103 @@ fn leaf_values_stmt(r: &Read) -> TokenStream {
             })
         }
         _ => quote!(if !#inner { ::model_core::LeafValues::leaf_values(&self.#id, #path, f); }),
+    }
+}
+
+/// The cascade's path ops (`Leaf::copy_at`, `unset_at`, `rebuild_at`): a node is a path of field
+/// indices, each step a field of this struct. A step below a field goes through the field's own
+/// type, and through the value of an absent one; a leaf ends the path.
+fn path_ops(reads: &[Read]) -> TokenStream {
+    let tri = |t: TokenStream| quote!(&<<#t as ::model_core::Leaf>::Patch as ::model_core::Lift>::Value);
+    let (mut copies, mut unsets, mut rebuilds) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, r) in reads.iter().enumerate() {
+        let (id, ty) = (&r.id, &r.ty);
+        let k = u16::try_from(i).unwrap_or(u16::MAX);
+        let inner = |t: &Type| args(t).and_then(|(_, a)| a.first().copied().cloned());
+        // The type a step below the field goes through, and whether the field is a `Tri`.
+        let (below, is_tri, rebuild) = match args(ty) {
+            _ if absent_patch_ty(ty, &r.fa) => {
+                (inner(ty).as_ref().and_then(inner).map(|x| (quote!(#x), false)), true, quote!(rebuild_optional_slot))
+            }
+            Some((n, _)) if n == "Patch" => (inner(ty).map(|x| (quote!(#x), false)), true, quote!(rebuild_slot)),
+            Some((n, _)) if n == "Option" && r.fa.absent.is_some() => {
+                let t = inner(ty);
+                (t.clone().map(|t| (quote!(#t), true)), true, quote!(rebuild_nullable::<#t>))
+            }
+            _ if r.fa.omit.is_some() => {
+                let t = inner(ty);
+                (t.clone().map(|t| (quote!(#t), false)), false, quote!(rebuild_omitted::<#t>))
+            }
+            _ if r.fa.merge.as_deref() == Some("override") => (None, false, quote!(rebuild_whole::<#ty>)),
+            _ if r.fa.default_empty && args(ty).is_some_and(|(n, _)| n == "IndexMap" || n == "Vec") => {
+                (Some((quote!(#ty), false)), false, quote!(rebuild_defaulted::<#ty>))
+            }
+            _ => (Some((quote!(#ty), false)), false, quote!(rebuild_field::<#ty>)),
+        };
+        copies.push(quote!([#k] => into.#id = from.map_or_else(Default::default, |f| f.#id.clone()),));
+        unsets.push(if is_tri {
+            quote!([#k] => if null_unset { !::model_core::IsAuthored::is_authored(&from.#id) } else { ::model_core::Empty::is_empty(&from.#id) },)
+        } else {
+            quote!([#k] => ::model_core::Empty::is_empty(&from.#id),)
+        });
+        rebuilds.push(quote!([#k] => ::model_core::cascade::#rebuild(&patch.#id, at, &mut self.#id, unset),));
+        match below {
+            Some((t, true)) => {
+                let v = tri(t.clone());
+                copies.push(quote!([#k, rest @ ..] => if let ::model_core::Tri::Value(into) = &mut into.#id {
+                    let from: Option<#v> = from.and_then(|f| match &f.#id { ::model_core::Tri::Value(v) => Some(v), _ => None });
+                    <#t as ::model_core::Leaf>::copy_value_at(into, from, rest);
+                },));
+                unsets.push(quote!([#k, rest @ ..] => match &from.#id {
+                    ::model_core::Tri::Value(v) => <#t as ::model_core::Leaf>::unset_value_at(v, rest, null_unset),
+                    _ => true,
+                },));
+            }
+            Some((t, false)) if is_tri => {
+                copies.push(quote!([#k, rest @ ..] => if let ::model_core::Tri::Value(into) = &mut into.#id {
+                    let from = from.and_then(|f| match &f.#id { ::model_core::Tri::Value(v) => Some(v), _ => None });
+                    <#t as ::model_core::Leaf>::copy_at(into, from, rest);
+                },));
+                unsets.push(quote!([#k, rest @ ..] => match &from.#id {
+                    ::model_core::Tri::Value(v) => <#t as ::model_core::Leaf>::unset_at(v, rest, null_unset),
+                    _ => true,
+                },));
+            }
+            Some((t, false)) => {
+                copies.push(quote!([#k, rest @ ..] => <#t as ::model_core::Leaf>::copy_at(&mut into.#id, from.map(|f| &f.#id), rest),));
+                unsets.push(quote!([#k, rest @ ..] => <#t as ::model_core::Leaf>::unset_at(&from.#id, rest, null_unset),));
+                // An `omit` field's total is `Option<T>`: the value it rebuilds is the field.
+                if r.fa.omit.is_none() {
+                    rebuilds.push(quote!([#k, rest @ ..] => ::model_core::Leaf::rebuild_at(&mut self.#id, &patch.#id, rest, at, unset),));
+                }
+            }
+            None => {}
+        }
+    }
+    quote! {
+        #[allow(unused_variables)]
+        #[inline]
+        fn copy_at(into: &mut Self::Patch, from: Option<&Self::Patch>, path: &[u16]) {
+            match path { #(#copies)* _ => {} }
+        }
+        #[inline]
+        fn copy_value_at(into: &mut <Self::Patch as ::model_core::Lift>::Value, from: Option<&<Self::Patch as ::model_core::Lift>::Value>, path: &[u16]) {
+            <Self as ::model_core::Leaf>::copy_at(into, from, path);
+        }
+        #[allow(unused_variables)]
+        #[inline]
+        fn unset_at(from: &Self::Patch, path: &[u16], null_unset: bool) -> bool {
+            match path { #(#unsets)* _ => true }
+        }
+        #[inline]
+        fn unset_value_at(from: &<Self::Patch as ::model_core::Lift>::Value, path: &[u16], null_unset: bool) -> bool {
+            <Self as ::model_core::Leaf>::unset_at(from, path, null_unset)
+        }
+        #[allow(unused_variables)]
+        #[inline]
+        fn rebuild_at(&mut self, patch: &Self::Patch, path: &[u16], at: &str, unset: &mut Vec<String>) {
+            match path { #(#rebuilds)* _ => {} }
+        }
     }
 }
 

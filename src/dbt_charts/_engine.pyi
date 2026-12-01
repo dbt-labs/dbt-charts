@@ -7,6 +7,15 @@ class RenderDiagnostic(TypedDict):
     code: str
     params: dict[str, Any]
 
+class AnchoredDiagnostic(RenderDiagnostic):
+    # Where a draw anchored it in the board file, and the column it names.
+    path: NotRequired[str | list[str] | None]
+    field: NotRequired[str | None]
+
+class DiagnosticRelated(TypedDict):
+    path: str | None
+    message: str
+
 class CompileDiagnostic(TypedDict):
     """A compile finding or refusal: where it sits (`path`, `range` as
     `{file, start_line, end_line, columns?}`, `related` as `[{path?, range?, message}]`) in
@@ -20,6 +29,7 @@ class CompileDiagnostic(TypedDict):
     path: NotRequired[str]
     range: NotRequired[dict[str, Any]]
     hint: NotRequired[str]
+    field: NotRequired[str]
 
 class RenderDiagnosticError(ValueError):
     code: str
@@ -47,10 +57,23 @@ class CompiledBoard:
     `validate_findings` are the errors only `dct validate` reports; compile accepts the board."""
 
     def diagnostics(self) -> list[CompileDiagnostic]: ...
+    def suppressed_diagnostics(self) -> list[CompileDiagnostic]: ...
     def index_json(self) -> str: ...
+    def chart_facts_json(self) -> str:
+        """`{public chart id: {fact: value}}`: what the board's cascade decides about each chart,
+        with no data (`ChartFacts` in `bind::board`)."""
+        ...
     def host_facts_json(self) -> str: ...
     def document_json(self) -> str: ...
     def validate_findings(self) -> list[CompileDiagnostic]: ...
+    def locate(
+        self, path: str, query: str | None, fields: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Where a finding raised after compile sits in the board file: the wire range
+        (`file`, `start_line`, `end_line`, `columns?`), or None when `path` (Python's grammar,
+        the chart type tag dropped) resolves nowhere. `query` is the query a failure names;
+        `fields` may carry `source_needle` and `sql_line`, `sql_start_col`, `sql_end_col`,
+        `sql_line_text`, which narrow a literal block scalar. A malformed path is a ValueError."""
 
 class SqlAnalyzer(Protocol):
     """The host's SQL analysis: one call per compile, one outcome per request, in request order.
@@ -112,12 +135,22 @@ class RenderedBoard:
     charts: dict[str, str]
     diagnostics: list[CellDiagnostic]
     boxes: dict[str, dict[str, float]]
+    # What each cartesian chart's bind decided, by public chart id: `y_axis`,
+    # `line_mark_connect`, `stacks_series`, `horizontal`, `panel_axes` (`field`, `values`: the canonical strings of the rows' values, in panel order).
+    chart_facts: dict[str, dict[str, Any]]
+    # Finished lines the plain-text rendering adds under a chart, by public chart id; placed verbatim.
+    text_lines: dict[str, list[str]]
     width: float
     height: float
     documents: list[str]
 
 class CellDiagnostic(RenderDiagnostic):
     chart: str | None
+    # Where the finding sits in the board (`charts.c.y`), the other places it names and the data column it is about; as the
+    # engine raised them.
+    path: str | None
+    related: list[DiagnosticRelated]
+    field: str | None
 
 class RenderedCell:
     svg: str
@@ -194,7 +227,7 @@ class Clock:
     ) -> None: ...  # RFC 3339
 
 class Host:
-    """Whether the host ships the page runtime, acts on the controls it draws, draws a flat export,
+    """Whether the host ships the page runtime, acts on the controls it draws,
     and what the board's template output budget has left."""
 
     def __init__(
@@ -202,7 +235,6 @@ class Host:
         *,
         page_runtime: bool,
         interactive_controls: bool,
-        flat_export: bool,
         template_output_bytes: int,
     ) -> None: ...
 
@@ -235,9 +267,11 @@ class QueryCut:
 
 class RunFacts:
     """What the host measured about one render. `truncations` is `{plan key: QueryCut}`; `chart_errors` is `{chart id: execute error}`;
-    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`;
+    `empty_filters` `{chart id: [(label, text)]}`; `automatic_links` `{chart id: link}`; `x_date_ranges` `{chart id: (start, end)}` ISO dates of the range a bar's x is proven filtered to;
     `images` / `image_failures` the project images the board's text writes and why the others failed;
+    `truncations` the queries the host cut, `{query name: {kept_row_count, reason, upstreams}}` in its order;
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
+    `query_errors` `{plan key: why the query failed}`, which a variable's options query reads; `listings` `{board id: TextListings}` what each board's `glob_boards` / `glob_folders` calls return, resolved against the directory its text was written in; `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
     `preset_windows` each daterange preset's `(start, end)` today; `geo` the geo sources the board's maps draw,
     `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence). A `PreparedBoard` draws each
     chart with its own `empty_filters` and `automatic_link`."""
@@ -252,6 +286,7 @@ class RunFacts:
         chart_errors: Mapping[str, Mapping[str, Any]],
         empty_filters: Mapping[str, list[tuple[str, str]]],
         automatic_links: Mapping[str, str],
+        x_date_ranges: Mapping[str, tuple[str, str]],
         fk_column_links: Mapping[str, Mapping[str, str]],
         variables: RunVariables,
         clock: Clock,
@@ -265,6 +300,8 @@ class RunFacts:
         geo: str,
         default_view: DefaultView,
         focused_item: int | None = None,
+        query_errors: Mapping[str, str] | None = None,
+        listings: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None: ...
 
 class PageBackground:
@@ -312,6 +349,10 @@ class BoardRequest:
 
 def board_stylesheet(emoji_mode: str) -> str: ...
 def render_board(request: BoardRequest, fonts: ShapedFonts) -> RenderedBoard: ...
+def bind_diagnostics(request: BoardRequest, fonts: ShapedFonts) -> list[CellDiagnostic]:
+    """The finished diagnostics the bind of `render_board`'s run raises, for a board the host does not draw with the engine."""
+    ...
+
 def render_documents(board: CompiledBoard, run: RunFacts, format: Format) -> str: ...
 
 class PreparedBoard:
@@ -347,7 +388,7 @@ class PreparedBoard:
 def load_rows(rows_json: str) -> Rows: ...
 def render_chart(
     rows: Rows, datasets: dict[str, Rows], layout_json: str
-) -> tuple[str, list[RenderDiagnostic], float | None]: ...
+) -> tuple[str, list[AnchoredDiagnostic], float | None, list[str]]: ...
 def pie_layout(
     rows: Rows, datasets: dict[str, Rows], layout_json: str
 ) -> tuple[str, float, float, float | None]: ...
@@ -356,7 +397,6 @@ def table_title_geometry(payload_json: str) -> tuple[float, float]: ...
 def font_loads() -> int: ...
 def geometry_decodes() -> int: ...
 def check_template(source: str) -> None: ...
-def split_line_gaps(runs: list[list[float]], extent: float) -> list[list[float]]: ...
 def fit_dash(dashes: list[float], length: float, closed: bool) -> list[float]: ...
 def fit_dash_pattern(pattern: str, length: float, closed: bool) -> str: ...
 def rect_perimeter(w: float, h: float, rx: float) -> float: ...
@@ -392,3 +432,4 @@ def retired_keys(
     tuple[list[str], str, list[str] | None, str | None]
 ]: ...  # type-state: explicit_any — a raw board mapping
 def retired_theme_renames() -> list[tuple[str, str]]: ...
+def theme_chrome_json(name: str) -> str: ...

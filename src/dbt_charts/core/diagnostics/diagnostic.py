@@ -90,7 +90,7 @@ class Diagnostic(BaseModel):
     query: str | None = None
     fields: dict[str, Any] = {}
     # Foreign text, local surfaces only; see DbtChartsError.detail. Distinct from the same-named
-    # fields["detail"] key (from_query_diagnostic.py), which is authored template text.
+    # fields["detail"] key (a query lint's detail), which is authored template text.
     detail: str | None = None
     # Secondary locations for a diagnostic about a relationship between two
     # authored spots. Populated at construction by the emitter that knows both
@@ -149,7 +149,7 @@ class Diagnostic(BaseModel):
 
         `level` is never passed here; it derives from `dc` via the computed
         field. Every emitter (warning detectors, DbtChartsError.to_diagnostic,
-        from_query_diagnostic) goes through this factory.
+        the engine's wire findings) goes through this factory.
         """
         return cls(
             code=dc.code,

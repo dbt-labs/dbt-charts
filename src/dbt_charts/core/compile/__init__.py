@@ -123,7 +123,6 @@ if TYPE_CHECKING:
         MetaLintConfig as MetaLintConfig,
         find_meta_files as find_meta_files,
         load_meta_file as load_meta_file,
-        resolve_meta_lint as resolve_meta_lint,
     )
     from dbt_charts.core.compile.sources.detection import (
         DB_INFO_MAP as DB_INFO_MAP,
@@ -219,7 +218,6 @@ _LAZY_ATTRS: dict[str, str] = {
     "MetaLintConfig": "dbt_charts.core.compile.parse.meta",
     "find_meta_files": "dbt_charts.core.compile.parse.meta",
     "load_meta_file": "dbt_charts.core.compile.parse.meta",
-    "resolve_meta_lint": "dbt_charts.core.compile.parse.meta",
     "DB_INFO_MAP": "dbt_charts.core.compile.sources.detection",
     "detect_database_type_from_registry": "dbt_charts.core.compile.sources.detection",
     "detect_dbt_connection_string": "dbt_charts.core.compile.sources.detection",
@@ -300,7 +298,6 @@ __all__ = [
     "MetaLintConfig",
     "find_meta_files",
     "load_meta_file",
-    "resolve_meta_lint",
     # Type guards
     "is_board",
     "is_sql_query",

@@ -25,7 +25,9 @@ use board_model::ids::ChartId;
 use color::Rgba;
 use d3rs::bin::{bin, vega_constant_extent, Thresholds};
 use diagnostic::{diag, refuse, Diagnostic};
-use model_core::SetLeaves;
+use board_model::style::axis::TextAlign;
+use board_model::style::font::LetterCase;
+use model_core::{Engine, SetLeaves};
 
 use crate::category_colors::series_colors;
 use crate::color_scale::{ContinuousColor, ScaleTarget};
@@ -71,10 +73,10 @@ fn refuse_unported(chart: &BarChart) -> Result<(), Diagnostic> {
     }
 }
 
-/// The leaves of the chart's own style the walks read: its axes, key, title, bar paint, band width and
+/// The leaves of the chart's own style the walks read: its axes (the shared `axis` and each one's own), key, title, bar paint, band width and
 /// corner radius. A histogram's own `style:` is written into `charts.bar` (`family_slots!`) while its marks
 /// and frame are read from `charts.histogram`, so any other leaf would draw with the theme's value.
-const OWN_WALKED: [&str; 7] = ["axis_x", "axis_y", "key", "title", "marks.bar.color", "marks.bar.band_width", "marks.bar.border.radius"];
+const OWN_WALKED: [&str; 8] = ["axis", "axis_x", "axis_y", "key", "title", "marks.bar.color", "marks.bar.band_width", "marks.bar.border.radius"];
 
 /// The leaf a `color:` series paints from: the chart's own categorical palette (its single-series ink paints
 /// no series of a colored chart).
@@ -252,7 +254,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     }
     let x_field = p.x_field;
     let x_format = axis_format(&p.x_ladder, p.formats())?;
-    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[x_field].into_iter().chain(color_field).collect::<Vec<_>>(), false)?;
+    let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     if dataset.rows.is_empty() {
         return Ok(no_data(placed.derive()?, placed.public_id, run, title, subtitle));
     }
@@ -287,7 +289,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let edges: Vec<f64> = bins.iter().map(|bin| bin.x0).chain([stop]).collect();
     // Production bakes no tick labels into a histogram's x axis: the edges are labeled from the axis slot's
     // format alone, every edge at one shared tier.
-    let x_labeling = cartesian::axis_labeling(&p.x_ladder, placed, "histogram", true, false, true, &x_format, false, None)?;
+    let x_labeling = cartesian::axis_labeling(&p.x_ladder, placed, "histogram", true, false, &x_format, false, None)?;
     let rungs = x_format.label_unbaked(&active_number_locale(), edges, &x_labeling, false)?;
     let x_extent = Extent::new(start, stop).map_err(bound::Invalid::within("histogram x extent"))?;
     let x_domain = ValueDomain {
@@ -317,11 +319,17 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         gutter: None,
     };
     let y_format = axis_format(&p.y_ladder, p.formats())?;
-    let y_labeling = cartesian::axis_labeling(&p.y_ladder, placed, "histogram", false, false, true, &y_format, true, None)?;
-    let (axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, Some(&y_domain), placed.scope, "histogram", true, false, false, false, true, false, false)?;
-    // Production aligns a labels block it authors on an axis with an authored domain by a law the plot box does not yet read.
-    if p.y_ladder.domain().is_some() && axis_styles.y.iter().any(|y| y.labels.as_ref().is_some_and(|labels| matches!(labels.align, model_core::Engine::Value(_)))) {
-        return Err(unsupported(refuse!("a histogram y axis with `labels.align` and an authored `scale.continuous.domain` is not supported")));
+    let y_labeling = cartesian::axis_labeling(&p.y_ladder, placed, "histogram", false, false, &y_format, true, None)?;
+    let (axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, Some(&y_domain), placed.scope, "histogram", true, false, false, true, false, false)?;
+    // `measure_axis_to_vl` bakes a measured `labelPadding` for an own-side `labels.align` over a concrete `labels.format` and an
+    // authored domain, which it reads before any data: the gutter is the cover ladder over that domain.
+    let mut y_estimate = None;
+    if let (Some((low, high)), Some(y)) = (p.y_ladder.domain(), axis_styles.y.first()) {
+        let own = if y.side == bound::Side::Left { TextAlign::Left } else { TextAlign::Right };
+        let measured = y.labels.as_ref().is_some_and(|labels| labels.align == Engine::Value(own) && labels.expr.is_none() && !matches!(labels.case, LetterCase::Upper | LetterCase::Lower)) && p.y_ladder.labels_format_authored();
+        if measured {
+            y_estimate = Some(Box::new(bound::GutterEstimate { rows: Extent::new(low.min(high), low.max(high)).map_err(bound::Invalid::within("histogram y extent"))?, format: None, unbaked: false, log_base: None, measured: true }));
+        }
     }
 
     let counts: Vec<f64> = bins.iter().map(|bin| bin.members.len() as f64).collect();
@@ -359,6 +367,12 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             _ => None,
                         })
                         .collect();
+                    // The query's declared format prints the color's legend and tooltip (`_color_column_format`).
+                    let color_format = p.color_format(board, field, &values.iter().flatten().copied().collect::<Vec<_>>())?;
+                    let painted = |v: f64, plain: Result<String, Diagnostic>| match &color_format {
+                        Some(format) => format.paint(&crate::formats::locale::active_number_locale(), v),
+                        None => plain,
+                    };
                     let extent = |values: &mut dyn Iterator<Item = f64>| values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
                     let kept = extent(&mut values.iter().zip(&xs).filter(|(_, x)| x.is_some_and(f64::is_finite)).filter_map(|(v, _)| *v));
                     match gradient {
@@ -369,14 +383,14 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             let target = ScaleTarget::of(gradient);
                             let scale = ContinuousColor::gradient(&target, all, kept, legend_drawn).map_err(Diagnostic::refused)?;
                             // A gradient's value prints through d3's default format (`quantitative_text`).
-                            let colored = continuous_color(&values, &xs, &scale, |v| d3_format("", v).map_err(diag::err_internal), &derived, title.clone(), placed.ink())?;
-                            let hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(all.map(|all| all.0)), target.max.or(all.map(|all| all.1)))).map(|problem| (field.to_string(), problem));
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, hinge_problem, ..colored }
+                            let colored = continuous_color(&values, &xs, &scale, |v| painted(v, d3_format("", v).map_err(diag::err_internal)), &derived, title.clone(), placed.ink())?;
+                            let hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(all.map(|all| all.0)), target.max.or(all.map(|all| all.1))), None).map(|problem| (field.to_string(), problem));
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, hinge_problem, ..colored }
                         }
                         None => {
                             let scale = ContinuousColor::blues(kept.0, kept.1);
-                            let colored = continuous_color(&values, &xs, &scale, |v| Ok(d3rs::js_math::js_number_string(v)), &derived, title.clone(), placed.ink())?;
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, ..colored }
+                            let colored = continuous_color(&values, &xs, &scale, |v| painted(v, Ok(d3rs::js_math::js_number_string(v))), &derived, title.clone(), placed.ink())?;
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, ..colored }
                         }
                     }
                 }
@@ -456,9 +470,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
 
     // Production raises a chart whose color draws no segment (a one-color scale, or only null colors) as one that
     // painted no marks (`ERR-CHART-PAINTED-NO-MARKS`), whose card width is a layout fact bind does not hold.
-    if colored.is_some() && datums.iter().all(|datum| !datum.defined) {
-        return Err(unsupported(refuse!("a histogram whose `color:` paints no segment is not supported")));
-    }
+    let paints_nothing = colored.is_some() && datums.iter().all(|datum| !datum.defined);
     let frame = Some(derived.frame.clone());
     let (series, legends, gradient, hinge_problem) = match colored {
         Some(colored) => (colored.series, colored.legend.into_iter().collect(), colored.gradient, colored.hinge_problem),
@@ -474,8 +486,9 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         orient: Orient::Vertical,
         x: Scale { kind: ScaleKind::Linear(cartesian::value_axis(x_domain, x_format, x_labeling, false)?), title: x_shown },
         panel_x: Vec::new(),
+        cell_axes: false,
         // A count axis bakes no ladder, so no tick label is composed into it.
-        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: None, labeling: y_labeling }), title: y_shown }],
+        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: y_estimate, labeling: y_labeling }), title: y_shown }],
         panels: Panels::Single,
         series,
         layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
@@ -494,7 +507,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         layer_gradients: Vec::new(),
         pattern: None,
         view: None,
-        mark_style: MarkStyle { points: None, bars: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open) }) },
+        mark_style: MarkStyle { points: None, bars: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
     })
     .map_err(bound::Invalid::within("histogram plot"))?;
     Ok(bound::Chart { title, subtitle, frame, family: Ok(bound::Family::Cartesian(bound::Cartesian::Plane(Box::new(plot)))) })

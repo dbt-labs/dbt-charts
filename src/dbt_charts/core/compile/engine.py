@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import date
 from string import Formatter
 from typing import TypedDict
@@ -18,6 +19,7 @@ from dbt_charts.core.compile.config import (
     get_project_cache_root,
     html_policy_pin,
 )
+from dbt_charts.core.compile.document import Document, parse_document
 from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.cache import CachePatch
 from dbt_charts.core.compile.models.source import (
@@ -232,6 +234,34 @@ def engine_compile_board(
     )
 
 
+def locate_diagnostics(
+    compiled: _engine.CompiledBoard, diagnostics: Iterable[Diagnostic]
+) -> None:
+    """Fill ``range`` in place on each diagnostic, and each related place, that names a
+    ``path`` and has none yet. A path that resolves nowhere leaves it ``None``."""
+    for d in diagnostics:
+        for target, query, fields in (
+            (d, d.query, d.fields),
+            *((rel, None, {}) for rel in d.related),
+        ):
+            if target.range is None and target.path is not None:
+                wire = compiled.locate(target.path, query, fields)
+                if wire is not None:
+                    target.range = SourceRange.model_validate(wire)
+
+
+def engine_document(board: BoardFile, project: Project) -> Document | None:
+    """The board document of *board*, or None when the engine refuses the board.
+
+    For a host drawing chrome around a board whose own render reports the refusal:
+    a refused board draws as an error page, so its chrome is the default's."""
+    try:
+        compiled = engine_compile_board(board, project)
+    except _engine.CompileError:
+        return None
+    return parse_document(compiled.document_json())
+
+
 def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
     """An engine finding as the `Diagnostic` `ValidateResult` carries.
 
@@ -252,6 +282,7 @@ def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
         "range": SourceRange.model_validate(wire["range"]) if "range" in wire else None,
         "related": tuple(RelatedLocation.model_validate(r) for r in wire["related"]),
         "hint": hint,
+        "field": wire.get("field"),
     }
     if isinstance(code, ErrorCode):
         # `detail` is foreign text: it rides `Diagnostic.detail`, never `fields`.
@@ -287,6 +318,8 @@ def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
         message=code.message_template.format(**params),
         fix=code.fix_template.format(**params),
         query=params.get("query_name"),
+        # The chart a per-chart `warnings_ignore` is matched against.
+        chart=params.get("chart_id"),
         fields={
             k: v
             for k, v in params.items()

@@ -11,7 +11,7 @@
 //!   turns a year or quarter grain ordinal), labeled by the same ladder.
 //! - **time part**: `time_unit: monthofyear` (...) is `timeUnit: month` on a
 //!   `time` scale over 2012, ticked by d3's ladder under the part's own text
-//!   (`temporal::time_part_ticks`).
+//!   (`layout::time_part::time_part_ticks`).
 //!
 //! Baked once per (date column, crowding width), then queried per candidate
 //! plot width by the fit and painted at the final one, either inside a single
@@ -28,7 +28,8 @@ use crate::families::line::{bare_label_anchor, bare_label_layout, flush_anchor_p
 use crate::families::subday::SubdaySource;
 use ::layout::plot::time_axis::ClockPlan;
 use ::layout::time_labels::{build_all_temporal_labels, interval_axis, IntervalAxis, generic_layout, build_temporal_labels, none_tick_labels, TemporalLabel};
-use crate::families::temporal::{authored_tick_count, authored_tick_interval, bare_temporal_ticks, part_band_texts, time_part_ticks, interval_labels_allowed, labels_unpinned, interval_tick_days, interval_tick_labels, ResolvedVegaLabels, resolve_vega_x_labels, time_unit_specifier, with_edge_point_labels, BareTick};
+use ::layout::time_part::{part_band_texts, time_part_ticks};
+use crate::families::temporal::{authored_tick_count, authored_tick_interval, bare_temporal_ticks, interval_labels_allowed, labels_unpinned, interval_tick_days, interval_tick_labels, ResolvedVegaLabels, resolve_vega_x_labels, time_unit_specifier, with_edge_point_labels, BareTick};
 use ::bind::temporal::{complete_buckets, parse_authored_time_unit};
 use layout::time_ladder::{native_tick_interval, AuthoredTickCadence};
 use ::bind::temporal::{TimePart, TimeUnit};
@@ -614,7 +615,7 @@ impl TemporalXAxis {
         let edge_allowed = labels_unpinned(labels_cfg, cadence.is_some());
         let interval_allowed = interval_labels_allowed(labels_cfg, cadence.is_some(), authored.is_some());
         if let Some(part) = part {
-            let texts = part_band_texts(&col_ladder, part, labels_cfg.time_unit.as_deref(), authored)
+            let texts = part_band_texts(&col_ladder, part, ::layout::time_part::named_label_unit(labels_cfg.time_unit.as_deref())?, authored)
                 .map_err(|e| format!("scatter: {e}"))?;
             let gap = measure(" ")?;
             let widths = texts.iter().map(|t| measure(t).map(|w| w + gap)).collect::<Result<Vec<_>, _>>()?;

@@ -253,42 +253,6 @@ rows:
     assert any("WARN-PIE-TOO-MANY-SEGMENT" in e.message for e in result.errors)
 
 
-def test_query_ignore_suppresses_reaggregation() -> None:
-    """queries.<name>.ignore: actually suppresses a query-domain diagnostic.
-
-    Chart-scoped `warnings_ignore` can never reach query-domain codes like
-    WARN-REAGGREGATION (they never carry a chart id), so this is where an
-    author must suppress them instead."""
-    from dbt_charts.core.compile.compiler import validate_compiled_queries
-
-    board_yaml = """
-title: Test
-charts:
-  c:
-    query: q
-    type: bar
-    x: category
-    y: value
-queries:
-  q:
-    sql: >-
-      SELECT category, AVG(total) AS value
-      FROM (SELECT category, SUM(amount) AS total FROM orders GROUP BY category) s
-      GROUP BY category
-    source: test_source
-    ignore:
-      - WARN-REAGGREGATION
-rows:
-  - c
-"""
-    result = compile(board_yaml)
-    assert result.success
-    validate_compiled_queries(result)
-
-    assert not any(w.code == "WARN-REAGGREGATION" for w in result.warnings)
-    assert any(w.code == "WARN-REAGGREGATION" for w in result.suppressed_warnings)
-
-
 # ---------------------------------------------------------------------------
 # render() integration: ignore_codes parameter (CLI seam)
 # ---------------------------------------------------------------------------
@@ -525,7 +489,7 @@ def test_get_project_warnings_ignore_rejects_non_string_entries(
 # fake detector, not because that code is realistically chart-suppressible in
 # production — they're proving the per-chart suppression mechanics work for any
 # diagnostic that actually carries a chart id. A *query*-domain code (e.g.
-# WARN-REAGGREGATION) would be wrong here: `from_query_diagnostic` never sets a
+# WARN-REAGGREGATION) would be wrong here: a query lint never sets a
 # chart id (a query can back more than one chart), so chart-scoped
 # `warnings_ignore` can never match it — see
 # test_chart_warnings_ignore_rejects_query_domain_code below.
@@ -646,7 +610,7 @@ def test_chart_warnings_ignore_rejects_query_domain_code() -> None:
     """A query-domain code (WARN-REAGGREGATION) in a chart's warnings_ignore:
     fails compile with an actionable message, instead of silently no-oping.
 
-    Query-lint diagnostics (`from_query_diagnostic`) never carry a chart id —
+    Query-lint diagnostics never carry a chart id —
     a query can back more than one chart — so chart-scoped suppression can
     never match one of these codes; without this guard the author sees a
     clean compile and an unsuppressed warning (FR-79)."""

@@ -1,0 +1,16 @@
+{
+ "a huge total font": [],
+ "a small total": [],
+ "a smaller total": [],
+ "a total too wide for the hole": [
+  {
+   "chart": "donut",
+   "field": "format",
+   "fields": {},
+   "fix": "Use a compacting number format (e.g. `format: number`) to shorten the total, or enlarge whichever slot dimension is smaller so the hole diameter increases.",
+   "message": "Donut chart 'donut': center total '113,136' is 63.0px wide but the hole is only 51.8px across (slot 96\u00d7268px).",
+   "path": "charts.donut.style.total.value.format"
+  }
+ ],
+ "a wide card": []
+}

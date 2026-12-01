@@ -89,7 +89,6 @@ def test_prose_never_paints_past_the_viewport_that_clips_it(theme: str) -> None:
             text_style=resolved.text,
             base_dir=None,
             error_collector=None,
-            painted_canvas=None,
             plan=full_width_plan(resolved, width),
         )
         width_match = _SVG_WIDTH.search(svg)

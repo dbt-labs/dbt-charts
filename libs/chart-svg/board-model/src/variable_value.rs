@@ -171,7 +171,11 @@ impl Atom {
             Self::Text(text) | Self::Date(text) => Value::String(text.clone()),
             Self::Int(number) => Value::from(*number),
             Self::Float(number) if number.is_finite() => Value::from(*number),
-            Self::Float(number) => return Err(format!("a variable holding {number} has no plain JSON value")),
+            Self::Float(number) => {
+                return Err(format!(
+                    "a variable holding {number} has no plain JSON value"
+                ))
+            }
             Self::Bool(flag) => Value::Bool(*flag),
         })
     }
@@ -185,7 +189,9 @@ impl VariableValue {
         Ok(match self {
             Self::Unset => Value::Null,
             Self::One(atom) => atom.plain()?,
-            Self::Multiselect(members) => Value::Array(members.iter().map(slot).collect::<Result<_, _>>()?),
+            Self::Multiselect(members) => {
+                Value::Array(members.iter().map(slot).collect::<Result<_, _>>()?)
+            }
             Self::Daterange { start, end } => Value::Array(vec![slot(start)?, slot(end)?]),
             Self::EmptyRange => Value::Array(Vec::new()),
         })

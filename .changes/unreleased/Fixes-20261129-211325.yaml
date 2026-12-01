@@ -1,3 +1,0 @@
-kind: Fixes
-body: A line chart whose authored y domain stops short of zero no longer draws a stray zero rule above its plot.
-time: 2026-11-29T21:13:25.382609817Z

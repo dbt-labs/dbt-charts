@@ -1,4 +1,4 @@
-//! Python's query lints (`validate_compiled_queries`): the host's [`QueryFinding`]s of each
+//! The query lints: the host's [`QueryFinding`]s of each
 //! authored SQL query, as the query warnings `dct validate` reports. The findings need a parse
 //! tree and come from the host; what compile owns is which queries are linted and, for a date
 //! turned into text, which columns some chart uses as its x. A query's own suppression set, its
@@ -100,7 +100,7 @@ fn text<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     map.get(key).and_then(Value::as_str)
 }
 
-/// `_x_columns_by_query`: the lowercased columns each query supplies as the x of a placed chart
+/// The lowercased columns each query supplies as the x of a placed chart
 /// or layer, by the query's id as printed.
 fn x_columns(
     patch: &Patch,
@@ -257,6 +257,13 @@ fn warning(name: &str, f: &QueryFinding) -> Diagnostic {
     d
 }
 
+/// The query warnings the lints raise, and the ones a query's suppression set held back.
+#[derive(Debug, Default)]
+pub struct QueryLints {
+    pub reported: Vec<Diagnostic>,
+    pub suppressed: Vec<Diagnostic>,
+}
+
 /// The query warnings of every authored SQL query the lints reach, in declaration order: a query
 /// that did not parse or reads a variable (its SQL is a template until render) and a synthetic
 /// one are skipped, as is a finding below warning severity.
@@ -266,9 +273,9 @@ pub fn query_lints(
     placed: &BTreeMap<ItemId, String>,
     queries: &BTreeMap<QueryId, QueryFacts>,
     meta: &MetaLint,
-) -> Vec<Diagnostic> {
+) -> QueryLints {
     let x = x_columns(patch, placed, queries);
-    let mut out = Vec::new();
+    let mut out = QueryLints::default();
     for key in patch.body.queries.keys() {
         if key.starts_with('_') || key.starts_with('@') {
             continue;
@@ -301,11 +308,13 @@ pub fn query_lints(
                 FindingKind::Reaggregation => codes::WARN_REAGGREGATION.id,
                 FindingKind::DateAsText { .. } => codes::WARN_DATE_AS_TEXT.id,
             };
-            if ignored.contains("*") || ignored.contains(code) {
+            if !matches!(f.severity.as_str(), "error" | "warning") {
                 continue;
             }
-            if matches!(f.severity.as_str(), "error" | "warning") {
-                out.push(warning(key, f));
+            if ignored.contains("*") || ignored.contains(code) {
+                out.suppressed.push(warning(key, f));
+            } else {
+                out.reported.push(warning(key, f));
             }
         }
     }

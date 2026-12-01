@@ -1,3 +1,0 @@
-kind: Fixes
-body: "A scatter's color-split line layer on its own axis draws as it did before the render engine took over."
-time: 2026-11-29T20:59:24.284796052Z

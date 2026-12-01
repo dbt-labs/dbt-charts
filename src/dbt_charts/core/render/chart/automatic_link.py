@@ -69,12 +69,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Set as AbstractSet
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from dbt_charts.core.compile.models.chart.normalized import TableChart, _BaseChartFields
+from dbt_charts.core.compile.document import parse_document
+from dbt_charts.core.compile.host_facts import parse_host_facts
+from dbt_charts.core.compile.models.chart.normalized import _BaseChartFields
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.render.chart.sql_grain import (
     build_col_output_alias_map,
@@ -84,11 +86,16 @@ from dbt_charts.core.render.chart.sql_grain import (
 )
 
 if TYPE_CHECKING:
+    from dbt_charts import _engine
+    from dbt_charts.core.compile.host_facts import HostQuery
     from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
     from dbt_charts.core.compile.models.chart.normalized import Chart
     from dbt_charts.core.compile.models.query.normalized import AnyQuery
+    from dbt_charts.core.compile.resolve.chart._chart_rows import ChartRows
+    from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
     from dbt_charts.core.execute.link_schema import LinkSchemaReader
     from dbt_charts.core.execute.plan import ExecContext
+    from dbt_charts.core.execute.query_plan import QueryPlan
     from dbt_charts.core.execute.query_results import DrawnResults
 
 # Per-render-pass set of declared variable names (from board.variable_registry).
@@ -222,8 +229,67 @@ def _extract_single_base_table(
     return schema_name, table_name
 
 
+@dataclass(frozen=True)
+class LinkQuery:
+    """What the link lookups read of a query: its source and, for a SQL query, its text, or for a
+    schema query the relation it inspects. A host fact builds one without a compiled query."""
+
+    source: str | None
+    sql: str | None = None
+    schema_name: str | None = None
+    table: str | None = None
+
+
+def link_query(query: AnyQuery | LinkQuery) -> LinkQuery | None:
+    """*query* as the lookups read it; None for a query that is neither SQL nor schema."""
+    from dbt_charts.core.compile.models.query.normalized import (  # noqa: PLC0415
+        is_schema_query,
+        is_sql_query,
+    )
+
+    if isinstance(query, LinkQuery):
+        return query
+    if is_sql_query(query):
+        return LinkQuery(query.source, sql=query.sql)
+    if is_schema_query(query):
+        return LinkQuery(query.source, schema_name=query.schema_name, table=query.table)
+    return None
+
+
+def host_link_query(query: HostQuery) -> LinkQuery:
+    """A query the compile's host facts describe, as the lookups read it."""
+    if query["type"] == "sql":
+        return LinkQuery(query["source"], sql=query["sql"])
+    if query["type"] == "schema":
+        return LinkQuery(
+            query["source"], schema_name=query["schema"], table=query["table"]
+        )
+    return LinkQuery(query["source"])
+
+
+def table_fk_targets(
+    plan: QueryPlan, compiled: _engine.CompiledBoard
+) -> list[tuple[str, str, LinkQuery]]:
+    """Each drawn table chart that takes foreign-key drill links, as (chart id, its query's
+    name, its query): none unless the board sets `links.auto`. The plan's charts are the drawn
+    ones: a hidden tab or item is not in it."""
+    facts = parse_host_facts(compiled.host_facts_json())
+    if not facts["links_auto"]:
+        return []
+    families = {
+        c["id"]: c["type"] for c in parse_document(compiled.document_json())["charts"]
+    }
+    targets = []
+    for chart, reads in plan["chart_queries"].items():
+        if families[chart] != "table" or reads["query"] is None:
+            continue
+        query = facts["queries"][reads["query"]]
+        targets.append((chart, query["name"], host_link_query(query)))
+    return targets
+
+
 def _loc_for_query(
-    query: AnyQuery,
+    query: AnyQuery | LinkQuery,
     schema: LinkSchemaReader,
 ) -> tuple[str, str, str] | tuple[()]:
     """Combined location resolver: CTE/plain then FK-proven JOIN.
@@ -244,24 +310,21 @@ def _loc_for_query(
     loc = source_schema_table(query, schema, require_row_grain=True)
     if loc:
         return loc
-    from dbt_charts.core.compile.models.query.normalized import (  # noqa: PLC0415
-        is_sql_query,
-    )
-
-    if not (is_sql_query(query) and query.source):
+    target = link_query(query)
+    if target is None or target.sql is None or not target.source:
         return _BAIL
-    tree = parse_sql(query.sql, schema.dialect_of(query.source))
+    tree = parse_sql(target.sql, schema.dialect_of(target.source))
     if tree is None:
         return _BAIL
-    result = resolve_join_spine(tree, partial(schema.fk_edges_of, query.source))
+    result = resolve_join_spine(tree, partial(schema.fk_edges_of, target.source))
     if not result:
         return _BAIL
     schema_name, table = result
-    return query.source, schema_name, table
+    return target.source, schema_name, table
 
 
 def source_schema_table(
-    query: AnyQuery,
+    query: AnyQuery | LinkQuery,
     schema: LinkSchemaReader,
     require_row_grain: bool = True,
 ) -> tuple[str, str, str] | tuple[()]:
@@ -280,36 +343,30 @@ def source_schema_table(
         schema: The planned schema, which names the source's dialect.
         require_row_grain: Enforce row-grain; enables CTE resolution.
     """
-    from dbt_charts.core.compile.models.query.normalized import (
-        is_schema_query,
-        is_sql_query,
+    target = link_query(query)
+    if target is None:
+        return _BAIL
+    if target.sql is None:
+        if not target.source or not target.schema_name or not target.table:
+            return _BAIL
+        return target.source, target.schema_name, target.table
+
+    if not target.source:
+        return _BAIL
+    result = _extract_single_base_table(
+        target.sql,
+        schema.dialect_of(target.source),
+        require_row_grain=require_row_grain,
     )
-
-    if is_schema_query(query):
-        if not query.source or not query.schema_name or not query.table:
-            return _BAIL
-        return query.source, query.schema_name, query.table
-
-    if is_sql_query(query):
-        raw_source = query.source
-        if not raw_source:
-            return _BAIL
-        result = _extract_single_base_table(
-            query.sql,
-            schema.dialect_of(raw_source),
-            require_row_grain=require_row_grain,
-        )
-        if not result:
-            return _BAIL
-        schema_name, table = result
-        return raw_source, schema_name, table
-
-    return _BAIL
+    if not result:
+        return _BAIL
+    schema_name, table = result
+    return target.source, schema_name, table
 
 
 def fetch_column_rows_for_link(
     schema: LinkSchemaReader,
-    query: AnyQuery,
+    query: AnyQuery | LinkQuery,
 ) -> list[dict[str, str]]:
     """Return column metadata rows for auto-link key selection, or [] on bail.
 
@@ -568,6 +625,32 @@ def _table_row_detail_link(chart_query: AnyQuery, schema: LinkSchemaReader) -> s
     )
 
 
+def automatic_link_candidate(
+    chart: Chart,
+    data: ChartRows,
+    results: ResolveDataProvider,
+) -> str | None:
+    """The auto-link template the board's `links.auto` gives ``chart`` over ``data``, or None.
+
+    The chart's own `link:` is not read here: an authored one (or `false`) wins over this.
+    """
+    from dbt_charts.core.compile.resolve import (  # noqa: PLC0415
+        automatic_link_excludes_x,
+        should_synthesize_automatic_link,
+    )
+
+    if not should_synthesize_automatic_link(chart, data, results.board.links.auto):
+        return None
+    return (
+        synthesize_automatic_link(
+            chart,
+            results.link_schema,
+            exclude_x=automatic_link_excludes_x(chart, data),
+        )
+        or None
+    )
+
+
 def synthesize_automatic_link(
     chart: Chart,
     schema: LinkSchemaReader,
@@ -634,7 +717,7 @@ def synthesize_automatic_link(
 
 
 def fk_column_links(
-    query: AnyQuery,
+    query: AnyQuery | LinkQuery,
     schema: LinkSchemaReader,
 ) -> dict[str, str]:
     """The planned FK edges (dbt manifest + super-schema) as per-column links.
@@ -665,14 +748,11 @@ def fk_column_links(
     Returns:
         A dict mapping FK column name → FK drill link template string.
     """
-    from dbt_charts.core.compile.models.query.normalized import (  # noqa: PLC0415
-        is_sql_query,
-    )
-
-    if is_sql_query(query):
+    target = link_query(query)
+    if target is not None and target.sql is not None:
         from sqlglot import exp  # noqa: PLC0415
 
-        tree = parse_sql(query.sql, None)
+        tree = parse_sql(target.sql, None)
         # Only the CTE case needs an explicit check here: source_schema_table
         # (called below, require_row_grain=True) resolves some CTE shapes via
         # resolve_cte_spine, which is exactly the widening this function must
@@ -719,7 +799,6 @@ def with_link_schema(
         automatic_link_excludes_x,
         bind_channels,
         columns_of,
-        should_fetch_table_fk_links,
         should_synthesize_automatic_link,
     )
     from dbt_charts.core.execute.link_schema import LinkProbe  # noqa: PLC0415
@@ -741,12 +820,16 @@ def with_link_schema(
                 synthesize_automatic_link(
                     chart, probe, exclude_x=automatic_link_excludes_x(chart, data)
                 )
-            if should_fetch_table_fk_links(chart, links_auto):
-                assert isinstance(chart, TableChart)
-                query = chart.query
-                assert query is not None
-                if fk_column_links(query, probe):
-                    fetch_column_rows_for_link(probe, query)
+        except DbtChartsError:
+            continue
+    for _, name, query in table_fk_targets(ctx.plan, ctx.compiled):
+        try:
+            results.execute_query(name, variables)
+        except Exception:  # noqa: BLE001 — a backend may raise anything; resolve reports that chart's failure
+            continue
+        try:
+            if fk_column_links(query, probe):
+                fetch_column_rows_for_link(probe, query)
         except DbtChartsError:
             continue
     return replace(results, planned_links=probe.freeze())

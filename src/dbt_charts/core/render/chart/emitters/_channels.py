@@ -5,9 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from datetime import date
-from typing import Any
+from typing import Any, Protocol
 
-from dbt_charts.core.compile.models.chart.resolved import ResolvedStyleChannel
 from dbt_charts.core.compile.models.style.resolved import (
     ResolvedAxisStyle,
 )
@@ -343,8 +342,18 @@ def gap_fill_ordinal_time_per_panel(
     return filled_rows, x_authored_temporal
 
 
+class _BoundChannel(Protocol):
+    """What a series check reads of a channel, whether resolved or exported as facts."""
+
+    @property
+    def mode(self) -> str: ...
+
+    @property
+    def data_field(self) -> str | None: ...
+
+
 def categorical_color_encoding(
-    color_ch: ResolvedStyleChannel | None, enc_type: str | None
+    color_ch: _BoundChannel | None, enc_type: str | None
 ) -> bool:
     """True when a color encoding is a categorical series worth resolving
     ``legend.values`` against -- a series-mode channel, a nominal or

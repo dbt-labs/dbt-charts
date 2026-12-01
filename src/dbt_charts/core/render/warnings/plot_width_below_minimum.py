@@ -1,39 +1,27 @@
 """Detector: WARN_PLOT_WIDTH_BELOW_MINIMUM — see its `doc` in
 core/diagnostics/codes_render.py for what this fires on.
 
-Unlike the height floor's detector, this one carries no resolve-time bake:
-the fact ("the column block already claims most of the card's width") only
-exists once the column block's own font-measured width is known, which
-needs the executed query's rows — a render concern
-(``render/chart/plot_width_floor_record.py``'s ContextVar sink), not
-something `Resolved*` can carry. See that module's docstring for why the
-sink is opened at both the sizing pass and the main render pass.
+The fact ("the column block already claims most of the card's width") exists
+only once the column block's own font-measured width is known, which needs the
+executed query's rows. The engine measures it where it lays the strip out and
+raises one warning per chart, carrying every number the message names.
 """
 
 from __future__ import annotations
 
 from dbt_charts.core.diagnostics import WARN_PLOT_WIDTH_BELOW_MINIMUM, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
     """Return one Diagnostic per chart whose support_table column block
     already claims most of the card's width."""
-    warnings: list[Diagnostic] = []
-
-    for chart_id, share in ctx.plot_width_share_warnings.items():
-        warnings.append(
-            Diagnostic.from_code(
-                WARN_PLOT_WIDTH_BELOW_MINIMUM,
-                chart=chart_id,
-                message=WARN_PLOT_WIDTH_BELOW_MINIMUM.message_template.format(
-                    chart_id=chart_id,
-                    block_width=share.column_block_width_px,
-                    card_width=share.card_width_px,
-                    plot_width=share.plot_width_px,
-                ),
-                fix=WARN_PLOT_WIDTH_BELOW_MINIMUM.fix_template,
-            )
+    return [
+        Diagnostic.from_code(
+            WARN_PLOT_WIDTH_BELOW_MINIMUM,
+            chart=chart_id,
+            message=WARN_PLOT_WIDTH_BELOW_MINIMUM.message_template.format(**params),
+            fix=WARN_PLOT_WIDTH_BELOW_MINIMUM.fix_template,
         )
-
-    return warnings
+        for chart_id, params in engine_warnings(ctx, WARN_PLOT_WIDTH_BELOW_MINIMUM)
+    ]

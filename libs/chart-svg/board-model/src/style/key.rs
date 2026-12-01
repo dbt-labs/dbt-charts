@@ -1,10 +1,10 @@
 //! `style/theme/key.py`: how a chart names its series, in a legend or on the chart itself.
 
 use crate::chart::annotation::AnchorScalar;
+use crate::rule::Auto;
 use crate::string_enum;
 use crate::style::legend::{LegendStyle, PieLegendStyle};
 use crate::style::marks::SeriesLabelFontStyle;
-use crate::rule::Auto;
 use indexmap::IndexMap;
 use model_core::Engine;
 use model_derive::Model;

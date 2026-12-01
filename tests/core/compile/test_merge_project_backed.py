@@ -230,21 +230,3 @@ def test_merged_patch_cycle_detection_via_relpath() -> None:
 
     with pytest.raises(CompilationError, match="[Cc]ircular"):
         merged_patch(board_node, board_file, project.directory("."), None)
-
-
-def test_resolve_meta_lint_in_memory() -> None:
-    """resolve_meta_lint works on an in-memory project (no disk I/O)."""
-    from dbt_charts.core.compile.parse.meta import resolve_meta_lint
-
-    files = {
-        "charts/meta.yml": "lint:\n  ignore:\n    - WARN-REAGGREGATION\n",
-        "charts/sub/meta.yml": "lint:\n  ignore:\n    - WARN-REAGGREGATION\n",
-        "charts/sub/board.yaml": "title: T\n",
-    }
-    project = InMemoryProject(files)
-    board_file = project.path("charts/sub/board.yaml")
-
-    result = resolve_meta_lint(board_file, project.directory("."))
-    assert result is not None
-    assert "WARN-REAGGREGATION" in result.ignore
-    assert "WARN-REAGGREGATION" in result.ignore

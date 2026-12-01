@@ -4,7 +4,7 @@ Stage: RENDER
 Purpose: Render board structures (root and nested) to SVG.
 
 This module handles:
-- Root board SVG rendering (render_board_svg)
+- Root board SVG rendering (engine_board_svg, legacy_board_svg)
 - Nested board SVG rendering (render_nested_board)
 
 Dependencies:
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 
 from dbt_charts.core.compile.models.board.normalized import (
     NO_TITLE_SHIFT,
+    Board,
     ProsePlan,
     TitleShift,
     VariableValues,
@@ -42,7 +45,10 @@ from dbt_charts.core.compile.models.style.resolved import (
 )
 from dbt_charts.core.compile.sizing import FOOTER_BRAND_WORD_RE, footer_text_width
 from dbt_charts.core.compile.template.daterange import board_clock
-from dbt_charts.core.execute.chart_data_provider import ChartDataProvider
+from dbt_charts.core.execute.chart_data_provider import (
+    ChartDataProvider,
+    ResolveDataProvider,
+)
 from dbt_charts.core.font_measure import (
     get_font_measurer,
     get_weighted_font_measurer,
@@ -89,7 +95,8 @@ from dbt_charts.core.render.variables_strip import (
 from dbt_charts.core.text.format_d3 import portable_strftime
 
 __all__ = [
-    "render_board_svg",
+    "engine_board_svg",
+    "legacy_board_svg",
     "render_nested_board",
 ]
 
@@ -614,27 +621,14 @@ def _render_text_svg(
     base_dir: str | None,
     error_collector: list[Diagnostic] | None,
     allow_raw_html: bool = False,
-    path: str | None = None,
-    *,
-    painted_canvas: str | None,
 ) -> tuple[str, float]:
     """Render markdown text with Jinja resolution and board-link rewriting.
 
     Returns (svg_string, height). Images resolve against *base_dir*, the
     directory of the text's file.
 
-    ``painted_canvas`` is the background this text actually paints on: this
-    item's own resolved ``style.background`` composited over its ancestors',
-    all the way to the board (``composite_over_canvas``, computed by the
-    caller).
-
-    Renders before checking contrast: an invalid ``style.fonts.heading.sizes``
-    (not exactly 6 entries) is caught inside ``render_prose_svg`` with a clear
-    message, and the contrast check must never run first and raise its own,
-    less legible error on the same bad input.
     """
     from dbt_charts.core.render.board_links import get_link_context, rewrite_board_links
-    from dbt_charts.core.render.contrast_warning import check_markdown_contrast
 
     resolved = resolve_display_text_from_provider(
         text, variables, resolved_style=resolved_style, base_dir=base_dir
@@ -650,12 +644,6 @@ def _render_text_svg(
         base_dir,
         error_collector,
         allow_raw_html,
-    )
-    check_markdown_contrast(
-        resolved,
-        resolved_style,
-        painted_canvas,
-        path=path,
     )
     return result
 
@@ -1073,9 +1061,37 @@ def stalest_cache_hit(results: ChartDataProvider) -> datetime | None:
     return min(hits) if hits else None
 
 
-def render_board_svg(
+def engine_board_svg(
+    compiled: Board,
+    results: ResolveDataProvider,
+    variables: VariableValues,
+    background: str | None,
+    grid: bool,
+    margins: bool,
+    embed_fonts: bool,
+    error_collector: list[Diagnostic] | None,
+) -> str | None:
+    """The board as the engine draws it from the compiled model, or None when the engine
+    refuses it (or the `legacy` mode is on) and `legacy_board_svg` draws it instead. A
+    chart's data error is that chart's card in the SVG, and its diagnostic goes to
+    `error_collector`."""
+    with _board_scopes(compiled, results):
+        return draw_board_svg(
+            compiled,
+            results,
+            variables,
+            background,
+            grid,
+            margins,
+            embed_fonts,
+            stalest_cache_hit(results),
+            error_collector,
+        )
+
+
+def legacy_board_svg(
     board: ResolvedBoard,
-    results: ChartDataProvider,
+    results: ResolveDataProvider,
     variables: VariableValues,
     background: str | None,
     grid: bool = False,
@@ -1085,6 +1101,25 @@ def render_board_svg(
     error_collector: list[Diagnostic] | None = None,
     embed_fonts: bool = False,
 ) -> str:
+    """The board as the current renderer draws it from the resolved board."""
+    with _board_scopes(board, results):
+        return _render_board_svg(
+            board,
+            results,
+            variables,
+            background,
+            grid,
+            render_cache=render_cache,
+            margins=margins,
+            error_collector=error_collector,
+            embed_fonts=embed_fonts,
+        )
+
+
+@contextmanager
+def _board_scopes(
+    board: Board | ResolvedBoard, results: ResolveDataProvider
+) -> Generator[None]:
     with (
         regional_scope(
             board.regional.format_locale,
@@ -1097,29 +1132,7 @@ def render_board_svg(
         board_clock(board.clock(results.rendered_at)),
         placements(),
     ):
-        engine_svg = draw_board_svg(
-            board,
-            variables,
-            background,
-            grid,
-            margins,
-            embed_fonts,
-            stalest_cache_hit(results),
-            error_collector,
-        )
-        if engine_svg is not None:
-            return engine_svg
-        return _render_board_svg(
-            board,
-            results,
-            variables,
-            background,
-            grid,
-            render_cache=render_cache,
-            margins=margins,
-            error_collector=error_collector,
-            embed_fonts=embed_fonts,
-        )
+        yield
 
 
 def _render_board_svg(
@@ -1180,14 +1193,9 @@ def _render_board_svg(
     board_background = resolved_style.background
     # The root board has no ancestor, so its own background IS the painted
     # canvas everything inside it starts from.
-    from dbt_charts.core.render.contrast_warning import (
-        check_ink_contrast,
-        composite_over_canvas,
-    )
+    from dbt_charts.core.render.contrast_warning import composite_over_canvas
 
     painted_canvas = composite_over_canvas(resolved_style.background, None)
-    if resolved_style.draws_in_ink:
-        check_ink_contrast(resolved_style.ink, painted_canvas)
     # Board config is baked into ResolvedBoard, so no config lookup here. These are
     # None only on nested boards, which render through render_nested_board; on the
     # root path build_resolved_board sets all three unconditionally. Falling back
@@ -1300,8 +1308,6 @@ def _render_board_svg(
                 error_collector=error_collector,
                 plan=board.prose_plan,
                 allow_raw_html=board.html_policy == "trusted-raw",
-                path="text",
-                painted_canvas=painted_canvas,
             )
 
         page_title = (
@@ -1364,7 +1370,7 @@ def _render_board_svg(
     # chart reachable from here (table pagination today) can read the current
     # page off current_board_variables() without a variables= parameter
     # threaded down through every render_resolved_chart call site. Opening it
-    # here covers every caller of render_board_svg.
+    # here covers every caller of legacy_board_svg.
     with (
         board_variables(variables),
         variable_options(linked_variable_options(board, results, variables)),
@@ -1652,10 +1658,7 @@ def render_nested_board(
     Returns:
         (svg_string, actual_height) — actual_height is derived from rendered content.
     """
-    from dbt_charts.core.render.contrast_warning import (
-        check_ink_contrast,
-        composite_over_canvas,
-    )
+    from dbt_charts.core.render.contrast_warning import composite_over_canvas
 
     resolved_style = board.style  # ResolvedBoard.style is the ResolvedStyle
     # style.background is CSS background-color: not inherited -- an
@@ -1664,8 +1667,6 @@ def render_nested_board(
     # every board scope gets its own resolve, never a verbatim reused
     # object), so this can composite unconditionally.
     own_canvas = composite_over_canvas(resolved_style.background, painted_canvas)
-    if resolved_style.draws_in_ink:
-        check_ink_contrast(resolved_style.ink, own_canvas)
 
     gap = resolved_style.gap if resolved_style.gap is not None else 0.0
     ep = _effective_padding(resolved_style)
@@ -1756,8 +1757,6 @@ def render_nested_board(
             error_collector=error_collector,
             plan=board.prose_plan,
             allow_raw_html=board.html_policy == "trusted-raw",
-            path=source_path or None,
-            painted_canvas=own_canvas,
         )
 
     # Read-only strip for this nested board's local variables, plus its control

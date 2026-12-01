@@ -79,30 +79,6 @@ def ships_page_runtime() -> bool:
     return _INTERACTIVE.get() or _PAGE_RUNTIME.get()
 
 
-_FLAT_EXPORT: ContextVar[bool] = ContextVar("dct_flat_export", default=False)
-
-
-@contextmanager
-def flat_export(enabled: bool) -> Generator[None]:
-    """Draw every table to fit its slot, for one render to an image or PDF.
-
-    A picture cannot scroll, so a table that would scroll sideways
-    (`column_layout.overflow: scroll`) would hide its columns past the slot's
-    edge. Under this scope every table squeezes to fit instead, frozen
-    columns dropped with the scrolling they belong to.
-    """
-    token = _FLAT_EXPORT.set(enabled)
-    try:
-        yield
-    finally:
-        _FLAT_EXPORT.reset(token)
-
-
-def is_flat_export() -> bool:
-    """True while a render is being done for an image or a PDF."""
-    return _FLAT_EXPORT.get()
-
-
 # The words the controls and table runtimes (variables.js, table_runtime.js)
 # print themselves, keyed by the last segment of their catalog id: the page
 # cannot fetch the catalog, so the strip carries this slice and the engine
@@ -224,7 +200,8 @@ def page_runtime_source() -> str:
     engineering notes with no audience once the runtime is shipped. Cached: a
     packaged asset can't change under a running process.
     """
-    # The calendar before both of its users, the table and date controls.
+    # The calendar before both of its users, the table and date controls. Table
+    # scroll before the table runtime: its picture step must run first.
     return "\n".join(
         [
             _read_script("controls_english.js"),

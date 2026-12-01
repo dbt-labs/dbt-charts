@@ -1,3 +1,0 @@
-kind: Fixes
-body: A low-contrast warning on text inside a translucent container names the canvas it is painted on, counting the container's fill once.
-time: 2026-11-29T14:11:18.107517205Z

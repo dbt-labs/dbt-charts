@@ -53,9 +53,9 @@ impl<'a> Estimate<'a> {
         Ok(Self { height, content: height.sizing.content_height(width)?, card_padding })
     }
 
-    /// `WARN-PLOT-HEIGHT-BELOW-MINIMUM` where the plot, once its legend (`top`, charged by `symbol_limit`) and chrome are subtracted
-    /// from the card, falls under the floor.
-    pub fn warning(&self, chart_id: &str, top: Option<TopLegend>, symbol_limit: Option<usize>) -> Option<Diagnostic> {
+    /// The plot's height once its legend (`top`, charged by `symbol_limit`) and chrome are subtracted from the card, beside the
+    /// card and the floor it must clear.
+    pub fn facts(&self, top: Option<TopLegend>, symbol_limit: Option<usize>) -> Facts {
         let entries = match symbol_limit.filter(|limit| *limit > 0) {
             Some(limit) => self.height.floor_entries.min(limit),
             None => self.height.floor_entries,
@@ -67,7 +67,20 @@ impl<'a> Estimate<'a> {
         };
         let card = self.content + 2.0 * self.card_padding;
         let plot = card - 2.0 * self.card_padding - PLOT_HEIGHT_FLOOR_IRREDUCIBLE_PX - legend - self.height.axis_title - subtitle_cost(self.height);
-        let floor = card * PLOT_HEIGHT_FLOOR_RATIO;
-        (plot < floor).then(|| diag::warn_plot_height_below_minimum(chart_id, plot, card, floor))
+        Facts { plot, card, floor: card * PLOT_HEIGHT_FLOOR_RATIO }
+    }
+}
+
+/// A bar's estimated plot and card heights and the floor the plot must clear.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Facts {
+    pub plot: f64,
+    pub card: f64,
+    pub floor: f64,
+}
+
+impl Facts {
+    pub fn below_floor(&self) -> bool {
+        self.plot < self.floor
     }
 }

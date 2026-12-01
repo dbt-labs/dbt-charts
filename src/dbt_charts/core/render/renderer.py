@@ -26,7 +26,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from typing import Any
+from collections.abc import Generator
+from typing import Any, NamedTuple
 
 from dbt_charts import _engine
 from dbt_charts.core.compile.config import (
@@ -43,9 +44,14 @@ from dbt_charts.core.compile.models.board.resolved import (
     ResolvedBoard,
     ResolvedLayout,
 )
-from dbt_charts.core.compile.models.chart.normalized import NON_ASPECT_RATIO_TYPES
+from dbt_charts.core.compile.models.chart.normalized import (
+    NON_ASPECT_RATIO_TYPES,
+    AreaChart,
+    BarChart,
+    LineChart,
+    ScatterChart,
+)
 from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
-from dbt_charts.core.compile.models.chart.resolved._layer import LayeredResolvedChart
 from dbt_charts.core.compile.models.primitives import PieMode
 from dbt_charts.core.compile.template.daterange import (
     BoardClock,
@@ -65,6 +71,7 @@ from dbt_charts.core.execute.category_colors import DefaultView
 from dbt_charts.core.execute.collect import (
     collect_layout_chart_query_names,
 )
+from dbt_charts.core.execute.column_formats import dbt_column_formats
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
 from dbt_charts.core.execute.query_results import DrawnResults, collect
@@ -77,35 +84,19 @@ from dbt_charts.core.render.board_variables import (
     variable_defs,
     variable_options,
 )
-from dbt_charts.core.render.boards import render_board_svg
-from dbt_charts.core.render.chart.annotation_nothing_drawn import (
-    NothingDrawn,
-    collect_annotation_nothing_drawn,
+from dbt_charts.core.render.boards import (
+    engine_board_svg,
+    legacy_board_svg,
 )
 from dbt_charts.core.render.chart.automatic_link import with_link_schema
-from dbt_charts.core.render.chart.axis_label_collision import (
-    AxisLabelCollision,
-    collect_axis_label_collisions,
-)
-from dbt_charts.core.render.chart.endpoint_label_overflow import (
-    EndpointLabelGapOverflow,
-    collect_endpoint_label_gap_overflows,
+from dbt_charts.core.render.chart.bind_diagnostics import (
+    BoundDiagnostics,
+    collect_bound_diagnostics,
 )
 from dbt_charts.core.render.chart.geometry_warnings import (
     GeometryWarnings,
     collect_geometry_warnings,
-)
-from dbt_charts.core.render.chart.pie_total_overflow import (
-    PieTotalOverflow,
-    collect_pie_total_overflows,
-)
-from dbt_charts.core.render.chart.plot_width_floor_record import (
-    PlotWidthShareWarning,
-    collect_plot_width_share_warnings,
-)
-from dbt_charts.core.render.chart.series_label_truncation import (
-    SeriesLabelTruncation,
-    collect_series_label_truncations,
+    record_legend_width_fallbacks,
 )
 from dbt_charts.core.render.chart.spec_builders import additive_padding
 from dbt_charts.core.render.chart.table_align import (
@@ -120,27 +111,10 @@ from dbt_charts.core.render.chart.table_page_squeeze import (
     TablePageSqueeze,
     collect_table_page_squeezes,
 )
-from dbt_charts.core.render.chart.table_static_pagination import (
-    StaticPagination,
-    collect_static_paginations,
-)
-from dbt_charts.core.render.chart.text_truncation import (
-    TextTruncation,
-    collect_text_truncations,
-)
+from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
 from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
-from dbt_charts.core.render.chart.x_domain_paint_order import (
-    XDomainPaintOrder,
-    collect_x_domain_paint_orders,
-)
-from dbt_charts.core.render.contrast_warning import (
-    ContrastRecord,
-    collect_contrast_warnings,
-)
 from dbt_charts.core.render.controls import (
-    flat_export,
     interactive_controls,
-    is_flat_export,
     page_runtime,
 )
 from dbt_charts.core.render.converters import to_html, to_pdf, to_png
@@ -151,6 +125,7 @@ from dbt_charts.core.render.engine_cell import (
     engine_board,
     fk_table_links,
 )
+from dbt_charts.core.render.engine_relay import RelayedWarning, collect_relayed_warnings
 from dbt_charts.core.render.errors import (
     FormatError,
     MissingRequiredVariablesError,
@@ -158,17 +133,13 @@ from dbt_charts.core.render.errors import (
     RenderError,
 )
 from dbt_charts.core.render.font_selection import collect_painted_italic_families
-from dbt_charts.core.render.layout_sizing import RenderCache, build_chart_datasets
+from dbt_charts.core.render.layout_sizing import build_chart_datasets
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render.sizing import resolve_active_tab_index
 from dbt_charts.core.render.svg_utils import strip_pagination_chrome
 from dbt_charts.core.render.tab_scope import drop_hidden_tabs, scope_tabs
 from dbt_charts.core.render.thumbnail import cartoonize
-from dbt_charts.core.render.variables_buttons_overflow import (
-    ButtonsOverflow,
-    collect_buttons_overflows,
-)
 from dbt_charts.core.render.variables_resolve import (
     board_variable_defs,
     linked_variable_options,
@@ -178,6 +149,14 @@ from dbt_charts.core.render.warnings import (
     WarningContext,
     registry as _warnings_registry,
     run_all,
+)
+from dbt_charts.core.render.warnings.chart_facts import (
+    ChartFacts,
+    DrawnCharts,
+    chart_facts_of,
+    collect_drawn_charts,
+    drawn_charts_from_resolve,
+    with_drawn_charts,
 )
 from dbt_charts.core.text.format_d3 import regional_scope
 from dbt_charts.core.utils import Rows
@@ -267,27 +246,61 @@ def _tab_variables(layout: Layout) -> set[str]:
     return names
 
 
+class _DrawCaptures(NamedTuple):
+    """What a draw recorded into its capture sinks."""
+
+    table_overflows: dict[str, TableOverflow]
+    table_numeric_align_lefts: dict[str, list[str]]
+    table_align_no_visible_effects: dict[str, list[str]]
+    table_text_lines: dict[str, list[str]]
+    table_page_squeezes: dict[str, TablePageSqueeze]
+    engine_relayed: list[RelayedWarning]
+
+
+def _nothing_captured() -> _DrawCaptures:
+    """The captures of a draw that never ran."""
+    return _DrawCaptures({}, {}, {}, {}, {}, [])
+
+
+@contextlib.contextmanager
+def _draw_captures(format: str, controls: bool) -> Generator[_DrawCaptures]:
+    """The sinks one draw records into: each table's real post-cascade column overflow,
+    all text truncations, each table's static-export paging, and any endpoint-label rail
+    that couldn't fit its intended gap, so warnings are finalized against what actually
+    rendered."""
+    with (
+        collect_table_overflows() as table_overflows,
+        collect_table_numeric_align_lefts() as table_numeric_align_lefts,
+        collect_table_align_no_visible_effects() as table_align_no_visible_effects,
+        collect_table_text_lines() as table_text_lines,
+        collect_table_page_squeezes() as table_page_squeezes,
+        collect_relayed_warnings() as engine_relayed,
+        collect_painted_italic_families(),
+        interactive_controls(controls),
+        page_runtime(format == "html"),
+    ):
+        yield _DrawCaptures(
+            table_overflows,
+            table_numeric_align_lefts,
+            table_align_no_visible_effects,
+            table_text_lines,
+            table_page_squeezes,
+            engine_relayed,
+        )
+
+
 def _collect_render_warnings(
-    board: ResolvedBoard,
+    board: ResolvedBoard | None,
+    compiled_board: Board,
     authored_chart_heights: dict[str, float],
     results: DrawnResults,
     variables: VariableValues,
-    table_overflows: dict[str, TableOverflow],
-    table_numeric_align_lefts: dict[str, list[str]],
-    table_align_no_visible_effects: dict[str, list[str]],
-    text_truncations: dict[str, list[TextTruncation]],
-    static_paginations: dict[str, StaticPagination],
-    table_page_squeezes: dict[str, TablePageSqueeze],
-    endpoint_label_gap_overflows: dict[str, EndpointLabelGapOverflow],
-    x_domain_paint_orders: dict[str, XDomainPaintOrder],
-    annotation_nothing_drawn: NothingDrawn,
-    plot_width_share_warnings: dict[str, PlotWidthShareWarning],
-    pie_total_overflows: dict[str, PieTotalOverflow],
-    contrast_warnings: list[ContrastRecord],
-    buttons_overflows: list[ButtonsOverflow],
+    captured: _DrawCaptures,
     geometry_warnings: GeometryWarnings,
-    series_label_truncations: dict[str, list[SeriesLabelTruncation]],
-    axis_label_collisions: dict[str, AxisLabelCollision],
+    charts: dict[str, ChartFacts],
+    charts_failed: dict[str, str],
+    drawn: DrawnCharts,
+    bound: BoundDiagnostics,
 ) -> list[Diagnostic]:
     """Build WarningContext from cached query results and run all detectors.
 
@@ -316,7 +329,7 @@ def _collect_render_warnings(
     # the pre-render pass executed.
     # Base-chart queries only: this walk never sees a layer's own `query:`, so
     # it is not a usable gate for one (see the layer_results loop below).
-    pre_executed_query_names = collect_layout_chart_query_names(board)
+    pre_executed_query_names = collect_layout_chart_query_names(compiled_board)
 
     # A tabs layout's inactive-tab charts reach here only when the format walks
     # every tab (a drawn format empties them, `scope_tabs`). Then they are
@@ -332,12 +345,14 @@ def _collect_render_warnings(
     # nudges, pie share/segment checks, …): the query still executed and
     # a genuine defect in its result is real regardless of whether the chart
     # is on-screen right now. See registry.py's module docstring for the
-    # detector-kind split this gate exists to preserve.
-    active_charts = _collect_active_layout_charts(board, variables)
-    card_padding = float(board.style.frame.card_padding)
+    # detector-kind split this gate exists to preserve. The engine route draws from the
+    # compiled model and has no resolved layout to read.
+    active_charts = (
+        {} if board is None else _collect_active_layout_charts(board, variables)
+    )
 
     chart_results: dict[str, Rows] = {}
-    for chart_id, chart in board.charts.items():
+    for chart_id, chart in compiled_board.charts.items():
         if chart.query_name not in pre_executed_query_names:
             continue
         # Unconditional on width: chart_results feeds data detectors, which
@@ -351,6 +366,31 @@ def _collect_render_warnings(
                     chart.query_name, variables
                 )
 
+    # What each chart was drawn with: the engine's export when it drew the board, else the
+    # resolve the fallback drew with. An engine draw that raised drew nothing.
+    if drawn.charts is not None:
+        drawn_charts = drawn.charts
+    elif board is None:
+        drawn_charts = {}
+    else:
+        drawn_charts = drawn_charts_from_resolve(
+            board,
+            {chart_id: chart for chart_id, (chart, *_) in active_charts.items()},
+            chart_results,
+        )
+    charts = with_drawn_charts(charts, drawn_charts)
+    if board is not None:
+        # The fallback's resolve isolates a chart it cannot resolve as that chart's error; no detector judges it.
+        unresolved = charts.keys() - board.charts.keys()
+        charts_failed = charts_failed | dict.fromkeys(
+            unresolved, "the fallback's resolve failed this chart"
+        )
+        charts = {
+            chart_id: facts
+            for chart_id, facts in charts.items()
+            if chart_id not in unresolved
+        }
+
     # chart id → layer query name → rows, for typed overlay layers whose own
     # `query:` differs from the base chart's (the shape the deterministic
     # migrator emits: one query per layer). chart_results holds only the base
@@ -360,14 +400,11 @@ def _collect_render_warnings(
     # layers, so every layout-reachable layer query has already run.
     layer_results: dict[str, dict[str, Rows]] = {}
     for chart_id in chart_results:
-        chart = board.charts[chart_id]
-        if not isinstance(chart, LayeredResolvedChart):
+        chart = compiled_board.charts[chart_id]
+        if not isinstance(chart, (AreaChart, BarChart, LineChart, ScatterChart)):
             continue
         for layer in chart.layers:
-            # A layer with no authored override bakes query_name to the base
-            # chart's own (see _resolve_one_layer) — those rows are already in
-            # chart_results, so only a genuinely distinct query lands here.
-            query_name = layer.query_name
+            query_name = layer.query
             if query_name is None or query_name == chart.query_name:
                 continue
             with contextlib.suppress(Exception):  # noqa: BLE001 — query failure already recorded elsewhere
@@ -376,36 +413,77 @@ def _collect_render_warnings(
                 )
 
     # chart id → truncation record, for every chart whose query was cut by
-    # execution.max_rows/max_result_bytes this render.
+    # execution.max_rows/max_result_bytes this render; the zero-rows detector reads it.
     truncations_by_query = results.truncations
-    chart_query_names = {
-        chart.query_name for chart in board.charts.values() if chart.query_name
-    }
     chart_truncations = {
         chart_id: truncations_by_query[chart.query_name]
-        for chart_id, chart in board.charts.items()
+        for chart_id, chart in compiled_board.charts.items()
         if chart.query_name is not None and chart.query_name in truncations_by_query
     }
-    # Truncations for queries not owned by any chart (e.g. upstream queries
-    # demand-executed by cache-ref composition — only the composed query is
-    # charted, not its upstreams). Surfaced as board-level warnings so the
-    # author knows the data they see may be incomplete even though no chart
-    # id maps to the affected query.
-    unattributed_truncations = {
-        name: info
-        for name, info in truncations_by_query.items()
-        if name not in chart_query_names
-    }
 
-    # A warning judged against an ancestor's authored height needs that height,
-    # which the sizing and painted renders do not carry: those charts render once
-    # more, with it, and that render replaces the chart's record from the earlier ones.
+    if board is not None:
+        _record_fallback_geometry(
+            board,
+            authored_chart_heights,
+            results,
+            variables,
+            chart_results,
+            active_charts,
+            geometry_warnings,
+        )
+
+    if bound.found is None:
+        raise RenderError.from_code(
+            ERR_INTERNAL,
+            message="no route recorded the engine's bind diagnostics for this render",
+        )
+    ctx = WarningContext(
+        board_spec=board,
+        charts=charts,
+        charts_failed=charts_failed,
+        bound_diagnostics=bound.found,
+        chart_results=chart_results,
+        layer_results=layer_results,
+        geometry_warnings=geometry_warnings,
+        table_overflows=captured.table_overflows,
+        table_numeric_align_lefts=captured.table_numeric_align_lefts,
+        table_align_no_visible_effects=captured.table_align_no_visible_effects,
+        table_page_squeezes=captured.table_page_squeezes,
+        engine_relayed=captured.engine_relayed,
+        authored_chart_heights=authored_chart_heights,
+        layout_charts={
+            chart_id: chart for chart_id, (chart, *_) in active_charts.items()
+        },
+        chart_truncations=chart_truncations,
+        pie_modes={
+            chart_id: mode
+            for chart_id, (*_, mode) in active_charts.items()
+            if mode is not None
+        },
+    )
+    return run_all(ctx)
+
+
+def _record_fallback_geometry(
+    board: ResolvedBoard,
+    authored_chart_heights: dict[str, float],
+    results: DrawnResults,
+    variables: VariableValues,
+    chart_results: dict[str, Rows],
+    active_charts: dict[
+        str, tuple[ResolvedChart, float, float, TitleShift, PieMode | None]
+    ],
+    geometry_warnings: GeometryWarnings,
+) -> None:
+    """The geometry the current renderer's charts are judged on that its draw does not
+    record. A warning judged against an ancestor's authored height needs that height,
+    which the sizing and painted renders do not carry: those charts render once more,
+    with it, and that render replaces the chart's record from the earlier ones. The
+    engine draws each chart with its authored height and raises the legend-width
+    fallback itself."""
+    card_padding = float(board.style.frame.card_padding)
     rerendered: list[str] = []
-    with (
-        collect_geometry_warnings() as rerendered_geometry,
-        collect_series_label_truncations() as rerendered_series_labels,
-        collect_axis_label_collisions() as rerendered_axis_collisions,
-    ):
+    with collect_geometry_warnings() as rerendered_geometry:
         for chart_id, authored_height in authored_chart_heights.items():
             if chart_id not in chart_results or chart_id not in active_charts:
                 continue
@@ -432,46 +510,14 @@ def _collect_render_warnings(
                 rerendered.append(chart_id)
     for chart_id in rerendered:
         geometry_warnings.pop(chart_id, None)
-        series_label_truncations.pop(chart_id, None)
-        axis_label_collisions.pop(chart_id, None)
     geometry_warnings.update(rerendered_geometry)
-    series_label_truncations.update(rerendered_series_labels)
-    axis_label_collisions.update(rerendered_axis_collisions)
-
-    ctx = WarningContext(
-        board_spec=board,
-        chart_results=chart_results,
-        layer_results=layer_results,
-        geometry_warnings=geometry_warnings,
-        table_overflows=table_overflows,
-        table_numeric_align_lefts=table_numeric_align_lefts,
-        table_align_no_visible_effects=table_align_no_visible_effects,
-        static_paginations=static_paginations,
-        table_page_squeezes=table_page_squeezes,
-        authored_chart_heights=authored_chart_heights,
-        layout_charts={
-            chart_id: chart for chart_id, (chart, *_) in active_charts.items()
+    record_legend_width_fallbacks(
+        geometry_warnings,
+        {
+            chart_id: (chart, pie_mode)
+            for chart_id, (chart, *_, pie_mode) in active_charts.items()
         },
-        series_label_truncations=series_label_truncations,
-        axis_label_collisions=axis_label_collisions,
-        text_truncations=text_truncations,
-        endpoint_label_gap_overflows=endpoint_label_gap_overflows,
-        x_domain_paint_orders=x_domain_paint_orders,
-        annotation_nothing_drawn=annotation_nothing_drawn,
-        chart_truncations=chart_truncations,
-        unattributed_truncations=unattributed_truncations,
-        plot_width_share_warnings=plot_width_share_warnings,
-        pie_total_overflows=pie_total_overflows,
-        pie_modes={
-            chart_id: mode
-            for chart_id, (*_, mode) in active_charts.items()
-            if mode is not None
-        },
-        contrast_warnings=contrast_warnings,
-        variable_buttons_overflows=buttons_overflows,
     )
-    warnings = run_all(ctx)
-    return warnings
 
 
 def _render_variables(
@@ -843,10 +889,8 @@ def _render(
     _set_link_context(_link_context)
     render_sinks = contextlib.ExitStack()
     render_sinks.enter_context(engine_draws())
-    fk_column_links, fk_errors = (
-        fk_table_links(board, results, merged_variables)
-        if board.links.auto
-        else ({}, {})
+    fk_column_links, fk_errors = fk_table_links(
+        ctx.plan, ctx.compiled, results, merged_variables
     )
     engine = EngineBoard(
         ctx.compiled,
@@ -878,178 +922,91 @@ def _render(
     # All formats share this collector so callers get chart_errors regardless of format.
     error_collector: list[Diagnostic] = []
     authored_chart_heights: dict[str, float] = {}
-    _sizing_truncations: dict[str, list[TextTruncation]] = {}
-    _sizing_endpoint_label_gap_overflows: dict[
-        str, EndpointLabelGapOverflow | None
-    ] = {}
-    _sizing_plot_width_share_warnings: dict[str, PlotWidthShareWarning] = {}
-    _sizing_pie_total_overflows: dict[str, PieTotalOverflow] = {}
 
     # Every painted render of a chart records into these; the narrowest placement's set
     # is kept and sizing probes record none (see `claim_placement`).
     geometry_warnings = render_sinks.enter_context(collect_geometry_warnings())
-    series_label_truncations = render_sinks.enter_context(
-        collect_series_label_truncations()
-    )
-    axis_label_collisions = render_sinks.enter_context(collect_axis_label_collisions())
+    drawn_charts = render_sinks.enter_context(collect_drawn_charts())
+    bound = render_sinks.enter_context(collect_bound_diagnostics())
 
     def _reset_contexts() -> None:
         _set_link_context(None)
         _set_filter_variables_context(frozenset())
         render_sinks.close()
 
-    # Narrow first try: only build_resolved_board(). Failures here mean no render
-    # work has started, so there is nothing to detect warnings against — return
-    # empty lists directly rather than routing through _finalize_warnings.
-    # A chart's own resolve failure no longer reaches this except at all: the
-    # sizing pass records it per-chart and the tile renders as an error. Only a
-    # sizing-pass failure that is not chart-scoped would land here.
-    # Calculate layout with data awareness — table heights use actual row counts,
-    # and Vega-Lite charts are rendered to get true heights (render-first sizing).
-    # render_first=True unconditionally: a data-bearing format's own
-    # layout-tree walk never computes real heights, so it needs the same ones
-    # every other format gets from this pass.
-    # Single-resolution pass: each chart is resolved once and the sizing pass
-    # reuses that resolution rather than resolving a second time.
-    from dbt_charts.core.render.board_resolve import build_resolved_board
+    from dbt_charts.core.render.board_resolve import (
+        prepare_board,
+        resolve_prepared_board,
+    )
 
-    # A host converting an SVG to an image itself opens this scope.
-    flat = format in ("png", "pdf") or is_flat_export()
+    # Interactivity is opt-in and only meaningful on a host that can re-run the queries
+    # behind a control (`dct serve`, Cloud, Playground). The controls are drawn either
+    # way, which keeps an export and a live board the same picture; this switches on the
+    # payload a runtime needs and an artifact cannot use.
+    controls = options.get(
+        "controls", False
+    )  # type-state: silent_fallback — opt-in host flag, absent means off
 
-    render_cache: RenderCache
-    # Open the sizing-pass sinks before build_resolved_board so that chart
-    # title truncations detected during render-first sizing are captured.
-    # KPI, callout, table and spark_bar draw again in the main pass and are
-    # caught by the inner sink below.
-    # The x-domain verdict is recorded by the VL emitter, which for a Vega
-    # family runs *only* here — the main pass serves those charts from the
-    # render cache — so this is the sink that has to catch it.
-    # Endpoint-label gap overflow is recorded by the same emitter call, for
-    # the same reason: a chart-root `height:` makes the sizing pass's render
-    # fully authoritative (no clamping — see sizing.py's
-    # get_chart_content_height), so the main pass reuses its cached SVG
-    # instead of re-rendering, and a sink opened only around the main pass
-    # never sees the recording.
-    # Row-level `height:` and chart-root `height:` differ in exactly how many
-    # times the chart renders, not just which pass records: row-level height
-    # produces a main-pass cache miss (a genuine re-render, one recascade
-    # call, landing in the main-pass sink below), while chart-root height's
-    # sizing-pass render is also retried at more than one candidate height
-    # before the main pass ever runs (aspect-ratio estimate, slot-height fix,
-    # cols-alignment) — each retry recascades again, and only the *last* one
-    # is the render that ships. `record_endpoint_label_gap_overflow` records
-    # every recascade (including `fit`, as None) so the sink always reflects
-    # only the most recent one — see endpoint_label_overflow.py.
-    with (
-        collect_text_truncations() as _sizing_truncations,
-        collect_x_domain_paint_orders() as _sizing_x_domain_paint_orders,
-        collect_annotation_nothing_drawn() as _sizing_annotation_nothing_drawn,
-        collect_endpoint_label_gap_overflows() as _sizing_endpoint_label_gap_overflows,
-        collect_plot_width_share_warnings() as _sizing_plot_width_share_warnings,
-        collect_pie_total_overflows() as _sizing_pie_total_overflows,
-        board_variables(merged_variables),
-        # A pooled table draws its tallest rows per page, so the sizer must
-        # measure it pooled too or the slot it reserves is too short.
-        interactive_controls(
-            options.get(
-                "controls", False
-            )  # type-state: silent_fallback — opt-in host flag, absent means off
-        ),
-        page_runtime(format == "html"),
-        # The sizer measures a table as the export draws it: squeezed to fit.
-        flat_export(flat),
-    ):
-        try:
-            with (
-                variable_options(
-                    linked_variable_options(board, results, merged_variables)
-                ),
-                variable_defs(board_variable_defs(board)),
-            ):
-                resolved_board, render_cache = build_resolved_board(
-                    board,
-                    results,
-                    merged_variables,
-                    render_first=True,
-                    authored_slot_heights=authored_chart_heights,
-                    hug_board=whole_board,
-                    default_view=default_view,
-                )
-        except DbtChartsError as e:
-            _reset_contexts()
-            return RenderResult(
-                query_ms=query_ms,
-                prefetch_query_names=prefetch_query_names,
-                output=None,
-                chart_errors=error_collector,
-                payload_errors=error_collector,
-                board_error=e.to_diagnostic(),
-                warnings=[],
-                suppressed_warnings=[],
+    def _failed_before_draw(error: Diagnostic) -> RenderResult:
+        # No draw ran, so there is nothing to detect warnings against.
+        _reset_contexts()
+        return RenderResult(
+            query_ms=query_ms,
+            prefetch_query_names=prefetch_query_names,
+            output=None,
+            chart_errors=error_collector,
+            payload_errors=error_collector,
+            board_error=error,
+            warnings=[],
+            suppressed_warnings=[],
+        )
+
+    # The cheap, sizing-free prelude every path draws from: bound channels, the board's
+    # category-color plan and the derived column formats.
+    try:
+        with (
+            board_variables(merged_variables),
+            variable_options(linked_variable_options(board, results, merged_variables)),
+            variable_defs(board_variable_defs(board)),
+        ):
+            prepared = prepare_board(
+                board,
+                results,
+                merged_variables,
+                default_view,
+                dbt_column_formats(ctx.compiled, ctx.plan, results, merged_variables),
             )
-        except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
-            _reset_contexts()
-            wrapped = RenderError.from_unexpected(e)
-            return RenderResult(
-                query_ms=query_ms,
-                prefetch_query_names=prefetch_query_names,
-                output=None,
-                chart_errors=error_collector,
-                payload_errors=error_collector,
-                board_error=wrapped.to_diagnostic(),
-                warnings=[],
-                suppressed_warnings=[],
-            )
+    except DbtChartsError as e:
+        return _failed_before_draw(e.to_diagnostic())
+    except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
+        return _failed_before_draw(RenderError.from_unexpected(e).to_diagnostic())
 
-    # resolved_board is now a plain ResolvedBoard for the rest of this function.
-
-    # Run warning detectors now that queries are cached, partitioning into
-    # active vs suppressed via the union of three ignore layers. finalize is
-    # a closure, recomputed with the populated capture once the draw below
-    # runs; the error paths above pass an empty capture instead, since no
-    # draw happened there.
+    chart_facts_by_id, charts_failed = chart_facts_of(
+        ctx.compiled, prepared, merged_variables
+    )
     _per_chart_codes: dict[str, set[str]] = {
         chart_id: set(chart.warnings_ignore)
         for chart_id, chart in board.charts.items()
         if chart.warnings_ignore
     }
+    # Set only when the engine refuses the board.
+    resolved_board: ResolvedBoard | None = None
 
     def _finalize_warnings(
-        table_overflows: dict[str, TableOverflow],
-        table_numeric_align_lefts: dict[str, list[str]],
-        table_align_no_visible_effects: dict[str, list[str]],
-        text_truncations: dict[str, list[TextTruncation]],
-        static_paginations: dict[str, StaticPagination],
-        table_page_squeezes: dict[str, TablePageSqueeze],
-        endpoint_label_gap_overflows: dict[str, EndpointLabelGapOverflow],
-        x_domain_paint_orders: dict[str, XDomainPaintOrder],
-        annotation_nothing_drawn: NothingDrawn,
-        plot_width_share_warnings: dict[str, PlotWidthShareWarning],
-        pie_total_overflows: dict[str, PieTotalOverflow],
-        contrast_warnings: list[ContrastRecord],
-        buttons_overflows: list[ButtonsOverflow],
+        captured: _DrawCaptures,
     ) -> tuple[list[Diagnostic], list[Diagnostic]]:
         all_warnings = _collect_render_warnings(
             resolved_board,
+            prepared,
             authored_chart_heights,
             results,
             merged_variables,
-            table_overflows,
-            table_numeric_align_lefts,
-            table_align_no_visible_effects,
-            text_truncations,
-            static_paginations,
-            table_page_squeezes,
-            endpoint_label_gap_overflows,
-            x_domain_paint_orders,
-            annotation_nothing_drawn,
-            plot_width_share_warnings,
-            pie_total_overflows,
-            contrast_warnings,
-            buttons_overflows,
+            captured,
             geometry_warnings,
-            series_label_truncations,
-            axis_label_collisions,
+            chart_facts_by_id,
+            charts_failed,
+            drawn_charts,
+            bound,
         )
         return _partition_warnings(
             all_warnings,
@@ -1058,166 +1015,128 @@ def _render(
             per_chart_codes=_per_chart_codes,
         )
 
-    # Resolve SVG canvas background: API override wins, otherwise use the
-    # cascaded board background (theme default or authored override, already merged).
+    # SVG canvas background: the API override wins, else the cascaded board background
+    # (the theme default or the authored override, already merged).
     override = options.get("background")
     if override is not None:
         background = None if override == "transparent" else override
     else:
-        resolved_bg = resolved_board.style.background
-        background = None if resolved_bg == "transparent" else resolved_bg
-
-    # Second try: draw the board once. resolved_board is guaranteed bound
-    # here, so _finalize_warnings can run on error paths too. A data format's
-    # own payload comes from a separate, lightweight layout-tree walk below
-    # (`_data_format_renderer` — resolves each chart's metadata and embeds its
-    # raw query rows, no spec, no drawing; the `data` format is the engine's
-    # own document, written without a draw), and this pass's svg_content is
-    # discarded for those formats — only the capture sinks and error_collector
-    # populated below are kept.
+        board_background = prepared.resolved_style.background
+        background = None if board_background == "transparent" else board_background
+    grid_enabled = options.get(
+        "grid", False
+    )  # type-state: silent_fallback — debug overlay flag, absent means off
+    margins_enabled = options.get(
+        "margins", False
+    )  # type-state: silent_fallback — debug overlay flag, absent means off
+    # An artifact nobody serves has to carry its own fonts: `/static/fonts/…` is
+    # root-relative and resolves only while a server is running, so a file on disk, in
+    # a mailbox or in a bucket paints in fallback type at wrap points measured for a
+    # font it isn't using. `standalone` is the caller saying the output will be opened
+    # without a host — `dct render` writing files sets it; a live host does not. `svg`
+    # is included because it is what `dct render` writes by default, and a `.svg`
+    # opened from disk needs its fonts exactly as much as an HTML page does. The visual
+    # goldens render through `format="svg"` too but never set the flag, so they stay
+    # on URLs and the golden tree carries no payloads.
     #
-    # A board-level failure here does NOT return immediately: a data format's
-    # walk below is independent of the draw (it never touches svg_content), so
-    # it may still produce a real payload even though the draw that would
-    # have populated warnings/error_collector failed. board_error is recorded
-    # and the walk still runs; only the SVG-family formats (which have no
-    # other source of output) return early on it, further down.
+    # png/pdf are excluded whatever the flag says: they go through resvg, which binds
+    # fonts from the registered font directory and never reads @font-face, so base64
+    # in the SVG it rasterizes would be bytes nothing reads.
+    embed_fonts = format in ("html", "svg") and bool(options.get("standalone"))
+
+    # Draw the board once; output formats only wrap or convert it. It is drawn by the
+    # engine from the compiled model, and the board is resolved only when the engine
+    # refuses it. The formats that walk every tab write their payload as a separate
+    # document below; the draw fills the capture sinks and the error collector.
+    #
+    # A board-level failure in the draw does NOT return immediately: a data format's
+    # walk below is independent of the draw, so it may still produce a real payload.
+    # board_error is recorded and the walk still runs; only the SVG-family formats,
+    # which have no other source of output, return early on it, further down.
     svg_content: str | None = None
     board_error: Diagnostic | None = None
-    render_warnings: list[Diagnostic] = []
-    suppressed_warnings: list[Diagnostic] = []
-    # Declared before the try: the except arm records board_error and falls
-    # through, so these are read below even when the `with` never bound them.
-    _table_overflows: dict[str, TableOverflow] = {}
-    _table_numeric_align_lefts: dict[str, list[str]] = {}
-    _table_align_no_visible_effects: dict[str, list[str]] = {}
-    _text_truncations: dict[str, list[TextTruncation]] = {}
-    _static_paginations: dict[str, StaticPagination] = {}
-    _table_page_squeezes: dict[str, TablePageSqueeze] = {}
-    _endpoint_label_gap_overflows: dict[str, EndpointLabelGapOverflow | None] = {}
-    _x_domain_paint_orders: dict[str, XDomainPaintOrder] = {}
-    _annotation_nothing_drawn: NothingDrawn = {}
-    _plot_width_share_warnings: dict[str, PlotWidthShareWarning] = {}
-    _pie_total_overflows: dict[str, PieTotalOverflow] = {}
-    _contrast_warnings: list[ContrastRecord] = []
-    _buttons_overflows: list[ButtonsOverflow] = []
+    captured = _nothing_captured()
     try:
-        # Render the canonical SVG once; output formats only wrap or convert it.
-        # The capture sinks record each table's real post-cascade column overflow,
-        # all text truncations, each table's static-export paging, and any
-        # endpoint-label rail that couldn't fit its intended gap, so warnings
-        # can be finalized against what actually rendered.
-        grid_enabled = options.get("grid", False)
-        margins_enabled = options.get("margins", False)
-        # Interactivity is opt-in and only meaningful on a host that can re-run
-        # the queries behind a control (`dct serve`, Cloud, Playground). The
-        # controls are drawn either way — that is what keeps an export and a
-        # live board the same picture — so what this switches on is the payload
-        # a runtime needs and an artifact cannot use.
-        # An artifact nobody serves has to carry its own fonts: `/static/fonts/…`
-        # is root-relative and resolves only while a server is running, so a file
-        # on disk, in a mailbox or in a bucket paints in fallback type at wrap
-        # points measured for a font it isn't using. `standalone` is the caller
-        # saying the output will be opened without a host — `dct render` writing
-        # files sets it; a live host does not. `svg` is included because it is what
-        # `dct render` writes by default, and a `.svg` opened from disk needs its
-        # fonts exactly as much as an HTML page does. The visual goldens render
-        # through `format="svg"` too but never set the flag, so they stay on URLs
-        # and the golden tree carries no payloads.
-        #
-        # png/pdf are excluded whatever the flag says: they go through resvg, which
-        # binds fonts from the registered font directory and never reads @font-face,
-        # so base64 in the SVG it rasterizes would be bytes nothing reads.
-        embed_fonts = format in ("html", "svg") and bool(options.get("standalone"))
-        with (
-            collect_table_overflows() as _table_overflows,
-            collect_table_numeric_align_lefts() as _table_numeric_align_lefts,
-            collect_table_align_no_visible_effects() as _table_align_no_visible_effects,
-            collect_text_truncations() as _text_truncations,
-            collect_static_paginations() as _static_paginations,
-            collect_table_page_squeezes() as _table_page_squeezes,
-            collect_endpoint_label_gap_overflows() as _endpoint_label_gap_overflows,
-            collect_x_domain_paint_orders() as _x_domain_paint_orders,
-            collect_annotation_nothing_drawn() as _annotation_nothing_drawn,
-            collect_plot_width_share_warnings() as _plot_width_share_warnings,
-            collect_pie_total_overflows() as _pie_total_overflows,
-            collect_contrast_warnings() as _contrast_warnings,
-            collect_buttons_overflows() as _buttons_overflows,
-            collect_painted_italic_families(),
-            interactive_controls(options.get("controls", False)),
-            page_runtime(format == "html"),
-            flat_export(flat),
-        ):
-            # No board_variables() scope here: render_board_svg opens its own
-            # (boards.py).
-            svg_content = render_board_svg(
-                resolved_board,
+        with _draw_captures(format, controls) as captured:
+            svg_content = engine_board_svg(
+                prepared,
                 results,
                 merged_variables,
                 background,
                 grid_enabled,
-                render_cache=render_cache,
-                margins=margins_enabled,
-                error_collector=error_collector,
-                embed_fonts=embed_fonts,
+                margins_enabled,
+                embed_fonts,
+                error_collector,
             )
+        if svg_content is None:
+            # Open the sizing-pass sinks before the resolve so that chart title
+            # truncations detected during render-first sizing are captured. KPI,
+            # callout, table and spark_bar draw again in the draw below and are caught
+            # by its own sinks. Each chart is resolved once and the sizing pass reuses
+            # that resolution: table heights use actual row counts, and charts are
+            # rendered to get true heights (render-first sizing, unconditional: a
+            # data-bearing format's own layout walk never computes real heights). A
+            # chart's own resolve failure is recorded per chart and the tile renders
+            # as an error; only a failure that is not chart-scoped lands here.
+            try:
+                with (
+                    board_variables(merged_variables),
+                    # A pooled table draws its tallest rows per page, so the sizer must
+                    # measure it pooled too or the slot it reserves is too short.
+                    interactive_controls(controls),
+                    page_runtime(format == "html"),
+                    variable_options(
+                        linked_variable_options(prepared, results, merged_variables)
+                    ),
+                    variable_defs(board_variable_defs(prepared)),
+                ):
+                    resolved_board, render_cache = resolve_prepared_board(
+                        prepared,
+                        results,
+                        merged_variables,
+                        render_first=True,
+                        authored_slot_heights=authored_chart_heights,
+                        hug_board=whole_board,
+                    )
+            except DbtChartsError as e:
+                return _failed_before_draw(e.to_diagnostic())
+            except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
+                return _failed_before_draw(
+                    RenderError.from_unexpected(e).to_diagnostic()
+                )
+            with _draw_captures(format, controls) as captured:
+                # The engine refused it above.
+                svg_content = legacy_board_svg(
+                    resolved_board,
+                    results,
+                    merged_variables,
+                    background,
+                    grid_enabled,
+                    render_cache=render_cache,
+                    margins=margins_enabled,
+                    error_collector=error_collector,
+                    embed_fonts=embed_fonts,
+                )
     except DbtChartsError as e:
-        # Board-level fatal: a render-domain code escaped chart isolation
-        # (e.g. ERR_NO_LAYOUT, MissingRequiredVariablesError). Surface as
-        # board_error so callers see the structured code unwrapped. Do not
-        # return here — a data format's walk below is independent of this
-        # failed draw and may still produce a payload.
+        # Board-level fatal: a render-domain code escaped chart isolation (e.g.
+        # ERR_NO_LAYOUT, MissingRequiredVariablesError). Surface as board_error so
+        # callers see the structured code unwrapped.
         board_error = e.to_diagnostic()
-        # Render failed before a table could rasterize: finalize with an empty
-        # capture so detector warnings still surface alongside the board error.
-        render_warnings, suppressed_warnings = _finalize_warnings(
-            {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, [], []
-        )
     except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
         board_error = RenderError.from_unexpected(e).to_diagnostic()
-        render_warnings, suppressed_warnings = _finalize_warnings(
-            {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, [], []
-        )
     finally:
         _reset_contexts()
 
-    if board_error is None:
-        # The SVG render is done — finalize warnings against the real table overflow
-        # and text truncations captured across both passes.
-        # The render pass (_text_truncations) wins per chart-id when both passes
-        # record the same chart (e.g. spark_bar). All SVG-family outputs below derive
+    if board_error is not None:
+        # The draw failed before it captured anything: detector warnings still surface
+        # alongside the board error. A board that failed has bound nothing to relay.
+        if bound.found is None:
+            bound.found = []
+        render_warnings, suppressed_warnings = _finalize_warnings(_nothing_captured())
+    else:
+        # Finalize against what the draw captured. All SVG-family outputs below derive
         # from this same svg_content, so they share this capture.
-        # Endpoint-label overflow entries are `None`-able (a chart's most recent
-        # recascade fit): the merge lets a main-pass verdict — fit or not — fully
-        # replace a sizing-pass one for a chart the main pass actually touched,
-        # then None entries (nothing overflowed, or a stale sizing-pass trial
-        # that a later fit cleared) are dropped before the detector ever sees
-        # this dict, since WarningContext expects only genuine overflows.
-        _merged_endpoint_label_gap_overflows = {
-            **_sizing_endpoint_label_gap_overflows,
-            **_endpoint_label_gap_overflows,
-        }
-        render_warnings, suppressed_warnings = _finalize_warnings(
-            _table_overflows,
-            _table_numeric_align_lefts,
-            _table_align_no_visible_effects,
-            {**_sizing_truncations, **_text_truncations},
-            # A data format ships no static file: its pagination is stated by
-            # the payload itself (the text format's row/page line).
-            {} if format in EVERY_TAB_FORMATS else _static_paginations,
-            _table_page_squeezes,
-            {
-                chart_id: overflow
-                for chart_id, overflow in _merged_endpoint_label_gap_overflows.items()
-                if overflow is not None
-            },
-            {**_sizing_x_domain_paint_orders, **_x_domain_paint_orders},
-            {**_sizing_annotation_nothing_drawn, **_annotation_nothing_drawn},
-            {**_sizing_plot_width_share_warnings, **_plot_width_share_warnings},
-            {**_sizing_pie_total_overflows, **_pie_total_overflows},
-            _contrast_warnings,
-            _buttons_overflows,
-        )
+        render_warnings, suppressed_warnings = _finalize_warnings(captured)
 
     if format in EVERY_TAB_FORMATS:
         # svg_content above ran purely to populate the capture sinks and
@@ -1275,11 +1194,11 @@ def _render(
                     output = board_text(
                         document,
                         include_data=(format == "text-data"),
-                        static_paginations=_static_paginations,
+                        table_text_lines=captured.table_text_lines,
                     )
                     for chart_id, code, fields in text_chart_errors(document):
                         failed = failure_diagnostic(
-                            resolved_board, chart_id, engine_error(code, fields)
+                            board, engine, chart_id, engine_error(code, fields)
                         )
                         if failed is None:
                             raise RenderError.from_code(

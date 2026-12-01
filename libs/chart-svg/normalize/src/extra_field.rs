@@ -29,7 +29,7 @@ const NO_CARD: [&str; 8] = [
 
 /// The root keys each chart family takes, by `type:` tag: the keys of its model and the union's
 /// `type` (Python's `_authored_chart_fields_by_type`).
-fn families() -> &'static BTreeMap<String, Vec<String>> {
+pub(crate) fn families() -> &'static BTreeMap<String, Vec<String>> {
     static FAMILIES: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
         variant_keys::<Board>("charts.*")

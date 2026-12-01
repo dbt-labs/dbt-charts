@@ -1,0 +1,3 @@
+kind: Fixes
+body: PNG and PDF exports keep a scrolling table's authored layout instead of redrawing it squeezed to fit.
+time: 2026-11-25T09:59:08.425933-06:00

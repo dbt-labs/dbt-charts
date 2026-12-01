@@ -1,15 +1,17 @@
 //! A chart's `color:` gradient and magnitude-color verdicts (`_channels.py::_flag_quantitative_color`,
 //! `_is_magnitude_colored`).
 
-use board_model::chart::{Chart, ColorColumn, Columns};
+use crate::temporal::{infer_vega_type, VegaType};
+use board_model::chart::{CartesianChartFields, Chart, ColorColumn, Columns};
+use board_model::facet::Channel as ColumnName;
 use board_model::primitives::ScaleTargetConfig;
 use board_model::style::style::Style;
 use model_core::Patch;
 use column_types::Dataset;
 use diagnostic::{diag, Diagnostic};
-use crate::temporal::{infer_vega_type, VegaType};
 
 use crate::style::set;
+use crate::wide::WIDE_LABEL_FIELD;
 
 /// The gradient a chart's own `style.color` authors (`None`: it authors none). `own` is the
 /// chart's `style:` alone as a board-style layer; the scale is the chart's total one, which
@@ -29,6 +31,76 @@ pub fn style_gradient<'a>(chart: &'a Chart, own: &Patch<Style>) -> Option<&'a Sc
         Chart::Geoshape(_) | Chart::Map(_) | Chart::PointMap(_) | Chart::BubbleMap(_) | Chart::Kpi(_) | Chart::SparkBar(_) | Chart::Table(_) | Chart::Callout(_) | Chart::Custom(_) => return None,
     };
     set(authored).and(total.as_ref())
+}
+
+/// What a chart authors of its channels.
+struct Authored<'a> {
+    color: Option<&'a str>,
+    /// A wide `y: [...]` on a family that folds it.
+    wide_measures: Option<Vec<&'a str>>,
+}
+
+fn authored(chart: &Chart) -> Authored<'_> {
+    fn cartesian(fields: &CartesianChartFields, folds: bool) -> Authored<'_> {
+        Authored {
+            color: fields.color.as_ref().map(ColorColumn::as_str),
+            wide_measures: match &fields.y {
+                Some(Columns::Many(measures)) if folds => {
+                    Some(measures.iter().map(ColumnName::as_str).collect())
+                }
+                _ => None,
+            },
+        }
+    }
+    fn colored(color: &Option<ColorColumn>) -> Authored<'_> {
+        Authored {
+            color: color.as_ref().map(ColorColumn::as_str),
+            wide_measures: None,
+        }
+    }
+    match chart {
+        Chart::Bar(c) | Chart::Funnel(c) => cartesian(&c.cartesian, true),
+        Chart::Histogram(c) => cartesian(&c.cartesian, false),
+        Chart::Line(c) => cartesian(&c.cartesian, true),
+        Chart::Area(c) => cartesian(&c.cartesian, true),
+        Chart::Scatter(c) => cartesian(&c.cartesian, true),
+        Chart::Heatmap(c) => colored(&c.cartesian.color),
+        Chart::Pie(c) | Chart::Donut(c) => colored(&c.radial.color),
+        Chart::Geoshape(c) | Chart::Map(c) => colored(&c.geo.color),
+        Chart::PointMap(c) | Chart::BubbleMap(c) => colored(&c.geo.color),
+        Chart::Kpi(_)
+        | Chart::SparkBar(_)
+        | Chart::Table(_)
+        | Chart::Callout(_)
+        | Chart::Custom(_) => Authored {
+            color: None,
+            wide_measures: None,
+        },
+    }
+}
+
+/// What a chart binds its `color:` channel to, from the chart and its style alone (no rows): the field the series read
+/// (a wide `y: [...]` folds into the label field), the scale a gradient authors, and a wide chart's measures.
+pub fn color_facts(
+    chart: &Chart,
+    own: &Patch<Style>,
+) -> (Option<(String, Option<ScaleTargetConfig>)>, Vec<String>) {
+    let authored = authored(chart);
+    let gradient = style_gradient(chart, own);
+    let wide: Vec<String> = authored
+        .wide_measures
+        .iter()
+        .flatten()
+        .map(|measure| measure.to_string())
+        .collect();
+    let color = if !wide.is_empty() {
+        Some((WIDE_LABEL_FIELD.to_string(), None))
+    } else {
+        authored
+            .color
+            .map(|field| (field.to_string(), gradient.cloned()))
+    };
+    (color, wide)
 }
 
 /// `_flag_quantitative_color`'s test (`core/utils.py::vega_infers_quantitative`): the verdict

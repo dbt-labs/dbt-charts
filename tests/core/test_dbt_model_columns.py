@@ -12,7 +12,8 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.compiler import CompileResult
 from dbt_charts.core.compile.config import ProjectSourcesConfig
-from dbt_charts.core.compile.host_facts import sql_host_queries
+from dbt_charts.core.compile.engine import engine_compile
+from dbt_charts.core.compile.host_facts import parse_host_facts
 from dbt_charts.core.dbt_manifest import LoadedManifest, load_manifest
 from dbt_charts.core.dbt_model_columns import (
     check_model_columns as _check_model_columns,
@@ -20,12 +21,30 @@ from dbt_charts.core.dbt_model_columns import (
 )
 from dbt_charts.core.project import Project
 
+# What each Python compile in this file compiled from, so the check reads the engine's host facts
+# of the same board.
+_COMPILED_FROM: dict[int, tuple[str, ProjectSourcesConfig | None]] = {}
+
+
+def _compile_board(
+    text: str, project_sources: ProjectSourcesConfig | None = None
+) -> CompileResult:
+    result = compile_board(text, project_sources=project_sources)
+    _COMPILED_FROM[id(result)] = (text, project_sources)
+    return result
+
 
 def check_model_columns(result: CompileResult, project: Project) -> None:
-    """Run the check on a compile's queries and file its findings as validate does."""
-    for diagnostic in _check_model_columns(
-        sql_host_queries(result.query_registry), project
-    ):
+    """Run the check on the host facts of a compile's board and file its findings as validate does."""
+    text, sources = _COMPILED_FROM[id(result)]
+    compiled = engine_compile(
+        None,
+        content=text,
+        project=project,
+        sources=sources or ProjectSourcesConfig(sources={"s": {"type": "duckdb"}}),
+    )
+    facts = parse_host_facts(compiled.host_facts_json())
+    for diagnostic in _check_model_columns(facts["queries"], project):
         if diagnostic.level == "warning":
             result.warnings.append(diagnostic)
         elif diagnostic not in result.errors:
@@ -53,7 +72,7 @@ def _model(name: str, sql: str, resource_type: str = "model") -> dict:
 
 
 def _compile(sql: str):
-    result = compile_board(
+    result = _compile_board(
         yaml.dump(
             {
                 "source": "s",
@@ -651,7 +670,7 @@ class TestCheckModelColumns:
             json.dumps({"metadata": {"adapter_type": "snowflake"}, "nodes": nodes})
         )
         project = FilesystemProject(tmp_path)
-        result = compile_board(
+        result = _compile_board(
             yaml.dump(
                 {
                     "source": "s",
@@ -684,19 +703,6 @@ class TestCheckModelColumns:
         check_model_columns(result, project)
         assert result.errors == []
         assert result.warnings == []
-
-    def test_a_board_that_failed_compile_is_a_no_op(self, tmp_path):
-        """A failed compile has no query registry; its compile errors are the
-        report — this check must not raise past them."""
-        project = _project_with_manifest(
-            tmp_path,
-            {"model.p.orders": _model("orders", "SELECT id FROM raw")},
-        )
-        result = compile_board("title: X\nrows:\n  - nope\n")
-        assert result.board is None
-        before = list(result.errors)
-        check_model_columns(result, project)
-        assert result.errors == before
 
     def test_no_manifest_is_a_no_op(self, tmp_path):
         (tmp_path / "dbt_charts.yml").write_text("name: p\n")
@@ -815,7 +821,7 @@ def test_a_bound_variable_keeps_the_column_check_on(tmp_path):
             )
         },
     )
-    result = compile_board(
+    result = _compile_board(
         yaml.dump(
             {
                 "source": "s",
@@ -893,7 +899,7 @@ def test_setup_sql_ref_provenance_is_checked(tmp_path):
         tmp_path,
         {"model.p.orders": _model("orders", "SELECT id FROM raw")},
     )
-    result = compile_board(
+    result = _compile_board(
         yaml.dump(
             {
                 "source": "s",
@@ -924,7 +930,7 @@ def test_unresolved_warning_names_every_affected_query(tmp_path):
         tmp_path,
         {"model.p.orders": _model("orders", "SELECT * FROM raw")},
     )
-    result = compile_board(
+    result = _compile_board(
         yaml.dump(
             {
                 "source": "s",

@@ -75,6 +75,7 @@ dependencies = [
  "sha2",
  "template",
  "unicase",
+ "unicode-properties",
  "yaml",
 ]
 

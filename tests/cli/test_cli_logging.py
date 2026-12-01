@@ -61,4 +61,4 @@ def test_failing_query_prints_its_diagnostic_once_and_no_log_lines(
 
 def test_verbose_shows_library_log_records(tmp_path: Path) -> None:
     out = _render(tmp_path, "--verbose")
-    assert "dbt_charts.core.render.layout_sizing - DEBUG" in out, out
+    assert "dbt_charts.core.board - DEBUG" in out, out

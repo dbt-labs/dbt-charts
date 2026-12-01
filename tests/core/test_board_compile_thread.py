@@ -14,7 +14,7 @@ from dbt_charts.core.execute.query_plan import QueryPlan
 
 
 def _python_compile() -> CompileResult:
-    return CompileResult(errors=[], warnings=[], suppressed_warnings=[], diagnostics=[])
+    return CompileResult(errors=[], warnings=[], suppressed_warnings=[])
 
 
 def test_the_engine_thread_releases_after_its_job() -> None:

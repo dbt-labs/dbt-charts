@@ -43,7 +43,10 @@ const PATTERN_ROLES: &[&str] = &[
 const HARD_FAIL_PALETTE_NAMES: &[&str] = &["hsv", "jet", "rainbow"];
 /// `palette.PALETTE_WARN_RECOMMENDATIONS`: the discouraged ramps that draw as written, and the house palette the
 /// dark-canvas table error recommends instead.
-const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &[("RdYlGn", "dbt-div-crimson-green"), ("parula", "dbt-seq-blue")];
+const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &[
+    ("RdYlGn", "dbt-div-crimson-green"),
+    ("parula", "dbt-seq-blue"),
+];
 /// `codes_retired.RETIRED_WARNING_CODES`.
 const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-FANOUT-RISK",
@@ -52,6 +55,7 @@ const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-PIE-TOO-MANY-SEGMENTS",
     "WARN-REDUNDANT-AUTHORED-DEFAULT",
     "WARN-REDUNDANT-AUTHORED-LABEL",
+    "WARN-STATIC-PAGINATION-CAPPED",
     "WARN-TABLE-CRAMPED",
 ];
 /// `schema_names.VEGA_SCHEME_NAMES`.
@@ -221,7 +225,10 @@ fn main() {
     ] {
         let _ = writeln!(out, "/// The Python constant `{name}` the lists are derived with.\npub const {name}: &[&str] = &{values:?};");
     }
-    let warned: Vec<&str> = WARNED_RECOMMENDATIONS.iter().map(|(name, _)| *name).collect();
+    let warned: Vec<&str> = WARNED_RECOMMENDATIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
     let _ = writeln!(out, "/// The keys of the Python constant `PALETTE_WARN_RECOMMENDATIONS`.\npub const PALETTE_WARN_RECOMMENDATIONS: &[&str] = &{warned:?};");
     let _ = writeln!(out, "/// `PALETTE_WARN_RECOMMENDATIONS`: each warned ramp and the house palette recommended instead.\npub const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &{WARNED_RECOMMENDATIONS:?};");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));

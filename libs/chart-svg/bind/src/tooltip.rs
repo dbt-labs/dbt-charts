@@ -96,7 +96,7 @@ pub fn resolve(
                     Some(column_format(kind, tiers, formats, None, None, if kind == Kind::Number { &values } else { &[] })?)
                 }
                 None if link.is_none() && !present.is_empty() && (own.is_some() || declared_column_format(board, query, &[column], formats, false)?.is_some() || declared_column_format(board, query, &[column], formats, true)?.is_some()) => {
-                    return Err(diag::err_internal(format!(
+                    return Err(Diagnostic::raised_by_resolve(format!(
                         "Chart {} tooltip column {} holds text or mixed values, so a format has nothing to format (authored, or declared in the query's formats:). Drop the format, or tooltip a numeric or date column.",
                         py_str_repr(chart_id),
                         py_str_repr(column)
@@ -113,7 +113,7 @@ pub fn resolve(
                 },
             };
             if label.contains(':') || label.contains(';') {
-                return Err(diag::err_internal(format!(
+                return Err(Diagnostic::raised_by_resolve(format!(
                     "Chart {} tooltip column {} has the label {}; a tooltip label cannot contain ':' or ';'.",
                     py_str_repr(chart_id),
                     py_str_repr(column),

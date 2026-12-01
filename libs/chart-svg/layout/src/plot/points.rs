@@ -255,7 +255,7 @@ pub fn points(plot: &bound::Plane, (layer, panel): (usize, usize), marks: &MarkL
                     if stroke_width > 0.0 { attrs.num("stroke-width", stroke_width) } else { attrs }
                 }
             };
-            let attrs = attrs.num("opacity", ruled(|patch| patch.opacity).unwrap_or(style.opacity)).extend(aria_attrs(Some(&tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?);
+            let attrs = attrs.num("opacity", ruled(|patch| patch.opacity).unwrap_or(style.opacity)).extend(aria_attrs((!tooltip.heads.is_empty() || !tooltip.entries.is_empty()).then(|| tooltip.text()).as_deref(), ItemRole::Point).map_err(diag::err_internal)?);
             let role = Role::Mark { layer, series: (!single).then(|| drawn.display.clone()), datum: Some(index) };
             let at = (x_at(plot.x(), pos, pad, 0.0, size.width)?, y_at(plot, y_index, *y1, size.height)?);
             mark_group("symbol", group, vec![crate::contract::linked(datum.href.as_ref(), style.link_open, Node::path(role, d, attrs).translate(at.0, at.1))]).map_err(diag::err_internal)
@@ -302,7 +302,7 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
         return Err(diag::err_internal("a clipped dot layer is painted with no plot clip"));
     }
     // A dot layer on a scale of its own that the plot clip cuts keeps its dots where the scale puts them.
-    let unclamped = y_scale >= plot.layer_scales_from();
+    let unclamped = layer_unclamped(plot, y_scale);
     let radius = VegaSymbol::radius(style.size);
     let ring = style.ring.as_ref().map(|ring| (ring.interior.as_str(), ring.stroke_width));
     let dots = datums
@@ -339,12 +339,24 @@ pub(crate) fn dot_at(plot: &bound::Plane, y_scale: usize, datum: &Datum, size: S
     })
 }
 
+/// Whether a dot layer's dots keep the place their scale gives them past the plot's edge: on a scale of its own that the plot clip cuts, and
+/// over a scatter base, whose shared scale an authored domain can leave a layer's value past (production clamps neither).
+fn layer_unclamped(plot: &bound::Plane, y_scale: usize) -> bool {
+    y_scale >= plot.layer_scales_from() || matches!(plot.layers()[0].mark, Mark::Points { .. })
+}
+
 /// The captions of dot layer `layer`'s value labels in panel `panel`, each at its dot, its x `pad` px off the edges.
 pub(crate) fn dot_captions(plot: &bound::Plane, (layer, panel): (usize, usize), size: Size, pad: f64, book: &FontBook) -> Result<Vec<crate::plot::layer_labels::Caption>, Diagnostic> {
     let (marks, datums) = layer_of(plot, layer, panel)?;
     let Some(labels) = &marks.labels else { return Ok(Vec::new()) };
     let y_scale = plot.y_scale(marks, panel);
-    crate::plot::layer_labels::captions(labels, (panel, datums), |at| Ok((dot_at(plot, y_scale, &datums[at], size, pad, false)?, super::lines::caption_color(plot, datums[at].series)?)), book)
+    // A caption stands where its dot does: on a scale of its own that the plot clip cuts, past the plot's edge.
+    let unclamped = layer_unclamped(plot, y_scale);
+    crate::plot::layer_labels::captions(labels, (panel, datums), |site| {
+        let datum = &datums[site.datum];
+        let moved = site.x.as_ref().map(|x| Datum { x: x.clone(), ..datum.clone() });
+        Ok((dot_at(plot, y_scale, moved.as_ref().unwrap_or(datum), size, pad, unclamped)?, super::lines::caption_color(plot, datum.series)?))
+    }, None, false, book)
 }
 
 /// The points a mirror's rule layer draws under a shape channel ([`ghost_symbol`]), one per datum of `marks`

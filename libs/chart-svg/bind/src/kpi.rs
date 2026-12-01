@@ -56,8 +56,16 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     let query = crate::hoisted(chart.base.query.as_ref())?;
     let dataset: &Dataset = run.rows_of(query, id)?;
     let failure = |diagnostic: Diagnostic| {
-        Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))) }))
+        Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }))
     };
+    // `channel_error`: a KPI naming no `value` and holding no query has no column to bind by position.
+    if chart.value.is_none() && query.is_none() {
+        return failure(diag::err_chart_channels_no_query(
+            styles.public_id(id)?,
+            "kpi",
+            "`value`",
+        ));
+    }
     // With no row there is no column to spell a rule's key against; `bound_channels` checks the renamed keys.
     if dataset.rows.is_empty() {
         if let Some(error) = conditional::aggregate_operand(id, &chart.style.conditional) {
@@ -68,6 +76,13 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         // The sink stamps the chart a data error belongs to (`stamp_chart_diagnostic`); the KPI
         // codes carry it in their own template.
         return failure(mismatch.into_diagnostic().with_sink_param("chart_id", json!(id.as_str())));
+    }
+    // `resolve_mark_conditional` raises a rule column the query lacks before the card reads its rows.
+    if let Some(first) = dataset.rows.first() {
+        let columns: Vec<&str> = first.keys().map(String::as_str).collect();
+        if let Some(key) = chart.style.conditional.keys().find(|key| column_refs::renamed(key, &columns, "").map_or(true, |column| !first.contains_key(&column))) {
+            return failure(conditional::missing_column(key, first));
+        }
     }
     // No row, or one row whose value cell is NULL: the card has nothing to draw.
     let empty = match (dataset.rows.as_slice(), &chart.value) {
@@ -81,12 +96,16 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     };
     // Production reports a color it rejects (`InvalidColorError`) as `ERR-INTERNAL` on this chart.
     let internal_error = |error: Diagnostic| if error.code == codes::ERR_INTERNAL.id { failure(error.with_sink_param("chart_id", json!(id.as_str()))) } else { Err(error) };
+    // A scale palette production's renderer cannot interpolate is its raised error: that chart's own card, which the host draws
+    // as production does rather than hand the board to another renderer (`raised`).
+    let scale_error = |error: Diagnostic| if error.code == codes::ERR_ENGINE_REFUSED.id { failure(error.with_sink_param("chart_id", json!(id.as_str())).with_sink_param("raised", json!(true))) } else { internal_error(error) };
     if empty {
         let (painted, patch) = match (dataset.rows.first(), query) {
             (Some(row), Some(query)) => match bound_channels(id, chart, kpi, &dataset.rows, query.name().as_str(), declared_query(board, query)) {
                 Ok(channels) => match (gradient_fill(kpi, channels.background.as_deref(), row, ""), card_patch(&channels.conditional, row, &style.fonts)) {
                     (Ok(painted), Ok(patch)) => (painted, patch),
-                    (Err(error), _) | (_, Err(error)) => return internal_error(error),
+                    (Err(error), _) => return scale_error(error),
+                    (_, Err(error)) => return internal_error(error),
                 },
                 Err(error) => return failure(error),
             },
@@ -153,8 +172,12 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         }
     }
     let good_needs_number = |key: &str, column: &str, got: String| {
-        let error = diag::err_internal(format!("ValueError: KPI '{id}': `{key}` needs a numeric `{column}` column to read a sign from, got {got}."));
-        Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", json!(id.as_str())) }))
+        let error = Diagnostic::raised_by_resolve(format!("ValueError: KPI '{id}': `{key}` needs a numeric `{column}` column to read a sign from, got {got}."));
+        Ok(Err(Failure {
+            chart: id.clone(),
+            diagnostic: error.with_sink_param("chart_id", json!(id.as_str())),
+ table: None,
+        }))
     };
     // `_good_rules` over the support: a NaN or infinity the wire tagged is no number, though its null reads as absent.
     if let (Some(support), Some(column)) = (chart.support.as_ref().filter(|support| support.good.is_some()), support_column) {
@@ -225,7 +248,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
     let painted = match gradient_fill(kpi, channels.background.as_deref(), row, &value_spec) {
         Ok(painted) => painted,
-        Err(error) => return internal_error(error),
+        Err(error) => return scale_error(error),
     };
     let patch = match card_patch(&channels.conditional, row, &style.fonts) {
         Ok(patch) => patch,
@@ -626,7 +649,13 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
     validate_palette_type(kpi)?;
     let number = row.get(column).and_then(Value::as_f64).filter(|n| n.is_finite());
     // The channel is read with no number format, so a percent column's pivot at 1 does not count here.
-    let hinge_mismatch = color_scale::hinge_problem(palette, hinge.as_ref(), (min.or(number), max.or(number))).map(|problem| (column.to_string(), problem));
+    let hinge_mismatch = color_scale::hinge_problem(
+        palette,
+        hinge.as_ref(),
+        (min.or(number), max.or(number)),
+        None,
+    )
+    .map(|problem| (column.to_string(), problem));
     // `scale_color` hands `null_color` back as authored and `resolve_colors` paints it unsanitized.
     let fill = match number {
         None => first_set([scale.null_color.as_ref()]).map(|color: &Color| color.as_str().to_string()).filter(|color| !color.is_empty()),
@@ -651,7 +680,7 @@ fn validate_palette_type(kpi: &KpiChartStyle) -> Result<(), Diagnostic> {
 }
 
 fn stops_palette_error() -> Diagnostic {
-    diag::err_internal("ValueError: Channel 'background' expects a color palette (list of strings), got numeric values. Use strings like '#ffffff'.")
+    Diagnostic::raised_by_resolve("ValueError: Channel 'background' expects a color palette (list of strings), got numeric values. Use strings like '#ffffff'.")
 }
 
 /// `resolve_palette_stops` over what `bake_scale_target_stops` leaves: a color list passes through, a shipped

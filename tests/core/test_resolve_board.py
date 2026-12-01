@@ -478,6 +478,7 @@ charts:
         dark_bg = get_theme_style("neon").background
         assert board.resolved_style.background == dark_bg
 
+    @pytest.mark.legacy_render("spies on the fallback sizing pass")
     def test_renderer_writeback_before_layout_sizing(
         self, local_project: Callable[..., FilesystemProject]
     ):
@@ -535,10 +536,10 @@ charts:
             f"got {captured_bg[0]!r}, expected {dark_bg!r}"
         )
 
-    def test_full_render_pipeline_reflects_mutated_theme(
+    def test_full_render_pipeline_reflects_authored_theme(
         self, local_project: Callable[..., FilesystemProject]
     ):
-        """render() output contains the new theme's background after board.theme mutation."""
+        """render() output contains the board's theme background. The engine draws from the board text, so the theme is authored; the `set_theme` re-cascade is pinned by the spy test above."""
         from dbt_charts.core.compile.compiler import compile
         from dbt_charts.core.compile.config import get_theme_style, reset_config
         from dbt_charts.core.render import render
@@ -549,6 +550,7 @@ charts:
 
         yaml_content = """
 id: test-board
+theme: neon
 title: Test
 source: duckdb
 rows:
@@ -559,12 +561,11 @@ charts:
     x: month
     y: revenue
     query:
-      sql: SELECT 1 AS month, 100 AS revenue
+      sql: SELECT 1 AS month, 100 AS revenue UNION ALL SELECT 2, 200
 """
         result = compile(yaml_content)
         assert result.board is not None, f"Compile failed: {result.errors}"
         board = result.board
-        board.set_theme("neon")
 
         executor = Run(
             board,
@@ -574,6 +575,6 @@ charts:
 
         dark_bg = get_theme_style("neon").background
         assert dark_bg.lower() in svg.lower(), (
-            f"Full render after theme mutation must embed the new theme's background "
+            f"Full render of a themed board must embed the theme's background "
             f"({dark_bg!r}) in the SVG output"
         )

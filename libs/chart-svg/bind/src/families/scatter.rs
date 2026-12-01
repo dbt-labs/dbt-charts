@@ -57,8 +57,7 @@
 //! layer, rounded as a layer union rounds (`value_axis`'s `nice`). A layer's hover names the x's cell and its own value as
 //! they are (a layered chart has no structured card). A layer on its own `query:` or `x:` column reads its own rows and
 //! joins the one linear x scale, whose extent spans the base and every layer. A layer's value labels caption its rows on the
-//! base's x (`line::layer_labels`). An area or bar layer, a layer with its own `axis_y:` or `color:`, value labels on a
-//! layer's own `x:` or a time axis, and a base with `color:`, `size:`, `shape:`, `multiples:`, a time or text axis or a
+//! base's x (`line::layer_labels`). A bar layer on a time or ordinal date x, value labels on a layer's own `x:` or a time axis, and a base with `multiples:`, a time or text axis or a
 //! baseline rule refuse by name. `tests/it/scatter_layers.rs` (engine) holds the layered boards to chart-renderer's payloads.
 //!
 //! Binds a quantitative, temporal or text x and a quantitative or text y to a `Family::Cartesian`; a year-shaped
@@ -78,7 +77,7 @@ use board_model::style::scatter::ScatterFrame;
 use d3rs::vega_symbol::VegaSymbol;
 use column_types::Dataset;
 use model_core::Engine;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
 
 use crate::column_kind::{channel_type, field_kind, ChannelType, ColumnKind, Role};
 use crate::bound::BandDomain;
@@ -105,11 +104,12 @@ use crate::layer_axis;
 use crate::families::line::failure_card;
 use crate::layers::{self, Layer};
 use crate::legend::{legend_order, LayerEntry};
+use crate::legend_view::{present_series, Variable};
 use crate::effective_palette;
 use board_model::primitives::LinkOpen;
 use crate::links::{LinkField, LinkFields, LinkText};
 use crate::formats::locale::active_number_locale;
-use crate::formats::{resolve_format_parts, ResolvedFormat};
+use crate::formats::{column_format, resolve_format_parts, Kind, ResolvedFormat, Tiers};
 use crate::bound::{self, AuthoredLegend, Panels, Sharing, TimeDomain, AxisLabeling, LegendEntry, SizeScale,
     Baselines,  Bounds, BoundsReason, Extent, Datum, GutterEstimate, Key, Legend, Mark, MarkLayer, MarkStyle, Naming, Orient,
     FixedLadder, Ladder, PlaneParts, Pos, RowRef, Scale, ScaleKind, Shape,
@@ -125,13 +125,13 @@ use crate::style::axis::AxisLadder;
 
 /// `reject_tooltip_beside_date_y` (`_tooltip.py`): a scatter with a `tooltip:` whose single `y` holds only dates (date
 /// values or ISO date text) draws no hover card to add rows to, so resolve fails the chart.
-fn tooltip_beside_date_y(id: &ChartId, chart: &ScatterChart, board: &Board, run: &RunResult, placed: &Placed<'_>) -> Result<Option<Failure>, Diagnostic> {
+fn tooltip_beside_date_y(id: &ChartId, chart: &ScatterChart, run: &RunResult, placed: &Placed<'_>) -> Result<Option<Failure>, Diagnostic> {
     let Some(Columns::One(y)) = &chart.cartesian.y else { return Ok(None) };
     if chart.tooltip.tooltip.is_empty() {
         return Ok(None);
     }
     let y = y.as_str();
-    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[y], true)?;
+    let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     let declared_date = matches!(dataset.schema.get(y).map_err(diag::err_internal)?, ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz);
     let mut cells = dataset.rows.iter().filter_map(|row| row.get(y)).filter(|cell| !cell.is_null()).peekable();
     if cells.peek().is_none() || !cells.all(|cell| declared_date || cell.as_str().is_some_and(crate::display_text::is_temporal_text)) {
@@ -139,7 +139,11 @@ fn tooltip_beside_date_y(id: &ChartId, chart: &ScatterChart, board: &Board, run:
     }
     let name = placed.public_id;
     let message = format!("Chart {}: tooltip is not supported beside a date-valued y ({}); a scatter draws no hover card for it. Remove tooltip, or plot the date on x.", diagnostic::py_repr(&serde_json::json!(name)), diagnostic::py_repr(&serde_json::json!(y)));
-    Ok(Some(Failure { chart: id.clone(), diagnostic: diag::err_internal(message).with_sink_param("chart_id", name.into()) }))
+    Ok(Some(Failure {
+        chart: id.clone(),
+        diagnostic: Diagnostic::raised_by_resolve(message).with_sink_param("chart_id", name.into()),
+ table: None,
+    }))
 }
 
 impl Rule for ScatterChartStyleConditional {
@@ -170,18 +174,6 @@ impl Rule for ScatterChartStyleConditional {
     }
 }
 
-
-/// What a list `y:` is drawn beside is not modeled yet: its marks' `shape:` and its layers.
-fn refuse_unported_wide(chart: &ScatterChart) -> Result<(), Diagnostic> {
-    let beside = [
-        ("`shape:`", chart.shape.is_some()),
-        ("`layers:`", !chart.layers.is_empty()),
-    ];
-    match beside.into_iter().find_map(|(field, set)| set.then_some(field)) {
-        Some(field) => Err(unsupported(refuse!("a scatter with a list `y:` beside {field} is not supported"))),
-        None => Ok(()),
-    }
-}
 
 /// The ink a scatter draws in one stroke is the range frame's alone: `style.series_symbols` and a point `halo`, which production raises
 /// anywhere else.
@@ -223,22 +215,13 @@ struct PlotLayer<'a> {
     bar_marks: Option<board_model::style::marks::BarMarkStyle>,
 }
 
-/// The layers of `chart`: `type: scatter` and `type: line` layers, on their own query and x or the base's (and, but for an
-/// area layer, with no `color:`), are drawn; value labels only on
-/// the base's x, where production stands them whatever x the layer's marks sit at. Every other kind and shape refuses by name.
+/// The layers of `chart`, on their own query and x or the base's: value labels only on
+/// the base's x, where production stands them whatever x the layer's marks sit at. Every other shape refuses by name.
 fn dot_layers<'a>(chart: &'a ScatterChart, x_field: &'a str, (id, run): (&ChartId, &RunResult), placed: &Placed<'_>, labels: &HashMap<String, String>) -> Result<Vec<PlotLayer<'a>>, Diagnostic> {
     layers::drawn_layers(&chart.layers)
         .into_iter()
         .map(|layer| {
-            if let Layer::Bar(bar) = layer {
-                if bar.y_start.is_some() {
-                    return Err(unsupported(refuse!("a scatter with a ranged bar layer is not supported")));
-                }
-            }
             let base = layer.base();
-            if base.color.is_some() && !matches!(layer, Layer::Line(_) | Layer::Scatter(_)) {
-                return Err(unsupported(refuse!("a scatter layer with `color:` is not supported")));
-            }
             let y = base.y.as_deref().ok_or_else(|| unsupported("scatter: layer payload: invalid type: null, expected a string".to_string()))?;
             let mut bar_marks = None;
             let (mark, own, captions) = match layer {
@@ -265,28 +248,9 @@ fn dot_layers<'a>(chart: &'a ScatterChart, x_field: &'a str, (id, run): (&ChartI
                     (Mark::BarLayer(bound::BarLayerMark { bars: super::bar::plain_bar_style(&marks)?, split: false, clip: false }), None, None)
                 }
             };
-            // `label_x_of`: a scatter base's captions stand on its own x field, not the layer's.
-            if captions.is_some() && base.x.as_deref().is_some_and(|x| x != x_field) {
-                return Err(unsupported(refuse!("a scatter layer on its own `x:` with value labels is not supported")));
-            }
             Ok(PlotLayer { layer, x: base.x.as_deref().unwrap_or(x_field), y, name: layers::layer_name(placed.layer_label(id, base.label.as_deref(), run)?.as_deref(), y, labels)?, mark, own, legend: base.key, color: base.color.as_ref().map(ColorColumn::as_str), labels: captions, bar_marks })
         })
         .collect()
-}
-
-/// What a base under `layers:` may author that the bind does not model, refused by name: the layers share the
-/// base's linear x and one linear y, and the legend names the base's one series beside each layer's.
-fn refuse_layered_base(chart: &ScatterChart, p: &Prelude<'_>, text_axis: bool) -> Result<(), Diagnostic> {
-    let unported = [
-        ("`multiples:`", chart.cartesian.multiples.is_some()),
-        ("a text axis", text_axis),
-        ("an authored y domain", p.y_ladder.domain().is_some()),
-        ("a blank y title", p.y_title.is_empty()),
-    ];
-    match unported.into_iter().find_map(|(aspect, set)| set.then_some(aspect)) {
-        Some(aspect) => Err(unsupported(refuse!("a scatter with `layers:` and {aspect} is not supported"))),
-        None => Ok(()),
-    }
 }
 
 /// Vega-Lite's default mark color, the ring of an unfilled point that no color channel or authored
@@ -413,7 +377,8 @@ fn value_axis(
                 values: ladder.values()?,
                 domain: ladder.domain(),
                 min_step,
-                independent: independent.is_some(),
+                // An axis no row feeds is Vega's zero-span domain with its lone `0` tick, as an independent panel's is.
+                independent: independent.is_some() || values.is_empty(),
                 nice,
                 authored_nice: ladder.nice(),
                 floor: None,
@@ -436,15 +401,22 @@ fn value_axis(
     // its data, as x does.
     let unbaked = independent.is_some() && zero == Zero::Pinned(false)
         || axis_count.is_none() && zero == Zero::Free && !cartesian::spans_zero(values);
-    if baked == Baked::Y && unbaked && !scale.is_log() && domain.authored.is_none() {
+    if baked == Baked::Y && unbaked && !scale.is_log() && domain.authored.is_none() && !values.is_empty() {
         let data = values.iter().copied().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
         let (lo, hi) = domain::nice_clear_of_data(data.0, data.1, data, 10, None);
         domain.bounds = Bounds { extent: Extent::new(lo, hi).map_err(crate::bound::Invalid::within(&format!("scatter {context}")))?, reason: BoundsReason::ClearOfData };
     }
+    let unfed = independent.is_some() && values.is_empty();
+    if unfed {
+        let bounds = domain.bounds.extent;
+        domain.bounds.reason = BoundsReason::Unfed;
+        domain.ladder = Ladder::Fixed(FixedLadder::new(Vec::new(), bounds).map_err(crate::bound::Invalid::within(&format!("scatter {context}")))?);
+    }
     let mut axis = cartesian::value_axis(domain, format, labeling, baked == Baked::Y)?;
-    // An independent panel's gutter is sized over every row, as production estimates the labels once.
-    if let Some(rows) = independent {
-        axis.estimate = Some(Box::new(GutterEstimate { rows, format: None, unbaked: false, log_base: match scale { ValueScale::Log { base } => Some(base), _ => None } }));
+    // An independent panel's gutter is sized over every row, as production estimates the labels once; an axis no row feeds over its lone `0`.
+    let empty = values.is_empty().then(|| Extent::new(0.0, 0.0)).transpose().map_err(crate::bound::Invalid::within(&format!("scatter {context}")))?;
+    if let Some(rows) = independent.or(empty).filter(|_| !unfed) {
+        axis.estimate = Some(Box::new(GutterEstimate { rows, format: None, unbaked: false, log_base: match scale { ValueScale::Log { base } => Some(base), _ => None }, measured: false }));
     }
     Ok(axis)
 }
@@ -472,40 +444,43 @@ fn x_holds_zero(axis: &ValueAxis, zero: Zero, percent: bool, values: &[f64]) -> 
 
 /// The scale `x` draws on, read off the data: a chart with no rows has none to read, and its frame is
 /// drawn over a number x, as is a declared number column with no value, whose rows draw no point.
-fn x_channel(id: &ChartId, chart: &ScatterChart, board: &Board, run: &RunResult) -> Result<ChannelType, Diagnostic> {
+fn x_channel(id: &ChartId, chart: &ScatterChart, run: &RunResult) -> Result<ChannelType, Diagnostic> {
     let x_field = chart.cartesian.x.as_ref().expect("`positional::bound` names a cartesian chart's `x:`").as_str();
-    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[x_field], true)?;
+    let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     if dataset.rows.is_empty() {
         return Ok(ChannelType::Quantitative);
     }
     let kind = field_kind(&dataset.schema, &dataset.rows, x_field)?;
+    // Production types a column off its cells (`infer_vega_type`), where a boolean is a number, though no boolean is a value
+    // (`row_num`): a boolean x draws no row.
     let channel = match kind {
         ColumnKind::Empty if dataset.schema.get(x_field).map_err(Diagnostic::refused)?.is_number() => ChannelType::Quantitative,
+        ColumnKind::Boolean => ChannelType::Quantitative,
         kind => channel_type(kind, Role::Dimension, x_field)?,
     };
-    if channel == ChannelType::Nominal && !matches!(kind, ColumnKind::Text { .. } | ColumnKind::Empty) {
-        return Err(unsupported(refuse!("a scatter on a nominal x that holds no text is not supported")));
-    }
     Ok(channel)
 }
 
-/// The scale `y` draws on: a declared number, or text (numbers written as text included, which Vega orders
-/// as strings), which is a point scale. A y of dates or years is production's measure or time scale, which the bind does not
-/// model; a chart with no rows has none to read and its frame is drawn over a number y.
-fn y_channel(id: &ChartId, chart: &ScatterChart, board: &Board, run: &RunResult) -> Result<ChannelType, Diagnostic> {
+/// The scale type `y` styles its axis on (`_classify_to_channel_type`: a date is temporal, any other non-number nominal) and
+/// whether it draws on a number scale, which Vega-Lite decides off the cells (`infer_vega_type`): a column of numbers and
+/// booleans does, though a boolean is no value (`row_num`), and every other column is a band of its cells as text. A chart
+/// with no rows has none to read and its frame is drawn over a number y.
+fn y_channel(id: &ChartId, chart: &ScatterChart, run: &RunResult) -> Result<(ChannelType, bool), Diagnostic> {
     let Some(Columns::One(y_field)) = &chart.cartesian.y else { unreachable!("a list `y:` draws on a number y without reading it") };
     let y_field = y_field.as_str();
-    let dataset = cartesian::dataset(id, &chart.cartesian, board, run, &[y_field], true)?;
+    let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     if dataset.rows.is_empty() {
-        return Ok(ChannelType::Quantitative);
+        return Ok((ChannelType::Quantitative, true));
     }
     let declared_number = dataset.schema.get(y_field).map_err(Diagnostic::refused)?.is_number();
-    match field_kind(&dataset.schema, &dataset.rows, y_field)? {
-        ColumnKind::Number { .. } if declared_number => Ok(ChannelType::Quantitative),
-        ColumnKind::Empty if declared_number => Err(unsupported(refuse!("a scatter on a y that holds no value is not supported"))),
-        ColumnKind::Text { year: false, dated: false, date_like: false, ambiguous_year: false, .. } => Ok(ChannelType::Nominal),
-        _ => Err(unsupported(refuse!("a scatter on a y that is neither a declared number nor plain text is not supported"))),
-    }
+    let style = match field_kind(&dataset.schema, &dataset.rows, y_field)? {
+        // Production types an inline column off its cells, so it raises its column-type error for one with no value.
+        ColumnKind::Empty if declared_number => return Err(diagnostic::result_column::holds_no_value(y_field, "")),
+        ColumnKind::Empty => ChannelType::Nominal,
+        kind => channel_type(kind, Role::Free, y_field)?,
+    };
+    let number = crate::temporal::infer_vega_type(&dataset.schema, &dataset.rows, y_field).map_err(Diagnostic::refused)? == crate::temporal::VegaType::Quantitative;
+    Ok((style, number))
 }
 
 /// Whether the board authors `axis_x.type: nominal` for `chart`, read off the ladder a temporal x would walk.
@@ -515,6 +490,15 @@ fn placed_nominal(chart: &ScatterChart, board: &Board, measures: Option<&[String
         None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, placed),
     }?;
     Ok(prelude.x_ladder.x_type() == Some("nominal"))
+}
+
+/// Whether the board's axes read a text x as dates, off the ladder a temporal x would walk.
+fn placed_reads_time(chart: &ScatterChart, board: &Board, measures: Option<&[String]>, y_type: ChannelType, placed: &Placed<'_>) -> Result<bool, Diagnostic> {
+    let prelude = match measures {
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, measures, placed),
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, placed),
+    }?;
+    Ok(prelude.x_ladder.reads_text_as_time())
 }
 
 /// A row's x cell: a number, the text of a date, a year written as a number, or a category.
@@ -539,7 +523,10 @@ enum YCell<'a> {
 /// (`kept_reading`).
 fn x_cell(key: &Key, x_type: ChannelType) -> Result<Option<XCell<'_>>, Diagnostic> {
     match x_type {
-        ChannelType::Quantitative => Ok(value(key)?.map(XCell::Num)),
+        ChannelType::Quantitative => match key {
+            Key::Bool(_) => Ok(None),
+            key => Ok(value(key)?.map(XCell::Num)),
+        },
         ChannelType::Nominal => category(key).map(|category| Some(XCell::Category(category))),
         ChannelType::Temporal => match key {
             Key::Null => Ok(None),
@@ -550,17 +537,19 @@ fn x_cell(key: &Key, x_type: ChannelType) -> Result<Option<XCell<'_>>, Diagnosti
     }
 }
 
-fn y_cell(key: &Key, y_type: ChannelType) -> Result<Option<YCell<'_>>, Diagnostic> {
-    match y_type {
-        ChannelType::Nominal => category(key).map(|category| Some(YCell::Category(category))),
-        _ => Ok(value(key)?.map(YCell::Num)),
+fn y_cell(key: &Key, y_nominal: bool) -> Result<Option<YCell<'_>>, Diagnostic> {
+    match (y_nominal, key) {
+        (true, key) => category(key).map(|category| Some(YCell::Category(category))),
+        (false, Key::Bool(_)) => Ok(None),
+        (false, key) => Ok(value(key)?.map(YCell::Num)),
     }
 }
 
-/// A category cell: its text, `None` for a null.
+/// A category cell: its text, `None` for a null. A boolean is its JSON text, as production's `category_text` reads it.
 fn category(key: &Key) -> Result<Option<&str>, Diagnostic> {
     match key {
-        Key::Text(text) => Ok(Some(text)),
+        Key::Text(text) | Key::Date { text, .. } => Ok(Some(text)),
+        Key::Bool(on) => Ok(Some(if *on { "true" } else { "false" })),
         Key::Null => Ok(None),
         other => Err(diag::err_internal(format!("a text axis decoded to {other:?}"))),
     }
@@ -593,9 +582,8 @@ fn point_scale(categories: &[Option<&str>], sorted: Option<&BandDomain>, (paddin
         Some(domain) => domain.clone(),
         None => ascending_domain(categories)?,
     };
-    let band_of: HashMap<&Key, usize> = domain.keys().iter().enumerate().map(|(band, key)| (key, band)).collect();
-    let key_of = |category: &Option<&str>| category.map_or(Key::Null, |text| Key::Text(text.to_string()));
-    let bands = categories.iter().map(|category| band_of[&key_of(category)]).collect();
+    let band_of: HashMap<&str, usize> = domain.text().iter().enumerate().map(|(band, text)| (text.as_str(), band)).collect();
+    let bands = categories.iter().map(|category| band_of[category.unwrap_or("null")]).collect();
     let text = categories.iter().map(|category| category.unwrap_or("null").to_string()).collect();
     Ok((ScaleKind::Point { domain, padding, field: field.to_string(), as_band }, bands, text))
 }
@@ -604,34 +592,70 @@ fn point_scale(categories: &[Option<&str>], sorted: Option<&BandDomain>, (paddin
 /// where the theme leaves none as Vega's own 0.5 (`point_x_padding`). A mirrored facet's ghost layer shares the x
 /// encoding and makes Vega compile a band scale (`mirror_wants_band`), whose centers are a point scale's over half a
 /// step of padding.
-fn point_x(p: &Prelude<'_>, mirrored: bool, drawn: &[(usize, XCell<'_>, YCell<'_>)]) -> Result<PlacedX, Diagnostic> {
-    let categories: Vec<Option<&str>> = drawn.iter().map(|(_, x, _)| match x {
+fn point_x(p: &Prelude<'_>, mirrored: bool, drawn: &[(usize, XCell<'_>, YCell<'_>)], layer_categories: Option<&[Option<String>]>) -> Result<PlacedX, Diagnostic> {
+    let mut categories: Vec<Option<&str>> = drawn.iter().map(|(_, x, _)| match x {
         XCell::Category(category) => *category,
         _ => unreachable!("a text x holds categories"),
     }).collect();
-    let (kind, bands, text) = point_scale(&categories, None, (p.x_ladder.padding().unwrap_or(0.5), mirrored), p.x_field)?;
+    // Every layer's category joins the one scale the base's x makes, after the rows' own: the drawn rows alone are placed. A layered
+    // chart's scale lists its categories as the rows first name them, where a plain scatter's sorts them.
+    let rows = categories.len();
+    // A layered scale keys its categories by their text, as Vega does, so a null and the text `null` stand on one band.
+    let appearance = layer_categories.map(|layer| {
+        categories.extend(layer.iter().map(Option::as_deref));
+        for category in &mut categories {
+            category.get_or_insert("null");
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for category in categories.iter().flatten() {
+            if !seen.contains(category) {
+                seen.push(category);
+            }
+        }
+        let (keys, text): (Vec<Key>, Vec<String>) = seen.into_iter().map(|text| (Key::Text(text.to_string()), text.to_string())).unzip();
+        BandDomain::new(keys, text).expect("distinct categories, one text each")
+    });
+    let (kind, mut bands, mut text) = point_scale(&categories, appearance.as_ref(), (p.x_ladder.padding().unwrap_or(0.5), mirrored), p.x_field)?;
+    bands.truncate(rows);
+    text.truncate(rows);
     Ok(PlacedX { kind, threshold: false, unity: false, at: bands.into_iter().map(Pos::Band).collect(), text, layer_slots: None })
+}
+
+/// An authored `sort:` over a category y: the order the whole chart ranks its categories in, and what each panel that
+/// narrows to its own categories ranks them by over its own rows (`point_scale_domain`).
+struct RankedY<'a> {
+    whole: BandDomain,
+    sort: Sort<'a>,
+    /// Every row's category, one per row of `rows`.
+    categories: Vec<Option<&'a str>>,
+    rows: &'a [serde_json::Map<String, serde_json::Value>],
 }
 
 /// The category y of the `drawn` rows: a point scale a half step in from each end, whatever the y axis'
 /// `scale.padding` (production's `band`, `(0.5 + i) / n`). `own` is the panel count of a facet whose panels narrow to
-/// their own categories: one scale per panel over the rows `panel_of` seats in it (each holds a drawn row), each row at its slot in its own panel's.
-fn point_y(p: &Prelude<'_>, sorted: Option<&BandDomain>, drawn: &[(usize, XCell<'_>, YCell<'_>)], (panel_of, own): (&[usize], Option<usize>)) -> Result<(Vec<ScaleKind>, PlacedY), Diagnostic> {
+/// their own categories: one scale per panel over the rows `panel_of` seats in it (each holds a drawn row), each row at its slot in its own panel's,
+/// ranked by the panel's own rows under an authored `sort:`.
+fn point_y(p: &Prelude<'_>, sorted: Option<&RankedY<'_>>, drawn: &[(usize, XCell<'_>, YCell<'_>)], (panel_of, own): (&[usize], Option<usize>)) -> Result<(Vec<ScaleKind>, PlacedY), Diagnostic> {
     let categories: Vec<Option<&str>> = drawn.iter().map(|(_, _, y)| match y {
         YCell::Category(category) => *category,
         YCell::Num(_) => unreachable!("a text y holds categories"),
     }).collect();
     let Some(panels) = own else {
-        let (kind, bands, text) = point_scale(&categories, sorted, (0.5, false), p.y_field)?;
+        let (kind, bands, text) = point_scale(&categories, sorted.map(|ranked| &ranked.whole), (0.5, false), p.y_field)?;
         return Ok((vec![kind], PlacedY { at: bands.into_iter().map(|band| band as f64).collect(), text }));
     };
-    if sorted.is_some() {
-        return Err(unsupported(refuse!("a scatter with `sort:` whose panels narrow to their own categories is not supported")));
-    }
     let (mut at, mut text, mut kinds) = (vec![0.0; drawn.len()], vec![String::new(); drawn.len()], Vec::new());
     for panel in 0..panels {
         let seated: Vec<usize> = (0..drawn.len()).filter(|&at| panel_of[drawn[at].0] == panel).collect();
-        let (kind, bands, texts) = point_scale(&seated.iter().map(|&index| categories[index]).collect::<Vec<_>>(), None, (0.5, false), p.y_field)?;
+        let ranked = sorted
+            .map(|ranked| {
+                let own_rows: Vec<usize> = (0..ranked.rows.len()).filter(|&row| panel_of[row] == panel).collect();
+                let rows: Vec<serde_json::Map<String, serde_json::Value>> = own_rows.iter().map(|&row| ranked.rows[row].clone()).collect();
+                let categories: Vec<Option<&str>> = own_rows.iter().map(|&row| ranked.categories[row]).collect();
+                sorted_point_domain(&rows, &categories, ranked.sort)
+            })
+            .transpose()?;
+        let (kind, bands, texts) = point_scale(&seated.iter().map(|&index| categories[index]).collect::<Vec<_>>(), ranked.as_ref(), (0.5, false), p.y_field)?;
         for ((&index, band), shown) in seated.iter().zip(bands).zip(texts) {
             (at[index], text[index]) = (band as f64, shown);
         }
@@ -664,16 +688,18 @@ fn time_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usize, XCe
     let cells: Vec<std::borrow::Cow<'_, str>> = drawn.iter().map(|(_, x, _)| date_text(x)).collect::<Result<_, _>>()?;
     let texts: Vec<&str> = cells.iter().map(|text| text.as_ref()).chain(layer_dates.iter().map(String::as_str)).collect();
     let label_format = p.x_ladder.labels_format().map(|authored| resolve_format_parts(&authored, p.formats())).transpose()?;
-    let mut domain = time::x_domain(id.as_str(), "scatter", &time::x_law(dataset, p.x_field, "scatter", &p.x_ladder, false)?, p.x_field, &p.x_ladder, (label_format.as_ref().map(|format| format.spec.as_str()), p.formats()), &texts)?;
+    let law = time::x_law(dataset, p.x_field, "scatter", &p.x_ladder, false)?;
+    // Production's axis builder `expect`s a calendar grain under an ordinal date column and panics where there is none.
+    if law.0.vl_type == crate::temporal::VegaType::Ordinal {
+        return Err(diag::err_internal("a scatter date x typed ordinal with no calendar grain: production panics (\"production routes a date column ordinal only over a calendar grain\")"));
+    }
+    let mut domain = time::x_domain(id.as_str(), "scatter", &law, p.x_field, &p.x_ladder, (label_format.as_ref().map(|format| format.spec.as_str()), p.formats()), &texts)?;
     domain.label_rules = label_rules;
     let texts = &texts[..cells.len()];
     let instants = texts
         .iter()
         .map(|text| domain.axis.get(text).ok_or_else(|| diag::err_internal(format!("the time axis read every x, but not {text:?}"))))
         .collect::<Result<Vec<&Instant>, _>>()?;
-    if layer_dates.iter().any(|text| domain.axis.get(text).is_some_and(|instant| instant.nan)) {
-        return Err(unsupported(refuse!("a scatter layer on a year below 100 is not supported")));
-    }
     let text = instants.iter().map(|instant| date_header(&domain, instant, p.x_ladder.hours24())).collect::<Result<_, _>>()?;
     let at = instants.into_iter().map(|instant| Pos::Time(instant.clone())).collect();
     Ok(PlacedX { kind: ScaleKind::Time(domain), threshold: false, unity: false, at, text, layer_slots: None })
@@ -681,26 +707,32 @@ fn time_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usize, XCe
 
 /// A date x an authored `type: ordinal` bands: a point scale over every calendar bucket from the first to the last, each
 /// point in the bucket holding its date and headed by the date it carried. `None` over a time scale.
-fn dated_point_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usize, XCell<'_>, YCell<'_>)], layer_dates: &[String], faceted: bool) -> Result<Option<PlacedX>, Diagnostic> {
+fn dated_point_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usize, XCell<'_>, YCell<'_>)], layer_dates: &[String], banded: bool) -> Result<Option<PlacedX>, Diagnostic> {
     let Some(time::Bucketing { unit, fiscal_start, rewritten, .. }) = time::ordinal_bucketing(dataset, p.x_field, "scatter", &p.x_ladder)? else { return Ok(None) };
     let texts = drawn.iter().map(|(_, x, _)| date_text(x).map(std::borrow::Cow::into_owned)).collect::<Result<Vec<String>, _>>()?;
-    let bands = time::date_bands(id.as_str(), "scatter", p.x_field, &texts, layer_dates, (unit, fiscal_start), false, None, rewritten)?;
-    // A facet's axis labels the day and week buckets by their own thinned ticks (`Jan 2025 Feb`), which no engine facet draws yet; month and coarser buckets match.
-    if faceted && matches!(unit, crate::temporal::TimeUnit::YearWeek | crate::temporal::TimeUnit::YearMonthDate) {
-        return Err(unsupported(refuse!("a faceted scatter on an ordinal date x by week or day is not supported")));
-    }
-    // Production adds a category for a layer date off a bucket's start, which moves every base point; no band here does.
+    let law_dates: Vec<String> = texts.iter().map(|text| rewritten.get(text).unwrap_or(text).clone()).collect();
+    let mut bands = time::date_bands(id.as_str(), "scatter", p.x_field, &texts, layer_dates, (unit, fiscal_start), false, None, rewritten)?;
+    // Production's point scale holds the dates its rows carry (its axis labels them, thinned, whichever bucket they fall in).
+    let speaking: Vec<String> = bands.domain.listed().into_iter().zip(bands.domain.keys()).map(|(start, key)| bands.keys.iter().position(|row| row == key).map_or(start, |row| law_dates[row].clone())).collect();
+    bands.domain = bands.domain.clone().speaking(speaking).expect("a dated band's dates speak for its domain");
+    // The one point scale a layer shares holds a category for each layer date off a bucket's start, after the buckets in the order
+    // their dates state (`union_x_domain`), and that date stands on its own band.
+    let mut layer_buckets = bands.layer_buckets.clone();
     if !bands.layer_off_start.is_empty() {
-        return Err(unsupported(refuse!("a scatter layer date off the start of its bucket on an ordinal date x is not supported")));
+        let rows: Vec<serde_json::Map<String, serde_json::Value>> = layer_dates.iter().map(|date| serde_json::Map::from_iter([("x".to_string(), serde_json::Value::String(date.clone()))])).collect();
+        let union = crate::layer_x::union_x_domain(&bands.domain.listed(), &[(&rows, "x")], false);
+        bands.domain = BandDomain::dated(union.domain, unit, fiscal_start).expect("the union lists each date once");
+        layer_buckets.extend(bands.layer_off_start.iter().map(|date| (date.clone(), date.clone())));
     }
     let at = bands.slots()?.into_iter().map(Pos::Band).collect();
-    let layer_slots = Some(crate::layer_x::Slots::bucketed(&bands.domain, &bands.layer_buckets, &bands.layer_off_start, bands.layer_headers.clone()));
-    let kind = ScaleKind::Point { domain: bands.domain, padding: p.x_ladder.padding().unwrap_or(0.5), field: p.x_field.to_string(), as_band: false };
+    let layer_slots = Some(crate::layer_x::Slots::bucketed(&bands.domain, &layer_buckets, &std::collections::HashSet::new(), bands.layer_headers.clone()));
+    let kind = ScaleKind::Point { domain: bands.domain, padding: p.x_ladder.padding().unwrap_or(0.5), field: p.x_field.to_string(), as_band: banded };
     Ok(Some(PlacedX { kind, threshold: false, unity: false, at, text: bands.headers, layer_slots }))
 }
 
 /// `chart` bound over its run, in the style of `body`, the board body that places it. No rows is
-/// [`bound::Cartesian::NoData`] in the chart's frame, once the chart's own style has passed the refusals.
+/// [`bound::Cartesian::NoData`] in the chart's frame, once the chart's own style has passed the refusals. The board's legend view
+/// is applied when `viewed`; unset, the chart binds as it draws with none, a held view's unviewed twin.
 pub fn bind(
     id: &ChartId,
     chart: &ScatterChart,
@@ -708,24 +740,23 @@ pub fn bind(
     run: &RunResult,
     placed: &Placed<'_>,
     scales: &[CategoryColorScale],
+    viewed: bool,
 ) -> Result<bound::Chart, Diagnostic> {
-    let empty_panel = || unsupported(refuse!("a scatter panel whose rows draw no point is not supported"));
-    if let Some(failure) = tooltip_beside_date_y(id, chart, board, run, placed)? {
+    if let Some(failure) = tooltip_beside_date_y(id, chart, run, placed)? {
         return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(failure) });
     }
     let host = crate::layer_checks::Host { family: crate::layer_checks::Family::Scatter, fields: &chart.cartesian, horizontal: false, y_start: None };
     crate::layer_checks::check_layers(id, board, &host, &layers::drawn_layers(&chart.layers), run, placed)?;
     let color_field = chart.cartesian.color.as_ref().map(ColorColumn::as_str);
-    // A held view narrows production's rows to the series it shows and refits the axes to them; a scatter neither narrows nor refits.
-    if color_field.is_some() && chart.cartesian.multiples.is_none() && run.variables.contains_key(&crate::legend_view::param(placed.public_id)) {
-        return Err(unsupported(refuse!("a scatter with `color:` and a legend view the board holds is not supported")));
-    }
+    // A held view narrows production's rows to the series it shows and refits the value axes to them; a layer names series of its own
+    // that the narrowing does not reach. A list `y:`'s series are measures, which no view hides.
+    let holds_view = color_field.is_some() && chart.cartesian.multiples.is_none() && run.variables.contains_key(&crate::legend_view::param(placed.public_id));
     // Production raises these as the chart's own errors, ahead of anything this bind refuses.
     let error = if chart.cartesian.multiples.is_some() { cartesian::centered_legend_error(placed, color_field.is_some())? } else { None };
     // A category x is ordered by Vega alone, so a `sort:` there draws nothing, and a category y takes the authored order; either must name a column.
     let error = match (error, &chart.cartesian.sort) {
         (None, Some(sort)) => {
-            let rows = &cartesian::dataset(id, &chart.cartesian, board, run, &[], true)?.rows;
+            let rows = &cartesian::dataset(id, &chart.cartesian, run)?.rows;
             crate::plot::band::check_sort_field(rows, sort.by.as_str()).err().map(|error| error.with_sink_param("chart_id", placed.public_id.into()))
         }
         (error, _) => error,
@@ -742,25 +773,38 @@ pub fn bind(
         _ => None,
     };
     let wide = measures.as_deref().map(|measures| WideY { chart: placed.public_id, measures, field_labels: &field_labels, dimension: color_field });
-    if wide.is_some() {
-        refuse_unported_wide(chart)?;
-    }
     let title = placed.chart_text(id, chart.cartesian.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(id, chart.cartesian.shared.subtitle.as_ref(), run)?;
     // A list `y:` folds onto one number axis (`_resolve_scatter`: `y_ch_type` is quantitative for a list).
-    let y_type = if wide.is_some() { ChannelType::Quantitative } else { y_channel(id, chart, board, run)? };
-    let mut x_type = x_channel(id, chart, board, run)?;
-    // An authored `type: nominal` reads a date-like text x as the plain categories it is.
-    let forced_nominal = x_type == ChannelType::Temporal && placed_nominal(chart, board, wide.as_ref().map(|wide| wide.measures), y_type, placed)?;
+    let (y_type, y_number) = if wide.is_some() { (ChannelType::Quantitative, true) } else { y_channel(id, chart, run)? };
+    let mut x_type = x_channel(id, chart, run)?;
+    // An authored `type: nominal` reads a date-like text x, or a boolean one, as the plain categories it is.
+    let x_boolean = x_type == ChannelType::Quantitative && {
+        let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
+        let x_field = chart.cartesian.x.as_ref().expect("`positional::bound` names a cartesian chart's `x:`").as_str();
+        matches!(field_kind(&dataset.schema, &dataset.rows, x_field)?, ColumnKind::Boolean)
+    };
+    let forced_nominal = (x_type == ChannelType::Temporal || x_boolean) && placed_nominal(chart, board, wide.as_ref().map(|wide| wide.measures), y_type, placed)?;
     if forced_nominal {
         x_type = ChannelType::Nominal;
     }
-    let (temporal, x_nominal, y_nominal) = (x_type == ChannelType::Temporal, x_type == ChannelType::Nominal, y_type == ChannelType::Nominal);
+    // An authored `time_unit` (or `type: temporal`) reads a text x as dates, and raises on a value that is none.
+    let forced_temporal = x_type == ChannelType::Nominal && placed_reads_time(chart, board, wide.as_ref().map(|wide| wide.measures), y_type, placed)?;
+    if forced_temporal {
+        x_type = ChannelType::Temporal;
+    }
+    let (temporal, x_nominal, y_nominal) = (x_type == ChannelType::Temporal, x_type == ChannelType::Nominal, !y_number);
     let prelude = |x_type| match &wide {
         Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Yes, wide.measures, placed),
         None => Prelude::of(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Yes, placed),
     };
     let mut p = prelude(x_type)?;
+    if forced_temporal {
+        let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
+        if let Err(error) = time::require_dates(placed.public_id, dataset, p.x_field, "scatter", &p.x_ladder) {
+            return Ok(failure_card(id, error));
+        }
+    }
     let (x_field, y_field) = (p.x_field, p.y_field);
     // A point links to its own row (`ClickInteractivityFeature`): the base's marks only, with `{{ x }}` of a date x as its ISO date.
     let automatic = match crate::tooltip::automatic_link(&chart.tooltip.tooltip, &chart.cartesian.shared.base, placed, board, run) {
@@ -781,39 +825,30 @@ pub fn bind(
         crate::layer_checks::require_positive_layers(id, &host, &layers::drawn_layers(&chart.layers), run, placed)?;
     }
     let over = dot_layers(chart, x_field, (id, run), placed, &labels)?;
-    // A size legend beside a colored layer's entries stacks differently in production than the engine does, and a shape legend
-    // fills in the layer's color where production keeps the base's own.
-    if over.iter().any(|layer| layer.color.is_some()) {
-        if chart.size.is_some() && over.iter().any(|layer| layer.color.is_some() && matches!(layer.mark, Mark::Dots(_))) {
-            return Err(unsupported(refuse!("a scatter with `size:` and a scatter layer with `color:` is not supported")));
-        }
-        if chart.shape.is_some() {
-            return Err(unsupported(refuse!("a scatter with `shape:` and a layer with `color:` is not supported")));
-        }
+    // Production's own error (`render_facet`): a panel has no second value axis for a layer to own, and a category y puts every layer on one.
+    if chart.cartesian.multiples.is_some() && !over.is_empty() && (y_nominal || layer_axis::pins_a_side(&over.iter().map(|layer| layer.layer).collect::<Vec<_>>())) {
+        return Err(Diagnostic::refused("scatter: multiples with a dual-axis layer not supported".to_string()));
     }
     let chart_query = crate::hoisted(chart.cartesian.shared.base.query.as_ref())?;
     let declared = over.iter().map(|layer| layer_axis::declared(board, chart_query, layer.layer, p.formats())).collect::<Result<Vec<_>, _>>()?;
-    if !over.is_empty() {
-        refuse_layered_base(chart, &p, x_nominal || y_nominal)?;
-    }
-    if temporal {
-        time::refuse_unmodeled_fill(&p.tiers, "scatter")?;
-    }
     let x_format = if x_type == ChannelType::Quantitative { axis_format(&p.x_ladder, p.formats())? } else { ResolvedFormat::default() };
     let x_annotation_format = if x_type == ChannelType::Quantitative { cartesian::ladderless_x_format(&p.x_ladder, p.x_scale.is_log(), &x_format, p.formats())? } else { ResolvedFormat::default() };
     let y_format = if y_nominal { ResolvedFormat::default() } else { axis_format(&p.y_ladder, p.formats())? };
+    // The scales layers draw on over a category y print as a value axis does.
+    let y_axis_format_nominal = if y_nominal && !chart.layers.is_empty() { column_format(Kind::Number, Tiers::default(), p.formats(), None, None, &[])? } else { ResolvedFormat::default() };
     let authored_ends = (p.x_ladder.labels_format_authored().then(|| x_format.clone()), p.y_ladder.labels_format_authored().then(|| y_format.clone()));
-    // The right-aligned y gutter reserves production's measure of the labels, which the engine's
-    // matches within a pixel on digits but not on a duration ladder's letters.
-    let read: Vec<&str> = match &measures {
-        Some(measures) => std::iter::once(x_field).chain(measures.iter().map(String::as_str)).collect(),
-        None => vec![x_field, y_field],
-    };
-    let source = cartesian::dataset(id, &chart.cartesian, board, run, &read, true)?;
+    let source = cartesian::dataset(id, &chart.cartesian, run)?;
     // `scatter.py` resolves the rules over the query's own rows, before a list `y:` folds them.
-    let rules = match mark_conditional::resolve("scatter", placed.public_id, &chart.style.conditional, source, &placed.style.fonts, measures.as_deref().unwrap_or(&[]), &[]) {
+    let rules = match mark_conditional::resolve(
+        "scatter",
+        placed.public_id,
+        &chart.style.conditional,
+        source,
+        &placed.style.fonts,
+        measures.as_deref().unwrap_or(&[]),
+    ) {
         Ok(rules) => rules,
-        Err(diagnostic) => return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) }) }),
+        Err(diagnostic) => return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) }),
     };
     // Production raises these at resolve, from the authored `y:` alone, so a query that returned no rows raises them too.
     if let Some(wide) = &wide {
@@ -861,7 +896,7 @@ pub fn bind(
     let (xs, ys) = (decoded.keys(x_field)?, decoded.keys(y_field)?);
     // A category y is no measure, and a list `y:` of several has no both-edge meaning (`_apply_multiples_mirror`: `isinstance(y, str)`),
     // so a columns facet leaves either unmirrored.
-    let mirror = facets::mirrors(placed.public_id, chart.cartesian.multiples.as_ref(), p.y_ladder.mirror(), !y_nominal && wide.is_none())?;
+    let mirror = facets::mirrors(placed.public_id, chart.cartesian.multiples.as_ref(), p.y_ladder.mirror(), !y_nominal && wide.is_none() && chart.layers.is_empty())?;
     if let (true, Some(board_model::style::axis::AxisMirror::Relabel(relabel))) = (y_nominal, p.y_ladder.mirror()) {
         // The ghost relabels a category scale with a number format (`mirror_format`).
         let spec = crate::formats::authored_over(&[relabel.format.as_ref()]).and_then(|authored| authored.spec);
@@ -895,17 +930,36 @@ pub fn bind(
     let numeric_colors = color_field.filter(|_| wide.is_none()).map(|field| cartesian::numeric_color(field, dataset, decoded.keys(field)?, scales, &palette, crate::channels::style_gradient(placed.chart, placed.own).is_some())).transpose()?.flatten();
     let source_decoded = wide.as_ref().map(|_| decode(source)).transpose()?;
     let baked_y = count(&p.y_ladder)?.is_some();
+    // The view the board holds on the legend (`LegendView::of`): none where the legend cannot hide series. A held view draws only the
+    // points of the series it shows, over the whole chart's categories, series and legend: the value axes fit the points it shows.
+    let view_param = crate::legend_view::param(placed.public_id);
+    let view = match color_field {
+        Some(field) if viewed && holds_view && wide.is_none() && p.style.charts.hover_emphasis.visible => {
+            let held = crate::legend_view::held_series(run, &view_param)?;
+            Some(Variable::view(&view_param, held, present_series(&dataset.rows, field)))
+        }
+        _ => None,
+    };
+    let hidden: Vec<bool> = match (&view, color_field) {
+        // A layered chart's points are all drawn under a held view, whose legend only presses and recedes its entries.
+        (Some(view), Some(field)) if view.is_held() && chart.layers.is_empty() => dataset.rows.iter().map(|row| !view.holds(&row_str(row, field))).collect(),
+        _ => vec![false; dataset.rows.len()],
+    };
+    let narrows = hidden.iter().any(|hidden| *hidden);
+    // A view that shows no row draws no point and leaves the axes of the whole chart (`legend_view::axis_rows`).
+    let outside: Vec<bool> = if hidden.iter().all(|hidden| *hidden) { vec![false; hidden.len()] } else { hidden.clone() };
     let mut drawn = Vec::new();
     let mut size_of_row = BTreeMap::new();
     // A text x with no text in it names no band, so no row has an x to draw at (the oracle's axis holds 0 values).
     let x_blank = x_nominal && xs.iter().all(|key| matches!(key, Key::Null));
     let (mut x_values, mut y_values) = (Vec::new(), Vec::new());
+    // The zero verdict reads every row the view hides too (`legend_view::refit`), so a view of one series far from zero does not float the axis.
+    let mut y_whole = Vec::new();
     // A row that draws nothing leaves the domain, yet its numeric x still reaches the smart-zero verdict (`zero::scatter_x`):
     // Python bakes it over every row of the dataset (`_bake_x_zero`), before the filter on y, size and color.
     let mut undrawn_xs = Vec::new();
     // The y of each row whose x alone is invalid, by row: it draws no point, yet production keeps it in its panel's y range (`y_when_x_invalid`).
     let mut y_of_invalid_x: Vec<(usize, f64)> = Vec::new();
-    let mut null_size_row = false;
     // Production draws a row only where Vega-Lite's `filterinvalid` keeps it (chart-renderer's `scatter.rs`
     // `kept_reading`): a value x, a value y, a size that is a number and a color that is. The x domain reads the drawn rows.
     // Python bakes the y edges from every row with a value y (`_domain.py` `_numeric_y_values`) under
@@ -913,12 +967,11 @@ pub fn bind(
     // invalid (`y_when_x_invalid`).
     for (row, (x, y)) in xs.iter().zip(ys).enumerate() {
         let size = sizes.as_ref().map(|sizes| sizes[row]);
-        let (x, y) = (if x_blank { None } else { x_cell(x, x_type)? }, y_cell(y, y_type)?);
+        let (x, y) = (if x_blank { None } else { x_cell(x, x_type)? }, y_cell(y, y_nominal)?);
         let colored = numeric_colors.as_ref().is_none_or(|colors| colors[row].is_some());
-        null_size_row |= size.is_some_and(|size| size.is_none());
         let valid = size.is_none_or(|size| size.is_some()) && colored;
         let kept = x.is_some() && y.is_some() && valid;
-        if let (Some(XCell::Num(x)), false) = (x, kept) {
+        if let (Some(XCell::Num(x)), true) = (x, !kept || outside[row]) {
             undrawn_xs.push(x);
         }
         if let (None, Some(YCell::Num(y)), true) = (x, y, valid) {
@@ -927,6 +980,9 @@ pub fn bind(
         // An unbaked y is fitted to the rows the renderer keeps and the rows whose x alone is invalid.
         if let (Some(YCell::Num(y)), None) = (y, &wide) {
             if baked_y || kept || (x.is_none() && valid) {
+                y_whole.push(y);
+            }
+            if !outside[row] && (baked_y || kept || (x.is_none() && valid)) {
                 y_values.push(y);
             }
         }
@@ -935,15 +991,10 @@ pub fn bind(
             if let Some(size) = size {
                 size_of_row.insert(row, size);
             }
-            if let XCell::Num(x) = x {
+            if let (XCell::Num(x), false) = (x, outside[row]) {
                 x_values.push(x);
             }
         }
-    }
-    // A wide y's unbaked edges read the kept rows and those whose x alone is invalid; here they read every measure cell, so a row
-    // production drops for its size would move them.
-    if wide.is_some() && !baked_y && null_size_row {
-        return Err(unsupported(refuse!("a scatter with an unbaked y axis over a list `y:` beside a row with no size is not supported")));
     }
     // A scale no row feeds has no domain: Vega-Lite types the x discrete, with no value to place.
     let x_type = if drawn.is_empty() && x_type == ChannelType::Quantitative { ChannelType::Nominal } else { x_type };
@@ -963,6 +1014,21 @@ pub fn bind(
         _ => vec![(y_field, y_values)],
     };
     let y_values: Vec<f64> = y_columns.iter().flat_map(|(_, values)| values.iter().copied()).collect();
+    let y_whole = if wide.is_some() { y_values.clone() } else { y_whole };
+    // An unbaked wide y is fitted to the rows the renderer keeps, which drops the rows with no size; a baked one spans every cell.
+    let y_fitted: Vec<f64> = match (&measures, &source_decoded, chart.size.as_ref(), baked_y) {
+        (Some(measures), Some(source_decoded), Some(size), false) => {
+            let sized: Vec<bool> = size_scale(size.as_str(), source, source_decoded)?.iter().map(Option::is_some).collect();
+            let mut fitted = Vec::new();
+            for measure in measures {
+                for (key, _) in source_decoded.keys(measure)?.iter().zip(&sized).filter(|(_, sized)| **sized) {
+                    fitted.extend(value(key)?);
+                }
+            }
+            fitted
+        }
+        _ => y_values.clone(),
+    };
     let drawn_rows: Vec<usize> = drawn.iter().map(|(row, ..)| *row).collect();
     // An authored `sort:` orders a category y alone, ranking its categories over every row, drawn or not
     // (`point_scale_domain`); production gives a category x no sort.
@@ -970,7 +1036,7 @@ pub fn bind(
         (Some(sort), true) => {
             let categories = ys.iter().map(category).collect::<Result<Vec<_>, _>>()?;
             let sort = Sort { by: sort.by.as_str(), descending: sort.order == SortOrder::Desc, aggregate: Aggregate::Min };
-            Some(sorted_point_domain(&dataset.rows, &categories, sort)?)
+            Some(RankedY { whole: sorted_point_domain(&dataset.rows, &categories, sort)?, sort, categories, rows: &dataset.rows })
         }
         _ => None,
     };
@@ -980,8 +1046,6 @@ pub fn bind(
         (None, None, Some(field)) => Some(cartesian::color_series(field, dataset, color_domain_of(drawn_rows.iter().map(|&row| &dataset.rows[row]), field), decoded.keys(field)?, &drawn_rows, scales, &palette, derived.frame.canvas, placed.ink())?),
         _ => None,
     };
-    let (mut annotations, annotation_gaps) = super::scatter_annotation::bake(&super::scatter_annotation::Plotted { chart, placed, prelude: &p, run, canvas: derived.frame.canvas, types: (x_type, y_type), y_format: &y_format, x_format: &x_annotation_format, dataset, source, xs, ys, drawn: &drawn_rows, gradient: numeric_colors.is_some(), colors: categorical.as_ref(), palette: &palette, scales })?;
-    let annotated_ys = crate::annotation::y_values(&annotations);
     let mut panel_of = vec![0; dataset.rows.len()];
     for (panel, rows) in partition.panels.iter().enumerate() {
         for &row in &rows.rows {
@@ -1022,7 +1086,7 @@ pub fn bind(
         domain::refuse_log(placed.public_id, domain::LogUse::Other, count(&p.y_ladder)?)?;
     }
     let layered = !over.is_empty();
-    let layer_ds = over.iter().map(|layer| layers::layer_dataset(id, layer.layer, dataset, run)).collect::<Result<Vec<_>, _>>()?;
+    let layer_ds = over.iter().map(|layer| layers::layer_dataset(id, layer.layer, source, run)).collect::<Result<Vec<_>, _>>()?;
     let layer_decoded = layer_ds.iter().map(|ds| decode(ds)).collect::<Result<Vec<_>, _>>()?;
     // Every layer's x joins the one linear scale the base's x makes (`XLayers`: each layer's column extends the extent).
     let mut x_axis_values = x_values.clone();
@@ -1033,7 +1097,6 @@ pub fn bind(
             }
         }
     }
-    x_axis_values.extend(crate::annotation::x_numbers(&annotations));
     // A time scale spans every layer's dates too.
     let mut layer_dates = Vec::new();
     if x_type == ChannelType::Temporal {
@@ -1045,15 +1108,97 @@ pub fn bind(
             }
         }
     }
-    for (layer, ds) in over.iter().zip(&layer_ds) {
-        if !ds.schema.get(layer.y).map_err(Diagnostic::refused)?.is_number() {
-            // A text column no date or number reading claims is production's payload error; any other kind stays refused.
-            match field_kind(&ds.schema, &ds.rows, layer.y)? {
-                ColumnKind::Text { dated: false, date_like: false, .. } => return Ok(measure_is_text(id, layer.y, placed)),
-                // A date on a value axis is no number: production draws no point for it, and the layer still names its series.
-                ColumnKind::Date | ColumnKind::Text { numeric: false, .. } | ColumnKind::Boolean => {}
-                _ => return Err(unsupported(refuse!("a scatter layer whose `y:` column is not a declared number is not supported"))),
+    // A text x holds every layer's categories too.
+    let mut layer_categories: Vec<Option<String>> = Vec::new();
+    if x_type == ChannelType::Nominal {
+        for (layer, layer_keys) in over.iter().zip(&layer_decoded) {
+            for key in layer_keys.keys(layer.x)? {
+                if let Some(XCell::Category(category)) = x_cell(key, x_type)? {
+                    layer_categories.push(category.map(str::to_string));
+                }
             }
+        }
+    }
+    // A scatter's number x labels its ticks, which name no row; a date x's ticks name instants, which only a rule on the
+    // x column can test, and paint them one by one.
+    let label_rules = match rules.label_column() {
+        None => None,
+        Some(column) if !temporal => return Err(Diagnostic::refused(format!("scatter: a scatter's non-date x axis draws its labels per tick, so style.conditional.{column} cannot color the x-axis labels"))),
+        Some(column) if column != p.x_field => return Err(Diagnostic::refused(format!("scatter: this time axis's ticks name instants, not rows, so style.conditional.{column} cannot color the x-axis labels; key the rule on the x column instead"))),
+        Some(column) => Some(bound::TimeLabelRules { column: column.to_string(), rules: rules.label_rules(column) }),
+    };
+    // A bar layer turns a category x into a band scale, whose bars stand at its band centers.
+    let bar_layers = over.iter().any(|layer| matches!(layer.layer, Layer::Bar(_)));
+    let early_x = match x_type {
+        ChannelType::Temporal => match dated_point_x(id, dataset, &p, &drawn, &layer_dates, bar_layers)? {
+            Some(placed) => Some(placed),
+            None => {
+                // The date axis spans the points a view shows; a hidden row's slot is never read.
+                let fitted: Vec<_> = drawn.iter().filter(|(row, ..)| !outside[*row]).copied().collect();
+                let placed = time_x(id, dataset, &p, &fitted, &layer_dates, label_rules)?;
+                let mut shown = placed.at.into_iter().zip(placed.text);
+                let (at, text) = drawn.iter().map(|(row, ..)| if outside[*row] { (Pos::Num(0.0), String::new()) } else { shown.next().expect("a shown row is placed") }).unzip();
+                Some(PlacedX { at, text, ..placed })
+            }
+        },
+        ChannelType::Nominal => Some(point_x(&p, mirror || bar_layers, &drawn, (!over.is_empty()).then_some(layer_categories.as_slice()))?),
+        ChannelType::Quantitative => None,
+    };
+    // Where a source row's x cell stands on a time or text x, as a list `y:` annotates the query's own rows.
+    let place_x = |key: &Key| -> Result<Option<(f64, String)>, Diagnostic> {
+        match (x_type, early_x.as_ref().map(|x| &x.kind)) {
+            (ChannelType::Temporal, Some(ScaleKind::Time(domain))) => {
+                let Some(cell) = x_cell(key, x_type)? else { return Ok(None) };
+                let text = date_text(&cell)?;
+                // A row with no drawn mark (a null measure or size) is on no scale and annotates nothing.
+                let Some(instant) = domain.axis.get(&text) else { return Ok(None) };
+                Ok(Some((instant.at, crate::annotation::time_cell(key, instant)?)))
+            }
+            (ChannelType::Nominal, Some(ScaleKind::Point { domain, .. })) => {
+                let Some(XCell::Category(category)) = x_cell(key, x_type)? else { return Ok(None) };
+                let name = category.unwrap_or("null").to_string();
+                let Some(slot) = domain.keys().iter().position(|seen| *seen == Key::Text(name.clone())) else { return Ok(None) };
+                Ok(Some((slot as f64, name)))
+            }
+            _ => Ok(None),
+        }
+    };
+    let y_placed = if y_nominal { Some(point_y(&p, sorted_y.as_ref(), &drawn, (&panel_of, own_y.then_some(partition.panels.len())))?) } else { None };
+    // A text y's categories (each narrowed panel's own) and each annotated row's slot on its panel's.
+    let y_of_rows: Option<super::scatter_annotation::YRows> = y_placed
+        .as_ref()
+        .map(|(kinds, placed_y)| {
+            let at_of: HashMap<usize, usize> = drawn.iter().enumerate().map(|(at, (row, ..))| (*row, at)).collect();
+            let slots: Vec<Vec<String>> = kinds
+                .iter()
+                .map(|kind| match kind {
+                    ScaleKind::Point { domain, .. } => domain.text().to_vec(),
+                    other => unreachable!("a text y is a point scale: {other:?}"),
+                })
+                .collect();
+            // What an anchor may name is every category of the column, a narrowed panel's included.
+            let known = match (&sorted_y, slots.as_slice()) {
+                (_, [whole]) => Ok(whole.clone()),
+                (Some(ranked), _) => Ok(ranked.whole.text().to_vec()),
+                (None, _) => ascending_domain(&drawn.iter().map(|(_, _, y)| match y { YCell::Category(category) => *category, YCell::Num(_) => unreachable!("a text y holds categories") }).collect::<Vec<_>>()).map(|domain| domain.text().to_vec()),
+            };
+            known.map(|known| (known, slots, drawn_rows.iter().map(|row| placed_y.at[at_of[row]]).collect()))
+        })
+        .transpose()?;
+    // Each annotated row's place on the x, which the annotations read (a hidden row has none).
+    let x_of_rows: Option<(Vec<Pos>, Vec<String>)> = early_x.as_ref().map(|x| {
+        let at_of: HashMap<usize, usize> = drawn.iter().enumerate().map(|(at, (row, ..))| (*row, at)).collect();
+        (drawn_rows.iter().map(|row| x.at[at_of[row]].clone()).collect(), drawn_rows.iter().map(|row| x.text[at_of[row]].clone()).collect())
+    });
+    let (mut annotations, annotation_gaps) = super::scatter_annotation::bake(&super::scatter_annotation::Plotted { chart, placed, prelude: &p, run, canvas: derived.frame.canvas, types: (x_type, y_type), y_format: &y_format, x_format: &x_annotation_format, dataset, source, xs, ys, panels: partition.panels.iter().map(|panel| panel.rows.as_slice()).collect(), y: y_of_rows.as_ref().map(|(known, slots, rows)| (known.as_slice(), slots.iter().map(Vec::as_slice).collect(), rows.as_slice())), place: (x_type != ChannelType::Quantitative).then_some(&place_x as &super::scatter_annotation::PlaceX<'_>), x: x_of_rows.as_ref().map(|(at, text)| (at.as_slice(), text.as_slice(), x_type == ChannelType::Nominal)), drawn: &drawn_rows, gradient: numeric_colors.is_some(), colors: categorical.as_ref(), palette: &palette, scales })?;
+    let annotated_ys = crate::annotation::y_values(&annotations.iter().flatten().cloned().collect::<Vec<_>>());
+    x_axis_values.extend(crate::annotation::x_numbers(&annotations.iter().flatten().cloned().collect::<Vec<_>>()));
+    for (layer, ds) in over.iter().zip(&layer_ds) {
+        // A text column the payload check reads as nominal is production's `ERR-CHART-MEASURE-IS-TEXT` (`refuse_text_measures`); any other column
+        // that is no declared number draws no point for its rows, and the layer still names its series.
+        let declared_text = matches!(ds.schema.get(layer.y).map_err(Diagnostic::refused)?, ColumnType::String);
+        if declared_text && !ds.rows.is_empty() && crate::temporal::infer_vega_type(&ds.schema, &ds.rows, layer.y).map_err(Diagnostic::refused)? == crate::temporal::VegaType::Nominal {
+            return Ok(measure_is_text(id, layer.y, placed));
         }
     }
     let layer_colors = over
@@ -1067,15 +1212,53 @@ pub fn bind(
         .zip(&layer_decoded)
         .zip(&layer_ds)
         .map(|((layer, layer_keys), ds)| {
-            let keys = layer_keys.keys(layer.y)?;
-            if ds.schema.get(layer.y).map_err(Diagnostic::refused)?.is_number() { keys.iter().map(value).collect() } else { Ok(vec![None; keys.len()]) }
+            if ds.schema.get(layer.y).map_err(Diagnostic::refused)?.is_number() { layer_keys.keys(layer.y)?.iter().map(value).collect() } else { Ok(vec![None; ds.rows.len()]) }
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
+    // A ranged bar layer's span is held to the value axis it shares (`_check_bar_layer_spans`); a span of dates is no number there.
+    for (layer, ds) in over.iter().zip(&layer_ds) {
+        if let Layer::Bar(bar) = layer.layer {
+            if let Some(start) = &bar.y_start {
+                match super::bar::check_span(placed.public_id, layer.y, start.as_str(), Some(y_field), &ds.schema, &ds.rows) {
+                    Err(error) if [codes::ERR_BAR_Y_NOT_NUMERIC.id, codes::ERR_BAR_Y_START_NULL.id, codes::ERR_BAR_Y_START_KIND.id].contains(&error.code) => return Ok(failure_card(id, error)),
+                    other => {
+                        other?;
+                    }
+                }
+            }
+        }
+    }
+    // A ranged bar layer's starts stand on the scale beside its ends.
+    let layer_starts: Vec<Vec<Option<f64>>> = over
+        .iter()
+        .zip(&layer_decoded)
+        .map(|(layer, layer_keys)| match layer.layer {
+            Layer::Bar(bar) => bar.y_start.as_ref().map_or(Ok(Vec::new()), |start| layer_keys.keys(start.as_str())?.iter().map(value).collect()),
+            _ => Ok(Vec::new()),
+        })
+        .collect::<Result<_, Diagnostic>>()?;
+    // A bar layer's segment spans its x's pile: rows sharing an x stack in row order (`bar_layer_marks`).
+    let layer_spans: Vec<HashMap<usize, (f64, f64)>> = over
+        .iter()
+        .zip(&layer_ds)
+        .map(|(layer, ds)| match layer.layer {
+            Layer::Bar(bar) if bar.y_start.is_none() => {
+                // A color-grouped layer's series pile from the baseline up in Vega-Lite's descending color order.
+                let baseline_first = match layer.color {
+                    None => vec![None],
+                    Some(field) => layers::layer_series_order(&layers::layer_color_values(&ds.rows, field), ds.rows.iter().any(|row| layers::layer_color_of(row, field).is_none())),
+                };
+                layers::layer_piles(&ds.rows, layer.x, layer.color, layer.y, &baseline_first, false).into_iter().filter_map(|pile| Some((pile.row?, pile.span))).collect()
+            }
+            _ => HashMap::new(),
+        })
+        .collect();
     // The base and its layers share one y scale, so it spans them all; the zero verdict reads the base's own values.
     // A layer on a scale of its own (`axis_y.position`) spans none of it.
-    let pinned = layer_axis::pins_a_side(&over.iter().map(|layer| layer.layer).collect::<Vec<_>>());
-    let layered_values: Vec<f64> = layer_values.iter().flatten().flatten().copied().filter(|_| !pinned).collect();
-    let domain_values: Vec<f64> = y_values.iter().chain(&annotated_ys).copied().chain(layered_values.iter().copied()).collect();
+    // Layers of numbers over a category y take a value scale of their own: production's y scales do not unite.
+    let pinned = y_nominal || layer_axis::pins_a_side(&over.iter().map(|layer| layer.layer).collect::<Vec<_>>());
+    let layered_values: Vec<f64> = layer_values.iter().flatten().flatten().copied().chain(layer_starts.iter().flatten().flatten().copied()).filter(|_| !pinned).collect();
+    let domain_values: Vec<f64> = y_fitted.iter().chain(&annotated_ys).copied().chain(layered_values.iter().copied()).collect();
     // The zero rule's gate reads the rows' own values: an annotation widens the axis after `BaselineFeature` has decided.
     let gate_values: Vec<f64> = y_values.iter().copied().chain(layered_values).collect();
     let tooltip_values: Vec<f64> = y_values.iter().chain(&x_values).copied().collect();
@@ -1089,27 +1272,22 @@ pub fn bind(
         None => ResolvedFormat { spec: y_tooltip.spec.clone(), ..ResolvedFormat::default() },
     };
     let locale = active_number_locale();
-    let y_zero = cartesian::zero_on(p.y_scale, zero::verdict(Family::Scatter, p.y_ladder.zero_setting(), &y_values.iter().chain(&annotated_ys).copied().collect::<Vec<_>>()));
+    let y_zero = cartesian::zero_on(p.y_scale, zero::verdict(Family::Scatter, p.y_ladder.zero_setting(), &y_whole.iter().chain(&annotated_ys).copied().collect::<Vec<_>>()));
     let (y_percent, x_percent) = (cartesian::is_percent(&y_format), cartesian::is_percent(&x_format));
     let mut panel_axes = Vec::new();
-    let (y_kinds, y) = if y_nominal {
-        // A panel no point is seated in still has the categories of its undrawn rows, which `point_y` does not read.
-        if own_y && (0..partition.panels.len()).any(|panel| drawn.iter().all(|(row, ..)| panel_of[*row] != panel)) {
-            return Err(empty_panel());
-        }
-        point_y(&p, sorted_y.as_ref(), &drawn, (&panel_of, own_y.then_some(partition.panels.len())))?
+    let (y_kinds, y) = if let Some(placed_y) = y_placed {
+        placed_y
     } else {
-        let labeling = cartesian::axis_labeling(&p.y_ladder, placed, "scatter", false, true, true, &y_format, true, None)?;
-        let all = Extent::new(y_values.iter().copied().fold(f64::INFINITY, f64::min), y_values.iter().copied().fold(f64::NEG_INFINITY, f64::max)).map_err(crate::bound::Invalid::within("scatter y domain"))?;
+        let labeling = cartesian::axis_labeling(&p.y_ladder, placed, "scatter", false, true, &y_format, true, None)?;
         // Each panel owns its axis over its own points, the zero verdict the chart's (`independent_scale`).
         if independent {
+            let all = Extent::new(y_values.iter().copied().fold(f64::INFINITY, f64::min), y_values.iter().copied().fold(f64::NEG_INFINITY, f64::max)).map_err(crate::bound::Invalid::within("scatter y domain"))?;
             for index in 0..partition.panels.len() {
-                let values: Vec<f64> = drawn.iter().filter(|(row, ..)| panel_of[*row] == index).filter_map(|(_, _, y)| match y { YCell::Num(y) => Some(*y), YCell::Category(_) => None }).collect();
+                let values: Vec<f64> = drawn.iter().filter(|(row, ..)| panel_of[*row] == index && !outside[*row]).filter_map(|(_, _, y)| match y { YCell::Num(y) => Some(*y), YCell::Category(_) => None }).collect();
                 // A panel whose rows draw no point still spans the y of the rows whose x alone is invalid (`y_when_x_invalid`).
                 let values = if values.is_empty() { y_of_invalid_x.iter().filter(|(row, _)| panel_of[*row] == index).map(|(_, y)| *y).collect() } else { values };
-                if values.is_empty() {
-                    return Err(empty_panel());
-                }
+                // Every panel's axis holds the annotations' y too, as production's draws them in each.
+                let values: Vec<f64> = values.into_iter().chain(annotated_ys.iter().copied()).collect();
                 let zero = zero::independent(Family::Scatter, p.y_ladder.zero_setting(), &y_values);
                 panel_axes.push(value_axis(&p.y_ladder, p.y_scale, Baked::Y, (zero, None, Some(all)), &values, y_format.clone(), labeling.clone())?);
             }
@@ -1156,14 +1334,10 @@ pub fn bind(
             // Production folds the y of a row whose x alone is invalid into the range it names (`y_when_x_invalid`).
             let invalid_x = y_of_invalid_x.iter().filter(|(row, _)| panel_of[*row] == panel).map(|(_, y)| y);
             let (data_min, data_max) = drawn.iter().zip(&y.at).filter(|((row, ..), _)| panel_of[*row] == panel).map(|(_, v)| v).chain(invalid_x).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-            let warning = diag::warn_layer_data_outside_domain(placed.public_id, y_field, data_min, data_max, lo, hi);
-            // Production drops a warning equal to one already recorded.
-            if !cut_warnings.contains(&warning) {
-                cut_warnings.push(warning);
-            }
+            cut_warnings.push(crate::layer_axis::cut_warning(placed.public_id, y_field, (data_min, data_max), (lo, hi), None));
         }
     }
-    let (mut axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, y_domain, placed.scope, "scatter", x_type == ChannelType::Quantitative, false, true, true, true, false, !over.is_empty() && !over.iter().any(|layer| layer.layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
+    let (mut axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, y_domain, placed.scope, "scatter", x_type == ChannelType::Quantitative, false, true, true, false, !over.is_empty() && !over.iter().any(|layer| layer.layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
     cartesian::check_mirror(mirror || axis_styles.y[0].mirror, crate::mirror::Facts { chart_id: placed.public_id, multiples: chart.cartesian.multiples.is_some(), layered: !chart.layers.is_empty(), own_scale: false, measures: measures.as_deref().unwrap_or(&[]), rail: false })?;
     // Panels' grid draws their ghost (`facets::mirrors`); a plot alone draws its own.
     axis_styles.y[0].mirror &= matches!(partition.layout, bound::Panels::Single);
@@ -1173,24 +1347,13 @@ pub fn bind(
         axis_styles.y[0].hidden_title_text = axis_styles.y[0].hidden_title_text.take().map(|title| layers::merged_axis_title(title, p.fields.y_label.is_some(), over.iter().map(|layer| layer.name.clone())));
     }
     let mut y_shown = y_shown.map(|title| if layered && !pinned { layers::merged_axis_title(title, p.fields.y_label.is_some(), over.iter().map(|layer| layer.name.clone())) } else { title });
-    // A scatter's number x labels its ticks, which name no row; a date x's ticks name instants, which only a rule on the
-    // x column can test, and paint them one by one.
-    let label_rules = match rules.label_column() {
-        None => None,
-        Some(column) if !temporal => return Err(Diagnostic::refused(format!("scatter: a scatter's non-date x axis draws its labels per tick, so style.conditional.{column} cannot color the x-axis labels"))),
-        Some(column) if column != p.x_field => return Err(Diagnostic::refused(format!("scatter: this time axis's ticks name instants, not rows, so style.conditional.{column} cannot color the x-axis labels; key the rule on the x column instead"))),
-        Some(column) => Some(bound::TimeLabelRules { column: column.to_string(), rules: rules.label_rules(column) }),
-    };
-    let x = match x_type {
-        ChannelType::Temporal => match dated_point_x(id, dataset, &p, &drawn, &layer_dates, chart.cartesian.multiples.is_some())? {
-            Some(placed) => placed,
-            None => time_x(id, dataset, &p, &drawn, &layer_dates, label_rules)?,
-        },
-        ChannelType::Nominal => point_x(&p, mirror, &drawn)?,
-        ChannelType::Quantitative => {
-            let x_zero_values: Vec<f64> = x_axis_values.iter().chain(&undrawn_xs).copied().collect();
+    let x = match early_x {
+        Some(x) => x,
+        None => {
+            // Python bakes the zero verdict over the chart's own rows and its annotations: a layer's own x column joins the extent, never the verdict.
+            let x_zero_values: Vec<f64> = x_values.iter().chain(&undrawn_xs).copied().chain(crate::annotation::x_numbers(&annotations.iter().flatten().cloned().collect::<Vec<_>>())).collect();
             let x_zero = cartesian::zero_on(p.x_scale, zero::scatter_x(p.x_ladder.zero_setting(), p.x_ladder.domain().is_some(), x_percent, &x_zero_values));
-            let labeling = cartesian::axis_labeling(&p.x_ladder, placed, "scatter", true, true, false, &x_format, false, None)?;
+            let labeling = cartesian::axis_labeling(&p.x_ladder, placed, "scatter", true, true, &x_format, false, None)?;
             let axis = value_axis(&p.x_ladder, p.x_scale, Baked::X, (x_zero, None, None), &x_axis_values, x_format, labeling)?;
             let threshold = threshold_rules(&p.x_ladder)? && x_holds_zero(&axis, x_zero, x_percent, &x_axis_values);
             let unity = x_percent && !p.x_scale.is_log() && threshold_rules(&p.x_ladder)? && cartesian::reaches_unity(&axis.domain, matches!(x_zero, Zero::Anchored | Zero::Pinned(true)));
@@ -1217,10 +1380,27 @@ pub fn bind(
         }
     };
 
+    // A bar layer spans its time bucket, so a grained time scale runs on to the end of the last bucket a bar occupies when that passes every
+    // other datum (Vega-Lite's `timeUnit` `_end` field joins the domain); only a text x has one.
+    let mut x = x;
+    if let ScaleKind::Time(domain) = &mut x.kind {
+        if domain.grain().is_some() {
+            let last = domain.buckets.iter().map(|bucket| bucket.pos).fold(f64::NEG_INFINITY, f64::max);
+            let end = over
+                .iter()
+                .zip(&layer_ds)
+                .filter(|(layer, _)| matches!(layer.layer, Layer::Bar(_)))
+                .flat_map(|(layer, ds)| ds.rows.iter().filter(|row| matches!(row.get(layer.x), Some(serde_json::Value::String(_)))).filter_map(|row| domain.axis.get(&row_str(row, layer.x)).and_then(|instant| instant.end)))
+                .fold(f64::NEG_INFINITY, f64::max);
+            if end > last {
+                domain.anchored.push(end);
+            }
+        }
+    }
     // `{{ value | format }}` prints in the format the y axis' baked ladder gives (`_annotations.py`: `render`, after the axes resolve);
     // an independent scale bakes no ladder to read.
     if let (ScaleKind::Linear(y_axis), false) = (&y_kinds[0], independent) {
-        crate::annotation::retext(std::slice::from_mut(&mut annotations), placed.public_id, &cartesian::annotation_format(y_axis)?, p.formats())?;
+        crate::annotation::retext(&mut annotations, placed.public_id, &cartesian::annotation_format(y_axis)?, p.formats())?;
     }
     let frame = Some(derived.frame.clone());
     let (colors, gradient) = match (&numeric_colors, color_field) {
@@ -1280,8 +1460,10 @@ pub fn bind(
         extras => extras?,
     };
     let series_title = display_text::language::tr("tooltip.series", None, &[]).map_err(diag::err_internal)?;
+    // Production's hover would read an all-date y as a temporal field it does not model, so it paints none (`y_is_date_like`).
+    let y_date_like = y_nominal && drawn.iter().all(|(_, _, y)| matches!(y, YCell::Category(Some(text)) if crate::time_axis::parse_iso_date(text).is_some()));
     for (index, (row, cell, y_cell)) in drawn.iter().enumerate() {
-        if cut[index] {
+        if cut[index] || hidden[*row] {
             continue;
         }
         let (x_at, y_at) = (x.at[index].clone(), y.at[index]);
@@ -1345,6 +1527,7 @@ pub fn bind(
                 Tooltip { heads, entries }
             }
         };
+        let tooltip = if y_date_like { Tooltip { heads: Vec::new(), entries: Vec::new() } } else { tooltip };
         let series = colors.as_ref().map_or(0, |colors| colors.of_row[index]);
         let mut point = datum(*row, x_at, y_at, series, tooltip);
         if let Some((template, _)) = link {
@@ -1368,15 +1551,14 @@ pub fn bind(
     // legend apart from the color one (`shape_merges_into_color`).
     if let Shape::Channel(scale) = &mut shape {
         let fired = [(baselines.zero, 0.0, &p.y_hover), (baselines.unity, 1.0, &p.y_hover), (baselines.x_threshold, 0.0, &p.x_hover), (baselines.x_unity, 1.0, &p.x_hover)];
-        // Production describes a rule's point only where the hover is on: not a wide fold, whose scatter this arm refuses beside a
-        // shape, nor a date y, which no scatter base binds.
+        // Production describes a rule's point only where the hover is on: not a wide fold's, nor a date y's, which no scatter base binds.
         let hovers = fired
             .into_iter()
             .filter(|(fires, ..)| *fires)
-            .map(|(_, datum, title)| x_tooltip.paint(&locale, datum).map(|value| format!("{title}: {value}; {}: undefined", scale.title)))
+            .map(|(_, datum, title)| if wide_fold { Ok(None) } else { x_tooltip.paint(&locale, datum).map(|value| Some(format!("{title}: {value}; {}: undefined", scale.title))) })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         if !hovers.is_empty() {
-            if y_tooltip.spec.is_empty() {
+            if !wide_fold && y_tooltip.spec.is_empty() {
                 return Err(diag::err_internal("a scatter's tooltip format resolves to a spec beside a shape and a baseline rule"));
             }
             scale.add_rule_layer(hovers);
@@ -1419,7 +1601,7 @@ pub fn bind(
             legend_warning = crate::legend::unresolved_warning(placed.public_id, derived.legend.base.values.as_deref().filter(|_| shows_legend), &names, sets.as_deref(), field);
             legend.stamps_series = dot_plot && !ranked;
             // Production's facet legend presses nothing: only an unfaceted legend's entries set the view.
-            legend.toggle = colors.toggle(placed.public_id, (p.style.charts.hover_emphasis.visible && fold.is_none() && chart.cartesian.multiples.is_none()).then(|| (hex(derived.frame.canvas), p.style.charts.hover_emphasis.recede_contrast)), None, &legend);
+            legend.toggle = colors.toggle(placed.public_id, (p.style.charts.hover_emphasis.visible && fold.is_none() && chart.cartesian.multiples.is_none()).then(|| (hex(derived.frame.canvas), p.style.charts.hover_emphasis.recede_contrast)), view.as_ref().and_then(Variable::held).map(<[String]>::to_vec), &legend);
             (colors.series, vec![legend])
         }
         None => (vec![single_series(placed, y_field, &p.y_name(!chart.layers.is_empty())?, &derived)?], Vec::new()),
@@ -1431,7 +1613,8 @@ pub fn bind(
     let mut layer_scales = Vec::new();
     let mut layer_gradients = Vec::new();
     let (series, legends) = if layered {
-        let base_entries = layers::base_entries(&series);
+        // A category y claims no color of the shared scale: the layers start from its first.
+        let base_entries = if y_nominal { Vec::new() } else { layers::base_entries(&series) };
         let board_colors = layers::board_colors(color_field.and_then(|field| crate::category_colors::scale_for(scales, field, &palette)), &palette)?;
         let layer_palette = crate::series_palette(palette.clone(), p.style)?;
         // Production draws no layer legend beside a number color's bar: the scatter's numeric legends stack only onto a color legend, which
@@ -1441,22 +1624,20 @@ pub fn bind(
         let inks = layers::layer_inks(&asks, &layers::LayerBase { shared: numeric_colors.is_none(), series: base_entries }, &layer_palette, &board_colors, &hex(placed.single_series_fill()?), placed.public_id)?;
         let claimants: Vec<layers::Claimant> = over.iter().zip(inks).map(|(layer, ink)| layers::Claimant { name: layer.name.clone(), ink, legend: layer.legend }).collect();
         if pinned {
-            let ScaleKind::Linear(base_axis) = &y_kinds[0] else { return Err(diag::err_internal("a layered scatter's y is a value axis")) };
+            let base_axis = match &y_kinds[0] {
+                ScaleKind::Linear(axis) => (&axis.format, axis.composed),
+                _ => (&y_axis_format_nominal, false),
+            };
             let owns: Vec<layer_axis::Own<'_>> = over.iter().zip(&layer_values).zip(&claimants).zip(&declared).map(|(((layer, values), claimant), declared)| layer_axis::Own { layer: layer.layer, name: &claimant.name, values: values.iter().flatten().copied().collect(), ink: claimant.ink.ink.as_deref(), declared: declared.as_ref() }).collect();
-            if owns.iter().any(|own| matches!(own.layer, Layer::Area(_) | Layer::Bar(_))) {
-                return Err(unsupported(refuse!("a scatter with an area or bar layer on its own value axis is not supported")));
-            }
-            // A dot layer's value labels stand pinned to the plot edge, so a dot past its domain would leave its label stuck there.
-            if owns.iter().zip(&over).any(|(own, layer)| layer.labels.is_some() && matches!(layer.mark, Mark::Dots(_)) && layer_axis::leaves(own)) {
-                return Err(unsupported(refuse!("a scatter with a dot layer's value labels on its own value axis whose values leave its `axis_y.scale.domain` is not supported")));
-            }
             pin_clips = owns.iter().map(layer_axis::clips).collect();
             pin_warnings = layer_axis::outside_domain_warnings(placed.public_id, &owns);
-            layer_scales = layer_axis::own_axes(&p, "scatter", base_axis, (&mut axis_styles, &mut y_shown), placed, &hex(derived.frame.canvas), &owns)?;
+            layer_scales = layer_axis::own_axes(&p, "scatter", base_axis, (&mut axis_styles, &mut y_shown), placed, &hex(derived.frame.canvas), &owns, y_nominal)?;
         }
         // A color base keeps its legend's entries ahead of the layers', and its title.
         let (entries, base_title) = match legends.first() {
             Some(base) => (base.entries.clone(), base.title.clone().unwrap_or_default()),
+            // A category y names no series: the legend lists the layers alone.
+            None if y_nominal => (Vec::new(), String::new()),
             None => (vec![LegendEntry { series: 0, label: series[0].display.clone() }], String::new()),
         };
         let claimed = layers::claim(series, entries, colored, false, &claimants, &hex(derived.frame.canvas), placed.ink())?;
@@ -1470,17 +1651,20 @@ pub fn bind(
         let affixed = y_tooltip.has_affix() || layer_formats.iter().any(ResolvedFormat::has_affix);
         let area_floor = match &y_kinds[0] {
             ScaleKind::Linear(axis) => 0.0_f64.clamp(axis.domain.bounds.extent.lo(), axis.domain.bounds.extent.hi()),
-            _ => return Err(diag::err_internal("a layered scatter's y is a value axis")),
+            // Layers over a category y stand on scales of their own, which floor at zero.
+            _ => 0.0,
         };
-        for ((((layer, of), values), (ds, layer_keys)), layer_format) in over.iter().zip(&claimed.layers).zip(&layer_values).zip(layer_ds.iter().zip(&layer_decoded)).zip(&layer_formats) {
+        for (layer_no, ((((layer, of), values), (ds, layer_keys)), layer_format)) in over.iter().zip(&claimed.layers).zip(&layer_values).zip(layer_ds.iter().zip(&layer_decoded)).zip(&layer_formats).enumerate() {
+            // A layer on a scale of its own runs its fill from that scale's zero, clipped where it leaves the domain; on the shared one the fill stops at the scale's floor.
+            let floor = if pinned { 0.0 } else { area_floor };
             // A layer on another x column names it by its raw field, as production's layered hover does.
             let x_title = if layer.x == x_field { p.x_hover.clone() } else { layer.x.to_string() };
-            let mut datums = Vec::new();
-            for (row, (key, y)) in layer_keys.keys(layer.x)?.iter().zip(values).enumerate() {
+            // Where a cell of an x column stands on the shared x scale, and the hover text of its date or number (a number's only on the base's own x).
+            let place = |key: &Key, shared_x: bool| -> Result<(Option<Pos>, Option<String>), Diagnostic> {
                 let mut header = None;
                 let at = match x_cell(key, x_type)? {
                     Some(XCell::Num(at)) => {
-                        if affixed && layer.x == x_field {
+                        if affixed && shared_x {
                             header = Some(x_tooltip.paint(&locale, at)?);
                         }
                         Some(Pos::Num(at))
@@ -1501,16 +1685,31 @@ pub fn bind(
                             _ => return Err(diag::err_internal("a layer's date on an x that is neither a time nor an ordinal date scale")),
                         }
                     }
+                    // A category stands on the band its name has on the scale the rows and every layer make.
+                    Some(XCell::Category(category)) => match &x.kind {
+                        ScaleKind::Point { domain, .. } => {
+                            let key = Key::Text(category.unwrap_or("null").to_string());
+                            let band = domain.keys().iter().position(|seen| *seen == key).ok_or_else(|| diag::err_internal(format!("the text x placed no band for the layer category {category:?}")))?;
+                            Some(Pos::Band(band))
+                        }
+                        _ => return Err(diag::err_internal("a layer's category on an x that is not a point scale")),
+                    },
                     _ => None,
                 };
+                Ok((at, header))
+            };
+            let sliced = layer.layer.shares_rows(chart.cartesian.shared.base.query.as_ref());
+            let mut datums = Vec::new();
+            for (row, (key, y)) in layer_keys.keys(layer.x)?.iter().zip(values).enumerate() {
+                let (at, header) = place(key, layer.x == x_field)?;
                 let (Some(at), Some(y)) = (at.clone(), y) else {
                     // A null breaks a line's path; a dot layer draws no dot for it.
                     if let (Mark::Lines(_) | Mark::Areas(_), Some(at), None) = (&layer.mark, at, y) {
                         let mut gap = datum(row, at, 0.0, of.of(layer.color.and_then(|field| layers::layer_color_of(&ds.rows[row], field)).as_deref())?, Tooltip { heads: Vec::new(), entries: Vec::new() });
                         gap.defined = false;
                         if matches!(layer.mark, Mark::Areas(_)) {
-                            gap.y0 = area_floor;
-                            gap.pile = Some((area_floor, area_floor));
+                            gap.y0 = floor;
+                            gap.pile = Some((floor, floor));
                         }
                         datums.push(gap);
                     }
@@ -1520,15 +1719,25 @@ pub fn bind(
                 // prints it. An affixed measure format, the chart's or a layer's, rewrites it row by row (`NativeTooltipAffixFeature`): a
                 // number on the base's x through the chart's format's spec, the value through the layer's whole format.
                 let value = if affixed { layer_format.paint(&locale, *y)? } else { y.to_string() };
-                let entries = vec![TooltipEntry { title: x_title.clone(), value: header.unwrap_or_else(|| row_str(&ds.rows[row], layer.x)) }, TooltipEntry { title: layer.name.clone(), value }];
+                // A list `y:` chart's layer marks carry no hover (its tooltip is Vega-Lite's, which the layers do not join).
+                let entries = if wide.is_some() { Vec::new() } else { vec![TooltipEntry { title: x_title.clone(), value: header.unwrap_or_else(|| row_str(&ds.rows[row], layer.x)) }, TooltipEntry { title: layer.name.clone(), value }] };
                 let series = of.of(layer.color.and_then(|field| layers::layer_color_of(&ds.rows[row], field)).as_deref())?;
                 let mut dot = datum(row, at, *y, series, Tooltip { heads: Vec::new(), entries });
+                if let Layer::Bar(bar) = layer.layer {
+                    if bar.y_start.is_some() {
+                        // A ranged segment spans its row's start to its end, and a row with no start draws none.
+                        let Some(start) = layer_starts[layer_no][row] else { continue };
+                        dot.y0 = start;
+                    } else if let Some(&(lower, upper)) = layer_spans[layer_no].get(&row) {
+                        (dot.y0, dot.y1) = if *y < 0.0 { (upper, lower) } else { (lower, upper) };
+                    }
+                }
                 // An area layer never stacks: its fill runs from the scale's floor to the row's own value (a domain that holds no zero keeps the fill on its edge).
                 if matches!(layer.mark, Mark::BarLayer(_)) {
                     // A bar runs from the zero baseline even where the domain leaves it out: the plot's clip cuts it there (`clip` below).
                 } else if matches!(layer.mark, Mark::Areas(_)) {
-                    dot.y0 = area_floor;
-                    dot.pile = Some((area_floor, *y));
+                    dot.y0 = floor;
+                    dot.pile = Some((floor, *y));
                 }
                 // A layer reading another query's rows carries no link (`layer_link`).
                 if let Some((template, _)) = link.filter(|_| layer.layer.shares_rows(chart.cartesian.shared.base.query.as_ref())) {
@@ -1539,54 +1748,113 @@ pub fn bind(
             let captions = layer
                 .labels
                 .as_ref()
-                .map(|labels| {
+                .map(|labels| -> Result<_, Diagnostic> {
                     let described = !y_tooltip.spec.is_empty();
                     // Production describes a caption as the point's own hover (`describe_at`): the x as its hover prints it, then the value.
-                    let described_as = |datum: &Datum, _row: &serde_json::Map<String, serde_json::Value>| described.then(|| datum.tooltip.entries.iter().map(|entry| format!("{}: {}", entry.title, entry.value)).collect::<Vec<_>>().join("; "));
-                    crate::families::line::layer_labels(labels, placed, &p, &locale, &ds.rows, &datums, (None, 1), described_as)
+                    // A caption stands on the base's own x field, whatever x the layer's marks sit at (`label_x_of`), and describes that x.
+                    let described_as = |datum: &Datum, row: &serde_json::Map<String, serde_json::Value>| {
+                        described.then(|| match datum.tooltip.entries.as_slice() {
+                            [_, value] if layer.x != x_field => format!("{}: {}; {}: {}", p.x_hover, row_str(row, x_field), value.title, value.value),
+                            entries => entries.iter().map(|entry| format!("{}: {}", entry.title, entry.value)).collect::<Vec<_>>().join("; "),
+                        })
+                    };
+                    let mut captions = crate::families::line::layer_labels(labels, placed, &p, &locale, &ds.rows, &datums, (sliced.then_some(&panel_of[..]), partition.panels.len()), described_as)?;
+                    if layer.x != x_field {
+                        // A row whose own rows hold no cell of the base's x column has no caption.
+                        let sites = std::mem::take(&mut captions.sites);
+                        if ds.schema.get(x_field).is_ok() {
+                            let keys = layer_keys.keys(x_field)?;
+                            for mut site in sites {
+                                if let (Some(at), _) = place(&keys[datums[site.datum].row.0], true)? {
+                                    site.x = Some(at);
+                                    captions.sites.push(site);
+                                }
+                            }
+                        }
+                    }
+                    Ok(captions)
                 })
                 .transpose()?;
             let link_open = link.map_or(LinkOpen::Page, |(_, open)| open);
+            // A line or area layer past the shared scale's authored pair is cut by the plot clip, its points dropped, and the chart warns (`layer_clip`, `cut_pair`).
+            let shared_cut = match (y_domain.and_then(|domain| domain.authored), pinned, &layer.mark) {
+                (Some(authored), false, Mark::Lines(_) | Mark::Areas(_)) if values.iter().flatten().any(|value| !(authored.extent.lo()..=authored.extent.hi()).contains(value)) => {
+                    let (floor, ceiling) = y_domain.map_or((0.0, 0.0), |domain| (domain.bounds.extent.lo(), domain.bounds.extent.hi()));
+                    let (data_min, data_max) = values.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
+                    pin_warnings.push(diag::warn_layer_data_outside_domain(placed.public_id, layer.y, data_min, data_max, floor, ceiling));
+                    Some((floor, ceiling))
+                }
+                _ => None,
+            };
             let mark = match layer.mark.clone() {
                 // A bar layer on the number scale is centered on its number by the width ladder over the closest pair of its own x values.
                 Mark::BarLayer(mut bar) => {
-                    if !matches!(x.kind, ScaleKind::Linear(_) | ScaleKind::Padded(_)) {
-                        return Err(unsupported(refuse!("a scatter with a bar layer on a time or ordinal date x is not supported")));
-                    }
-                    // Production stacks bars that share an x; the engine draws each from zero.
-                    let mut xs: Vec<f64> = datums.iter().filter_map(|datum| match datum.x { Pos::Num(value) => Some(value), _ => None }).collect();
-                    xs.sort_by(f64::total_cmp);
-                    if xs.windows(2).any(|pair| pair[0] == pair[1]) {
-                        return Err(unsupported(refuse!("a scatter with a bar layer holding two rows at one x is not supported")));
-                    }
+                    bar.split = matches!(of, layers::LayerSeries::ByValue { .. });
+                    let ranged = matches!(layer.layer, Layer::Bar(bar) if bar.y_start.is_some());
                     let layer_bar = layer.bar_marks.as_ref().ok_or_else(|| diag::err_internal("a bar layer carries its marks"))?;
                     let min_step = crate::plot::bar_width::min_gap(datums.iter().filter_map(|datum| match datum.x {
                         Pos::Num(value) => Some(value),
                         _ => None,
                     }));
-                    bar.bars.numeric = Some(bound::NumericBars { width: crate::plot::bar_width::ContinuousWidth::ladder(layer_bar.size, layer_bar.gap, layer_bar.min_size, layer_bar.max_size), min_step });
-                    bar.clip = area_floor != 0.0;
-                    bar.bars.double_stroke = bar.bars.radius > 0.0 && !bar.clip;
+                    let width = crate::plot::bar_width::ContinuousWidth::ladder(layer_bar.size, layer_bar.gap, layer_bar.min_size, layer_bar.max_size);
+                    match &x.kind {
+                        ScaleKind::Time(domain) => {
+                            // Across its bucket where the scale kept a grain, else centered on its instant by the width ladder over the closest pair.
+                            let sizing = match domain.grain() {
+                                Some(_) => bound::TimeSizing::Bucket,
+                                None => {
+                                    let mut days: Vec<(f64, f64)> = datums.iter().filter_map(|datum| match &datum.x { Pos::Time(instant) => Some((instant.at, instant.at)), _ => None }).collect();
+                                    days.sort_by(|a, b| a.0.total_cmp(&b.0));
+                                    days.dedup();
+                                    bound::TimeSizing::Instant { width, closest: crate::temporal::closest_pair(&days) }
+                                }
+                            };
+                            bar.bars.time = Some(bound::TimeBars { sizing, pad: bound::x_edge_pad(bound::largest_area(point_style(chart, colored)?.size, size.as_ref())) });
+                        }
+                        ScaleKind::Linear(_) | ScaleKind::Padded(_) => bar.bars.numeric = Some(bound::NumericBars { width, min_step }),
+                        _ => {}
+                    }
+                    bar.clip = if pinned { pin_clips[layer_no] } else { floor != 0.0 };
+                    bar.bars.ranged = ranged;
+                    bar.bars.double_stroke = bar.bars.radius > 0.0 && !bar.clip && !ranged;
                     if bar.clip {
                         bar.bars.radius = 0.0;
                     }
                     Mark::BarLayer(bar)
                 }
                 Mark::Dots(dots) => Mark::Dots(bound::DotStyle { clip: pin_clips[layer_marks.len()], link_open, ..dots }),
-                Mark::Lines(lines) => Mark::Lines(bound::LineStyle { clip: pin_clips[layer_marks.len()], link_open, ..lines }),
+                Mark::Lines(lines) => Mark::Lines(bound::LineStyle { clip: pin_clips[layer_marks.len()] || shared_cut.is_some(), cut: shared_cut, link_open, ..lines }),
+                Mark::Areas(area) => Mark::Areas(bound::AreaStyle { scoped: layer.color.is_some(), clip: if pinned { pin_clips[layer_no] } else { floor != 0.0 || shared_cut.is_some() }, edge: bound::LineStyle { clip: pin_clips[layer_no] || shared_cut.is_some(), cut: shared_cut, ..area.edge }, ..area }),
                 other => other,
             };
-            layer_marks.push(MarkLayer { mark, y_scale: if layer_scales.is_empty() { 0 } else { layer_marks.len() + 1 }, panels: vec![datums], labels: captions, name: String::new(), sliced: true });
+            // Vega-Lite facets only the base's data (`layer_rows_scope`): a layer on the chart's own rows draws its panel's slice, one on a query of its own its whole dataset in every panel.
+            let panels_of_layer = if sliced {
+                let mut of_panel = vec![Vec::new(); partition.panels.len()];
+                for datum in datums {
+                    of_panel[panel_of[datum.row.0]].push(datum);
+                }
+                of_panel
+            } else {
+                vec![datums; partition.panels.len()]
+            };
+            layer_marks.push(MarkLayer { mark, y_scale: if layer_scales.is_empty() { 0 } else { layer_marks.len() + 1 }, panels: panels_of_layer, labels: captions, name: String::new(), sliced });
         }
         // A line layer mixes the strip: it strokes its entries and the points' draw as circles (`LayeredLegend::mixed`).
         let stroked: Vec<usize> = over.iter().zip(&claimed.layers).filter(|(layer, _)| matches!(layer.mark, Mark::Lines(_))).flat_map(|(_, of)| of.series()).collect();
-        let circles = if stroked.is_empty() { Vec::new() } else { (0..claimed.series.len()).filter(|series| !stroked.contains(series)).collect() };
+        let circles = if stroked.is_empty() || y_nominal { Vec::new() } else { (0..claimed.series.len()).filter(|series| !stroked.contains(series)).collect() };
         // The layers' own color fields join one merged title (`LayeredLegend::title`).
         let fields = over.iter().zip(&claimed.layers).filter(|(layer, of)| layer.legend && !of.is_gradient()).filter_map(|(layer, _)| layer.color);
         let hidden = derived.legend.base.title.visible == Engine::Value(false);
         let title = Some(layers::merged_legend_title(base_title, colored, fields, hidden)).filter(|title| !title.is_empty());
         let names: Vec<&str> = claimed.entries.iter().map(|entry| entry.label.as_str()).collect();
         let entries: Vec<LegendEntry> = legend_order(derived.legend.base.values.as_deref(), &names, None).into_iter().map(|pick| claimed.entries[pick].clone()).collect();
+        // A category y with no color names no series, and its legend lists the dot and bar layers alone (`colorless_dot_plot`: `only_filled`).
+        let entries: Vec<LegendEntry> = if y_nominal && color_field.is_none() {
+            let filled: Vec<usize> = over.iter().zip(&claimed.layers).filter(|(layer, _)| matches!(layer.mark, Mark::Dots(_) | Mark::BarLayer(_))).flat_map(|(_, of)| of.series()).collect();
+            entries.into_iter().filter(|entry| filled.contains(&entry.series)).collect()
+        } else {
+            entries
+        };
         let layer_entries: Vec<LayerEntry<'_>> = over
             .iter()
             .zip(&claimed.layers)
@@ -1598,12 +1866,8 @@ pub fn bind(
                 LayerEntry { label: layer.name.clone(), y: layer.y, legend: layer.legend, own_values }
             })
             .collect();
-        let base = match legends.first() {
-            Some(legend) => legend.entries.iter().map(|entry| (entry.label.clone(), Vec::new())).collect(),
-            None => vec![crate::legend::colorless_base(&p.y_name(true)?, y_field, &field_labels)?],
-        };
-        let (domain, spellings) = crate::legend::layered_domain(base, &layer_entries, &field_labels)?;
-        legend_warning = crate::legend::spelled_warning(placed.public_id, derived.legend.base.values.as_deref().filter(|_| shows_legend), &domain, &spellings, Some(color_field.unwrap_or(y_field)));
+        let base = crate::legend::LayeredBase { chart_id: placed.public_id, color: legends.first().map(|legend| (color_field.unwrap_or(y_field), legend.entries.iter().map(|entry| entry.label.clone()).collect())), name: &p.y_name(true)?, y: y_field, quantitative_y: !y_nominal };
+        legend_warning = crate::legend::layered_warning(&base, derived.legend.base.values.as_deref().filter(|_| shows_legend), &layer_entries, &field_labels)?;
         // A color bar names no series, and production lists no layer beside it, by name or by its own number color (above).
         let unlisted = entries.is_empty() || numeric_colors.is_some();
         let legend = Legend { folds: false, title, entries, circles, toggle: None, stamps_series: false };
@@ -1628,13 +1892,30 @@ pub fn bind(
         ScaleKind::Linear(axis) => axis.format.clone(),
         _ => ResolvedFormat::default(),
     };
-    let y_right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-    let value_labels = point_labels(chart, placed, &p, (&locale, &dataset.rows), (colored, y_nominal, y_right), (&panels, &y_axis_format))?;
+    let y_right = axis_styles
+        .y
+        .first()
+        .is_some_and(|axis| axis.side == bound::Side::Right);
+    let value_labels = point_labels(
+        chart,
+        placed,
+        &p,
+        (&locale, &dataset.rows),
+        (colored, y_nominal, y_right),
+        (&panels, &y_axis_format),
+    )?;
+    let export = bound::Export {
+        line_mark_connect: None,
+        stacks_series: false,
+        horizontal: false,
+        ..Default::default()
+    };
     let plot = bound::Plane::new(PlaneParts {
         rows: dataset.rows.len(),
         orient: Orient::Vertical,
         x: Scale { kind: x.kind, title: x_shown },
         panel_x: Vec::new(),
+        cell_axes: false,
         y: y_kinds.into_iter().chain(panel_axes.into_iter().map(ScaleKind::Linear)).map(|kind| Scale { kind, title: y_shown.clone() }).chain(layer_y).collect(),
         panels: partition.layout,
         series,
@@ -1642,8 +1923,9 @@ pub fn bind(
         naming: Naming {
             rail: None,
             entries: Vec::new(),
-            // One legend above the panels reads across the whole grid (`_multiples_wants_top_legend`).
-            asks_top_strip: chart.cartesian.multiples.is_some() && !legends.is_empty(),
+            // One legend above the panels reads across the whole grid (`_multiples_wants_top_legend`); layers alone name no base series, so
+            // theirs stays at the side (`_endpoint_label_rail_fires` is handed no `has_layers` there).
+            asks_top_strip: chart.cartesian.multiples.is_some() && !legends.is_empty() && !(layered && color_field.is_none()),
             authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed },
             top_fit: None,
             crowd: None,
@@ -1655,14 +1937,48 @@ pub fn bind(
         axis_styles,
         diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id)
             .into_iter()
-            .chain(x_nominal.then(|| crate::checks::too_many_x_categories(placed.public_id, x_field, &dataset.rows, false)).flatten())
-            .chain(fold.into_iter().flat_map(|fold| fold.diagnostics))
+            .chain(
+                x_nominal
+                    .then(|| {
+                        crate::checks::too_many_x_categories(
+                            placed.public_id,
+                            x_field,
+                            &dataset.rows,
+                            false,
+                        )
+                    })
+                    .flatten(),
+            )
+            .chain(crate::checks::too_many_color_categories(
+                placed.public_id,
+                match &measures {
+                    Some(measures) => Some(crate::checks::Series::Wide {
+                        measures,
+                        dimension: color_field,
+                    }),
+                    None => color_field.map(crate::checks::Series::Field),
+                },
+                dataset,
+                palette.len(),
+            ))
+            .chain(crate::checks::series_labels_repeat_word(
+                placed.public_id,
+                &chart.cartesian,
+                match &measures {
+                    Some(measures) => Some(crate::checks::Series::Wide {
+                        measures,
+                        dimension: color_field,
+                    }),
+                    None => color_field.map(crate::checks::Series::Field),
+                },
+                dataset,
+            ))
             .chain(legend_warning)
             .chain(cut_warnings)
             .chain(pin_warnings)
             .chain(annotation_gaps)
             .collect(),
-        annotations: crate::annotation::one_panel(annotations),
+        annotations,
         gradient,
         magnitude_colored: crate::channels::magnitude_colored(placed.chart, placed.own, dataset, if wide_fold { Some(WIDE_LABEL_FIELD) } else { color_field })?,
         layer_gradients,
@@ -1670,6 +1986,7 @@ pub fn bind(
         view: None,
         mark_style: MarkStyle { points: Some(PointStyle { link_open: link.map_or(LinkOpen::Page, |(_, open)| open), patches, labels: value_labels, ..point_style(chart, colored)? }), bars: None, bins: None },
     })
+    .map(|plane| plane.with_export(export))
     .map_err(crate::bound::Invalid::within("scatter plot"))?;
     let plot = if chart.style.frame == ScatterFrame::Range {
         let framed = |ladder, name, scale, format| super::scatter_frame::Framed { ladder, name, scale, format };
@@ -1684,6 +2001,22 @@ pub fn bind(
     } else {
         plot
     };
+    // A view that hides points is drawn over the plot as it draws with none, whose box it keeps.
+    let plot = match view.filter(Variable::is_held) {
+        Some(_) => {
+            let held = crate::legend_view::chart_view(run, placed.public_id)?.expect("a held legend view names its chart's view");
+            let unviewed = if narrows {
+                match bind(id, chart, board, run, placed, scales, false)?.family {
+                    Ok(bound::Family::Cartesian(bound::Cartesian::Plane(whole))) => Some(*whole),
+                    _ => unreachable!("a scatter bound with its view binds without it"),
+                }
+            } else {
+                None
+            };
+            plot.with_view(bound::PlaneView { held, unviewed })
+        }
+        None => plot,
+    };
     Ok(bound::Chart { title, subtitle, frame, family: Ok(bound::Family::Cartesian(bound::Cartesian::Plane(Box::new(plot)))) })
 }
 
@@ -1695,15 +2028,16 @@ fn bool_values(keys: &[Key]) -> Result<Vec<Option<f64>>, Diagnostic> {
     }).collect()
 }
 
-/// The size channel `field`: its values must be declared numbers, or booleans, which Vega reads as 1 and 0; a null
-/// is no size, and a row without one draws no point (`kept_reading`).
+/// The size channel `field`: a declared number, or a boolean, which Vega reads as 1 and 0; a null
+/// is no size, and a row without one draws no point (`kept_reading`). Any other column is read cell by cell as
+/// JS `Number(cell)`, as `kept_reading` does: a list, a struct or a date is `NaN`, so no row of it draws.
 fn size_scale(field: &str, dataset: &Dataset, decoded: &Decoded) -> Result<Vec<Option<f64>>, Diagnostic> {
     let kind = dataset.schema.get(field).map_err(Diagnostic::refused)?;
     if kind == &column_types::ColumnType::Boolean {
         return bool_values(decoded.keys(field)?);
     }
     if !kind.is_number() {
-        return Err(unsupported(refuse!("a scatter `size:` on a column that is not a declared number is not supported")));
+        return Ok(dataset.rows.iter().map(|row| row.get(field).and_then(crate::rows::js_to_number).filter(|size| size.is_finite())).collect());
     }
     decoded.keys(field)?.iter().map(value).collect()
 }
@@ -1740,7 +2074,7 @@ fn shape_scale(
 /// A bar layer paints from zero, which the zero rule's gate counts as one of its values wherever the shared domain holds zero (`scatter/layout.rs`).
 fn gate_values_with_bars(gate: &[f64], over: &[PlotLayer<'_>], y: &ScaleKind, pinned: bool) -> Vec<f64> {
     let holds_zero = matches!(y, ScaleKind::Linear(axis) if axis.domain.bounds.extent.lo() <= 0.0 && 0.0 <= axis.domain.bounds.extent.hi());
-    let bars = over.iter().any(|layer| matches!(layer.mark, Mark::BarLayer(_)));
+    let bars = over.iter().any(|layer| matches!(layer.mark, Mark::BarLayer(_) | Mark::Areas(_)));
     gate.iter().copied().chain((bars && holds_zero && !pinned).then_some(0.0)).collect()
 }
 

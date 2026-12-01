@@ -1,3 +1,0 @@
-kind: Fixes
-body: An engine-drawn bar colored by a number paints its fill as production does, and its color bar is drawn under small multiples.
-time: 2026-11-29T17:45:34.447840494Z

@@ -54,7 +54,7 @@ use crate::mark_conditional::{self, MarkPatch, Rule};
 use crate::legend::legend_order;
 use crate::legend_position::{decide, placed_edge, Placement};
 use crate::families::cartesian::{self, Gated, Prelude};
-use crate::plot::time::{refuse_fiscal_year, refuse_unmodeled_fill, MAX_ORDINAL_BUCKETS};
+use crate::plot::time::MAX_ORDINAL_BUCKETS;
 use crate::formats::locale::active_number_locale;
 use crate::formats::{authored_over, resolve_format_parts, column_format, AuthoredFormat, Kind, Tiers};
 use crate::pie::field_display_text;
@@ -74,12 +74,6 @@ const FLAT_COLOR: &str = "\u{0}flat";
 
 /// The long fold of a wide `y:` list (`fold_wide_y`): a row per measure value, the measure's raw name in its key field and
 /// its label, from `field_labels`, in its label field.
-/// A heatmap's date bands read neither a `fill` nor a fiscal year.
-fn refuse_unmodeled_leaves(tiers: &crate::style::Tiers<'_>) -> Result<(), Diagnostic> {
-    refuse_unmodeled_fill(tiers, "heatmap")?;
-    refuse_fiscal_year(tiers, "heatmap")
-}
-
 fn fold_wide(chart: &str, source: &Dataset, measures: &[String], field_labels: &HashMap<String, String>) -> Result<Dataset, Diagnostic> {
     let labels = WideY { chart, measures, field_labels, dimension: None }.check()?.labels;
     let mut folded = unfold_wide_dataset(source, measures, measures, None).map_err(Diagnostic::refused)?;
@@ -273,7 +267,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, measures, placed)?,
         None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, placed)?,
     };
-    let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) }) };
+    let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) };
     let (tints, strip_key, label_divides) = (chart.style.tints == Some(true), chart.style.strip_key == Some(true), chart.style.label_divides == Some(true));
     // A faceted heatmap draws the side key, and centers its x labels on their cells.
     if chart.cartesian.multiples.is_some() {
@@ -300,9 +294,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // A heatmap with neither paints every cell in one fill: one category, no legend and no hover value (`FLAT_COLOR`).
     let flat = authored_color.or(pattern_field).is_none();
     let color_field = authored_color.or(pattern_field).unwrap_or(FLAT_COLOR);
-    let measure_fields: Vec<&str> = measures.as_deref().map_or_else(|| vec![p.y_field], |measures| measures.iter().map(String::as_str).collect());
-    let named_fields: Vec<&str> = std::iter::once(p.x_field).chain(measure_fields).collect();
-    let source_dataset = cartesian::dataset(id, &chart.cartesian, board, run, &named_fields, false)?;
+    let source_dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     let folded;
     let dataset = match &measures {
         Some(measures) => {
@@ -310,7 +302,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                 Ok(folded) => folded,
                 Err(error) if error.code == diagnostic::codes::ERR_FIELD_LABELS_WIDE_COLLISION.id => {
                     let diagnostic = error.with_sink_param("chart_id", placed.public_id.into());
-                    return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic }) });
+                    return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic, table: None }) });
                 }
                 Err(error) => return Err(error),
             };
@@ -320,9 +312,9 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     };
     let derived = placed.derive()?;
     // `heatmap.py` resolves the rules over the query's rows before anything else reads them.
-    let rules = match mark_conditional::resolve("heatmap", placed.public_id, &chart.style.conditional, dataset, &placed.style.fonts, &[], &[]) {
+    let rules = match mark_conditional::resolve("heatmap", placed.public_id, &chart.style.conditional, dataset, &placed.style.fonts, &[]) {
         Ok(rules) => rules,
-        Err(diagnostic) => return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) }) }),
+        Err(diagnostic) => return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) }),
     };
     let multiples = chart.cartesian.multiples.as_ref();
     // `no_results::nothing_to_plot`: a heatmap whose color column holds no value is the quiet card, decided before the gradient raises
@@ -337,23 +329,19 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             || matches!(infer_vega_type(&dataset.schema, &dataset.rows, field).map_err(Diagnostic::refused)?, VegaType::Temporal | VegaType::Ordinal))
     };
     cartesian::check_x(placed, &p, "heatmap", false, authored_color, measures.as_deref().unwrap_or(&[]), dataset)?;
-    let law_axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: None, fiscal_year_start_month: 1, max_ordinal_buckets: MAX_ORDINAL_BUCKETS };
+    let x_fiscal = p.x_ladder.fiscal_start();
+    let law_axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: None, fiscal_year_start_month: x_fiscal.map_or(1, crate::bound::Month::get), max_ordinal_buckets: MAX_ORDINAL_BUCKETS };
+    let y_law_axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: None, fiscal_year_start_month: 1, max_ordinal_buckets: MAX_ORDINAL_BUCKETS };
     // A date column no calendar grain names is a plain band, its rows as they came.
     let (source, x_grain, source_of) = if is_dated(p.x_field)? {
         let (rows, grain, order) = date_dimension(&dataset.schema, &dataset.rows, p.x_field, &law_axis, true).map_err(Diagnostic::refused)?;
-        if grain.is_some() {
-            refuse_unmodeled_leaves(&p.tiers)?;
-        }
         (Cow::Owned(rows), grain, order)
     } else {
         (Cow::Borrowed(dataset.rows.as_slice()), None, (0..dataset.rows.len()).collect())
     };
     // A date y keeps the query's order: only an x sorts (`canonicalize_and_sort_ordinal_x`).
     let (source, y_grain) = if is_dated(p.y_field)? {
-        let (rows, grain, _) = date_dimension(&dataset.schema, &source, p.y_field, &law_axis, false).map_err(Diagnostic::refused)?;
-        if grain.is_some() {
-            refuse_unmodeled_leaves(&p.tiers)?;
-        }
+        let (rows, grain, _) = date_dimension(&dataset.schema, &source, p.y_field, &y_law_axis, false).map_err(Diagnostic::refused)?;
         (Cow::Owned(rows), grain)
     } else {
         (source, None)
@@ -398,14 +386,15 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let query = crate::hoisted(chart.cartesian.shared.base.query.as_ref())?;
     let declared_color = if vega_type == VegaType::Quantitative { crate::kpi::declared_column_format(board, query, &[color_field], p.formats(), false)? } else { None };
     if vega_type != VegaType::Quantitative {
-        cartesian::dataset(id, &chart.cartesian, board, run, &[color_field], false)?;
+        cartesian::dataset(id, &chart.cartesian, run)?;
     }
     // `resolve_pattern`, ahead of which production refuses a date column (it has no pattern scale), then the palette every
     // series paints in the pattern's one ink (`inked_palette`).
     // `_resolve_heatmap`: a date color's labels read as the legend spells its dates, which no number format reshapes.
-    if drawn && dated && labels.base.format.is_some() {
+    let date_color = !flat && field_channel(&dataset.schema, &dataset.rows, color_field, Role::Dimension).is_ok_and(|channel| channel == ChannelType::Temporal);
+    if drawn && date_color && labels.base.format.is_some() {
         let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", diagnostic::py_str_repr(color_field));
-        return Ok(failed(diag::err_internal(text)));
+        return Ok(failed(Diagnostic::raised_by_resolve(text)));
     }
     // `tints` over a numeric color with no `pattern:` of its own tints that color's own ramp (`tinted_field`), which `color:` never names for a pattern.
     let tinted = tints && pattern_field.is_none() && measures.is_none() && authored_color.is_some_and(|field| matches!(infer_vega_type(&dataset.schema, &dataset.rows, field), Ok(VegaType::Quantitative)));
@@ -414,7 +403,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         None => None,
         Some(field) if dated => {
             let text = format!("ValueError: chart.pattern ({}) names a date column, which has no pattern scale: pattern a discrete or numeric column.", diagnostic::py_str_repr(field));
-            return Ok(failed(diag::err_internal(text)));
+            return Ok(failed(Diagnostic::raised_by_resolve(text)));
         }
         Some(field) => match cartesian::plane_pattern(placed, dataset, (field, pattern_color), (&placed.style.charts.heatmap.pattern, placed.own.charts.heatmap.pattern.color.as_ref()), &cartesian::hex(derived.frame.canvas)) {
             Ok(pattern) => Some(pattern),
@@ -443,7 +432,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // Production raises `ERR-LEGEND-ALIGN-UNSUPPORTED` here: a drawn legend slid along its edge has no single plot to slide in.
     if multiples.is_some() && !overlay && align == LegendAlign::Center && derived.key_visible {
         let diagnostic = diag::err_legend_align_unsupported(placed.public_id, "small multiples and endpoint-label rails have no single plot to align in").with_sink_param("source_path", format!("charts.{}", placed.public_id).into());
-        return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic }) });
+        return Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic, table: None }) });
     }
     let authored_values = derived.legend.base.values.as_deref();
     let decoded;
@@ -506,6 +495,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let label_is_text = labels.base.field.as_deref().is_some_and(|field| field_is_text(rows.iter().copied(), field));
     let mut date_aware = false;
     let mut null_entry = None;
+    let mut palette_len = 0;
     let mut heat_slots = Vec::new();
     let mut legend_order_of = Vec::new();
     let mut wrap_entries = Vec::new();
@@ -532,8 +522,23 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             // A date-like column typed ordinal takes Vega's `ordinal` range: the Blues ramp sampled at `(i + 1) / (n + 1)`.
             (0..domain.len()).map(|at| d3rs::color::rgb_text(d3rs::color::quantize_sample(&d3rs::vega_schemes::BLUES, domain.len(), at))).collect()
         } else {
-            let effective = crate::effective_palette(&placed.own.charts.heatmap.cartesian.painted.color.categorical, |own| own.palette.as_ref(), p.style)?;
-            let effective = crate::pattern::inked_palette(effective, pattern.as_ref().map(|pattern| &pattern.resolved));
+            let effective = crate::effective_palette(
+                &placed
+                    .own
+                    .charts
+                    .heatmap
+                    .cartesian
+                    .painted
+                    .color
+                    .categorical,
+                |own| own.palette.as_ref(),
+                p.style,
+            )?;
+            let effective = crate::pattern::inked_palette(
+                effective,
+                pattern.as_ref().map(|pattern| &pattern.resolved),
+            );
+            palette_len = effective.len();
             let palette = crate::series_palette(effective, p.style)?;
             let scale = scale_for(scales, color_field, &palette);
             slots = domain
@@ -717,7 +722,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     }
     let fills = rules.label_fills(p.x_field, &domains[0], &source)?;
     // A verbatim `mirror` repeats the y labels on the far edge; one that relabels them is refused by the walk.
-    let (axes, [x_shown, y_shown]) = cartesian::axes(&p, None, placed.scope, "heatmap", false, false, false, false, true, false, false)?;
+    let (axes, [x_shown, y_shown]) = cartesian::axes(&p, None, placed.scope, "heatmap", false, false, false, true, false, false)?;
     let x_label_fills = domains[0].iter().map(|band| fills.get(band).cloned()).collect();
     let [x_domain, y_domain] = domains;
     let [y_style] = axes.y.as_slice() else { return Err(diag::err_internal("a heatmap binds its one y axis")) };
@@ -735,6 +740,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         strip_ends,
         rows: dataset.rows.len(),
         x_grain,
+        x_fiscal,
         y_grain,
         x_format,
         y_format,
@@ -759,7 +765,22 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         placement,
         legend_order: legend_order_of,
         wrap_entries,
-        diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id).into_iter().chain(unresolved).collect(),
+        diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id)
+            .into_iter()
+            .chain(unresolved)
+            .chain(crate::checks::too_many_color_categories(
+                placed.public_id,
+                (!flat && categorical).then_some(crate::checks::Series::Field(color_field)),
+                dataset,
+                palette_len,
+            ))
+            .chain(crate::checks::too_many_x_categories(
+                placed.public_id,
+                p.x_field,
+                &dataset.rows,
+                false,
+            ))
+            .collect(),
     };
     Ok(bound::Chart { title, subtitle, frame: Some(derived.frame), family: Ok(bound::Family::Heatmap(Box::new(heatmap))) })
 }

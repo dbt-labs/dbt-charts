@@ -13,8 +13,8 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
+from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.resolve.chart.label_data import _jinja_string_literal
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
@@ -58,7 +58,7 @@ def test_a_brace_in_a_slice_format_affix_is_a_chart_error(
 
 
 def test_a_spec_with_both_quote_characters_cannot_be_written() -> None:
-    with pytest.raises(ChartDataError, match="both quote characters"):
+    with pytest.raises(CompilationError, match="both quote characters"):
         _jinja_string_literal("a'b\"c", "p")
 
 

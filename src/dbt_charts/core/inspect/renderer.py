@@ -22,20 +22,12 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.compile import (
-    CompileResult,
-    compile,
-)
+from dbt_charts.core.board import BoardRenderResult, render_dashboard
 from dbt_charts.core.execute.env import ExecEnv
-from dbt_charts.core.execute.lookup import Ledger
-from dbt_charts.core.execute.plan import make_context, utc_now
-from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.execute.plan_sources import list_sql_sources
 from dbt_charts.core.inspect.cache_factory import make_cache_source_for_project
 from dbt_charts.core.inspect.resolver import LayeredSchemaResolver
 from dbt_charts.core.project import InMemoryBoard
-from dbt_charts.core.render import render
 
 if TYPE_CHECKING:
     from dbt_charts.cli.filesystem_project import FilesystemProject
@@ -57,14 +49,14 @@ _SCHEMA_VARS = ("model", "column", "source_name", "schema_name")
 class InspectProfileCompileError(Exception):
     """Inspect template failed compilation."""
 
-    def __init__(self, result: CompileResult) -> None:
+    def __init__(self, result: BoardRenderResult) -> None:
         self.result = result
-        error_msg = (
-            "; ".join(e.message for e in result.errors)
-            if result.errors
-            else "Unknown error"
-        )
-        super().__init__(f"Failed to compile profile template: {error_msg}")
+        failures = [
+            *result.validation_errors,
+            *([] if result.board_error is None else [result.board_error]),
+        ]
+        error_msg = "; ".join(e.message for e in failures)
+        super().__init__(f"Failed to render profile template: {error_msg}")
 
 
 def validate_inspect_variables(variables: dict[str, Any]) -> dict[str, Any]:
@@ -296,37 +288,17 @@ def render_inspect_dashboard(
     # schema fields reject {{ }} Jinja — they must be literal strings.
     substituted_yaml = _substitute_template_vars(template_yaml, safe_vars)
 
-    result = compile(
-        substituted_yaml,
-        project_sources=env.sources.runtime_config(),
-        project_cache=project.cache,
-    )
-    if result.errors or not result.board:
-        raise InspectProfileCompileError(result=result)
-
-    planned = plan_for_board(
-        InMemoryBoard(substituted_yaml, path=None),
-        project,
-        safe_vars,
-        None,
-        utc_now(),
-        strict=False,
-        active_tab_only=True,
-        sources=env_sources(env),
-    )
-    ctx = make_context(planned, env)
-
-    html_output = render(
-        result.board,
-        ctx,
-        Ledger(),
-        format="html",
+    result = render_dashboard(
+        board=InMemoryBoard(substituted_yaml, path=None),
         variables=safe_vars,
+        project=project,
+        env=env,
+        format="html",
+        result_cache=None,
+        strict_variables=False,
         standalone=standalone,
-    ).output
-
-    if html_output is None:
-        return ""
-    if isinstance(html_output, bytes):
-        return html_output.decode("utf-8")
-    return html_output
+    )
+    if result.status == "failed":
+        raise InspectProfileCompileError(result)
+    html = result.data
+    return html.decode("utf-8") if isinstance(html, bytes) else str(html)

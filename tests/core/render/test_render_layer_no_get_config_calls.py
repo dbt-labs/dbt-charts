@@ -105,7 +105,6 @@ def test_e_render_text_svg_uses_text_font_family_param() -> None:
         text_style=style.text,
         base_dir=None,
         error_collector=None,
-        painted_canvas=None,
         plan=full_width_plan(style, 400.0),
     )
     assert "SentinelFontE" in svg

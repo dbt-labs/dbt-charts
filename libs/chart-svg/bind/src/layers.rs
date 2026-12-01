@@ -365,6 +365,23 @@ pub fn color_ask(dataset: &column_types::Dataset, field: Option<&str>) -> Result
     Ok(LayerColor::Values { values, unscaled, unbaked })
 }
 
+/// The values a layer's own `color:` puts on a layered chart's legend domain in place of its label
+/// (`_layered_domain_and_aliases`): a categorical color's distinct values. A numeric color has a scale of its own, and an
+/// all-null one no value, so either names the layer by its label.
+pub fn own_values(color: &LayerColor) -> Option<Vec<String>> {
+    match color {
+        LayerColor::Values { values, .. } if !values.is_empty() => Some(values.clone()),
+        _ => None,
+    }
+}
+
+/// [`own_values`] over a layer's rows, for a host that holds rows and no column types: a numeric color (`numeric_color_extent`) is a gradient
+/// with a scale of its own, and any other names its distinct values.
+pub fn own_values_in(rows: &[serde_json::Map<String, Value>], field: &str) -> Option<Vec<String>> {
+    let values = layer_color_values(rows, field);
+    (numeric_color_extent(rows, field).is_none() && !values.is_empty()).then_some(values)
+}
+
 /// The legends of the layers whose color is a number, in layer order: a circle per tick of the layer's own scale, or a color bar
 /// over it for a scatter or bar layer, titled by the color field as authored (`NumericLegends`). `asks` pairs each layer that keeps
 /// its legend with its color, field and kind.
@@ -373,7 +390,7 @@ pub fn gradient_legends<'a>(asks: impl IntoIterator<Item = (&'a LayerColor, &'a 
         .filter_map(|(color, field, layer)| match color {
             LayerColor::Gradient(gradient) => {
                 let bar = matches!(layer, Layer::Scatter(_) | Layer::Bar(_)).then(|| gradient.scale.clone());
-                Some(gradient.scale.symbol_ladder().map(|entries| crate::bound::LayerGradient { authored: false, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
+                Some(gradient.scale.symbol_ladder(None).map(|entries| crate::bound::LayerGradient { authored: false, format: None, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
             }
             _ => None,
         })

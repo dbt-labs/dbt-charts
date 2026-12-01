@@ -1310,6 +1310,22 @@ impl LineResolved {
         self.numeric_color = Some((color, field));
     }
 
+    /// A colorless chart with layers names the base and every layer on the rail (`layered_endpoint_rail_fires`): only when no layer splits by a
+    /// color field.
+    pub(crate) fn layered_rail(&self, overlays: &[OverlayLayer]) -> bool {
+        let named = || overlays.iter().filter(|o| o.legend());
+        self.color.is_none()
+            && self.style.endpoint_labels.visible
+            && named().next().is_some()
+            && named().all(|o| o.color().is_none() || matches!(o, OverlayLayer::Scatter(_)))
+    }
+
+    /// Whether the series are named on the end rail where a legend would name them: several series (or a layered colorless base the rail names)
+    /// and the rail not turned off (`endpoint_labels.visible`, which the card's width settles).
+    pub(crate) fn series_on_rail(&self, layered_rail: bool) -> bool {
+        (self.color.is_some() || layered_rail) && self.style.endpoint_labels.visible
+    }
+
     fn numeric_base(&self) -> Result<Option<(&crate::families::color_scale::ContinuousColor, bool, String, Option<&crate::common::ResolvedFormat>)>, String> {
         let Some((color, field)) = self.numeric_color.as_ref() else { return Ok(None) };
         Ok(Some((color, false, legend_title_text(field, &self.legend, &self.field_labels)?, self.color_format.as_ref())))
@@ -4712,8 +4728,8 @@ mod tests {
                 ay["grid"]["threshold"] = serde_json::json!({"color": "#8A8C8F", "width": 2.0});
                 diagnostic::collect(|| render_inner(&serde_json::from_value::<Payload>(p).unwrap(), &test_fonts(), draw_areas).expect("renders"))
             };
-            let (svg, warnings) = render_to(160.0);
-            let (whole, none) = render_to(200.0);
+            let (svg, _) = render_to(160.0);
+            let (whole, _) = render_to(200.0);
             let top_y = |svg: &str| -> f64 {
                 let d = svg.split("<path d=\"M").nth(1).and_then(|r| r.split('"').next()).expect("a path");
                 d.split(['M', 'L']).filter(|v| !v.is_empty()).filter_map(|v| v.split(',').nth(1)?.trim_end_matches('Z').parse::<f64>().ok()).fold(f64::INFINITY, f64::min)
@@ -4723,8 +4739,6 @@ mod tests {
             assert!(svg.contains("clip-path=\"url(#dbt-layer-clip-"), "areas {draw_areas}: {svg}");
             assert!(whole.contains(">190.0<") && !svg.contains(">190.0<"), "areas {draw_areas}: the cut point's label is not drawn");
             assert!(svg.matches("<circle").count() < whole.matches("<circle").count(), "areas {draw_areas}: the past-domain point is not drawn");
-            let outside = |w: &[diagnostic::Diagnostic]| w.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count();
-            assert_eq!((outside(&warnings), outside(&none)), (1, 0), "areas {draw_areas}");
             let rule_at = svg.find("stroke=\"#8A8C8F\"").expect("the zero rule");
             assert!(svg[..rule_at].rfind("<g clip-path").is_none_or(|open| svg[open..rule_at].contains("</g></g>")), "areas {draw_areas}: the zero rule is not clipped");
         }

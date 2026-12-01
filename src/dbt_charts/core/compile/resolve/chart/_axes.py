@@ -702,7 +702,7 @@ def settle_axis_edges(
     overrides: AxisOverrides,
     horizontal: bool,
     chart_id: str,
-) -> tuple[AxisXStyle, AxisYStyle, tuple[tuple[Literal["axis_x", "axis_y"], str], ...]]:
+) -> tuple[AxisXStyle, AxisYStyle]:
     """Keep each axis's ``position`` to the edges its orientation gives it.
 
     ``axis_x`` is the category axis and ``axis_y`` the value axis in every
@@ -710,7 +710,7 @@ def settle_axis_edges(
     its value axis top or bottom; every other chart is the other way round.
     The chart's own style naming an edge its axis cannot take is refused; a
     board or theme value meant for the other orientation does not reach the
-    chart; on a horizontal bar the edges so dropped come back as the third value.
+    chart.
     """
     orientation = "horizontal" if horizontal else "vertical"
     x_edges = ("left", "right") if horizontal else ("top", "bottom")
@@ -733,19 +733,13 @@ def settle_axis_edges(
                 hint=f"To move the {other_role} axis there, use "
                 f"`{other}.position: {position}`.",
             )
-    dropped: list[tuple[Literal["axis_x", "axis_y"], str]] = []
-    if horizontal:
-        if ax.position in ("top", "bottom"):
-            dropped.append(("axis_x", ax.position))
-        if ay.position in ("left", "right"):
-            dropped.append(("axis_y", ay.position))
     if ax.position is not None and ax.position not in x_edges:
         ax = ax.model_copy(update={"position": None})
     if ay.position == "auto" and horizontal:
         ay = ay.model_copy(update={"position": "bottom"})
     elif ay.position not in y_edges:
         ay = ay.model_copy(update={"position": "bottom" if horizontal else "auto"})
-    return ax, ay, tuple(dropped)
+    return ax, ay
 
 
 def _bake_ay_position_right(ay: AxisYStyle) -> AxisYStyle:

@@ -42,7 +42,7 @@ class RenderResult(BaseModel):
     chart that draws nothing doesn't matter), while ``board.py``'s
     ``status="partial"`` and ``cli/commands/render.py``'s
     ``fail_on_chart_errors`` judge by ``chart_errors`` instead
-    (``BoardRenderResult`` doesn't carry ``payload_errors`` at all) — ``dct
+    (``BoardRenderResult`` carries ``payload_errors`` too, unserialized) — ``dct
     render`` is a user asking to see the board, where a chart that draws
     nothing does matter. The same blank-chart board can legitimately be a
     success through one gate and a failure through the other.

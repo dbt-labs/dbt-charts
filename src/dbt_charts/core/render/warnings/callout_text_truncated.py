@@ -1,41 +1,32 @@
-"""Detector: WARN_CALLOUT_TEXT_TRUNCATED — fires when a callout card's hint
-or message text was cut with an ellipsis during SVG rendering.
+"""Detector: WARN_CALLOUT_TEXT_TRUNCATED — fires when callout text was cut to fit
+its card.
 
-Detection rule: ``WarningContext.text_truncations`` contains records with
-``surface == "callout_text"``.  One ``Diagnostic`` fires per (chart,
-authored_field) pair.
+The engine raises one warning per cut field, carrying the authored text; this
+detector words it once per (chart, field).
 """
 
 from __future__ import annotations
 
 from dbt_charts.core.diagnostics import WARN_CALLOUT_TEXT_TRUNCATED, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
     """Return one Diagnostic per (chart, authored_field) whose callout text was truncated."""
-    warnings: list[Diagnostic] = []
-    seen: set[tuple[str, str]] = set()
-    for chart_id, truncations in ctx.text_truncations.items():
-        for trunc in truncations:
-            if trunc.surface != "callout_text":
-                continue
-            key = (chart_id, trunc.authored_field)
-            if key in seen:
-                continue
-            seen.add(key)
-            warnings.append(
-                Diagnostic.from_code(
-                    WARN_CALLOUT_TEXT_TRUNCATED,
-                    chart=chart_id,
-                    field=None,
-                    path=f"charts.{chart_id}.{trunc.authored_field}",
-                    message=WARN_CALLOUT_TEXT_TRUNCATED.message_template.format(
-                        chart_id=chart_id,
-                        authored_field=trunc.authored_field,
-                        authored_text=trunc.authored_text,
-                    ),
-                    fix=WARN_CALLOUT_TEXT_TRUNCATED.fix_template,
-                )
-            )
-    return warnings
+    first = {
+        (chart_id, params["authored_field"]): params
+        for chart_id, params in reversed(
+            list(engine_warnings(ctx, WARN_CALLOUT_TEXT_TRUNCATED))
+        )
+    }
+    return [
+        Diagnostic.from_code(
+            WARN_CALLOUT_TEXT_TRUNCATED,
+            chart=chart_id,
+            field=None,
+            path=f"charts.{chart_id}.{field}",
+            message=WARN_CALLOUT_TEXT_TRUNCATED.message_template.format(**params),
+            fix=WARN_CALLOUT_TEXT_TRUNCATED.fix_template,
+        )
+        for (chart_id, field), params in first.items()
+    ]

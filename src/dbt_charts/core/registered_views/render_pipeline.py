@@ -38,7 +38,6 @@ from dbt_charts.core.registered_views.router import RouteRouter
 
 if TYPE_CHECKING:
     from dbt_charts.core.board import BoardRenderResult
-    from dbt_charts.core.compile.models.board.normalized import Board
     from dbt_charts.core.execute.cache_backend import QueryResultCache
     from dbt_charts.core.execute.env import ExecEnv
     from dbt_charts.core.project import Project
@@ -61,7 +60,7 @@ class RenderSuccess:
         output: The rendered output, in whatever ``format`` the caller
             requested (a standalone HTML document by default; a bare SVG
             fragment when the caller passes ``format="svg"``).
-        title: The compiled board's own title, so a caller composing its own
+        title: The compiled board's own title (empty when it has none), so a caller composing its own
             page chrome (Cloud) doesn't have to re-derive it by parsing a
             ``data-dbt-page-title`` attribute out of the rendered output.
     """
@@ -89,33 +88,18 @@ class RenderError:
 RenderResult = RenderSuccess | RenderError
 
 
-@dataclass
-class _CompiledView:
-    """The board a registered view compiled to, ready for a render context.
-
-    Holds the output of steps 1-3 of the pipeline (match, pre-template
-    queries, expand, compile) so step 4 (execute + render) can build the
-    render context from it.
-    """
-
-    board: Board
-    # The generated board's text, which the engine plans from.
-    yaml: str
-
-
 def _compile_registered_view(
     request_path: str,
     env: ExecEnv,
     result_cache: QueryResultCache | None,
-) -> _CompiledView | RenderError | None:
-    """Match, query, expand, and compile a registered view. Steps 1-3.
+) -> str | RenderError | None:
+    """Match, query, and expand a registered view. Steps 1-2.
 
     Returns ``None`` when no registered route matches (caller falls through to
     regular file-based routing), a ``RenderError`` when any step fails, or the
-    compiled view ready for a render context.
+    generated board's YAML text, which the engine compiles and renders.
     """
     from dbt_charts.core.board import BoardRenderResult
-    from dbt_charts.core.compile import compile_authored_board
     from dbt_charts.core.compile.sql_guard import is_sqlglot_dialect, sqlglot_dialect
     from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
     from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -175,7 +159,7 @@ def _compile_registered_view(
         rendered_yaml = render_registered_view_yaml(
             match, query_results, resolve_dialect
         )
-        authored = parse_registered_view(rendered_yaml, match.view.template)
+        parse_registered_view(rendered_yaml, match.view.template)
     except (TemplateLoadError, ExpansionError) as exc:
         return RenderError(
             dashboard=BoardRenderResult(
@@ -184,30 +168,7 @@ def _compile_registered_view(
             )
         )
 
-    # --- Step 3: compile ---
-    # Registered-view boards are programmatically generated and ref-free, so no
-    # base_dir context is needed (compilation raises if a ref is ever hit).
-    compile_result = compile_authored_board(authored)
-    if not compile_result.success:
-        return RenderError(
-            dashboard=BoardRenderResult(
-                status="failed",
-                validation_errors=compile_result.errors,
-            )
-        )
-
-    board = compile_result.board
-    if board is None:
-        return RenderError(
-            dashboard=BoardRenderResult(
-                status="failed",
-                board_error=Diagnostic.from_code(
-                    ERR_INTERNAL, message="Compilation produced no board"
-                ),
-            )
-        )
-
-    return _CompiledView(board=board, yaml=rendered_yaml)
+    return rendered_yaml
 
 
 def render_registered_view(
@@ -270,81 +231,49 @@ def render_registered_view(
         ``RenderSuccess`` when a route matches and the board renders without errors.
         ``RenderError`` when a route matches but any step fails.
     """
-    from dbt_charts import _engine
-    from dbt_charts.core.board import BoardRenderResult, plan_for_board
-    from dbt_charts.core.compile.engine import refusal_diagnostics
-    from dbt_charts.core.compile.image_assets import image_scope
-    from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
-    from dbt_charts.core.diagnostics.execution import ExecutionError
-    from dbt_charts.core.execute.lookup import Ledger
-    from dbt_charts.core.execute.plan import make_context, utc_now
-    from dbt_charts.core.execute.plan_reader import env_sources
+    import json
+
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.compile.document import parse_document
+    from dbt_charts.core.compile.engine import engine_compile_board
     from dbt_charts.core.project import InMemoryBoard
-    from dbt_charts.core.render import render
-    from dbt_charts.core.render.errors import RenderError as RenderExecError
-    from dbt_charts.core.render.renderer import EVERY_TAB_FORMATS
 
-    compiled = _compile_registered_view(request_path, env, result_cache)
-    if compiled is None:
+    rendered_yaml = _compile_registered_view(request_path, env, result_cache)
+    if rendered_yaml is None:
         return None
-    if isinstance(compiled, RenderError):
-        return compiled
+    if isinstance(rendered_yaml, RenderError):
+        return rendered_yaml
 
-    # --- Step 4: execute + render ---
-    try:
-        planned = plan_for_board(
-            InMemoryBoard(compiled.yaml, path=None),
-            project,
-            request_variables,
-            None,
-            utc_now(),
-            strict=False,
-            active_tab_only=format not in EVERY_TAB_FORMATS,
-            sources=env_sources(env),
-        )
-        ctx = make_context(
-            planned,
-            env,
-            result_cache=result_cache,
-        )
-        with image_scope(project):
-            render_result = render(
-                compiled.board,
-                ctx,
-                Ledger(),
-                format=format,
-                variables=request_variables,
-                max_workers=max_workers,
-                link_context=link_context,
-                controls=controls,
-            )
-    except _engine.CompileError as refusal:
-        return RenderError(
-            dashboard=BoardRenderResult(
-                status="failed", validation_errors=refusal_diagnostics(refusal)
-            )
-        )
-    except (ExecutionError, RenderExecError) as exc:
-        return RenderError(
-            dashboard=BoardRenderResult(
-                status="failed",
-                board_error=Diagnostic.from_code(ERR_INTERNAL, message=str(exc)),
-            )
-        )
-
-    if render_result.board_error is None and not render_result.payload_errors:
-        raw_output = render_result.output
-        output = (
-            raw_output.decode("utf-8")
-            if isinstance(raw_output, bytes)
-            else str(raw_output)
-        )
-        return RenderSuccess(output=output, title=compiled.board.title)
-
-    return RenderError(
-        dashboard=BoardRenderResult(
-            status="failed",
-            board_error=render_result.board_error,
-            chart_errors=render_result.chart_errors,
-        )
+    # --- Step 3: compile in the engine, execute, render ---
+    board = InMemoryBoard(rendered_yaml, path=None)
+    result = render_dashboard(
+        board=board,
+        variables=request_variables,
+        project=project,
+        env=env,
+        format=format,
+        result_cache=result_cache,
+        max_workers=max_workers,
+        link_context=link_context,
+        strict_variables=False,
+        controls=controls,
     )
+    if (
+        result.status == "failed"
+        or result.board_error is not None
+        or result.payload_errors
+    ):
+        return RenderError(dashboard=result.model_copy(update={"status": "failed"}))
+    data = result.data
+    if isinstance(data, bytes):
+        output = data.decode("utf-8")
+    elif isinstance(data, dict):
+        output = json.dumps(data)
+    else:
+        output = str(data)
+    title = parse_document(engine_compile_board(board, project).document_json())[
+        "title"
+    ]
+    if title is None:
+        return RenderSuccess(output=output)
+    return RenderSuccess(output=output, title=title)

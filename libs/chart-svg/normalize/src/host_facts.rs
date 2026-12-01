@@ -40,6 +40,11 @@ pub struct HostFacts {
     pub unbound_charts: Vec<UnboundChart>,
     pub links: Vec<(String, String, bool)>,
     pub warnings_ignore: IndexMap<String, Vec<String>>,
+    /// `links.auto`: table charts link each row to its table's detail page.
+    pub links_auto: bool,
+    /// Every format name the board resolves, sorted; empty from [`Structure::host_facts`], which
+    /// has no style (`CompiledBoard::host_facts` fills it).
+    pub format_names: Vec<String>,
 }
 
 /// `(query, channel label, column)`.
@@ -83,6 +88,8 @@ pub struct SqlFields {
     pub setup_sql: Option<String>,
     #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_text"))]
     pub dialect: Option<String>,
+    /// The query's own `formats:` (column to format), as authored; empty when it authors none.
+    pub formats: IndexMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -531,6 +538,13 @@ impl Structure {
                         sql: text("sql").unwrap_or_default(),
                         setup_sql: text("setup_sql"),
                         dialect: text("dialect"),
+                        formats: spelled
+                            .get("formats")
+                            .and_then(Value::as_object)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|(col, fmt)| Some((col.clone(), fmt.as_str()?.to_string())))
+                            .collect(),
                     }),
                     schema: matches!(kind, QueryKind::Schema).then(|| SchemaFields {
                         schema: text("schema"),
@@ -548,6 +562,8 @@ impl Structure {
                 public_ids.get(name).copied().unwrap_or(name).to_string()
             }),
             warnings_ignore: ignored,
+            links_auto: matches!(&self.patch.links, Tri::Value(links) if links.auto == Some(true)),
+            format_names: Vec::new(),
         };
         Ok((facts, chart_queries))
     }

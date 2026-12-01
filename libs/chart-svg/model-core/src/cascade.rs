@@ -71,14 +71,12 @@ pub struct Tables<T: Leaf + 'static> {
     pub by_to: Csr,
     /// The nodes directly below the node.
     pub children: Csr,
+    /// Each node's field indices below the root: the path the derived `Leaf` path ops take.
+    pub steps: Csr,
+    /// Whether a node's `null` reads as unset (an absent container: a link refills it).
+    pub null_unset: &'static [bool],
     /// `(source, target, run)` in topological order, `run` being the full pass's own link.
     pub links: &'static [Link<T>],
-    /// Set a node of the inherited patch to the folded patch's value (unset where it has none).
-    pub copy: fn(u16, &T::Patch, &mut T::Patch),
-    /// Whether the folded patch leaves a node unset.
-    pub unset: fn(u16, &T::Patch) -> bool,
-    /// Rebuild a node's value in the total from the inherited patch.
-    pub rebuild: fn(u16, &mut T, &T::Patch, &mut Vec<String>),
     /// The full inherit pass: the reference the incremental one must equal.
     pub inherit: fn(&mut T::Patch) -> Result<(), Vec<Refused>>,
     /// Set each leaf's `fill` literal where the inherited patch has its container and not the leaf,
@@ -101,6 +99,25 @@ pub struct Tables<T: Leaf + 'static> {
 
 /// No parent.
 pub const NONE: u16 = u16::MAX;
+
+impl<T: Leaf + 'static> Tables<T> {
+    /// Set a node of the inherited patch to the folded patch's value (unset where it has none).
+    fn copy(&self, id: u16, folded: &T::Patch, inherited: &mut T::Patch) {
+        T::copy_at(inherited, Some(folded), self.steps.get(id));
+    }
+
+    /// Whether the folded patch leaves a node unset.
+    fn unset(&self, id: u16, folded: &T::Patch) -> bool {
+        let null_unset = self.null_unset.get(usize::from(id)).copied().unwrap_or(false);
+        T::unset_at(folded, self.steps.get(id), null_unset)
+    }
+
+    /// Rebuild a node's value in the total from the inherited patch.
+    fn rebuild(&self, id: u16, total: &mut T, inherited: &T::Patch, unset: &mut Vec<String>) {
+        let at = self.paths.get(usize::from(id)).copied().unwrap_or_default();
+        total.rebuild_at(inherited, self.steps.get(id), at, unset);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CascadeError {
@@ -378,7 +395,7 @@ where
         for at in held {
             let id = self.tables.paths.binary_search(&at.as_str()).ok().and_then(|id| u16::try_from(id).ok());
             let Some(id) = id else { return Err(CascadeError::Refused(vec![Refused::other(at, "a filled leaf has no node")])) };
-            (self.tables.copy)(id, &linked, &mut view);
+            self.tables.copy(id, &linked, &mut view);
         }
         (self.tables.resolve_families)(&mut view).map_err(CascadeError::Refused)?;
         Ok(view)
@@ -574,7 +591,7 @@ where
         });
         for id in set {
             if !pass.reset.has(id) {
-                (t.copy)(id, &folded, &mut inherited);
+                t.copy(id, &folded, &mut inherited);
                 pass.reset(id);
                 pass.changed(id);
             }
@@ -584,8 +601,8 @@ where
             let Some(&(from, to, run)) = t.links.get(usize::from(l)) else {
                 continue;
             };
-            if (pass.dirty.has(from) || pass.under_reset(to)) && (t.unset)(to, &folded) {
-                (t.copy)(to, &folded, &mut inherited);
+            if (pass.dirty.has(from) || pass.under_reset(to)) && t.unset(to, &folded) {
+                t.copy(to, &folded, &mut inherited);
                 run(&mut inherited, &mut refused);
                 pass.reset(to);
                 pass.changed(to);
@@ -617,7 +634,7 @@ where
             }
             let owner = t.owner.get(usize::from(id)).copied().unwrap_or(NONE);
             if owner != NONE && rebuilt.add(owner) {
-                (t.rebuild)(owner, &mut total, &inherited, &mut unset);
+                t.rebuild(owner, &mut total, &inherited, &mut unset);
             }
         }
         if !unset.is_empty() {
@@ -715,6 +732,17 @@ pub fn rebuild_defaulted<T: Build + Default>(
     if slot.is_empty() {
         *out = T::default();
     } else if let Some(v) = crate::build_field::<T>(slot.clone(), &crate::At::of(at), unset) {
+        *out = v;
+    }
+}
+
+/// Rebuild a `merge = override` field from its slot, the whole value as parsed.
+pub fn rebuild_whole<T: Build>(slot: &Option<T::Whole>, at: &str, out: &mut T, unset: &mut Vec<String>)
+where
+    T::Authored: Lift<Value = T::Whole>,
+    T::Whole: Clone,
+{
+    if let Some(v) = crate::build_whole::<T>(slot.clone(), &crate::At::of(at), unset) {
         *out = v;
     }
 }

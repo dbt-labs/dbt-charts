@@ -54,10 +54,6 @@ from dbt_charts.core.render.svg_utils import (
     escape_attr,
     px,
 )
-from dbt_charts.core.render.variables_buttons_overflow import (
-    ButtonsOverflow,
-    record_buttons_overflow,
-)
 from dbt_charts.core.render.variables_layout import (
     lay_out_variables,
     ornament_width,
@@ -132,17 +128,6 @@ def render_variables_strip_svg(
     layout = lay_out_variables(
         [control.spec for control in controls], width, variables_style
     )
-
-    for box in layout.boxes:
-        if box.overflowed:
-            record_buttons_overflow(
-                ButtonsOverflow(
-                    variable=box.name,
-                    path=f"{variables_path}.{box.name}" if variables_path else None,
-                    needed=box.buttons_width,
-                    available=width,
-                )
-            )
 
     offsets = _row_offsets(layout, width, align)
     formats = resolved_style.chart_defaults.formats

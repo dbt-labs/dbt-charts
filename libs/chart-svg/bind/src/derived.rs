@@ -114,8 +114,8 @@ pub struct DirectKey {
     pub font: SeriesLabelFontStyle,
     /// Where a line or area names its series: beside the lines' end, over the plot, or `auto` to pick. A bar has none.
     pub position: Engine<DirectPosition, Auto>,
-    /// Whether the chart's own tier sets `overlay_x`, where each series prefers its name inside the plot.
-    pub overlay_x_set: bool,
+    /// The chart's own tier's `overlay_x`: where each series prefers its name inside the plot, by series name.
+    pub overlay_x: Vec<(String, board_model::chart::annotation::AnchorScalar)>,
 }
 
 /// What one tier authors of the direct key.
@@ -124,7 +124,7 @@ struct DirectTier<'a> {
     height: Option<f64>,
     font: &'a Patch<SeriesLabelFontStyle>,
     position: Option<Engine<DirectPosition, Auto>>,
-    overlay_x_set: bool,
+    overlay_x: Vec<(String, board_model::chart::annotation::AnchorScalar)>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,16 +291,16 @@ impl<'a> Placed<'a> {
         let own = &self.own.charts;
         let tiers = match self.chart {
             Chart::Bar(_) | Chart::Funnel(_) => [
-                set(&own.bar.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x_set: false }),
-                style.charts.bar.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x_set: false }),
+                set(&own.bar.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
+                style.charts.bar.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
             ],
             Chart::Line(_) => [
-                set(&own.line.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: k.direct.overlay_x.values().any(Option::is_some) }),
-                style.charts.line.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: false }),
+                set(&own.line.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
+                style.charts.line.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
             ],
             Chart::Area(_) => [
-                set(&own.area.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: k.direct.overlay_x.values().any(Option::is_some) }),
-                style.charts.area.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x_set: false }),
+                set(&own.area.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
+                style.charts.area.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
             ],
             _ => return Err(diag::err_internal("the direct key is asked of a bar, line or area chart")),
         };
@@ -312,8 +312,58 @@ impl<'a> Placed<'a> {
             height: tiers.iter().flatten().find_map(|t| t.height).unwrap_or(total.height),
             font: total.base.base.font.clone(),
             position: tiers.iter().flatten().find_map(|t| t.position.clone()).unwrap_or_else(|| total.base.position.clone()),
-            overlay_x_set: tiers.iter().flatten().any(|t| t.overlay_x_set),
+            overlay_x: tiers.iter().flatten().find(|t| !t.overlay_x.is_empty()).map_or_else(Vec::new, |t| t.overlay_x.clone()),
         })
+    }
+
+    /// The series a line or area's `key.direct.overlay_x` names, in authored order: its family's tier (the board's `charts.<family>`), then the chart's
+    /// own, whose `null` removes a name. Empty for any other chart.
+    pub fn overlay_x_names(&self) -> Vec<String> {
+        let own = &self.own.charts;
+        let style = self.scope();
+        let (family, own) = match self.chart {
+            Chart::Line(_) => (
+                style
+                    .charts
+                    .line
+                    .keyed
+                    .key
+                    .as_ref()
+                    .map(|k| k.direct.overlay_x.keys().cloned().collect::<Vec<_>>()),
+                set(&own.line.keyed.key).map(|k| {
+                    k.direct
+                        .overlay_x
+                        .iter()
+                        .map(|(name, anchor)| (name.clone(), anchor.is_some()))
+                        .collect::<Vec<_>>()
+                }),
+            ),
+            Chart::Area(_) => (
+                style
+                    .charts
+                    .area
+                    .keyed
+                    .key
+                    .as_ref()
+                    .map(|k| k.direct.overlay_x.keys().cloned().collect::<Vec<_>>()),
+                set(&own.area.keyed.key).map(|k| {
+                    k.direct
+                        .overlay_x
+                        .iter()
+                        .map(|(name, anchor)| (name.clone(), anchor.is_some()))
+                        .collect::<Vec<_>>()
+                }),
+            ),
+            _ => return Vec::new(),
+        };
+        let mut names = family.unwrap_or_default();
+        for (name, kept) in own.unwrap_or_default() {
+            names.retain(|held| *held != name);
+            if kept {
+                names.push(name);
+            }
+        }
+        names
     }
 
     /// Where the chart's own tier and its family's author `slot`, as production names them when a named font in it is unknown.

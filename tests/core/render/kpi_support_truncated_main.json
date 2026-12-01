@@ -1,0 +1,23 @@
+{
+ "a long support label": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the support label, widen the card, or use a smaller font size.",
+   "message": "Chart 'c': KPI support line was truncated: the authored text 'an explainer far too long to fit' did not fit within the card at the available width.",
+   "path": "charts.c.support.label"
+  }
+ ],
+ "a long support label on a wide card": [],
+ "a short support label": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Shorten the support label, widen the card, or use a smaller font size.",
+   "message": "Chart 'c': KPI support line was truncated: the authored text 'vs last' did not fit within the card at the available width.",
+   "path": "charts.c.support.label"
+  }
+ ]
+}

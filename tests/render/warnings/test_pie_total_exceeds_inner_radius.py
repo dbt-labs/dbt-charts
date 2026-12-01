@@ -15,9 +15,10 @@ from dbt_charts.core.compile.models.chart.authored import ChartTotal
 from dbt_charts.core.compile.models.chart.normalized import PieChart
 from dbt_charts.core.compile.models.chart.normalized.pie import PieChartStylePatch
 from dbt_charts.core.diagnostics import WARN_PIE_TOTAL_EXCEEDS_INNER_RADIUS, Diagnostic
-from dbt_charts.core.render.chart.pie_total_overflow import (
-    PieTotalOverflow,
-    collect_pie_total_overflows,
+from dbt_charts.core.render.chart.geometry_warnings import (
+    collect_geometry_warnings,
+    record_geometry_warning,
+    reset_geometry_warnings,
 )
 from dbt_charts.core.render.warnings import (
     WarningContext,
@@ -58,12 +59,12 @@ def _make_donut(total_format: str | None = "integer", **kwargs: object) -> PieCh
 def _warnings(
     chart: PieChart, rows: list[dict[str, Any]], width: float, height: float
 ) -> list[Diagnostic]:
-    with collect_pie_total_overflows() as overflows:
+    with collect_geometry_warnings() as found:
         render_pie_svg(chart, rows, width, height)
     ctx = WarningContext(
         board_spec=make_test_resolved_board(charts={}),
         chart_results={},
-        pie_total_overflows=overflows,
+        geometry_warnings=found,
     )
     return detector.detect(ctx)
 
@@ -74,18 +75,34 @@ _WIDE_ROWS = [{"category": "a", "amount": 5}]
 _MILLION_ROWS = [{"category": "a", "amount": 1000000}]
 
 
+def _params(slot_width: float = 88.0) -> dict[str, Any]:
+    return {
+        "chart_id": "c1",
+        "formatted_value": "113,135",
+        "text_width": 60.0,
+        "hole_diameter": 47.5,
+        "slot_width": slot_width,
+        "slot_height": 240.0,
+    }
+
+
+def test_the_last_overflow_a_chart_records_stands_and_no_claim_resets_it() -> None:
+    """One record per chart, written by the last placement that overflows; a
+    narrower placement's claim of the other geometry warnings leaves it."""
+    code = WARN_PIE_TOTAL_EXCEEDS_INNER_RADIUS.code
+    with collect_geometry_warnings() as found:
+        record_geometry_warning(code, _params(88.0))
+        record_geometry_warning(code, _params(300.0))
+        reset_geometry_warnings("c1")
+    assert found == {"c1": {code: [_params(300.0)]}}
+
+
 def test_a_record_becomes_a_warning_anchored_on_the_total_format() -> None:
     ctx = WarningContext(
         board_spec=make_test_resolved_board(charts={}),
         chart_results={},
-        pie_total_overflows={
-            "c1": PieTotalOverflow(
-                formatted_value="113,135",
-                text_width=60.0,
-                hole_diameter=47.5,
-                slot_width=88.0,
-                slot_height=240.0,
-            )
+        geometry_warnings={
+            "c1": {WARN_PIE_TOTAL_EXCEEDS_INNER_RADIUS.code: [_params()]}
         },
     )
     [w] = detector.detect(ctx)

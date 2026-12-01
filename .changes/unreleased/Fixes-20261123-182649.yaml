@@ -1,3 +1,0 @@
-kind: Fixes
-body: 'A floating legend no longer sits on top of a torn bar''s value label: the label moves down its bar below the legend, or hides when it cannot clear it.'
-time: 2026-11-23T18:26:49.576248-08:00

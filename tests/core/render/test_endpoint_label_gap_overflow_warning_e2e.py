@@ -162,11 +162,8 @@ def test_roomy_rail_silent() -> None:
 def test_cramped_rail_warns_via_chart_root_height() -> None:
     """A chart-root `height:` overflow must warn exactly like a row-height one.
 
-    The main SVG pass reuses the sizing pass's cached render for this shape
-    (see module docstring on ``_CRAMPED_CHART_ROOT_HEIGHT``), so
-    ``record_endpoint_label_gap_overflow`` is only ever called during the
-    sizing pass — a sink open only around the main pass would silently
-    drop this warning even though the identical overflow occurred.
+    The engine raises the warning from the chart's final layout, whichever
+    height the author set.
     """
     result = compile(_CRAMPED_CHART_ROOT_HEIGHT)
     assert result.success and result.board is not None, result.errors

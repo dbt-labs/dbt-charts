@@ -34,6 +34,7 @@ from dbt_charts.ai.mcp.server import (
     create_server,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core.compile.document import DOCUMENT_VERSION
 from dbt_charts.core.project import Project
 
 from ..._paths import DBT_CHARTS_DIR
@@ -190,7 +191,7 @@ rows:
 
         assert result.success is True, result.errors
         assert result.board is not None
-        assert result.board["version"] == 1
+        assert result.board["version"] == DOCUMENT_VERSION
         assert result.board["title"] == "Sales"
         assert [c["id"] for c in result.board["charts"]] == ["rev"]
         assert result.board["layout"]["items"] == [{"kind": "chart", "id": "rev"}]

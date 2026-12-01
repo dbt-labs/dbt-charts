@@ -70,7 +70,24 @@ fn draw_plot_in_week(chart: &bound::Chart, (chart_id, placement): (&str, usize),
         return Err(diag::err_internal("a plot of several mark layers is line, area, dot or bar layers under lines or an area, line or dot layers under points, or bars under line, dot, area or bar layers"));
     }
     // A cell below the plot's floor is a request: the plot draws at its floor and the board stacks by that.
-    let cell = Size { height: cell.height.max(plot_floor(chart, (chart_id, placement), cell.width, band, book, draws, placed, card_padding, title_width)?.unwrap_or(0.0)), ..cell };
+    // The floor is measured on a layout the board never paints: its warnings are not the chart's.
+    let (floor, _) = diagnostic::collect(|| {
+        plot_floor(
+            chart,
+            (chart_id, placement),
+            cell.width,
+            band,
+            book,
+            draws,
+            placed,
+            card_padding,
+            title_width,
+        )
+    });
+    let cell = Size {
+        height: cell.height.max(floor?.unwrap_or(0.0)),
+        ..cell
+    };
     let locale = active_number_locale();
     let fill = Constraints { height: Height::Fill(cell.height), band: Some(band), ..Constraints::natural(cell.width) };
     if matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Bars | Mark::Points { .. }) {
@@ -126,13 +143,13 @@ pub(crate) fn facet_box_height(chart: &bound::Chart, chart_id: &str, width: f64,
 
 /// The height a plot with a support strip draws at: its natural card, grown around the strip, and in a `cols` row
 /// the canvas its row's fixing draws it at, which a row in a tab's pane does not size by (production's pane sums the natural canvas). A single-layer
-/// railed line or area with no strip outside a `cols` row draws its natural canvas too, which a rail concat's probe wrap can grow. `None` for any other plot.
+/// railed line or area with no strip draws its natural canvas too, which a rail concat's probe wrap can grow. `None` for any other plot.
 pub(crate) fn strip_canvas_height(chart: &bound::Chart, chart_id: &str, width: f64, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, (in_cols, in_pane): (bool, bool), title_width: f64) -> Result<Option<f64>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
     };
     // A plot with no strip has its estimate for a height, unless its rail concat's sizing render outgrows it.
-    if plot.support().is_none() && (in_cols || plot.naming().rail.is_none() || plot.panels() != &bound::Panels::Single || plot.layers().len() != 1) {
+    if plot.support().is_none() && (plot.naming().rail.is_none() || plot.panels() != &bound::Panels::Single || plot.layers().len() != 1) {
         return Ok(None);
     }
     let locale = active_number_locale();
@@ -146,4 +163,41 @@ pub(crate) fn strip_canvas_height(chart: &bound::Chart, chart_id: &str, width: f
     // The card is drawn at its natural canvas, which the row's height then holds it to.
     let fill = Constraints { height: Height::Fill(natural), ..Constraints::natural(width) };
     Ok(Some(if in_cols && !in_pane { card.layout(&fill, book)?.extent()?.height } else { natural }))
+}
+
+/// The plot-height estimate of `chart` in a card `width` wide (`layout::plot::cartesian::plot_height_facts`); `None` for a chart that is no bar.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plot_height(
+    chart: &bound::Chart,
+    (chart_id, placement): (&str, usize),
+    width: f64,
+    band: TitleShift,
+    book: &FontBook,
+    card_padding: f64,
+) -> Result<Option<layout::plot::plot_height::Facts>, Diagnostic> {
+    let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
+        return Ok(None);
+    };
+    let locale = active_number_locale();
+    let x_inset = plot
+        .mark_style()
+        .bars
+        .as_ref()
+        .and_then(|bars| bars.time.as_ref())
+        .map(|time| time.pad);
+    let env = Env {
+        book,
+        locale: &locale,
+        rule: GutterRule::BAR_FIT,
+        card_padding,
+        x_inset,
+        chart_id,
+        placement,
+        legend: Strip::Decide,
+        strip_hidden: false,
+        band,
+    };
+    bind::time_locale::with_week_start(plot.week_start(), || {
+        layout::plot::cartesian::plot_height_facts(plot, width, &env)
+    })
 }

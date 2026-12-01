@@ -15,25 +15,9 @@ from dbt_charts.core.compile.models.board.normalized import NO_TITLE_SHIFT
 from dbt_charts.core.compile.models.query.normalized import ValuesQuery
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.render.chart.axis_label_collision import (
-    AxisLabelCollision,
-    collect_axis_label_collisions,
-)
-from dbt_charts.core.render.chart.endpoint_label_overflow import (
-    EndpointLabelGapOverflow,
-    collect_endpoint_label_gap_overflows,
-)
-from dbt_charts.core.render.chart.series_label_truncation import (
-    SeriesLabelTruncation,
-    collect_series_label_truncations,
-)
-from dbt_charts.core.render.chart.text_truncation import (
-    TextTruncation,
-    collect_text_truncations,
-)
-from dbt_charts.core.render.chart.x_domain_paint_order import (
-    XDomainPaintOrder,
-    collect_x_domain_paint_orders,
+from dbt_charts.core.render.chart.geometry_warnings import (
+    GeometryWarnings,
+    collect_geometry_warnings,
 )
 from dbt_charts.core.render.engine import _render_payload, build_chart_layout
 
@@ -43,23 +27,13 @@ from .test_engine import _BOARD_CTX, _BOARD_RS, _native
 
 @dataclass
 class Sinks:
-    truncations: dict[str, list[TextTruncation]]
-    series_labels: dict[str, list[SeriesLabelTruncation]]
-    rail_overflows: dict[str, EndpointLabelGapOverflow | None]
-    collisions: dict[str, AxisLabelCollision]
-    paint_orders: dict[str, XDomainPaintOrder]
+    geometry: GeometryWarnings
 
 
 @contextmanager
 def _sinks() -> Generator[Sinks]:
     with ExitStack() as stack:
-        yield Sinks(
-            stack.enter_context(collect_text_truncations()),
-            stack.enter_context(collect_series_label_truncations()),
-            stack.enter_context(collect_endpoint_label_gap_overflows()),
-            stack.enter_context(collect_axis_label_collisions()),
-            stack.enter_context(collect_x_domain_paint_orders()),
-        )
+        yield Sinks(stack.enter_context(collect_geometry_warnings()))
 
 
 _RAIL_LINE = {
@@ -79,7 +53,7 @@ def _rail_rows(ends: tuple[int, int, int]) -> list[dict[str, Any]]:
     ]
 
 
-def test_rail_label_truncation_lands_in_the_series_label_sink() -> None:
+def test_rail_label_truncation_lands_in_the_geometry_sink() -> None:
     name = (
         "Accessories - Average order value across every region, channel "
         "and fiscal quarter reported"
@@ -93,26 +67,30 @@ def test_rail_label_truncation_lands_in_the_series_label_sink() -> None:
         _native(_RAIL_LINE, rows, width=600.0, height=320.0)
     # Too long for two lines at the rail's cap even without its value: the end of line
     # two is cut and the values stay.
-    assert sinks.series_labels == {
-        "c1": [
-            SeriesLabelTruncation(
-                authored_field="color", series_name=name, fate="truncated"
-            ),
+    [warning] = sinks.geometry["c1"]["WARN-SERIES-LABEL-TRUNCATED"]
+    assert (warning["authored_field"], warning["count"]) == ("color", 1)
+    assert name in warning["labels"]
+
+
+def _rail_codes(sinks: Sinks) -> dict[str, list[dict[str, Any]]]:
+    return {
+        code: found
+        for code, found in sinks.geometry["c1"].items()
+        if code.startswith("WARN-ENDPOINT-LABEL-")
+    }
+
+
+def test_rail_gap_that_does_not_fit_lands_in_the_geometry_sink() -> None:
+    with _sinks() as sinks:
+        _native(_RAIL_LINE, _rail_rows((10, 20, 30)), width=600.0, height=60.0)
+    assert _rail_codes(sinks) == {
+        "WARN-ENDPOINT-LABEL-GAP-OVERFLOW": [
+            {"chart_id": "c1", "series_count": 3, "gap_px": 18.2}
         ]
     }
 
 
-def test_rail_gap_that_does_not_fit_lands_in_the_overflow_sink() -> None:
-    with _sinks() as sinks:
-        _native(_RAIL_LINE, _rail_rows((10, 20, 30)), width=600.0, height=60.0)
-    assert sinks.rail_overflows == {
-        "c1": EndpointLabelGapOverflow(
-            series_count=3, gap_px=18.2, cause="gap_did_not_fit"
-        )
-    }
-
-
-def test_rail_labels_with_no_room_land_in_the_overflow_sink_as_dropped() -> None:
+def test_rail_labels_with_no_room_land_in_the_geometry_sink_as_dropped() -> None:
     """The bottom series (45) stays at its end and crowds the top one out: the rail
     lists the other two under "+2 more", top first."""
     chart = {
@@ -121,36 +99,41 @@ def test_rail_labels_with_no_room_land_in_the_overflow_sink_as_dropped() -> None
     }
     with _sinks() as sinks:
         _native(chart, _rail_rows((45, 46, 47)), width=600.0, height=80.0)
-    assert sinks.rail_overflows == {
-        "c1": EndpointLabelGapOverflow(
-            series_count=3,
-            gap_px=18.2,
-            cause="rail_overflow",
-            dropped_series=("APAC", "AMER"),
-        )
+    assert _rail_codes(sinks) == {
+        "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW": [
+            {
+                "chart_id": "c1",
+                "series_count": 3,
+                "gap_px": 18.2,
+                "dropped_count": 2,
+                "dropped_series": ["APAC", "AMER"],
+            }
+        ]
     }
 
 
-def test_rail_on_one_value_lands_in_the_overflow_sink_as_no_slope() -> None:
+def test_rail_on_one_value_lands_in_the_geometry_sink_as_tied() -> None:
     chart = {**_RAIL_LINE, "style": {"key": {"direct": {"position": "end"}}}}
     with _sinks() as sinks:
         _native(chart, _rail_rows((50, 50, 50)), width=600.0, height=320.0)
-    assert sinks.rail_overflows == {
-        "c1": EndpointLabelGapOverflow(series_count=3, gap_px=18.2, cause="no_slope")
+    assert _rail_codes(sinks) == {
+        "WARN-ENDPOINT-LABEL-RAIL-TIED": [
+            {"chart_id": "c1", "series_count": 3, "gap_px": 18.2}
+        ]
     }
 
 
-def test_scatter_category_labels_no_tilt_fits_land_in_the_collision_sink() -> None:
+def test_scatter_category_labels_no_tilt_fits_land_in_the_geometry_sink() -> None:
     rows = [{"segment": f"Segment {i:02}", "revenue": i * 10} for i in range(80)]
     scatter = {"type": "scatter", "query": "q", "x": "segment", "y": "revenue"}
     with _sinks() as sinks:
         _native(scatter, rows, width=600.0, height=320.0)
-    assert sinks.collisions == {
-        "c1": AxisLabelCollision(field="segment", label_count=80)
-    }
+    assert sinks.geometry["c1"]["WARN-AXIS-LABEL-COLLISION"] == [
+        {"chart_id": "c1", "field": "segment", "label_count": 80}
+    ]
 
 
-def test_line_temporal_labels_no_tilt_fits_land_in_the_collision_sink() -> None:
+def test_line_temporal_labels_no_tilt_fits_land_in_the_geometry_sink() -> None:
     rows = [
         {"month": f"{2015 + i // 12}-{i % 12 + 1:02}-01", "revenue": i}
         for i in range(80)
@@ -164,7 +147,9 @@ def test_line_temporal_labels_no_tilt_fits_land_in_the_collision_sink() -> None:
     }
     with _sinks() as sinks:
         _native(line, rows, width=600.0, height=320.0)
-    assert sinks.collisions == {"c1": AxisLabelCollision(field="month", label_count=80)}
+    assert sinks.geometry["c1"]["WARN-AXIS-LABEL-COLLISION"] == [
+        {"chart_id": "c1", "field": "month", "label_count": 80}
+    ]
 
 
 def test_layer_x_values_the_base_does_not_order_land_in_the_paint_order_sink() -> None:
@@ -199,9 +184,12 @@ def test_layer_x_values_the_base_does_not_order_land_in_the_paint_order_sink() -
             rows_result(base),
             {"q": rows_result(base), "p": rows_result(projected)},
         )
-    assert sinks.paint_orders == {
-        "c1": XDomainPaintOrder(x_field="month", layer_only=("Feb", "Apr", "Jun"))
-    }
+    (found,) = sinks.geometry["c1"]["WARN-LAYER-X-DOMAIN-PAINT-ORDER"]
+    assert (found["x_field"], found["n_new"], found["sample"]) == (
+        "month",
+        3,
+        "'Feb', 'Apr', 'Jun'",
+    )
 
 
 _STRIP_ROWS = [
@@ -224,12 +212,8 @@ def _strip_bar() -> dict[str, Any]:
     }
 
 
-def test_support_table_cells_wider_than_their_band_land_in_the_text_sink() -> None:
+def test_support_table_cells_wider_than_their_band_land_in_the_geometry_sink() -> None:
     with _sinks() as sinks:
         _native(_strip_bar(), _STRIP_ROWS, width=300.0, height=400.0)
-    [truncation] = sinks.truncations["c1"]
-    assert (truncation.surface, truncation.authored_field) == (
-        "support_table_cell_overflow",
-        "support_table",
-    )
-    assert "px needed" in truncation.authored_text
+    [warning] = sinks.geometry["c1"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]
+    assert "px needed" in warning["detail"]

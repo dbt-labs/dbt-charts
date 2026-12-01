@@ -1,0 +1,96 @@
+{
+ "a rule off a log axis": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: the rule falls outside the plot.",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a rule off a log axis, independent panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: the rule falls outside the plot.",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a rule off a log axis, shared panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: the rule falls outside the plot.",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a rule on the plot": [],
+ "a trend in a panel of one row, independent panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in panel [\"b\"].",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend in a panel of one row, shared panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in panel [\"b\"].",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend over a one-point scatter panel, independent panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in panel [\"b\"].",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend over a one-point scatter panel, shared panels": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in panel [\"b\"].",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend over a series of one point": [],
+ "a trend over a single-bar chart": [],
+ "a trend over a single-point scatter": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in the chart.",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend over a single-row line": [
+  {
+   "field": null,
+   "fields": {},
+   "fix": "Anchor the annotation inside the plotted domain, name a category the chart shows, scope it to rows the chart plots, give a trend enough rows for its fit, or remove it.",
+   "message": "Chart 'c': annotation 0 draws nothing: fewer than two distinct plotted x values to fit in the chart.",
+   "path": "charts.c",
+   "related": []
+  }
+ ],
+ "a trend over enough points": []
+}

@@ -11,9 +11,19 @@ carries the result.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import Any
+
+from dbt_charts.core.compile.models.chart.resolved import (
+    ResolvedChart,
+    ResolvedPieChart,
+)
+from dbt_charts.core.compile.models.chart.resolved._base import (
+    _CartesianResolvedChartFields,
+)
+from dbt_charts.core.compile.models.primitives import PieMode
+from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
 
 EngineParams = dict[str, Any]  # type-state: explicit_any — engine warning params
 # chart id -> warning code -> the engine's params for each time it raised it.
@@ -25,6 +35,17 @@ _sinks: contextvars.ContextVar[tuple[GeometryWarnings, ...]] = contextvars.Conte
 # chart id -> the narrowest painted width its placement warnings were recorded at.
 _placement_widths: contextvars.ContextVar[tuple[dict[str, float], ...]] = (
     contextvars.ContextVar("geometry_placement_widths", default=())
+)
+
+
+# A donut's total wider than its hole is one record per chart: the last painted placement
+# that overflows writes it, and a narrower placement's claim of the other warnings never
+# clears it, since the hole depends on the slot's height as well as its width. A column
+# block's share of its card is one record per chart too, written by whichever render of
+# the chart measures it last, a sizing probe included: the chart-renderer measures the
+# block at the slot pass, which a painted placement does not repeat.
+KEPT_GEOMETRY_WARNINGS = frozenset(
+    {"WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS", "WARN-PLOT-WIDTH-BELOW-MINIMUM"}
 )
 
 
@@ -63,11 +84,62 @@ def reset_geometry_warnings(chart_id: str) -> None:
     narrowest placement so far replaces it."""
     sinks = _sinks.get()
     if sinks:
-        sinks[-1].pop(chart_id, None)
+        kept = {
+            code: found
+            for code, found in sinks[-1].pop(chart_id, {}).items()
+            if code in KEPT_GEOMETRY_WARNINGS
+        }
+        if kept:
+            sinks[-1][chart_id] = kept
 
 
 def record_geometry_warning(code: str, params: EngineParams) -> None:
     """Record a warning into the innermost open sink; a no-op with none open."""
     sinks = _sinks.get()
     if sinks:
-        sinks[-1].setdefault(params["chart_id"], {}).setdefault(code, []).append(params)
+        found = sinks[-1].setdefault(params["chart_id"], {})
+        if code in KEPT_GEOMETRY_WARNINGS:
+            found[code] = [params]
+        else:
+            found.setdefault(code, []).append(params)
+
+
+def record_legend_width_fallbacks(
+    sink: GeometryWarnings, charts: Mapping[str, tuple[ResolvedChart, PieMode | None]]
+) -> None:
+    """Record, for every placed chart the resolved board says a narrow card moved off
+    its authored key edge, the warning the engine raises when it lays that chart out
+    (the engine's params). A chart the sink already holds the warning for was drawn
+    by the engine, which spoke for it; this covers the boards the current renderer
+    draws, until it is deleted."""
+    for chart_id, (chart, pie_mode) in charts.items():
+        if (
+            chart_id in sink
+            and WARN_LEGEND_POSITION_WIDTH_FALLBACK.code in sink[chart_id]
+        ):
+            continue
+        if isinstance(chart, ResolvedPieChart):
+            attachment = None if pie_mode is None else chart.attachment_in(pie_mode)
+            if attachment is None or attachment.overridden_edge is None:
+                continue
+            authored_edge, resolved_edge = (
+                attachment.overridden_edge,
+                attachment.placement,
+            )
+        elif isinstance(chart, _CartesianResolvedChartFields):
+            if chart.legend.position_overridden_by_width is None:
+                continue
+            authored_edge = chart.legend.position_overridden_by_width
+            resolved_edge = chart.legend.position.edge
+        else:
+            continue
+        params = {
+            "chart_id": chart_id,
+            "authored_edge": "key.type: direct"
+            if authored_edge == "direct"
+            else f"key.legend.position.edge: {authored_edge}",
+            "resolved_edge": resolved_edge,
+        }
+        sink.setdefault(chart_id, {}).setdefault(
+            WARN_LEGEND_POSITION_WIDTH_FALLBACK.code, []
+        ).append(params)

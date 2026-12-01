@@ -23,11 +23,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
 from types import MappingProxyType
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 from pydantic import JsonValue
 
 from dbt_charts import _engine
+from dbt_charts.core.compile.authoring.paths import join_path
 from dbt_charts.core.compile.format import (
     format_fields,
     sub_unit_spec,
@@ -37,6 +38,11 @@ from dbt_charts.core.compile.models.board.normalized import (
     NO_TITLE_SHIFT,
     TitleShift,
     VariableValues,
+)
+from dbt_charts.core.compile.models.chart.normalized import (
+    Chart,
+    GeoshapeChart,
+    PointMapChart,
 )
 from dbt_charts.core.compile.models.chart.resolved import (
     ResolvedCalloutChart,
@@ -59,6 +65,7 @@ from dbt_charts.core.compile.models.style.resolved.callout import (
     ResolvedCalloutStyle,
     ResolvedErrorTileStyle,
 )
+from dbt_charts.core.compile.resolve.chart.geo import geo_source_entry
 from dbt_charts.core.compile.resolve.style.markdown_style import build_mdsvg_style
 from dbt_charts.core.compile.template.output_budget import (
     TemplateOutputBudgetExceeded,
@@ -88,70 +95,23 @@ from dbt_charts.core.render.board_variables import (
     current_variable_defs,
     current_variable_options,
 )
-from dbt_charts.core.render.chart.annotation_nothing_drawn import (
-    record_annotation_nothing_drawn,
-)
 from dbt_charts.core.render.chart.automatic_link import get_filter_variables_context
-from dbt_charts.core.render.chart.axis_label_collision import (
-    AxisLabelCollision,
-    record_axis_label_collision,
-    reset_axis_label_collision,
-)
-from dbt_charts.core.render.chart.endpoint_label_overflow import (
-    EndpointLabelGapOverflow,
-    record_endpoint_label_gap_overflow,
-)
+from dbt_charts.core.render.chart.bind_diagnostics import BOUND_CODES
 from dbt_charts.core.render.chart.geometry_warnings import (
+    KEPT_GEOMETRY_WARNINGS,
     claim_placement,
     record_geometry_warning,
     reset_geometry_warnings,
 )
-from dbt_charts.core.render.chart.pie_total_overflow import (
-    PieTotalOverflow,
-    record_pie_total_overflow,
-)
-from dbt_charts.core.render.chart.plot_width_floor_record import (
-    record_plot_width_share_warning,
-)
-from dbt_charts.core.render.chart.series_label_truncation import (
-    record_series_label_truncations,
-    reset_series_label_truncations,
-)
 from dbt_charts.core.render.chart.table_align import (
-    record_table_align_no_visible_effect,
-    record_table_numeric_align_left,
     reset_table_align,
 )
-from dbt_charts.core.render.chart.table_overflow import (
-    TableOverflow,
-    TableOverflowCause,
-    record_table_overflow,
-)
-from dbt_charts.core.render.chart.table_page_squeeze import (
-    TablePageSqueeze,
-    record_table_page_squeeze,
-)
-from dbt_charts.core.render.chart.table_static_pagination import (
-    StaticPagination,
-    record_static_pagination,
-)
-from dbt_charts.core.render.chart.text_truncation import (
-    TruncationSurface,
-    record_text_truncation,
-    reset_text_truncations,
-)
-from dbt_charts.core.render.chart.x_domain_paint_order import (
-    XDomainPaintOrder,
-    record_x_domain_paint_order,
-)
-from dbt_charts.core.render.contrast_warning import record_engine_contrast
-from dbt_charts.core.render.controls import is_flat_export, ships_page_runtime
+from dbt_charts.core.render.chart.table_text_lines import record_table_text_lines
+from dbt_charts.core.render.controls import ships_page_runtime
+from dbt_charts.core.render.engine_relay import RelayedWarning, record_relayed_warning
 from dbt_charts.core.render.geo.loader import load_geometry_text
 from dbt_charts.core.render.sizing import TABLE_PAGINATION_CONTROL_HEIGHT
 from dbt_charts.core.render.svg_utils import css_color
-from dbt_charts.core.render.variables_buttons_overflow import (
-    record_engine_buttons_overflow,
-)
 from dbt_charts.core.render.variables_resolve import empty_filters
 from dbt_charts.core.text.format_d3 import (
     HouseLocale,
@@ -380,22 +340,48 @@ def geo_wire(
     (its registry key, else its URL). A chart in `failed` already has its error and
     loads nothing. A source that cannot be loaded is left out and fails each chart
     that names it with ERR-GEO-SOURCE-UNAVAILABLE."""
-    sources: dict[str, JsonValue] = {}
-    unavailable: dict[str, ChartDataError] = {}
-    failures: dict[str, ChartDataError] = {}
+    entries: dict[str, tuple[str, dict[str, JsonValue]]] = {}
     for chart_id, chart in charts.items():
-        if chart_id in failed:
-            continue
         if isinstance(chart, ResolvedGeoshapeChart):
-            name = chart.geo_source_name or chart.geo_url
-            descriptor = chart.engine_geo_source
+            entries[chart_id] = (
+                chart.geo_source_name or chart.geo_url,
+                chart.engine_geo_source,
+            )
         elif (
             isinstance(chart, ResolvedPointMapChart)
             and chart.basemap_engine_source is not None
         ):
             descriptor = chart.basemap_engine_source
-            name = chart.basemap_source_name or str(descriptor["url"])
-        else:
+            entries[chart_id] = (
+                chart.basemap_source_name or str(descriptor["url"]),
+                descriptor,
+            )
+    return geo_text(entries, failed)
+
+
+def geo_wire_of_placed(
+    charts: Mapping[str, Chart], failed: Collection[str]
+) -> tuple[str, dict[str, ChartDataError]]:
+    """`geo_wire` over the placed charts as authored, which a board drawn without its
+    charts resolved reads the same sources off (`geo_source_entry`)."""
+    entries = {
+        chart_id: entry
+        for chart_id, chart in charts.items()
+        if isinstance(chart, (GeoshapeChart, PointMapChart))
+        and (entry := geo_source_entry(chart)) is not None
+    }
+    return geo_text(entries, failed)
+
+
+def geo_text(
+    entries: Mapping[str, tuple[str, dict[str, JsonValue]]],
+    failed: Collection[str],
+) -> tuple[str, dict[str, ChartDataError]]:
+    sources: dict[str, JsonValue] = {}
+    unavailable: dict[str, ChartDataError] = {}
+    failures: dict[str, ChartDataError] = {}
+    for chart_id, (name, descriptor) in entries.items():
+        if chart_id in failed:
             continue
         if name not in sources and name not in unavailable:
             try:
@@ -436,9 +422,9 @@ def query_truncations(truncations: Mapping[str, TruncationInfo]) -> Generator[No
         _QUERY_TRUNCATIONS.reset(token)
 
 
-def chart_truncation(chart: ResolvedChart) -> JsonDict | None:
-    """The cut of the chart's own query, as the engine payload carries it."""
-    cut = _QUERY_TRUNCATIONS.get().get(chart.query_name) if chart.query_name else None
+def chart_truncation(query_name: str | None) -> JsonDict | None:
+    """The cut of a chart's own query, as the engine payload carries it."""
+    cut = _QUERY_TRUNCATIONS.get().get(query_name) if query_name else None
     if cut is None:
         return None
     return {"reason": cut.reason}
@@ -497,10 +483,6 @@ def build_chart_layout(
         resolved["link"] = None
     if isinstance(chart, ResolvedTableChart):
         check_table_link_colors(chart)
-        if is_flat_export():
-            column_layout = resolved["style"]["table"]["column_layout"]
-            column_layout["overflow"] = "fit"
-            column_layout["freeze"] = 0
     if isinstance(chart, ResolvedCalloutChart):
         check_callout_css(chart.style)
         # The engine reads no project files: it gets every image already resolved.
@@ -542,7 +524,7 @@ def build_chart_layout(
         "measuring": measuring,
         "authored_height": authored_height,
         "placement": placement,
-        "truncation": chart_truncation(chart),
+        "truncation": chart_truncation(chart.query_name),
         # A custom chart's template draws on the board's one output budget:
         # the engine gets what is left, and the render charges what it emits.
         "max_template_output_bytes": (
@@ -694,41 +676,15 @@ def table_title_geometry(
         raise chart_data_error(exc) from exc
 
 
-def _truncations(
-    surface: TruncationSurface, field: str, count: int, chart_id: str
-) -> None:
-    # The truncation detectors count records and read the field; the cut text
-    # is not in the engine's params.
-    for _ in range(count):
-        record_text_truncation(chart_id, surface, "", field)
-
-
-def _endpoint_rail_degraded(
-    p: JsonDict,
-    cause: Literal["gap_did_not_fit", "no_slope", "rail_overflow"],
-    dropped_series: tuple[str, ...] = (),
-) -> None:
-    record_endpoint_label_gap_overflow(
-        p["chart_id"],
-        EndpointLabelGapOverflow(
-            series_count=p["series_count"],
-            gap_px=p["gap_px"],
-            cause=cause,
-            dropped_series=dropped_series,
-        ),
-    )
-
-
-_RAIL_WARNINGS = frozenset(
-    {
-        "WARN-ENDPOINT-LABEL-GAP-OVERFLOW",
-        "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW",
-        "WARN-ENDPOINT-LABEL-RAIL-TIED",
-    }
-)
-
 _GEOMETRY_WARNINGS = (
     "WARN-ANNOTATION-NOTE-MOVED",
+    "WARN-ANNOTATION-NOTHING-DRAWN",
+    "WARN-AXIS-LABEL-COLLISION",
+    "WARN-AXIS-TITLE-TRUNCATED",
+    "WARN-ENDPOINT-LABEL-GAP-OVERFLOW",
+    "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW",
+    "WARN-ENDPOINT-LABEL-RAIL-TIED",
+    "WARN-CHART-TITLE-TRUNCATED",
     "WARN-ANNOTATION-RULE-LABELS-NUMBERED",
     "WARN-TITLE-UNIT-MISMATCH",
     "WARN-BAR-BAND-WIDTH-TOO-NARROW",
@@ -737,163 +693,52 @@ _GEOMETRY_WARNINGS = (
     "WARN-DIRECT-OVERLAY-COLLIDES",
     "WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM",
     "WARN-LAYOUT-MIN-EXCEEDS-HEIGHT",
-    "WARN-LAYER-DATA-OUTSIDE-DOMAIN",
-    "WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH",
+    "WARN-CALLOUT-TEXT-TRUNCATED",
+    "WARN-LAYER-X-DOMAIN-PAINT-ORDER",
+    "WARN-KPI-ALIGN-OVERFLOW",
+    "WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED",
+    "WARN-KPI-LABEL-TRUNCATED",
+    "WARN-KPI-SUPPORT-TRUNCATED",
     "WARN-LEGEND-OVERLAY-COVERS-MARKS",
+    "WARN-LEGEND-POSITION-WIDTH-FALLBACK",
     "WARN-OUTLIERS-TORN-UNSUPPORTED",
     "WARN-PATTERN-FALLBACK-FLAT",
+    "WARN-PIE-SIZED-MODE-MISSES-GUARD",
+    "WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS",
+    "WARN-PLOT-WIDTH-BELOW-MINIMUM",
     "WARN-POINT-MAP-NEGATIVE-SIZE-VALUES",
     "WARN-POINT-MAP-OUT-OF-PROJECTION",
+    "WARN-SPARK-LABEL-TRUNCATED",
+    "WARN-TABLE-ALIGN-NO-VISIBLE-EFFECT",
+    "WARN-TABLE-COLUMNS-OVERFLOW",
+    "WARN-RAIL-VALUE-DROPPED",
+    "WARN-SERIES-LABEL-TRUNCATED",
+    "WARN-SUPPORT-TABLE-CELL-OVERFLOW",
     "WARN-TABLE-CONTENT-TALLER-THAN-WIDE",
+    "WARN-TABLE-NUMERIC-ALIGN-LEFT",
+    "WARN-TABLE-PAGE-SQUEEZED",
     "WARN-TABLE-HEADER-EXTRA-WRAP",
     "WARN-TABLE-SCROLL-ROWS-CAPPED",
+    "WARN-TABLE-TEXT-TRUNCATED",
+    "WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH",
+    "WARN-LEGEND-VALUES-UNRESOLVED",
+    "WARN-LINE-JOINS-MISSING-PERIODS",
     "WARN-VALUE-LABELS-CROWD-WIDTH",
     "WARN-VALUE-LABELS-NO-MARKERS",
     "WARN-VALUE-LABELS-THINNED",
 )
 
-# Cuts that every painted placement records anew, so only the claiming render's
-# stand; a sizing probe is never shown, and what it cuts is not the author's to fix.
-_TRUNCATION_WARNINGS = (
-    "WARN-AXIS-TITLE-TRUNCATED",
-    "WARN-CHART-TITLE-TRUNCATED",
-    "WARN-CALLOUT-TEXT-TRUNCATED",
-    "WARN-SUPPORT-TABLE-CELL-OVERFLOW",
-    "WARN-KPI-ALIGN-OVERFLOW",
-    "WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED",
-    "WARN-KPI-LABEL-TRUNCATED",
-    "WARN-KPI-SUPPORT-TRUNCATED",
-    "WARN-SPARK-LABEL-TRUNCATED",
-    "WARN-TABLE-TEXT-TRUNCATED",
-)
-
 _PLACEMENT_WARNINGS = frozenset(
     {
-        *_GEOMETRY_WARNINGS,
-        *_TRUNCATION_WARNINGS,
-        "WARN-AXIS-LABEL-COLLISION",
-        "WARN-SERIES-LABEL-TRUNCATED",
-        "WARN-RAIL-VALUE-DROPPED",
+        *(code for code in _GEOMETRY_WARNINGS if code not in KEPT_GEOMETRY_WARNINGS),
     }
 )
 
 _WARNING_SINKS: dict[str, Callable[[JsonDict], None]] = {
-    "WARN-LOW-TEXT-CONTRAST": record_engine_contrast,
-    "WARN-VARIABLE-BUTTONS-OVERFLOW": record_engine_buttons_overflow,
-    "WARN-ANNOTATION-NOTHING-DRAWN": lambda p: record_annotation_nothing_drawn(
-        p["chart_id"], p["index"], p["reason"]
-    ),
     **{
         code: lambda p, code=code: record_geometry_warning(code, p)
         for code in _GEOMETRY_WARNINGS
     },
-    "WARN-AXIS-LABEL-COLLISION": lambda p: record_axis_label_collision(
-        p["chart_id"],
-        AxisLabelCollision(field=p["field"], label_count=p["label_count"]),
-    ),
-    "WARN-ENDPOINT-LABEL-GAP-OVERFLOW": lambda p: _endpoint_rail_degraded(
-        p, "gap_did_not_fit"
-    ),
-    "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW": lambda p: _endpoint_rail_degraded(
-        p, "rail_overflow", tuple(p["dropped_series"])
-    ),
-    "WARN-ENDPOINT-LABEL-RAIL-TIED": lambda p: _endpoint_rail_degraded(p, "no_slope"),
-    "WARN-AXIS-TITLE-TRUNCATED": lambda p: record_text_truncation(
-        p["chart_id"], "axis_title", p["authored_text"], p["authored_field"]
-    ),
-    "WARN-CHART-TITLE-TRUNCATED": lambda p: record_text_truncation(
-        p["chart_id"], "chart_title", p["authored_text"], p["authored_field"]
-    ),
-    "WARN-CALLOUT-TEXT-TRUNCATED": lambda p: record_text_truncation(
-        p["chart_id"], "callout_text", p["authored_text"], p["authored_field"]
-    ),
-    "WARN-LAYER-X-DOMAIN-PAINT-ORDER": lambda p: record_x_domain_paint_order(
-        p["chart_id"],
-        XDomainPaintOrder(x_field=p["x_field"], layer_only=tuple(p["layer_only"])),
-    ),
-    "WARN-SUPPORT-TABLE-CELL-OVERFLOW": lambda p: record_text_truncation(
-        p["chart_id"], "support_table_cell_overflow", p["detail"], "support_table"
-    ),
-    "WARN-PLOT-WIDTH-BELOW-MINIMUM": lambda p: record_plot_width_share_warning(
-        p["chart_id"],
-        column_block_width_px=p["block_width"],
-        plot_width_px=p["plot_width"],
-        card_width_px=p["card_width"],
-    ),
-    "WARN-SERIES-LABEL-TRUNCATED": lambda p: record_series_label_truncations(
-        p["chart_id"], p["authored_field"], p["series_names"], "truncated"
-    ),
-    "WARN-RAIL-VALUE-DROPPED": lambda p: record_series_label_truncations(
-        p["chart_id"], p["authored_field"], p["series_names"], "value_dropped"
-    ),
-    "WARN-PIE-SIZED-MODE-MISSES-GUARD": lambda p: record_text_truncation(
-        p["chart_id"],
-        "pie_wheel_starved",
-        f"{p['mode']}|{p['ratio']}|{p['floor']}",
-        "style.slice_mark.labels",
-    ),
-    "WARN-KPI-ALIGN-OVERFLOW": lambda p: record_text_truncation(
-        p["chart_id"], "kpi_align_overflow", "", "style.align"
-    ),
-    "WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED": lambda p: record_text_truncation(
-        p["chart_id"], "kpi_inline_fallback", p["authored_text"], "style.variant"
-    ),
-    "WARN-KPI-LABEL-TRUNCATED": lambda p: record_text_truncation(
-        p["chart_id"], "kpi_label", p["authored_text"], "label"
-    ),
-    "WARN-KPI-SUPPORT-TRUNCATED": lambda p: record_text_truncation(
-        p["chart_id"], "kpi_support", p["authored_text"], "support.label"
-    ),
-    "WARN-SPARK-LABEL-TRUNCATED": lambda p: _truncations(
-        "spark_label", "y", p["truncation_count"], p["chart_id"]
-    ),
-    "WARN-TABLE-TEXT-TRUNCATED": lambda p: _truncations(
-        "table_cell", p["authored_field"], p["truncation_count"], p["chart_id"]
-    ),
-    # Reported for every static multi-page table; only a dropped cap note is a
-    # user warning (see the detector), the rest feed the text format's counts.
-    "WARN-STATIC-PAGINATION-CAPPED": lambda p: record_static_pagination(
-        p["chart_id"],
-        StaticPagination(
-            page_rows=p["page_rows"],
-            total_rows=p["total_rows"],
-            rendered_pages=p["rendered_pages"],
-            total_pages=p["total_pages"],
-            cap_note_dropped=p["cap_note_dropped"],
-        ),
-    ),
-    "WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS": lambda p: record_pie_total_overflow(
-        p["chart_id"],
-        PieTotalOverflow(
-            formatted_value=p["formatted_value"],
-            text_width=p["text_width"],
-            hole_diameter=p["hole_diameter"],
-            slot_width=p["slot_width"],
-            slot_height=p["slot_height"],
-        ),
-    ),
-    "WARN-TABLE-COLUMNS-OVERFLOW": lambda p: record_table_overflow(
-        p["chart_id"],
-        TableOverflow(
-            required_width=p["needed_width"],
-            available_width=p["available_width"],
-            cause=None if p["cause"] is None else TableOverflowCause(**p["cause"]),
-        ),
-    ),
-    "WARN-TABLE-PAGE-SQUEEZED": lambda p: record_table_page_squeeze(
-        p["chart_id"],
-        TablePageSqueeze(
-            drawn_rows=p["drawn_rows"],
-            page_rows=p["page_rows"],
-            total_rows=p["total_rows"],
-        ),
-    ),
-    "WARN-TABLE-NUMERIC-ALIGN-LEFT": lambda p: record_table_numeric_align_left(
-        p["chart_id"], p["column"]
-    ),
-    "WARN-TABLE-ALIGN-NO-VISIBLE-EFFECT": lambda p: (
-        record_table_align_no_visible_effect(p["chart_id"], p["column"])
-    ),
 }
 
 
@@ -1030,14 +875,18 @@ def _render_payload(
         authored,
         record_warnings=record_warnings,
         measuring=measuring,
+        fallback=True,
     )
+    if record_warnings:
+        record_table_text_lines(layout["resolved"]["id"], drawn.text_lines)
     return drawn.svg, drawn.natural_height
 
 
 class _Drawn(NamedTuple):
     svg: str
-    warnings: list[_engine.RenderDiagnostic]
+    warnings: list[_engine.AnchoredDiagnostic]
     natural_height: float | None
+    text_lines: list[str]
     # Held so no `id()` in the memo's keys is reused while the memo lives.
     inputs: tuple[ResultRows, dict[str | None, ResultRows]]
 
@@ -1087,12 +936,12 @@ def _drawn(
             if probe is not None and probe.natural_height == layout["height"]:
                 return probe
     try:
-        svg, warnings, natural_height = _engine.render_chart(
+        svg, warnings, natural_height, text_lines = _engine.render_chart(
             result.engine_rows, _dataset_handles(datasets), key[0]
         )
     except _engine.RenderDiagnosticError as exc:
         raise chart_data_error(exc) from exc
-    drawn = _Drawn(svg, warnings, natural_height, (result, datasets))
+    drawn = _Drawn(svg, warnings, natural_height, text_lines, (result, datasets))
     # A `measuring` probe never matches a paint; holding it only costs memory.
     if draws is not None and not measuring:
         draws[key] = drawn
@@ -1113,55 +962,44 @@ def authored_texts(chart: ResolvedChart) -> dict[str, str | None] | None:
 REPORTED_BY_DETECTORS = frozenset(
     {
         "WARN-AREA-UNSTACKED-READS-AS-STACKED",
-        "WARN-BAR-CATEGORY-TICKS",
-        "WARN-BAR-CENTERED-NO-BASELINE",
-        "WARN-DUAL-AXIS-COMPETING-SCALES",
-        "WARN-LEGEND-VALUES-UNRESOLVED",
-        "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
-        "WARN-PALETTE-UNSUPPORTED",
-        "WARN-PIE-DOMINANT-SEGMENT",
-        "WARN-QUERY-RESULT-TRUNCATED",
-        "WARN-QUERY-RETURNED-ZERO-ROWS",
-        "WARN-REDUNDANT-ENCODING",
-        "WARN-TEMPORAL-SINGLE-POINT",
-        "WARN-TOO-MANY-COLOR-CATEGORIES",
-        "WARN-TOO-MANY-X-CATEGORIES",
     }
 )
 
 
-def is_board_warning(warning: _engine.RenderDiagnostic) -> bool:
-    """A warning of the board itself, naming no chart: its ink, or a text block's heading or
-    body ink, misses its canvas, or a variable's button row is wider than its slot."""
-    return warning["code"] in (
-        "WARN-VARIABLE-BUTTONS-OVERFLOW",
-        "WARN-LOW-TEXT-CONTRAST",
-    )
+def anchor_text(path: str | list[str] | None) -> str | None:
+    """A warning's anchor as the dotted path a diagnostic holds: a board draw writes it as text, a
+    chart draw as its segments."""
+    return join_path(path) if isinstance(path, list) else path
 
 
-def record_board_warning(warning: _engine.RenderDiagnostic) -> None:
-    """The engine's warning of the board itself, into the sink its code has."""
-    _WARNING_SINKS[warning["code"]](warning["params"])
+def has_chart_sink(code: str) -> bool:
+    """Whether the engine's warning is recorded into a sink that belongs to its chart."""
+    return code in _WARNING_SINKS
 
 
 def has_warning_sink(code: str) -> bool:
-    """Whether a warning the engine draws a chart with has a sink to be recorded in."""
-    return code in _WARNING_SINKS
+    """Whether a warning the engine raises has a place to be recorded: every one does, its own
+    sink or the generic relay."""
+    return code in _WARNING_SINKS or code in REGISTRY.codes(level="warning")
 
 
 def record_engine_warnings(
     chart_id: str,
     width: float,
-    warnings: Sequence[_engine.RenderDiagnostic],
+    warnings: Sequence[_engine.AnchoredDiagnostic | _engine.CellDiagnostic],
     authored: dict[str, str | None] | None,
     *,
     record_warnings: bool,
     measuring: bool,
+    fallback: bool,
 ) -> None:
     """Record the warnings the engine drew `chart_id` with, at `width`, into the open
     sinks; `authored` maps a field to its text as written, which a truncation warning
     reports. A warning Python's detectors report from the resolved board is dropped;
-    `ValueError` for any other no sink takes."""
+    `ValueError` for any other no sink takes. A code the bind decides (`BOUND_CODES`) is
+    relayed from the bind's diagnostics, so a sink records it only from `fallback`, the
+    chart-renderer draw of a chart the engine's board draw refused, where chart-renderer's
+    own bind raises it with the card's width in hand."""
     # Placement warnings come from painted renders only, at the chart's narrowest
     # placement; a sizing probe's geometry was never painted.
     speaks_for_placement = False
@@ -1169,20 +1007,25 @@ def record_engine_warnings(
         speaks_for_placement = not measuring and claim_placement(chart_id, width)
         if speaks_for_placement:
             reset_geometry_warnings(chart_id)
-            reset_axis_label_collision(chart_id)
-            reset_series_label_truncations(chart_id)
-            reset_text_truncations(chart_id)
-        # The sink holds the most recent render's verdict: a render that fits clears an
-        # earlier cramped trial of the same chart.
-        if not any(w["code"] in _RAIL_WARNINGS for w in warnings):
-            record_endpoint_label_gap_overflow(chart_id, None)
         reset_table_align(chart_id)
     for warning in warnings:
-        if warning["code"] in REPORTED_BY_DETECTORS:
+        if warning["code"] in REPORTED_BY_DETECTORS or (
+            warning["code"] in BOUND_CODES
+            and (warning["code"] not in _WARNING_SINKS or not fallback)
+        ):
+            continue
+        if not record_warnings:
             continue
         if warning["code"] not in _WARNING_SINKS:
-            raise ValueError(f"engine emitted unmapped warning {warning['code']}")
-        if not record_warnings:
+            record_relayed_warning(
+                RelayedWarning(
+                    code=warning["code"],
+                    chart=chart_id,
+                    params=warning["params"],
+                    path=anchor_text(warning.get("path")),
+                    field=warning.get("field"),
+                )
+            )
             continue
         if warning["code"] in _PLACEMENT_WARNINGS and not speaks_for_placement:
             continue

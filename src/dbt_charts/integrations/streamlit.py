@@ -29,8 +29,8 @@ except ImportError as e:
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure
-from dbt_charts.core.compile import compile, compile_file
 from dbt_charts.core.compile.config import get_project_markdown_metadata_table
+from dbt_charts.core.compile.engine import engine_document
 from dbt_charts.core.compile.template.variables import variables_from_query_pairs
 from dbt_charts.core.execute.backends.snowpark import (
     SnowparkBackend,
@@ -270,14 +270,10 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
     with _session(project, session) as ps:
         if isinstance(page, ProjectPath):
             board = page.read_board()
-            compiled = compile_file(
-                board,
-                markdown_metadata_table=get_project_markdown_metadata_table(project),
-            )
             url_mount_dir = _mount_dir(project, page.relpath)
+            document = engine_document(board, project)
             result = ps.render_board(
                 board,
-                compile_result=compiled,
                 markdown_metadata_table=get_project_markdown_metadata_table(project),
                 variables={**url_values, **_picked(frame_key)},
                 strict_variables=False,
@@ -292,8 +288,8 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
                     page.parent,
                     url_mount_dir,
                     page.stem,
-                    compiled.board.theme if compiled.board is not None else None,
-                    nav_content_left(compiled.board),
+                    None if document is None else document["theme"],
+                    nav_content_left(document),
                     show_download=False,
                     show_actions=False,
                     show_sidebar=False,
@@ -301,10 +297,9 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
             )
         else:
             board_text, listing = directory_listing(page, url.strip("/"))
-            compiled = compile(board_text)
+            listing_board = InMemoryBoard(board_text, path=None)
             result = ps.render_board(
-                InMemoryBoard(board_text, path=None),
-                compile_result=compiled,
+                listing_board,
                 builtin_variables=listing,
                 format="html",
                 standalone=True,
@@ -315,7 +310,7 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
                     _mount_dir(project, page[0].relpath),
                     page[0].name or "/",
                     None,
-                    nav_content_left(compiled.board),
+                    nav_content_left(engine_document(listing_board, project)),
                     show_download=False,
                     show_actions=False,
                     show_sidebar=False,

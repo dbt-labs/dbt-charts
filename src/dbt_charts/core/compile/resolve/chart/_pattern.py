@@ -8,6 +8,7 @@ from typing import Any, Protocol, TypeVar
 from dbt_charts.core.compile.models.chart.normalized import (
     AreaChart,
     BarChart,
+    HeatmapChart,
     PieChart,
 )
 from dbt_charts.core.compile.models.primitives import (
@@ -26,7 +27,7 @@ from dbt_charts.core.utils import vega_infers_quantitative
 
 __all__ = ["identity_series", "inked_palette", "pattern_series", "resolve_pattern"]
 
-_C = TypeVar("_C", BarChart, AreaChart, PieChart)
+_C = TypeVar("_C", bound=BarChart | AreaChart | HeatmapChart | PieChart)
 _DEFAULT_ROLE = {
     "category": "pattern_category",
     "sequential": "pattern_sequential",

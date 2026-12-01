@@ -254,29 +254,6 @@ def test_compile_file_board_width_survives_sibling_end_to_end(
     assert result.board.resolved_style.frame.margin == 33
 
 
-def test_compile_file_threads_lint_through_engine(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    """Lint from meta.yml still reaches result.meta_lint after engine wiring."""
-    from dbt_charts.core.compile.compiler import compile_file
-
-    project = local_project(tmp_path)
-    _write(
-        tmp_path,
-        "charts/meta.yml",
-        "lint:\n  ignore:\n    - WARN-REAGGREGATION\n",
-    )
-    board_yaml = "title: T\nrows:\n  - cols:\n    - text: hi\n"
-    _write(tmp_path, "charts/board.yaml", board_yaml)
-
-    result = compile_file(
-        project.path("charts/board.yaml").read_board(), apply_meta=True
-    )
-    assert result.success, result.errors
-    assert result.meta_lint is not None
-    assert "WARN-REAGGREGATION" in result.meta_lint.ignore
-
-
 # ===========================================================================
 # Step 2-A: _resolve_entry loads theme YAML as fragment (no bridge patch)
 # ===========================================================================
@@ -492,17 +469,8 @@ def test_compiler_strategy_loop_raises_on_append_type_mismatch(
 
 
 # ===========================================================================
-# Step 2-E MED-B: resolve_meta_lint extracted; orphaned functions deleted
+# Step 2-E MED-B: orphaned functions deleted
 # ===========================================================================
-
-
-def test_resolve_meta_lint_function_exists() -> None:
-    """meta.py must export resolve_meta_lint(file_path, root_path) -> MetaLintConfig | None."""
-    from dbt_charts.core.compile.parse import meta as meta_mod
-
-    assert hasattr(meta_mod, "resolve_meta_lint"), (
-        "meta.py must expose resolve_meta_lint after MED-B extraction"
-    )
 
 
 def test_orphaned_meta_functions_deleted() -> None:
@@ -515,33 +483,6 @@ def test_orphaned_meta_functions_deleted() -> None:
     assert not hasattr(meta_mod, "apply_meta_to_board"), (
         "apply_meta_to_board must be deleted (MED-B)"
     )
-
-
-def test_resolve_meta_lint_returns_none_when_no_meta(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    """resolve_meta_lint returns None when no meta.yml exists."""
-    from dbt_charts.core.compile.parse.meta import resolve_meta_lint
-
-    (tmp_path / "charts").mkdir()
-    project = local_project(tmp_path)
-    board_file = project.path("charts/board.yaml")
-    result = resolve_meta_lint(board_file, project.directory("."))
-    assert result is None
-
-
-def test_resolve_meta_lint_returns_config_when_meta_exists(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    """resolve_meta_lint returns MetaLintConfig when meta.yml has lint: block."""
-    from dbt_charts.core.compile.parse.meta import resolve_meta_lint
-
-    _write(tmp_path, "charts/meta.yml", "lint:\n  ignore:\n    - WARN-REAGGREGATION\n")
-    project = local_project(tmp_path)
-    board_file = project.path("charts/board.yaml")
-    result = resolve_meta_lint(board_file, project.directory("."))
-    assert result is not None
-    assert "WARN-REAGGREGATION" in result.ignore
 
 
 # ===========================================================================

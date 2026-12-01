@@ -153,7 +153,11 @@ def test_a_numeric_color_on_faceted_lines_colors_each_panel_and_names_the_scale_
         "    multiples:\n      columns: grp",
         _GROUPED,
     )
-    strokes = set(re.findall(r'<path d="M[^"]*" fill="none" stroke="(rgb[^"]*)"', svg))
+    strokes = set(
+        re.findall(
+            r'<path d="M[^"]*" fill="none" stroke="(#[0-9a-f]+)" stroke-width="4"', svg
+        )
+    )
     assert len(strokes) == 2, strokes
     assert svg.count("role-legend-symbol") > 2 and svg.count(' role-legend"') == 1
 

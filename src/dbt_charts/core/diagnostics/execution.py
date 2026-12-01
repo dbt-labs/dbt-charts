@@ -190,7 +190,7 @@ class SqlErrorPosition(NamedTuple):
     value rather than three independently-nullable fields — the three
     numbers are only ever meaningful (or absent) together, so a struct makes
     "line set but columns missing" unrepresentable instead of just unlikely.
-    The caller that builds a Diagnostic (`compile.parse.source_map.stamp_diagnostics`)
+    The caller that builds a Diagnostic (the engine's `CompiledBoard.locate`)
     offsets these into board-file coordinates using the query block's own
     position.
 

@@ -620,6 +620,16 @@ pub fn category_domain(rows: &[serde_json::Map<String, Value>], field: &str) -> 
     (domain, null_is_js == Some(true))
 }
 
+/// Python's `str(value)` of a JSON cell: a string as it is, `True`/`False`, `repr` of a float, an integer's digits.
+pub fn python_str(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
+        Value::Number(n) if n.is_f64() => diagnostic::py_repr(value),
+        other => other.to_string(),
+    }
+}
+
 /// `row_str` of one cell.
 pub fn cell_str(cell: Option<&Value>) -> String {
     row_cell_str(cell).into_owned()

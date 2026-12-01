@@ -53,10 +53,6 @@ from dbt_charts.core.render.chart.rendering import render_chart_item
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.renderer import render
-from dbt_charts.core.render.warnings.base import WarningContext
-from dbt_charts.core.render.warnings.pie_dominant_segment import (
-    detect as detect_pie_dominant_segment,
-)
 
 from ..._lookup import render_via
 from ..._plans import plan_of
@@ -185,7 +181,7 @@ def test_render_returns_render_result():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -210,7 +206,7 @@ def test_one_runtime_failure_other_charts_render():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -233,7 +229,7 @@ def test_missing_csv_file_code_reaches_chart_error():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -279,7 +275,7 @@ def test_chart_render_error_isolated():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -298,7 +294,7 @@ def test_chart_jinja_error_isolated():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -317,7 +313,7 @@ def test_chart_internal_exception_isolated():
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
     ):
@@ -586,24 +582,17 @@ def test_render_dashboard_chart_errors_populated(
     assert result.chart_errors[0].code == "ERR-INTERNAL"
 
 
-def test_render_dashboard_chart_error_gets_range_from_compile_source_map(
+def test_render_dashboard_chart_error_gets_range_from_the_boards_file(
     tmp_path, local_project: Callable[..., Project]
 ):
-    """A render-time chart error's `.path` (stamped by ``_render_callout_block``,
-    reusing the same "charts.<id>" vocabulary the compile-time source map
-    indexes) must resolve a `.range` from the compile-time source map: the
-    render stage never re-parses the authored text, it reuses the map compile
-    already built via ``result.source_map``.
-    """
+    """A render-time chart error's `.path` ("charts.<id>") resolves a `.range` in
+    the board file through the engine's compile of it."""
     from dbt_charts.core.board import render_dashboard
-    from dbt_charts.core.compile.compiler import compile as compile_fn
     from dbt_charts.core.project import InMemoryBoard
     from dbt_charts.core.render.render_result import RenderResult
 
+    project = local_project(tmp_path)
     mock_registry = _planning_env()
-
-    compile_result = compile_fn(_TWO_CHART_YAML, file="board.yaml")
-    assert compile_result.success, compile_result.errors
 
     wrapped = RenderError.from_code(ERR_INTERNAL, message="timeout")
     diagnostic = wrapped.to_diagnostic()
@@ -618,11 +607,10 @@ def test_render_dashboard_chart_error_gets_range_from_compile_source_map(
         patch("dbt_charts.core.board.make_context"),
     ):
         result = render_dashboard(
-            compile_result=compile_result,
-            board=InMemoryBoard(_TWO_CHART_YAML, path=None),
+            board=InMemoryBoard(_TWO_CHART_YAML, path=project.path("charts/_t.yml")),
             env=mock_registry,
             format="json",
-            project=local_project(tmp_path),
+            project=project,
             result_cache=None,
         )
 
@@ -630,7 +618,7 @@ def test_render_dashboard_chart_error_gets_range_from_compile_source_map(
     assert len(result.chart_errors) == 1
     err = result.chart_errors[0]
     assert err.range is not None
-    assert err.range.file == "board.yaml"
+    assert err.range.file == "charts/_t.yml"
     assert err.range.start_line == 15
 
 
@@ -752,7 +740,7 @@ def test_build_resolved_board_chart_data_error_degrades_to_board_error() -> None
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             side_effect=ChartDataError.from_code(
                 ERR_INTERNAL, message="simulated data error"
             ),
@@ -773,9 +761,10 @@ def test_build_resolved_board_unexpected_exception_degrades_to_board_error() -> 
     mock_executor.rendered_at = PINNED_RENDER_TIME
 
     with (
+        patch.object(_renderer_mod, "engine_board_svg", return_value=None),
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             side_effect=RuntimeError("boom"),
         ),
     ):
@@ -804,9 +793,10 @@ def test_render_dashboard_survives_build_resolved_board_chart_data_error(
     project = local_project(tmp_path)
 
     with (
+        patch.object(_renderer_mod, "engine_board_svg", return_value=None),
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             side_effect=ChartDataError.from_code(
                 ERR_INTERNAL, message="simulated sizing error"
             ),
@@ -960,14 +950,25 @@ def _resolve_stage_executor(rows_by_query: dict[str, list[dict[str, object]]]):
         rows_result(rows_by_query[name])
     )
     # Collect through the mock's `execute_query_result`, as the real pre-pass does.
+    mock.column_format_errors = {}
     mock.cache_hit_ats = []
     mock.rendered_at = PINNED_RENDER_TIME
     return mock
 
 
 def _render_real_resolve(board, executor, format: str = "svg") -> RenderResult:
-    """Render through the REAL build_resolved_board — no patched board resolver."""
-    return render_via(executor, board, format=format)
+    """Render through the REAL build_resolved_board — no patched board resolver.
+
+    Pinned to the current renderer: the engine draws a board without resolving it, so a
+    resolve-time failure only isolates on the path that resolves."""
+    from dbt_charts.core.render import engine_router
+
+    was = engine_router._mode  # noqa: SLF001 — the router has no public getter
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    try:
+        return render_via(executor, board, format=format)
+    finally:
+        engine_router.set_engine_mode(was)
 
 
 def _raise_at_resolve(exc: BaseException):
@@ -1209,32 +1210,6 @@ def test_data_format_walk_isolates_resolve_failure_unchanged() -> None:
     assert result.output is not None
     assert result.board_error is None
     assert "ERR-PIE-NULL-THETA" in result.output
-
-
-def test_warning_detector_tolerates_chart_missing_from_resolved_board() -> None:
-    """A real detector runs clean when a failed chart has no entry in ``charts``.
-
-    Detectors iterate ``board_spec.charts``; a failed chart is simply absent
-    from it. This pins that absence — not a synthesized placeholder entry — as
-    the shape they see, using the one detector that would have fired on this
-    chart had it resolved.
-    """
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
-    executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
-    )
-
-    resolved, _cache = build_resolved_board(board, executor, {})
-
-    assert "broken" not in resolved.charts
-    assert "good" in resolved.charts
-    context = WarningContext(
-        board_spec=resolved,
-        chart_results={
-            "broken": [{"label": "a", "amount": 999}, {"label": "b", "amount": 1}]
-        },
-    )
-    assert detect_pie_dominant_segment(context) == []
 
 
 def test_query_execution_failure_still_isolates_through_the_real_pipeline() -> None:
@@ -1574,7 +1549,7 @@ def test_executor_construction_failure_stays_board_fatal(
 
 
 def test_board_level_draw_failure_still_returns_data_format_payload() -> None:
-    """A board-level draw failure (render_board_svg raising) must not destroy
+    """A board-level draw failure (the engine's draw raising) must not destroy
     the data-format walk's own payload — board_error still surfaces, but the
     walk runs independently of the draw and its payload survives.
     """
@@ -1583,17 +1558,10 @@ def test_board_level_draw_failure_still_returns_data_format_payload() -> None:
         {"q_good": [{"value": 1}], "q_bad": [{"value": 2}]}
     )
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "build_resolved_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-        patch.object(
-            _renderer_mod,
-            "render_board_svg",
-            side_effect=RenderError.from_code(ERR_INTERNAL, message="draw exploded"),
-        ),
+    with patch.object(
+        _renderer_mod,
+        "engine_board_svg",
+        side_effect=RenderError.from_code(ERR_INTERNAL, message="draw exploded"),
     ):
         result = render_via(executor, board, format="json")
 
@@ -1618,7 +1586,7 @@ def test_data_format_walk_exception_becomes_board_error_not_raise() -> None:
     with (
         patch.object(
             _board_resolve_mod,
-            "build_resolved_board",
+            "resolve_prepared_board",
             return_value=(build_resolved_board_static(board), {}),
         ),
         patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom),
@@ -1645,13 +1613,8 @@ def test_draw_board_error_takes_priority_over_walk_board_error() -> None:
 
     with (
         patch.object(
-            _board_resolve_mod,
-            "build_resolved_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-        patch.object(
             _renderer_mod,
-            "render_board_svg",
+            "engine_board_svg",
             side_effect=RenderError.from_code(ERR_INTERNAL, message="draw exploded"),
         ),
         patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom),
@@ -1848,7 +1811,7 @@ def test_render_dashboard_emits_structural_lint_warning(
     """render_dashboard emits WARN-MISSING-JOIN-PREDICATE from compile-time lint.
 
     The warning must be stamped (range is not None) because stamp_diagnostics
-    runs on result.warnings inside validate_compiled_queries.
+    comes from the engine's compile, which locates its own findings.
     """
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.project import InMemoryBoard
@@ -1930,10 +1893,47 @@ def test_render_dashboard_dct_ignore_moves_lint_to_suppressed(
     )
 
 
+def test_render_dashboard_reports_a_source_that_cannot_honor_the_board_zone(
+    tmp_path, local_project: Callable[..., Project]
+):
+    """The engine's time-zone warning reaches the render's warnings."""
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.compile.config import ProjectSourcesConfig
+    from dbt_charts.core.project import InMemoryBoard
+    from dbt_charts.core.render.render_result import RenderResult
+
+    env = _planning_env()
+    env.sources.runtime_config.return_value = ProjectSourcesConfig(
+        sources={"lite": {"type": "sqlite", "path": "x.db"}}
+    )
+    board = (
+        "regional:\n  time_zone: America/New_York\n"
+        "queries:\n  q:\n    source: lite\n    sql: SELECT 1 AS n\n"
+        "charts:\n  c:\n    query: q\n    type: table\nrows:\n  - c\n"
+    )
+    project = local_project(tmp_path)
+    with (
+        patch(
+            "dbt_charts.core.board.render",
+            return_value=RenderResult(output='{"id": "t", "title": "T", "items": []}'),
+        ),
+        patch("dbt_charts.core.board.make_context"),
+    ):
+        result = render_dashboard(
+            board=InMemoryBoard(board, path=project.path("charts/zone.yml")),
+            env=env,
+            format="json",
+            project=project,
+            result_cache=None,
+        )
+
+    assert [w.code for w in result.warnings] == ["WARN-SESSION-TIME-ZONE-UNSUPPORTED"]
+
+
 def test_render_dashboard_as_link_emits_structural_lint_warning(
     tmp_path, local_project: Callable[..., Project]
 ):
-    """as_link=True path must run validate_compiled_queries like the full render path.
+    """as_link=True path reports the query lints like the full render path.
 
     An agent calling render_board(as_link=True) and render_board() on the same
     board must get the same warning set — both paths must run exactly one lint
@@ -1959,6 +1959,210 @@ def test_render_dashboard_as_link_emits_structural_lint_warning(
     assert len(lint_warnings) == 1, (
         f"as_link=True path must emit exactly one lint warning; got {[w.code for w in result.warnings]}"
     )
+
+
+def test_as_link_reports_the_warnings_the_full_render_does(
+    tmp_path, local_project: Callable[..., Project]
+):
+    """A Title Case label and a join lint are both the engine's compile findings:
+    as_link and the full render list the same codes."""
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.project import InMemoryBoard
+    from dbt_charts.core.render.render_result import RenderResult
+
+    project = local_project(tmp_path)
+    board = InMemoryBoard(
+        _CARTESIAN_JOIN_YAML.replace(
+            "    y: revenue", "    y: revenue\n    x_label: Revenue By Region"
+        ),
+        path=project.path("charts/cartesian.yml"),
+    )
+    linked = render_dashboard(
+        board=board, as_link=True, project=project, result_cache=None
+    )
+    with (
+        patch(
+            "dbt_charts.core.board.render",
+            return_value=RenderResult(output='{"id": "t", "title": "T", "items": []}'),
+        ),
+        patch("dbt_charts.core.board.make_context"),
+    ):
+        rendered = render_dashboard(
+            board=board,
+            env=_planning_env(),
+            format="json",
+            project=project,
+            result_cache=None,
+        )
+
+    codes = sorted(w.code for w in rendered.warnings)
+    assert "WARN-LABEL-TITLE-CASE" in codes
+    assert sorted(w.code for w in linked.warnings) == codes
+
+
+def test_as_link_suppresses_an_engine_compile_warning_by_ignored_code(
+    tmp_path, local_project: Callable[..., Project]
+):
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.project import InMemoryBoard
+
+    project = local_project(tmp_path)
+    board = InMemoryBoard(
+        _CARTESIAN_JOIN_YAML.replace(
+            "    y: revenue", "    y: revenue\n    x_label: Revenue By Region"
+        ),
+        path=project.path("charts/cartesian.yml"),
+    )
+    result = render_dashboard(
+        board=board,
+        as_link=True,
+        project=project,
+        result_cache=None,
+        ignore_codes={"WARN-LABEL-TITLE-CASE"},
+    )
+
+    assert "WARN-LABEL-TITLE-CASE" not in [w.code for w in result.warnings]
+    assert "WARN-LABEL-TITLE-CASE" in [w.code for w in result.suppressed_warnings]
+
+
+def test_a_charts_own_warnings_ignore_suppresses_its_engine_compile_warning(
+    tmp_path, local_project: Callable[..., Project]
+):
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.project import InMemoryBoard
+
+    project = local_project(tmp_path)
+    orphan = _CARTESIAN_JOIN_YAML.replace(
+        "rows:\n  - trend\n",
+        "  orphan:\n    query: revenue\n    type: bar\n    x: o.id\n    y: revenue\n"
+        "    warnings_ignore: [WARN-UNREFERENCED-CHART]\nrows:\n  - trend\n",
+    )
+    result = render_dashboard(
+        board=InMemoryBoard(orphan, path=project.path("charts/orphan.yml")),
+        as_link=True,
+        project=project,
+        result_cache=None,
+    )
+
+    assert "WARN-UNREFERENCED-CHART" not in [w.code for w in result.warnings]
+    assert "WARN-UNREFERENCED-CHART" in [w.code for w in result.suppressed_warnings]
+
+
+_RESTATED_TABLE = """\
+queries:
+  q:
+    type: values
+    columns: [email, revenue]
+    values:
+      - [a, 2]
+    formats:
+      revenue: currency
+charts:
+  t:
+    type: table
+    query: q
+    style:
+      {style}
+    warnings_ignore: [{code}]
+rows:
+  - t
+"""
+
+
+@pytest.mark.parametrize(
+    ("code", "authored"),
+    [
+        (
+            "WARN-SINGLE-CHART-REDUNDANT-TITLE",
+            _CARTESIAN_JOIN_YAML.replace(
+                "    y: revenue\n",
+                "    y: revenue\n    title: Revenue\n"
+                "    warnings_ignore: [WARN-SINGLE-CHART-REDUNDANT-TITLE]\n",
+            ),
+        ),
+        (
+            "WARN-RETIRED-IGNORE-CODE",
+            _CARTESIAN_JOIN_YAML.replace(
+                "    y: revenue\n",
+                "    y: revenue\n"
+                "    warnings_ignore: [WARN-RETIRED-IGNORE-CODE, WARN-FANOUT-RISK]\n",
+            ),
+        ),
+        *(
+            (
+                code,
+                _RESTATED_TABLE.format(style=style, code=code),
+            )
+            for code, style in [
+                (
+                    "WARN-RESTATED-INFERRED",
+                    "columns:\n        email:\n          label: Email",
+                ),
+                (
+                    "WARN-RESTATED-FORMAT",
+                    "columns:\n        revenue:\n          format: currency",
+                ),
+            ]
+        ),
+        (
+            "WARN-RESTATED-STYLE",
+            "style:\n  charts:\n    table:\n      header:\n        font:\n          weight: 700\n"
+            + _RESTATED_TABLE.format(
+                style="header:\n        font:\n          weight: 700",
+                code="WARN-RESTATED-STYLE",
+            ),
+        ),
+    ],
+)
+def test_a_charts_own_warnings_ignore_suppresses_the_other_chart_scoped_warnings(
+    tmp_path, local_project: Callable[..., Project], code: str, authored: str
+):
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.project import InMemoryBoard
+
+    project = local_project(tmp_path)
+    result = render_dashboard(
+        board=InMemoryBoard(authored, path=project.path("charts/scoped.yml")),
+        as_link=True,
+        project=project,
+        result_cache=None,
+    )
+
+    assert code not in [w.code for w in result.warnings]
+    assert code in [w.code for w in result.suppressed_warnings]
+
+
+def test_as_link_reports_an_engine_refusal_as_a_failed_result(
+    tmp_path, local_project: Callable[..., Project]
+):
+    from dbt_charts import _engine
+    from dbt_charts.core.board import render_dashboard
+    from dbt_charts.core.project import InMemoryBoard
+
+    refusal = _engine.CompileError("refused")
+    refusal.diagnostics = [
+        {
+            "code": "ERR-INTERNAL",
+            "params": {"message": "no"},
+            "level": "error",
+            "related": [],
+        }
+    ]
+    refusal.warnings = []
+    project = local_project(tmp_path)
+    with patch("dbt_charts.core.board.engine_compile_board", side_effect=refusal):
+        result = render_dashboard(
+            board=InMemoryBoard(
+                _CARTESIAN_JOIN_YAML, path=project.path("charts/cartesian.yml")
+            ),
+            as_link=True,
+            project=project,
+            result_cache=None,
+        )
+
+    assert result.status == "failed"
+    assert [e.code for e in result.validation_errors] == ["ERR-INTERNAL"]
+    assert result.url is None
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 //! It is authored-level: the board's title, notes and tags, its queries under the names they are
 //! stored by (`host_facts`), its charts as authored (family, title, the columns its channels name,
 //! a custom chart's template), its variables with the input the fill pass settled, and the layout
-//! tree down to the chart each item places. It holds no resolved style and no run: `describe`,
+//! tree down to the chart each item places. It holds no resolved style beyond the root's `frame`, and no run: `describe`,
 //! `get_board` and the playground read it, and the render documents extend it.
 
 use crate::compile::Structure;
@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The wire version; a reader refuses another.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The channels a chart names a column by (Python's describe `_ENCODING_FIELDS`).
 const ENCODING: [&str; 7] = ["x", "y", "color", "size", "shape", "theta", "value"];
@@ -39,6 +39,21 @@ pub struct Document {
     )]
     pub notes: Option<String>,
     pub tags: Vec<String>,
+    /// The Markdown block under the title, as authored.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub text: Option<String>,
+    /// The built-in theme the board or its `meta.yml` chain names; `null` where none does (the
+    /// host's default theme applies).
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub theme: Option<String>,
+    /// The root board's resolved frame, where a host lines its own chrome up with the board.
+    pub frame: DocumentFrame,
     /// The source a query naming none runs on: the board's own `source:`, else the project's
     /// implicit one.
     #[cfg_attr(
@@ -50,7 +65,17 @@ pub struct Document {
     /// By public id, in declaration order.
     pub charts: Vec<DocumentChart>,
     pub variables: Vec<DocumentVariable>,
+    /// The board's `style.variables.presets`: the daterange presets a variable that names none offers.
+    pub variable_presets: Vec<String>,
     pub layout: DocumentLayout,
+}
+
+/// The root board's `style.frame`, in pixels.
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DocumentFrame {
+    pub margin: f64,
+    pub card_padding: f64,
 }
 
 #[derive(Serialize)]
@@ -107,6 +132,18 @@ pub struct DocumentChart {
         schemars(required, schema_with = "crate::host_facts::nullable_text")
     )]
     pub title: Option<String>,
+    /// The words under the title, as authored.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub subtitle: Option<String>,
+    /// A callout's message, as authored.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub message: Option<String>,
     /// The stored name of its own query; `None` for a chart with no query of its own.
     #[cfg_attr(
         feature = "schema",
@@ -115,6 +152,8 @@ pub struct DocumentChart {
     pub query: Option<String>,
     /// The columns its channels name, as authored, by channel.
     pub encoding: IndexMap<String, Value>,
+    /// The variables the chart's query and text read, by name.
+    pub variable_dependencies: Vec<String>,
     /// `type: custom` only.
     #[cfg_attr(
         feature = "schema",
@@ -144,6 +183,18 @@ pub struct DocumentTemplate {
 pub struct DocumentVariable {
     pub name: String,
     pub input: String,
+    /// The authored `label:`; `None` where the variable bar names it from its name.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub label: Option<String>,
+    /// A daterange's own preset menu, in order; `None` where it takes the board's.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "nullable_of::<Vec<String>>")
+    )]
+    pub presets: Option<Vec<String>>,
     #[cfg_attr(feature = "schema", schemars(required, schema_with = "any_value"))]
     pub default: Option<Value>,
     /// The static option values; empty when it declares none.
@@ -156,6 +207,21 @@ pub struct DocumentLayout {
     /// `rows`, `cols`, `grid` or `tabs`.
     pub primitive: String,
     pub items: Vec<DocumentItem>,
+    /// The hidden select a `tabs` layout generates; `None` for any other.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "nullable_of::<DocumentTabs>")
+    )]
+    pub tabs: Option<DocumentTabs>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DocumentTabs {
+    /// The variable holding the shown tab's slug.
+    pub variable: String,
+    /// One slug per pane, in order.
+    pub slugs: Vec<String>,
 }
 
 impl DocumentLayout {
@@ -164,6 +230,7 @@ impl DocumentLayout {
         Self {
             primitive: "rows".to_string(),
             items: Vec::new(),
+            tabs: None,
         }
     }
 }
@@ -175,7 +242,28 @@ pub enum DocumentItem {
     /// The chart a position places, by public id.
     Chart { id: String },
     /// A nested board or a tab pane, with the layout of its own (empty for a board with none).
-    Board { id: String, layout: DocumentLayout },
+    Board {
+        id: String,
+        /// Where the board stands in the file that authored it, dotted (`rows.1`, `rows.2.tabs.One`);
+        /// `None` for an imported board or one below it, whose keys live in another file.
+        #[cfg_attr(
+            feature = "schema",
+            schemars(required, schema_with = "crate::host_facts::nullable_text")
+        )]
+        path: Option<String>,
+        /// The header it draws, as authored.
+        #[cfg_attr(
+            feature = "schema",
+            schemars(required, schema_with = "crate::host_facts::nullable_text")
+        )]
+        title: Option<String>,
+        #[cfg_attr(
+            feature = "schema",
+            schemars(required, schema_with = "crate::host_facts::nullable_text")
+        )]
+        text: Option<String>,
+        layout: DocumentLayout,
+    },
 }
 
 fn text(spelled: &Value, key: &str) -> Option<String> {
@@ -188,7 +276,7 @@ fn text(spelled: &Value, key: &str) -> Option<String> {
 
 impl Structure {
     /// The board document.
-    pub fn document(&self) -> Result<Document, Diagnostic> {
+    pub fn document(&self, frame: DocumentFrame, variable_presets: Vec<String>) -> Result<Document, Diagnostic> {
         let (facts, chart_queries) = self.facts_and_chart_queries()?;
         let public: BTreeMap<&str, &str> = self
             .index
@@ -201,7 +289,7 @@ impl Structure {
             .charts
             .iter()
             .filter_map(|(name, chart)| Some((name, chart.as_ref()?)))
-            .map(|(name, chart)| {
+            .map(|(name, chart)| -> Result<DocumentChart, Diagnostic> {
                 let id = public.get(name.as_str()).copied().unwrap_or(name.as_str());
                 let spelled = chart.spell();
                 let family = chart.family().to_string();
@@ -213,20 +301,24 @@ impl Structure {
                         name: (t.name != INLINE).then(|| t.name.clone()),
                         description: Some(t.header.description.clone()).filter(|d| !d.is_empty()),
                     });
-                DocumentChart {
+                let deps = self.deps.charts.get(name.as_str()).ok_or_else(|| diag::err_internal(format!("the chart {name} has no dependency entry")))?;
+                Ok(DocumentChart {
                     id: id.to_string(),
                     title: text(&spelled, "title").or_else(|| text(&spelled, "label")),
+                    subtitle: text(&spelled, "subtitle"),
+                    message: text(&spelled, "message"),
                     query: chart_queries.get(id).cloned(),
                     encoding: ENCODING
                         .iter()
                         .filter_map(|c| Some((c.to_string(), spelled.get(*c)?.clone())))
                         .filter(|(_, v)| !matches!(v, Value::Null) && v != &Value::from(""))
                         .collect(),
+                    variable_dependencies: deps.iter().cloned().collect(),
                     template,
                     family,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         let generated = self.generated_variables();
         let mut variables = Vec::new();
         for (name, var) in &body.variables {
@@ -242,6 +334,11 @@ impl Structure {
             variables.push(DocumentVariable {
                 name: name.clone(),
                 input: input.to_string(),
+                label: text(&var, "label"),
+                presets: var
+                    .get("presets")
+                    .and_then(Value::as_array)
+                    .map(|presets| presets.iter().filter_map(Value::as_str).map(String::from).collect()),
                 default: var.get("default").cloned().filter(|d| !d.is_null()),
                 options: var
                     .get("options")
@@ -261,6 +358,9 @@ impl Structure {
             title: self.index.facts.title.clone(),
             notes: self.index.facts.notes.clone(),
             tags: self.index.facts.tags.clone(),
+            text: text(&body.spell(), "text"),
+            theme: self.themes.last().cloned(),
+            frame,
             default_source: self.index.default_source.clone(),
             queries: facts
                 .queries
@@ -292,6 +392,7 @@ impl Structure {
                 .collect(),
             charts,
             variables,
+            variable_presets,
             layout,
         })
     }
@@ -306,6 +407,8 @@ impl Structure {
             out.push(DocumentVariable {
                 name: tabs.variable.clone(),
                 input: "select".to_string(),
+                label: None,
+                presets: None,
                 default: tabs.slugs.first().map(|s| Value::from(s.as_str())),
                 options: tabs.slugs.iter().map(|s| Value::from(s.as_str())).collect(),
             });
@@ -338,6 +441,8 @@ impl Structure {
         out.extend(details.into_iter().map(|(_, d)| DocumentVariable {
             name: d.variable.clone(),
             input: "checkbox".to_string(),
+            label: None,
+            presets: None,
             default: Some(Value::from(d.expanded)),
             options: Vec::new(),
         }));
@@ -375,17 +480,22 @@ impl Structure {
             LayoutAuthored::Tabs(tabs) => tabs
                 .values()
                 .enumerate()
-                .map(|(i, tab)| self.board_document(&tab.body.layout, &base.index(i), public))
+                .map(|(i, tab)| self.board_document(&tab.body.spell(), &tab.body.layout, &base.index(i), public))
                 .collect::<Result<_, _>>()?,
         };
         Ok(DocumentLayout {
             primitive: primitive.to_string(),
             items,
+            tabs: self.layout.tabs.get(pos).map(|tabs| DocumentTabs {
+                variable: tabs.variable.clone(),
+                slugs: tabs.slugs.clone(),
+            }),
         })
     }
 
     fn board_document(
         &self,
+        spelled: &Value,
         layout: &Option<LayoutAuthored>,
         pos: &ItemId,
         public: &BTreeMap<&str, &str>,
@@ -395,8 +505,22 @@ impl Structure {
             .board_ids
             .get(pos)
             .ok_or_else(|| diag::err_internal(format!("the board at {pos} has no board id")))?;
+        let imported = self.layout.imported_boards.iter().any(|board| {
+            pos.as_str()
+                .strip_prefix(board.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
+        let path = if imported {
+            None
+        } else {
+            let at = crate::board_warnings::authored(self.patch.body.layout.as_ref(), pos)?;
+            Some(diagnostic::dotted(&at.0))
+        };
         Ok(DocumentItem::Board {
             id: id.clone(),
+            path,
+            title: text(spelled, "title"),
+            text: text(spelled, "text"),
             layout: match layout {
                 Some(layout) => self.layout_document(layout, pos, public)?,
                 None => DocumentLayout::empty(),
@@ -426,7 +550,7 @@ impl Structure {
                 })
             }
             LayoutItemAuthored::Board(nested) => {
-                self.board_document(&nested.body.layout, pos, public)
+                self.board_document(&nested.body.spell(), &nested.body.layout, pos, public)
             }
             LayoutItemAuthored::InlineChart(_) => Err(diag::err_internal(format!(
                 "the chart written in place at {pos} was not hoisted"

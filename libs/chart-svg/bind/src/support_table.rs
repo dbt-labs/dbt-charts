@@ -915,7 +915,10 @@ fn column_numbers(rows: &[serde_json::Map<String, Value>], column: &str) -> Vec<
 }
 
 /// `reject_native`: a native formatter has no d3 spec a strip cell could print with.
-fn reject_native(format: ResolvedFormat, field_path: &str) -> Result<ResolvedFormat, Diagnostic> {
+pub(crate) fn reject_native(
+    format: ResolvedFormat,
+    field_path: &str,
+) -> Result<ResolvedFormat, Diagnostic> {
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
         return Err(diag::err_format_native_in_vega_slot(format.spec, field_path, crate::formats::non_native_names()));
     }
@@ -1174,7 +1177,23 @@ fn check_site(table: &SupportTableSpec, site: Site<'_>) -> Result<(), Diagnostic
 /// `query` the declared formats' home. `header_inks` is the ink each `source:` header takes from the layer mark that reads its
 /// column (`layers::series_header_inks`).
 #[allow(clippy::too_many_arguments)]
-pub fn bind(table: &SupportTableSpec, style: &SupportTableStyle, site: Site<'_>, rows: &[serde_json::Map<String, Value>], p: &Prelude<'_>, y: &[&str], header_inks: &IndexMap<String, String>, board: &Board, query: &QueryId, color_field: Option<&str>, x: &Scale, series: &[Series], order: SeriesOrder<'_>, color_title: Option<String>, row_keys: Option<&[Key]>) -> Result<SupportStrip, Diagnostic> {
+pub fn bind(
+    table: &SupportTableSpec,
+    style: &SupportTableStyle,
+    site: Site<'_>,
+    rows: &[serde_json::Map<String, Value>],
+    p: &Prelude<'_>,
+    y: &[&str],
+    header_inks: &IndexMap<String, String>,
+    board: &Board,
+    query: &QueryId,
+    color_field: Option<&str>,
+    x: &Scale,
+    series: &[Series],
+    order: SeriesOrder<'_>,
+    color_title: Option<String>,
+    row_keys: Option<&[Key]>,
+) -> Result<SupportStrip, Diagnostic> {
     check_site(table, site)?;
     let position = resolve_position(&style.position, site)?;
     // A dated band's key is its bucket's ISO start, which a row's own date may not be: its cells are read at the bucket.

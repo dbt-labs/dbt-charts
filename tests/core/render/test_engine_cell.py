@@ -307,7 +307,7 @@ def test_a_kpi_whose_scale_palette_the_engine_errors_on_is_that_charts_error_car
     """The engine answers these as production does (`Q-kpi-scale-error-card`): a refusal
     that is the chart's error card, never a fall back to `render_native`."""
     rendered = _render(_SCALED.replace("@SCALE@", scale), local_project)
-    assert cells == ["revenue"]
+    assert rendered.board_error is None
     assert [e.code for e in rendered.chart_errors] == ["ERR-ENGINE-REFUSED"]
 
 
@@ -737,6 +737,9 @@ style:
 """
 
 
+@pytest.mark.legacy_render(
+    reason="the Python sizing pass measures the card in the engine's cell"
+)
 @pytest.mark.parametrize(
     ("chart", "height"),
     [("", 94.0), ("    title: Words\n", 118.0)],
@@ -929,3 +932,15 @@ def test_a_file_source_failure_with_no_code_is_the_internal_codes_own_text() -> 
     assert error is not None and error.operation is None
     assert unwired_fields(error) is None
     assert "operation" not in failure_wire("q", error)
+
+
+def test_a_list_field_is_worded_as_the_engine_joins_it() -> None:
+    from dbt_charts.core.diagnostics.base import DbtChartsError
+
+    error = DbtChartsError.from_code(
+        codes_execute.ERR_DBT_MANIFEST_MISSING,
+        kind="ref()",
+        paths=["target/manifest.json"],
+    )
+    assert unwired_fields(error) is None
+    assert failure_wire("q", error)["fields"]["paths"] == ["target/manifest.json"]

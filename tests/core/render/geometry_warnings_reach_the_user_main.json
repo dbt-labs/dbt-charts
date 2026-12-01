@@ -1,0 +1,92 @@
+{
+  "a negative bubble size": [
+    {
+      "chart": "c",
+      "field": "profit",
+      "fields": {},
+      "fix": "Size by a magnitude instead of a signed value (e.g. `size: abs(profit)` in the query) and encode direction with a diverging `color:` instead.",
+      "message": "Point map 'c': 1 of 4 points have a negative 'profit' value and were not drawn; mark area cannot be negative.",
+      "path": "charts.c.size"
+    }
+  ],
+  "a point outside albersUsa": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Filter the data to the projection's region, or switch to a projection that covers the full data extent.",
+      "message": "Point map 'c': 1 of 4 points are outside the 'albersUsa' projection boundary and were dropped.",
+      "path": "charts.c.projection"
+    }
+  ],
+  "a table of 1001 rows": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Aggregate or limit the query to at most 1000 rows, or set `style.pagination.mode: pages`.",
+      "message": "Table 'c': 1001 rows is more than the 1000 a scrolling table draws, so it pages instead.",
+      "path": "charts.c.style.pagination"
+    }
+  ],
+  "a table of 3 rows": [],
+  "a title naming $K over a $K axis": [],
+  "a title naming $M over a $K axis": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Change the unit in the title or subtitle to the axis unit (`Pipeline by quarter, $K`), or drop it.",
+      "message": "Chart 'c': the value axis is in '$K', but the title or subtitle states '$M'.",
+      "path": "charts.c.title"
+    }
+  ],
+  "five crowded vertical rules": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Shorten the labels, move the rules apart, or drop the ones the chart can do without.",
+      "message": "Chart 'c': the rule labels are too crowded to write out, so every rule shows a circled number and a key under the plot lists the labels.",
+      "path": "charts.c.annotations"
+    }
+  ],
+  "long names on a 640px rail": [
+    {
+      "chart": "rail",
+      "field": null,
+      "fields": {},
+      "fix": "Shorten the color values, widen the chart, or set style.key.type: legend to keep the series names in the legend.",
+      "message": "Chart 'rail': 3 endpoint labels from 'color' were drawn without the final value, because the value and the name fit neither one line nor two in the rail: 'Connectors blocked this month A', 'Connectors blocked this month B', 'Connectors blocked this month C'.",
+      "path": "charts.rail.color"
+    }
+  ],
+  "series names crowd the overlay": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Set `key.direct.position: auto` to name the series beside the plot when they do not fit inside it, or widen the chart.",
+      "message": "Chart 'c': series names with no clear spot in the plot are drawn where they overlap the least: Region 0, Region 1, Region 2, Region 3, Region 5, Region 6, Region 7, Region 8, Region 9, Region 10.",
+      "path": "charts.c.style.key.direct.position"
+    }
+  ],
+  "six notes on one line": [
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Set `connector: line` so the note points at its anchor, or set `style.marks.text.position.edge` to keep the text on one side.",
+      "message": "Chart 'c': annotation 0's text moved to another side of its point to clear the chart, with no connector back to it.",
+      "path": "charts.c.annotations.0"
+    },
+    {
+      "chart": "c",
+      "field": null,
+      "fields": {},
+      "fix": "Set `connector: line` so the note points at its anchor, or set `style.marks.text.position.edge` to keep the text on one side.",
+      "message": "Chart 'c': annotation 1's text moved to another side of its point to clear the chart, with no connector back to it.",
+      "path": "charts.c.annotations.1"
+    }
+  ]
+}

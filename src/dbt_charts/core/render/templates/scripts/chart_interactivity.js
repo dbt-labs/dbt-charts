@@ -1680,6 +1680,73 @@
         return line;
     }
 
+    /*{# Where a drop line meets the floor at overlay x. A torn baseline is #}*/
+    /*{# paper whose edge wanders, and a gridline at this x stops on it, so a #}*/
+    /*{# drop does too. The path's x only grows along it, which lets a bisection #}*/
+    /*{# on length find the point at `x`; the hovered mark's own panel is the #}*/
+    /*{# only place its paper can be. Without paper the floor stands as given. #}*/
+    function floorAt(panel, overlay, x, floorY) {
+        const paper = panel.querySelector('path.torn-baseline');
+        if (!paper) return floorY;
+        const to = overlay.getScreenCTM();
+        const from = paper.getScreenCTM();
+        if (!to || !from) return floorY;
+        const m = to.inverse().multiply(from);
+        const at = function (length) {
+            const p = paper.getPointAtLength(length);
+            return new DOMPoint(p.x, p.y).matrixTransform(m);
+        };
+        let lo = 0;
+        let hi = paper.getTotalLength();
+        for (let i = 0; i < 32; i++) {
+            const mid = (lo + hi) / 2;
+            if (at(mid).x < x) lo = mid; else hi = mid;
+        }
+        return at(hi).y;
+    }
+
+    /*{# The y-axis a drop line runs to: the edge it stands on, or null when #}*/
+    /*{# the chart has none or several (dual axes), where no one edge is the #}*/
+    /*{# measure. #}*/
+    function yAxisEdge(chartEl, overlay) {
+        /*{# Stored renders without data-dct-role are English. #}*/
+        const yAxes = chartEl.querySelectorAll('.role-axis[data-dct-role="y-axis"] > g, .role-axis:not([data-dct-role])[aria-label^="Y-axis"] > g');
+        return yAxes.length === 1 ? localOriginIn(yAxes[0], overlay) : null;
+    }
+
+    /*{# One series: a color split or stacked area draws one mark group per #}*/
+    /*{# series inside each layer, so a layer holding two groups is several #}*/
+    /*{# series, whatever points sit at the hovered x. A `layers:` overlay or a #}*/
+    /*{# bar combo adds a series in a layer of its own, which shows as hover #}*/
+    /*{# points in more than one layer, or as bar marks. #}*/
+    let singleSeriesCharts = new WeakMap();
+    function isSingleSeries(chartEl) {
+        if (!singleSeriesCharts.has(chartEl)) singleSeriesCharts.set(chartEl, readSingleSeries(chartEl));
+        return singleSeriesCharts.get(chartEl);
+    }
+
+    function readSingleSeries(chartEl) {
+        const layerOf = function (group) { return (group.getAttribute('class').match(/\blayer_\d+_marks\b/) || [''])[0]; };
+        const perLayer = new Map();
+        chartEl.querySelectorAll('.mark-line, .mark-area').forEach(function (group) {
+            const layer = layerOf(group);
+            perLayer.set(layer, (perLayer.get(layer) || 0) + 1);
+        });
+        /*{# A point layer drawn on the line's own values (a dot on every #}*/
+        /*{# datum) is the same series; a layer with values of its own is not. #}*/
+        const pointLayers = new Map();
+        chartEl.querySelectorAll('[data-dct-role="point"], [aria-roledescription="point"]').forEach(function (point) {
+            const layer = layerOf(point.closest('.mark-symbol'));
+            const at = localOriginIn(point, chartEl);
+            if (!pointLayers.has(layer)) pointLayers.set(layer, []);
+            pointLayers.get(layer).push(at ? Math.round(at.x) + ',' + Math.round(at.y) : '');
+        });
+        const positions = Array.from(pointLayers.values(), function (spots) { return spots.sort().join(' '); });
+        return Array.from(perLayer.values()).every(function (count) { return count === 1; })
+            && positions.every(function (spots) { return spots === positions[0]; })
+            && !chartEl.querySelector('.mark-rect.role-mark');
+    }
+
     /*{# Line/area: a dot on each datum the tooltip is describing, plus one #}*/
     /*{# drop line at that x from the topmost of them down to the axis. #}*/
     /*{# Hovering a bar keeps the dots and skips the drop line: the bar #}*/
@@ -1744,7 +1811,13 @@
         if (withDropLine && baselineY !== null) {
             let top = spots[0].y;
             spots.forEach(function (spot) { if (spot.y < top) top = spot.y; });
-            overlay.appendChild(dropLine(anchor.x, top, anchor.x, baselineY, dropLineColor));
+            const floorY = floorAt(panelScope(hovered, chartEl), overlay, anchor.x, baselineY);
+            overlay.appendChild(dropLine(anchor.x, top, anchor.x, floorY, dropLineColor));
+        }
+        /*{# A lone series is measured against its y-axis as a scatter point is. #}*/
+        if (withDropLine && !chartEl.querySelector('.role-scope.cell') && isSingleSeries(chartEl)) {
+            const edge = yAxisEdge(chartEl, overlay);
+            if (edge) overlay.appendChild(dropLine(spots[0].x, spots[0].y, edge.x, spots[0].y, dropLineColor));
         }
 
         spots.forEach(function (spot) {
@@ -1788,10 +1861,8 @@
         };
         const xAxis = panelXAxis(point, chartEl);
         const base = xAxis && localOriginIn(xAxis, overlay);
-        if (base) line(at.x, base.y);
-        /*{# Stored renders without data-dct-role are English. #}*/
-        const yAxes = chartEl.querySelectorAll('.role-axis[data-dct-role="y-axis"] > g, .role-axis:not([data-dct-role])[aria-label^="Y-axis"] > g');
-        const edge = yAxes.length === 1 && localOriginIn(yAxes[0], overlay);
+        if (base) line(at.x, floorAt(panelScope(point, chartEl), overlay, at.x, base.y));
+        const edge = yAxisEdge(chartEl, overlay);
         if (edge) line(edge.x, at.y);
         const box = point.getBBox();
         overlay.appendChild(svgNode('circle', {
@@ -1858,13 +1929,15 @@
         /*{# to the axis it is measured against. A scatter point is already a #}*/
         /*{# free position, so it only needs to be picked out. #}*/
         const hoveredPoint = resolveSymbolMark(mark, chartEl);
-        if (isConnectedChart(chartEl)) {
+        /*{# Structural, not isConnectedChart(): a bar chart's line layer is #}*/
+        /*{# still a connected series, so its datum gets the dot and drop. #}*/
+        if (chartEl.getAttribute('data-chart-type') !== 'scatter' && chartEl.querySelector('.mark-line, .mark-area')) {
             /*{# Anchor on a point, never on the hovered mark when that is a bar: #}*/
             /*{# a bar path's own origin is its top-left corner, so anchoring #}*/
             /*{# there would put the drop line on the bar's edge and paint it the #}*/
             /*{# bar's color rather than the marked series'. Anchored on the #}*/
             /*{# point it lands on the band's center, which is the bar's center. #}*/
-            drawDatumMarkers(overlay, chartEl, points, hoveredPoint || points[0], !isRecedableMark(mark));
+            drawDatumMarkers(overlay, chartEl, points, hoveredPoint || points[0], isSymbolMark(mark) || !isRecedableMark(mark));
         } else if (hoveredPoint) {
             drawDropLines(overlay, chartEl, hoveredPoint);
             drawPointRing(overlay, hoveredPoint);
@@ -3205,6 +3278,7 @@
         mount: function (root) {
             markIndexes = new WeakMap();
             connectedCharts = new WeakMap();
+            singleSeriesCharts = new WeakMap();
             const scope = root || document;
             const boards = scope.matches && scope.matches('svg') ? [scope] : [];
             scope.querySelectorAll('svg').forEach(function (svg) { boards.push(svg); });

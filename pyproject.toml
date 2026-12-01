@@ -158,7 +158,9 @@ dependencies = [
     "nh3>=0.3.3",
     # 1.0.594 is the first dbt-protos release carrying events/charts.proto.
     "dbt-protos>=1.0.594",
-    "dbtlabs-vortex>=0.2.0",
+    # 0.3.0 is the first release without the PyPI `uuid` dependency, a Python 2
+    # module that shadows the stdlib `uuid`.
+    "dbtlabs-vortex>=0.3.0",
 ]
 
 [project.urls]

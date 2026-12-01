@@ -24,7 +24,6 @@ from dbt_charts.core.compile.template.daterange import (
 )
 from dbt_charts.core.render.board_variables import daterange_presets
 from dbt_charts.core.render.controls import compact_preset_label, interactive_controls
-from dbt_charts.core.render.variables_buttons_overflow import collect_buttons_overflows
 from dbt_charts.core.render.variables_layout import (
     WRAP_EPSILON,
     lay_out_variables,
@@ -213,29 +212,20 @@ def test_the_control_reserves_the_buttons_full_width_when_a_value_is_shown() -> 
     assert sum(box.segment_rows[0]) <= box.width - box.label_width
 
 
-def test_a_buttons_wider_than_its_slot_draws_the_menu_and_reports_it() -> None:
-    with collect_buttons_overflows() as overflows:
-        svg = _draw({"group_by": _radio()}, width=120.0)
+def test_a_buttons_wider_than_its_slot_draws_the_menu() -> None:
+    svg = _draw({"group_by": _radio()}, width=120.0)
 
     assert _segments(svg) == []
     group = next(
         e for e in _tree(svg).iter() if e.get("data-dbt-variable") == "group_by"
     )
     assert group.get("data-dbt-form") is None
-    assert [o.variable for o in overflows] == ["group_by"]
 
 
 def test_the_overflow_warning_names_the_wrap_key() -> None:
     from dbt_charts.core.diagnostics import WARN_VARIABLE_BUTTONS_OVERFLOW
 
     assert "style.variables.overflow" in WARN_VARIABLE_BUTTONS_OVERFLOW.fix_template
-
-
-def test_a_buttons_that_fits_reports_nothing() -> None:
-    with collect_buttons_overflows() as overflows:
-        _draw({"group_by": _radio()}, width=1000.0)
-
-    assert overflows == []
 
 
 def test_wrap_lets_the_buttons_flow_onto_further_rows() -> None:
@@ -251,15 +241,6 @@ def test_wrap_lets_the_buttons_flow_onto_further_rows() -> None:
     assert box.width <= 200.0 + WRAP_EPSILON
     assert all(len(row) > 0 for row in box.segment_rows)
     assert not box.overflowed
-
-
-def test_wrap_reports_no_overflow() -> None:
-    style = resolve_style(get_theme_style())
-    wrapped = style.variables.model_copy(update={"overflow": "wrap"})
-    with collect_buttons_overflows() as overflows:
-        _draw({"g": _radio()}, width=200.0, resolved=_with(style, wrapped))
-
-    assert overflows == []
 
 
 def _with(resolved, variables):

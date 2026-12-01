@@ -137,7 +137,7 @@ def test_unresolvable_dialect_stays_silent() -> None:
 
 
 def test_parse_warning_does_not_drag_in_the_relationship_gated_warnings() -> None:
-    """`validate_compiled_queries` also emits WARN-MISSING-JOIN-PREDICATE and
+    """The engine's query lints also emit WARN-MISSING-JOIN-PREDICATE and
     WARN-REAGGREGATION. Turning them on at compile time is a separate product
     call with its own noise budget."""
     sql = (

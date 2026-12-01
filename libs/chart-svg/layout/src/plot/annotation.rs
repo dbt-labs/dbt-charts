@@ -16,7 +16,7 @@ pub use spot::intersection;
 mod text;
 
 pub use axis_map::{AxisMap, Site};
-pub use baked::{background, foreground, name_obstacles as baked_name_obstacles, over_bars, over_points, overhang, text_reach, Maps, XMap};
+pub use baked::{background, foreground, name_obstacles as baked_name_obstacles, over_bars, over_points, overhang, overlay_x_at, text_reach, Maps, XMap, YMap};
 pub use model::{Annotation, Plane, YAxis};
 
 use diagnostic::{diag, Diagnostic};

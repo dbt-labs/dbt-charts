@@ -104,10 +104,14 @@ pub struct ClockAnchor {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(requires(order, when(is_in(kind, "polynomial")),
+    constraint(requires(
+        order,
+        when(is_in(kind, "polynomial")),
         message = "A polynomial fit takes an order."
     )),
-    constraint(forbids(order, when(not_in(kind, "polynomial")),
+    constraint(forbids(
+        order,
+        when(not_in(kind, "polynomial")),
         message = "Only a polynomial fit takes an order."
     )),
     constraint(range(order, ge = 2))
@@ -179,7 +183,10 @@ pub(crate) fn mapping(node: &Node, fields: Vec<(&str, Value)>) -> Node {
 pub(crate) const AGGREGATE_FUNCTIONS: &str = "min(), max(), avg(), median(), percentile(<0-100>)";
 
 /// The aggregate `name(arg)` names, as its mapping form; `Ok(None)` when it names none.
-pub(crate) fn aggregate_named(name: &str, arg: &str) -> Result<Option<Vec<(&'static str, Value)>>, String> {
+pub(crate) fn aggregate_named(
+    name: &str,
+    arg: &str,
+) -> Result<Option<Vec<(&'static str, Value)>>, String> {
     let name_value = Value::Str(name.to_string());
     Ok(match name {
         "min" | "max" | "avg" | "median" if arg.is_empty() => Some(vec![("fn", name_value)]),
@@ -336,7 +343,10 @@ impl ReadScalar for AnchorScalar {
                     match satisfied(c, &Doc(&json)) {
                         Ok(ok) => holds &= ok,
                         Err(e) => {
-                            cx.invalid(node.span, format!("an anchor rule cannot be read: {}", e.0));
+                            cx.invalid(
+                                node.span,
+                                format!("an anchor rule cannot be read: {}", e.0),
+                            );
                             return None;
                         }
                     }
@@ -386,9 +396,7 @@ union_leaf!(
 
 /// A span on one axis; a missing bound runs to the axis edge.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(at_least_one_of(from, to,
-        message = "A range needs from or to."
-    )))]
+#[model(constraint(at_least_one_of(from, to, message = "A range needs from or to.")))]
 pub struct AnchorRange {
     /// Where the span starts.
     #[model(absent = "the span runs from the axis edge")]
@@ -604,9 +612,7 @@ pub struct AnnotationBase {
 
 /// A line across the plot at one value, or a segment of it.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(at_least_one_of(x, y,
-        message = "A {type} needs an x or y anchor."
-    )))]
+#[model(constraint(at_least_one_of(x, y, message = "A {type} needs an x or y anchor.")))]
 pub struct RuleAnnotation {
     #[flatten]
     pub base: AnnotationBase,
@@ -623,9 +629,7 @@ pub struct RuleAnnotation {
 
 /// A shaded region over a range or a category.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(at_least_one_of(x, y,
-        message = "A {type} needs an x or y anchor."
-    )))]
+#[model(constraint(at_least_one_of(x, y, message = "A {type} needs an x or y anchor.")))]
 pub struct BandAnnotation {
     #[flatten]
     pub base: AnnotationBase,
@@ -647,13 +651,19 @@ pub struct BandAnnotation {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(requires(y, when(set(x), not_call(x, "min", "max")),
+    constraint(requires(
+        y,
+        when(set(x), not_call(x, "min", "max")),
         message = "A note takes both x and y, or neither; only min() and max() can derive the other coordinate."
     )),
-    constraint(requires(x, when(set(y), not_call(y, "min", "max")),
+    constraint(requires(
+        x,
+        when(set(y), not_call(y, "min", "max")),
         message = "A note takes both x and y, or neither; only min() and max() can derive the other coordinate."
     )),
-    constraint(forbids(enclose, when(is_in(x, null), is_in(y, null)),
+    constraint(forbids(
+        enclose,
+        when(is_in(x, null), is_in(y, null)),
         message = "A note with no anchor takes no enclose."
     )),
     constraint(forbids(
@@ -666,10 +676,14 @@ pub struct BandAnnotation {
         when(is_in(enclose, "rect"), is_in(connector, null)),
         message = "A note boxed with enclose: rect is centered on its anchor, so style.marks.text.position does not apply; add a connector to place the box."
     )),
-    constraint(forbids("style.marks.text.max_width", when(set(x)),
+    constraint(forbids(
+        "style.marks.text.max_width",
+        when(set(x)),
         message = "style.marks.text.max_width wraps only a note with no anchor or a trend; a note anchored at a point does not wrap."
     )),
-    constraint(forbids("style.marks.text.max_width", when(set(y)),
+    constraint(forbids(
+        "style.marks.text.max_width",
+        when(set(y)),
         message = "style.marks.text.max_width wraps only a note with no anchor or a trend; a note anchored at a point does not wrap."
     ))
 )]

@@ -1,8 +1,10 @@
 //! Inherit as straight-line code (spec § 10, D-12). [`emit`] reads the field
-//! tables below a root model and writes one function that fills every unset
-//! leaf of the root's patch from its parent, parents first. The output is
-//! committed and drift-tested; the compiler type-checks every link, so a link
-//! between leaves of different types does not build. There is no runtime graph.
+//! tables below a root model and writes the link table: one closure per link
+//! that fills an unset leaf of the root's patch from its parent, parents first.
+//! The output is committed and drift-tested; the compiler type-checks every
+//! link, so a link between leaves of different types does not build. A node is
+//! data: its authored path and its field indices, which the per-model path ops
+//! the `Model` derive writes (`Leaf::copy_at`, `unset_at`, `rebuild_at`) follow.
 //!
 //! Inputs, per field of a model reachable from the root:
 //! - `inherit = "path"`: an unset leaf takes `path`.
@@ -30,6 +32,29 @@
 use crate::{Engine, Field, ModelInfo, ModelKind, Tri, TypeExpr};
 use indexmap::{IndexMap, IndexSet};
 use std::fmt::Write;
+
+/// A font slot that names a registry font takes the fields the entry sets under its own, and drops
+/// the name; an unknown name is refused. One expansion per slot in the emitted `expand`.
+const EXPAND_FONT: &str = r#"macro_rules! expand_font {
+    ($fonts:ident, $refused:ident, $at:expr, $p:literal, [$($f:ident),*]) => {
+        let named = if let ::model_core::Tri::Value(n) = &$at.extends { Some(n.clone()) } else { None };
+        if let Some(name) = named {
+            match $fonts.get(&name) {
+                Some(reg) => {
+                    $at.extends = ::model_core::Tri::Unset;
+                    $(if let Err(why) = ::model_core::FillTry::fill_try(&mut $at.$f, &reg.$f) { $refused.push(::model_core::Refused::other(concat!($p, ".", stringify!($f)), why)); })*
+                }
+                None => {
+                    let mut known = $fonts.keys().cloned().collect::<Vec<_>>();
+                    known.sort();
+                    let known = known.join(", ");
+                    $refused.push(::model_core::Refused::other($p, format!(concat!("Unknown font '{}' at style.", $p, ". Known fonts: {}."), name, known)));
+                }
+            }
+        }
+    };
+}
+"#;
 
 /// How many color sites one emitted `resolve_colors_<n>` holds.
 const COLOR_SITES_PER_FN: usize = 64;
@@ -439,31 +464,16 @@ impl std::error::Error for InheritError {}
 #[derive(Debug, Clone)]
 struct Step {
     field: String,
+    /// The field's position in its model: what the derived path ops (`Leaf::copy_at`) read.
+    index: u16,
     tri: bool,
     /// A map of models: the walk goes through every value.
     map: bool,
-    /// A map whose values are lists of models (`style.conditional`'s rules per column): the walk
-    /// goes through every item of every value.
+    /// A list of models (a table column's `conditional` rules), or with `map` a map whose values are
+    /// lists of models (`style.conditional`'s rules per column): the walk goes through every item.
     list: bool,
     /// The authored path up to and including this step.
     logical: String,
-}
-
-/// How a node's value is built into the total.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
-    /// A leaf or a model: `Build`.
-    Plain,
-    /// An `Option<T>` with `absent`, a leaf or a model.
-    Nullable,
-    /// A `Patch<_>` slot.
-    Slot,
-    /// An `Option<Patch<_>>` slot with `absent`: unset and `null` rebuild to `None`.
-    OptionalSlot,
-    /// An `Option<leaf>` with `omit`: unset rebuilds to `None`.
-    Omitted,
-    /// A map or list with `default_empty`: unset rebuilds empty.
-    Defaulted,
 }
 
 #[derive(Debug, Clone)]
@@ -471,7 +481,6 @@ struct Node {
     access: Vec<Step>,
     /// An absent nested model: a `Tri` holding a patch.
     container: bool,
-    kind: Kind,
     /// A model that is not absent: its leaves are the nodes that change.
     is_struct: bool,
     /// The leaf's `fill` literal: what a total value holds where nothing set it.
@@ -687,6 +696,14 @@ fn has_field(info: &'static ModelInfo, name: &str) -> bool {
         })
 }
 
+fn index(k: usize) -> u16 {
+    u16::try_from(k).unwrap_or(u16::MAX)
+}
+
+fn index_of(info: &ModelInfo, name: &str) -> u16 {
+    index(info.fields.iter().position(|f| f.name == name).unwrap_or(usize::MAX))
+}
+
 fn dotted(p: &[String]) -> String {
     p.join(".")
 }
@@ -713,6 +730,7 @@ fn font_walk(
     if has("family") && has("weight") {
         let mut at = access.clone();
         at.push(Step {
+            index: index_of(info, "family"),
             field: "family".to_string(),
             tri: false,
             map: false,
@@ -742,7 +760,7 @@ fn font_walk(
             });
         }
     }
-    for f in info.fields {
+    for (k, f) in info.fields.iter().enumerate() {
         let patch = matches!(
             f.ty,
             TypeExpr::Patch(_) | TypeExpr::Option(TypeExpr::Patch(_))
@@ -765,6 +783,7 @@ fn font_walk(
         {
             let mut at = access.clone();
             at.push(Step {
+                index: index(k),
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
@@ -784,6 +803,7 @@ fn font_walk(
             if access.iter().any(|s| s.map) {
                 let mut at = access.clone();
                 at.push(Step {
+                    index: index(k),
                     field: f.name.to_string(),
                     tri: false,
                     map: false,
@@ -797,13 +817,17 @@ fn font_walk(
                     value,
                 });
                 logical.pop();
-                continue;
+                // A list of models still holds color leaves below its fill (a table column's `conditional` rules).
+                if !matches!(ty, TypeExpr::List(TypeExpr::Ref(_, entry)) if entry().kind == ModelKind::Struct) {
+                    continue;
+                }
             }
         }
         let color_map = matches!(ty, TypeExpr::Map(inner) if is_color_leaf(inner));
         if is_color_leaf(f.ty) || color_map || is_block_leaf(f.ty) {
             let mut at = access.clone();
             at.push(Step {
+                index: index(k),
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
@@ -827,6 +851,7 @@ fn font_walk(
         if is_text_leaf(f.ty) && !access.iter().any(|s| s.map || s.list) {
             let mut at = access.clone();
             at.push(Step {
+                index: index(k),
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
@@ -857,6 +882,7 @@ fn font_walk(
                 let slots_before = plan.font_slots.len();
                 logical.push(format!("{}.*", f.name));
                 access.push(Step {
+                    index: index(k),
                     field: f.name.to_string(),
                     tri: false,
                     map: true,
@@ -880,9 +906,28 @@ fn font_walk(
             if entry.kind == ModelKind::Struct {
                 logical.push(format!("{}.*.*", f.name));
                 access.push(Step {
+                    index: index(k),
                     field: f.name.to_string(),
                     tri: false,
                     map: true,
+                    list: true,
+                    logical: dotted(logical),
+                });
+                font_walk(entry, logical, access, opaque, seen, plan);
+                access.pop();
+                logical.pop();
+            }
+            continue;
+        }
+        if let TypeExpr::List(TypeExpr::Ref(_, entry)) = ty {
+            let entry = entry();
+            if entry.kind == ModelKind::Struct {
+                logical.push(format!("{}.*", f.name));
+                access.push(Step {
+                    index: index(k),
+                    field: f.name.to_string(),
+                    tri: false,
+                    map: false,
                     list: true,
                     logical: dotted(logical),
                 });
@@ -901,6 +946,7 @@ fn font_walk(
         }
         if f.attrs.flatten {
             access.push(Step {
+                index: index(k),
                 field: f.name.to_string(),
                 tri: false,
                 map: false,
@@ -911,6 +957,7 @@ fn font_walk(
         } else {
             logical.push(f.name.to_string());
             access.push(Step {
+                index: index(k),
                 field: f.name.to_string(),
                 tri,
                 map: false,
@@ -939,11 +986,12 @@ fn walk(
         return;
     }
     seen.push(info.name);
-    for f in info.fields {
+    for (k, f) in info.fields.iter().enumerate() {
         let nested = model_of(f);
         if f.attrs.flatten {
             if let Some((inner, _)) = nested {
                 access.push(Step {
+                    index: index(k),
                     field: f.name.to_string(),
                     tri: false,
                     map: false,
@@ -958,20 +1006,13 @@ fn walk(
         logical.push(f.name.to_string());
         let here = dotted(logical);
         access.push(Step {
+            index: index(k),
             field: f.name.to_string(),
             tri: nested.is_some_and(|n| n.1),
             map: false,
             list: false,
             logical: here.clone(),
         });
-        let kind = match f.ty {
-            TypeExpr::Patch(_) => Kind::Slot,
-            TypeExpr::Option(TypeExpr::Patch(_)) if f.attrs.absent.is_some() => Kind::OptionalSlot,
-            TypeExpr::Option(_) if f.attrs.absent.is_some() => Kind::Nullable,
-            TypeExpr::Option(_) if f.attrs.omit.is_some() => Kind::Omitted,
-            _ if f.attrs.default_empty => Kind::Defaulted,
-            _ => Kind::Plain,
-        };
         let nodes = if ctx.patch {
             &mut plan.patch_nodes
         } else {
@@ -982,7 +1023,6 @@ fn walk(
             Node {
                 access: access.clone(),
                 container: nested.is_some_and(|n| n.1),
-                kind,
                 is_struct: nested.is_some_and(|n| !n.1),
                 fill: f.attrs.fill_value,
                 gates: plan.gates.clone(),
@@ -1127,6 +1167,11 @@ fn access(
             let items = if s.list { ".flatten().flatten()" } else { "" };
             opens.push(format!("for {var} in {expr}.{values}(){items} {{"));
             expr = var;
+        } else if s.list {
+            let var = format!("{tag}{}", opens.len());
+            let iter = if mutable { "iter_mut" } else { "iter" };
+            opens.push(format!("for {var} in {expr}.{iter}().flatten() {{"));
+            expr = var;
         } else if s.tri && !(i == last && own_container) {
             let var = format!("{tag}{}", opens.len());
             opens.push(format!(
@@ -1158,6 +1203,12 @@ fn keyed_access(root: &str, steps: &[Step], opens: &mut Vec<String>, keys: &mut 
                 opens.push(format!("for ({key}, {var}) in {expr}.iter_mut() {{"));
                 keys.push(key);
             }
+            expr = var;
+        } else if s.list {
+            let n = opens.len();
+            let (index, var) = (format!("i{n}"), format!("c{n}"));
+            opens.push(format!("for ({index}, {var}) in {expr}.iter_mut().flatten().enumerate() {{"));
+            keys.push(index);
             expr = var;
         } else if s.tri && i != last {
             let var = format!("c{}", opens.len());
@@ -1414,12 +1465,11 @@ pub fn emit(
     } else {
         "{FillFrom, FillTry}"
     };
-    let _ = writeln!(out, "use ::model_core::{import};\n");
-    // One function per link, so the stack a call needs does not grow with the style tree: a
-    // single function holding every link's bindings outgrows a thread's stack in a debug build.
-    let mut calls = String::new();
+    let _ = writeln!(out, "use ::model_core::{import};\nuse ::model_core::cascade::NONE;\n");
+    // One closure per link (a row of `LINKS`), so the stack a call needs does not grow with the style
+    // tree: a single function holding every link's bindings outgrows a thread's stack in a debug build.
     let mut links = Vec::new();
-    for (n, to) in order(&plan)?.into_iter().enumerate() {
+    for to in order(&plan)? {
         let (Some(from), Some(t)) = (plan.graph.get(&to), plan.patch_nodes.get(&to).or_else(|| nodes.get(&to))) else {
             continue;
         };
@@ -1428,71 +1478,38 @@ pub fn emit(
         let target = access("style", &t.access, t.container, true, "t", &mut opens);
         let source = access("style", &s.access, s.container, false, "s", &mut opens);
         let fallible = convert.iter().any(|(t, _)| *t == to);
-        let refused = if fallible { "refused" } else { "_refused" };
-        let _ = writeln!(
-            out,
-            "// {to} <- {from}\n#[rustfmt::skip]\nfn link_{n}(style: &mut {patch_ty}, {refused}: &mut Vec<::model_core::Refused>) {{"
-        );
-        for (i, o) in opens.iter().enumerate() {
-            let _ = writeln!(out, "{}{o}", "    ".repeat(i + 1));
-        }
-        let pad = "    ".repeat(opens.len() + 1);
+        let mut body = opens.join(" ");
         for g in &t.gates {
             let mut unused = Vec::new();
             let gate = access("style", g, false, false, "t", &mut unused);
-            let _ = writeln!(out, "{pad}if ::model_core::Empty::is_empty(&{gate}) {{ return; }}");
+            let _ = write!(body, " if ::model_core::Empty::is_empty(&{gate}) {{ return; }}");
         }
-        if fallible {
-            let _ = writeln!(
-                out,
-                "{pad}if let Err(why) = {target}.fill_try(&{source}) {{ refused.push(::model_core::Refused::other(\"{to}\", why)); }}"
-            );
+        let run = if fallible {
+            format!(" if let Err(why) = {target}.fill_try(&{source}) {{ refused.push(::model_core::Refused::other(\"{to}\", why)); }}")
         } else {
-            let _ = writeln!(out, "{pad}{target}.fill_from(&{source});");
-        }
-        for i in (0..opens.len()).rev() {
-            let _ = writeln!(out, "{}}}", "    ".repeat(i + 1));
-        }
-        let _ = writeln!(out, "}}\n");
-        let _ = writeln!(calls, "    link_{n}(style, &mut refused);");
-        links.push((from.clone(), to.clone(), n));
+            format!(" {target}.fill_from(&{source});")
+        };
+        body.push_str(&run);
+        body.push_str(&" }".repeat(opens.len()));
+        let refused = if fallible { "refused" } else { "_" };
+        links.push((from.clone(), to.clone(), format!("|style, {refused}| {{ {} }}", body.trim())));
     }
     // Named fonts: the registry folds its own `extends` chain, then each slot that names a font
     // takes the fields the entry sets under its own. Runs on the folded patch before the inherit.
     // One closure per slot, in `expand`, over a snapshot of the folded registry: a slot inside a map
     // of models is expanded value by value.
     let mut expands = String::new();
-    for (i, slot) in plan.font_slots.iter().enumerate() {
+    for slot in &plan.font_slots {
         let mut write = Vec::new();
         let at = access("style", &slot.access, false, true, "t", &mut write);
         let p = below(root.name, &slot.path);
+        let fields = slot.fields.iter().map(|f| ident(f)).collect::<Vec<_>>().join(", ");
         let _ = writeln!(
             expands,
-            "    let expand_{i} = |style: &mut {patch_ty}, refused: &mut Vec<::model_core::Refused>| {{"
+            "    (|style: &mut {patch_ty}, refused: &mut Vec<::model_core::Refused>| {{ {}expand_font!(fonts, refused, {at}, \"{p}\", [{fields}]);{} }})(style, &mut refused);",
+            write.iter().map(|o| format!("{o} ")).collect::<String>(),
+            " }".repeat(write.len())
         );
-        for (j, o) in write.iter().enumerate() {
-            let _ = writeln!(expands, "{}{o}", "        ".repeat(j + 1));
-        }
-        let pad = "        ".repeat(write.len() + 1);
-        let _ = writeln!(
-            expands,
-            "{pad}let named = if let ::model_core::Tri::Value(n) = &{at}.extends {{ Some(n.clone()) }} else {{ None }};\n{pad}if let Some(name) = named {{\n{pad}    match fonts.get(&name) {{\n{pad}        Some(reg) => {{\n{pad}            {at}.extends = ::model_core::Tri::Unset;"
-        );
-        for f in &slot.fields {
-            let f = ident(f);
-            let _ = writeln!(
-                expands,
-                "{pad}            if let Err(why) = ::model_core::FillTry::fill_try(&mut {at}.{f}, &reg.{f}) {{ refused.push(::model_core::Refused::other(\"{p}.{f}\", why)); }}"
-            );
-        }
-        let _ = writeln!(
-            expands,
-            "{pad}        }}\n{pad}        None => {{\n{pad}            let mut known = fonts.keys().cloned().collect::<Vec<_>>();\n{pad}            known.sort();\n{pad}            let known = known.join(\", \");\n{pad}            refused.push(::model_core::Refused::other(\"{p}\", format!(\"Unknown font '{{name}}' at style.{p}. Known fonts: {{known}}.\")));\n{pad}        }}\n{pad}    }}\n{pad}}}"
-        );
-        for j in (0..write.len()).rev() {
-            let _ = writeln!(expands, "{}}}", "        ".repeat(j + 1));
-        }
-        let _ = writeln!(expands, "    }};\n    expand_{i}(style, &mut refused);");
     }
     if !expands.is_empty() {
         expands.insert_str(0, "    let fonts = style.fonts.clone();\n");
@@ -1542,19 +1559,8 @@ pub fn emit(
                 } else {
                     format!("{hook}::resolve(&ctx, s)")
                 };
-                let _ = writeln!(body, "    if under.is_empty() || {p:?}.starts_with(under) {{");
-                for (j, o) in opens.iter().enumerate() {
-                    let _ = writeln!(body, "{}{o}", "        ".repeat(j + 1));
-                }
-                let pad = "        ".repeat(opens.len() + 1);
-                let _ = writeln!(
-                    body,
-                    "{pad}if let Err(why) = ::model_core::{tr}::{method}(&mut {at}, &mut |s| {call}) {{ refused.push(::model_core::Refused::color({path}, why)); }}"
-                );
-                for j in (0..opens.len()).rev() {
-                    let _ = writeln!(body, "{}}}", "        ".repeat(j + 1));
-                }
-                let _ = writeln!(body, "    }}");
+                let run = format!("if let Err(why) = ::model_core::{tr}::{method}(&mut {at}, &mut |s| {call}) {{ refused.push(::model_core::Refused::color({path}, why)); }}");
+                let _ = writeln!(body, "{}", site_line(&p, &opens, &run));
             }
             for site in &plan.palette_sites {
                 let mut opens = Vec::new();
@@ -1565,29 +1571,12 @@ pub fn emit(
                 } else {
                     "palette_leaf"
                 };
-                let _ = writeln!(body, "    if under.is_empty() || {p:?}.starts_with(under) {{");
-                for (j, o) in opens.iter().enumerate() {
-                    let _ = writeln!(body, "{}{o}", "        ".repeat(j + 1));
-                }
-                let pad = "        ".repeat(opens.len() + 1);
-                let _ = writeln!(
-                    body,
-                    "{pad}if let Err(why) = {hook}::{leaf}(&ctx, &mut {at}) {{ refused.push(::model_core::Refused::other(\"{p}\", why)); }}"
-                );
-                for j in (0..opens.len()).rev() {
-                    let _ = writeln!(body, "{}}}", "        ".repeat(j + 1));
-                }
-                let _ = writeln!(body, "    }}");
+                let run = format!("if let Err(why) = {hook}::{leaf}(&ctx, &mut {at}) {{ refused.push(::model_core::Refused::other(\"{p}\", why)); }}");
+                let _ = writeln!(body, "{}", site_line(&p, &opens, &run));
             }
-            // Each site opens with its path test at the block's first column; a function holds a run of
-            // them, so no one frame grows with the model (a debug build gives every closure its slot).
-            let mut sites: Vec<String> = Vec::new();
-            for line in body.lines() {
-                match sites.last_mut() {
-                    Some(site) if !line.starts_with("    if under.is_empty() || ") => site.push_str(&format!("{line}\n")),
-                    _ => sites.push(format!("{line}\n")),
-                }
-            }
+            // One line per site; a function holds a run of them, so no one frame grows with the model
+            // (a debug build gives every closure its slot).
+            let sites: Vec<String> = body.lines().map(|line| format!("{line}\n")).collect();
             let mut calls = String::new();
             for (i, run) in sites.chunks(COLOR_SITES_PER_FN).enumerate() {
                 let run: String = run.concat();
@@ -1628,6 +1617,9 @@ pub fn emit(
         opaque.len(),
         opaque.join(", ")
     );
+    if !expands.is_empty() {
+        let _ = writeln!(out, "{EXPAND_FONT}");
+    }
     if expands.is_empty() && registry.is_empty() {
         let _ = writeln!(
             out,
@@ -1649,19 +1641,12 @@ pub fn emit(
             let at = keyed_access("style", &site.access, &mut opens, &mut keys);
             let p = below(root.name, &site.path);
             let path = format!("format!(\"{}\"{})", p.replace('*', "{}"), keys.iter().map(|k| format!(", {k}")).collect::<String>());
-            let _ = writeln!(families, "    {{");
-            for (j, o) in opens.iter().enumerate() {
-                let _ = writeln!(families, "{}{o}", "        ".repeat(j + 1));
-            }
-            let pad = "        ".repeat(opens.len() + 1);
             let _ = writeln!(
                 families,
-                "{pad}if let Err(why) = ::model_core::TokenSlot::resolve_tokens(&mut {at}, &mut |s| Ok({hook}::family(&ctx, s))) {{ refused.push(::model_core::Refused::other({path}, why.reason)); }}"
+                "    {}if let Err(why) = ::model_core::TokenSlot::resolve_tokens(&mut {at}, &mut |s| Ok({hook}::family(&ctx, s))) {{ refused.push(::model_core::Refused::other({path}, why.reason)); }}{}",
+                opens.iter().map(|o| format!("{o} ")).collect::<String>(),
+                " }".repeat(opens.len())
             );
-            for j in (0..opens.len()).rev() {
-                let _ = writeln!(families, "{}}}", "        ".repeat(j + 1));
-            }
-            let _ = writeln!(families, "    }}");
         }
     }
     match fonts {
@@ -1678,70 +1663,56 @@ pub fn emit(
             );
         }
     }
-    let mut fills = String::new();
-    for (i, (path, n)) in nodes.iter().enumerate() {
+    // One closure per fill (a row of `FILLS`), so no one frame grows with the model.
+    let fill_row = |target: &str, opens: &[String], v: crate::Value, path: &str| {
+        let p = below(root.name, path);
+        format!(
+            "    |style, filled, refused| {{ {}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused::other(\"{p}\", \"the fill literal is refused by its type\")) }}{} }},\n",
+            opens.iter().map(|o| format!("{o} ")).collect::<String>(),
+            " }".repeat(opens.len())
+        )
+    };
+    let mut fills = Vec::new();
+    for (path, n) in nodes {
         let Some(v) = n.fill else { continue };
         let mut opens = Vec::new();
         let target = access("style", &n.access, n.container, true, "t", &mut opens);
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\nfn fill_{i}(style: &mut {patch_ty}, filled: &mut dyn FnMut(&str), refused: &mut Vec<::model_core::Refused>) {{"
-        );
-        for (j, o) in opens.iter().enumerate() {
-            let _ = writeln!(out, "{}{o}", "    ".repeat(j + 1));
-        }
-        let pad = "    ".repeat(opens.len() + 1);
-        let _ = writeln!(
-            out,
-            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused::other(\"{p}\", \"the fill literal is refused by its type\")) }}",
-            p = below(root.name, path)
-        );
-        for j in (0..opens.len()).rev() {
-            let _ = writeln!(out, "{}}}", "    ".repeat(j + 1));
-        }
-        let _ = writeln!(out, "}}\n");
-        let _ = writeln!(fills, "    fill_{i}(style, filled, &mut refused);");
+        fills.push(fill_row(&target, &opens, v, path));
     }
-    for (j, site) in plan.map_fills.iter().enumerate() {
+    for site in &plan.map_fills {
         let mut opens = Vec::new();
         let target = access("style", &site.access, false, true, "t", &mut opens);
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\nfn fill_map_{j}(style: &mut {patch_ty}, filled: &mut dyn FnMut(&str), refused: &mut Vec<::model_core::Refused>) {{"
-        );
-        for (k, o) in opens.iter().enumerate() {
-            let _ = writeln!(out, "{}{o}", "    ".repeat(k + 1));
-        }
-        let pad = "    ".repeat(opens.len() + 1);
-        let _ = writeln!(
-            out,
-            "{pad}match ::model_core::FillDefault::fill_default(&mut {target}, ::model_core::Value::{v:?}) {{ Some(true) => filled(\"{p}\"), Some(false) => {{}}, None => refused.push(::model_core::Refused::other(\"{p}\", \"the fill literal is refused by its type\")) }}",
-            v = site.value,
-            p = below(root.name, &site.path)
-        );
-        for k in (0..opens.len()).rev() {
-            let _ = writeln!(out, "{}}}", "    ".repeat(k + 1));
-        }
-        let _ = writeln!(out, "}}\n");
-        let _ = writeln!(fills, "    fill_map_{j}(style, filled, &mut refused);");
-    }
-    if fills.is_empty() {
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\npub fn fill(_: &mut {patch_ty}, _: &mut dyn FnMut(&str)) -> Result<(), Vec<::model_core::Refused>> {{\n    Ok(())\n}}\n"
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\npub fn fill(style: &mut {patch_ty}, filled: &mut dyn FnMut(&str)) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n{fills}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
-        );
+        fills.push(fill_row(&target, &opens, site.value, &site.path));
     }
     let _ = writeln!(
         out,
-        "pub fn inherit(style: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n{calls}    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
+        "#[rustfmt::skip]\nstatic FILLS: [fn(&mut {patch_ty}, &mut dyn FnMut(&str), &mut Vec<::model_core::Refused>); {}] = [\n{}];\n",
+        fills.len(),
+        fills.concat()
+    );
+    let _ = writeln!(
+        out,
+        "pub fn fill(style: &mut {patch_ty}, filled: &mut dyn FnMut(&str)) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n    for run in &FILLS {{\n        run(style, filled, &mut refused);\n    }}\n    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "pub fn inherit(style: &mut {patch_ty}) -> Result<(), Vec<::model_core::Refused>> {{\n    let mut refused = Vec::new();\n    for (_, _, run) in LINKS.iter().take({}) {{\n        run(style, &mut refused);\n    }}\n    if refused.is_empty() {{\n        Ok(())\n    }} else {{\n        Err(refused)\n    }}\n}}\n",
+        links.len()
     );
     tables(&mut out, root, &plan, &links, patch_ty, total_ty);
     Ok(out)
+}
+
+/// A color site on one line: the path test, the `if let` / `for` lines that reach the slot, `run`.
+fn site_line(path: &str, opens: &[String], run: &str) -> String {
+    let mut line = format!("    if under.is_empty() || {path:?}.starts_with(under) {{ ");
+    for o in opens {
+        line.push_str(o);
+        line.push(' ');
+    }
+    line.push_str(run);
+    line.push_str(&" }".repeat(opens.len() + 1));
+    line
 }
 
 /// The authored path below the root: `Style.charts.font` is `charts.font`.
@@ -1752,74 +1723,13 @@ fn below(root: &str, path: &str) -> String {
         .to_string()
 }
 
-/// `i` or `f` assigned from the other side along `steps`; `from` is `None` once an absent
-/// container on the folded side is missing, and the leaf is then reset to unset.
-fn copy_body(steps: &[Step], to: &str, from: Option<&str>, depth: usize, out: &mut String) {
-    let Some((step, rest)) = steps.split_first() else {
-        return;
-    };
-    let field = ident(&step.field);
-    let target = format!("{to}.{field}");
-    let source = from.map(|f| format!("{f}.{field}"));
-    let pad = "    ".repeat(depth + 1);
-    if rest.is_empty() {
-        let value = match &source {
-            Some(s) => format!("{s}.clone()"),
-            None => "Default::default()".to_string(),
-        };
-        let _ = writeln!(out, "{pad}{target} = {value};");
-    } else if step.tri {
-        let _ = writeln!(
-            out,
-            "{pad}if let ::model_core::Tri::Value(ti{depth}) = &mut {target} {{"
-        );
-        let inner = format!("ti{depth}");
-        match &source {
-            Some(s) => {
-                let _ = writeln!(
-                    out,
-                    "{pad}    if let ::model_core::Tri::Value(sf{depth}) = &{s} {{"
-                );
-                copy_body(rest, &inner, Some(&format!("sf{depth}")), depth + 2, out);
-                let _ = writeln!(out, "{pad}    }} else {{");
-                copy_body(rest, &inner, None, depth + 2, out);
-                let _ = writeln!(out, "{pad}    }}");
-            }
-            None => copy_body(rest, &inner, None, depth + 1, out),
-        }
-        let _ = writeln!(out, "{pad}}}");
-    } else {
-        copy_body(rest, &target, source.as_deref(), depth, out);
-    }
-}
-
-fn unset_expr(steps: &[Step], from: &str, depth: usize) -> String {
-    let Some((step, rest)) = steps.split_first() else {
-        return "true".to_string();
-    };
-    let source = format!("{from}.{}", ident(&step.field));
-    if rest.is_empty() && step.tri {
-        // An authored null refills from its parent, as an unset leaf does (`FillFrom for Tri`).
-        format!("!::model_core::IsAuthored::is_authored(&{source})")
-    } else if rest.is_empty() {
-        format!("::model_core::Empty::is_empty(&{source})")
-    } else if step.tri {
-        format!(
-            "match &{source} {{ ::model_core::Tri::Value(s{depth}) => {}, _ => true }}",
-            unset_expr(rest, &format!("s{depth}"), depth + 1)
-        )
-    } else {
-        unset_expr(rest, &source, depth)
-    }
-}
-
-/// The cascade tables: node ids by sorted authored path, the link table, and the per-node
-/// functions the incremental pass calls. Every function is small and takes one node.
+/// The cascade tables: node ids by sorted authored path, each node's field-index path (the derived
+/// `Leaf` path ops read it), and the link table in topological order.
 fn tables(
     out: &mut String,
     root: &ModelInfo,
     plan: &Plan,
-    links: &[(String, String, usize)],
+    links: &[(String, String, String)],
     patch_ty: &str,
     total_ty: &str,
 ) {
@@ -1850,91 +1760,60 @@ fn tables(
         }
     };
     let mut paths = String::new();
-    let mut parents = String::new();
-    let mut owners = String::new();
-    let mut copies = String::new();
-    let mut unsets = String::new();
-    let mut rebuilds = String::new();
+    let (mut parents, mut owners, mut null_unset, mut steps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (id, (path, node)) in ids.iter().enumerate() {
         let _ = writeln!(paths, "    \"{path}\",");
         let parent = parent_of(path);
         let pid = if parent.is_empty() {
-            "::model_core::cascade::NONE".to_string()
+            None
         } else {
-            ids.binary_search_by(|(p, _)| p.as_str().cmp(&parent))
-                .map_or("::model_core::cascade::NONE".to_string(), |i| i.to_string())
+            ids.binary_search_by(|(p, _)| p.as_str().cmp(&parent)).ok()
         };
-        let _ = writeln!(parents, "    {pid},");
+        parents.push(pid);
         // The value that is rebuilt: the outermost absent container this node sits in, else the node.
         let outer = node
             .access
             .iter()
             .find(|s| s.tri)
             .map(|s| s.logical.clone());
-        let owner = match (&outer, node.is_struct) {
+        owners.push(match (&outer, node.is_struct) {
             (Some(l), _) => Some(id_of(l)),
             (None, true) => None,
             (None, false) => Some(id),
-        };
-        let _ = writeln!(
-            owners,
-            "    {},",
-            owner.map_or("::model_core::cascade::NONE".to_string(), |o| o.to_string())
-        );
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\nfn copy_{id}(f: &{patch_ty}, i: &mut {patch_ty}) {{"
-        );
-        copy_body(&node.access, "i", Some("f"), 0, out);
-        let _ = writeln!(out, "}}\n");
-        let _ = writeln!(
-            out,
-            "#[rustfmt::skip]\nfn unset_{id}(f: &{patch_ty}) -> bool {{\n    {}\n}}\n",
-            unset_expr(&node.access, "f", 0)
-        );
-        let _ = writeln!(copies, "        {id} => copy_{id}(f, i),");
-        let _ = writeln!(unsets, "        {id} => unset_{id}(f),");
-        if owner == Some(id) {
-            let fields: Vec<String> = node.access.iter().map(|s| ident(&s.field)).collect();
-            let slot = format!("i.{}", fields.join("."));
-            let target = format!("total.{}", fields.join("."));
-            let call = match node.kind {
-                Kind::Plain => "rebuild_field",
-                Kind::Nullable => "rebuild_nullable",
-                Kind::Slot => "rebuild_slot",
-                Kind::OptionalSlot => "rebuild_optional_slot",
-                Kind::Omitted => "rebuild_omitted",
-                Kind::Defaulted => "rebuild_defaulted",
-            };
-            let _ = writeln!(
-                out,
-                "#[rustfmt::skip]\nfn rebuild_{id}(total: &mut {total_ty}, i: &{patch_ty}, unset: &mut Vec<String>) {{\n    ::model_core::cascade::{call}(&{slot}, \"{path}\", &mut {target}, unset);\n}}\n"
-            );
-            let _ = writeln!(rebuilds, "        {id} => rebuild_{id}(total, i, unset),");
-        }
+        });
+        // An absent container's `null` refills from its source, as an unset one does (`FillFrom for Tri`).
+        null_unset.push(node.access.last().is_some_and(|s| s.tri));
+        steps.push(node.access.iter().map(|s| usize::from(s.index)).collect::<Vec<_>>());
     }
     let n = ids.len();
+    let ids_or_none = |v: &[Option<usize>]| v.iter().map(|i| i.map_or("NONE".to_string(), |i| i.to_string())).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "static PATHS: [&str; {n}] = [\n{paths}];\n");
-    let _ = writeln!(out, "static PARENT: [u16; {n}] = [\n{parents}];\n");
-    let _ = writeln!(out, "static OWNER: [u16; {n}] = [\n{owners}];\n");
+    let _ = writeln!(out, "#[rustfmt::skip]\nstatic PARENT: [u16; {n}] = [{}];\n", ids_or_none(&parents));
+    let _ = writeln!(out, "#[rustfmt::skip]\nstatic OWNER: [u16; {n}] = [{}];\n", ids_or_none(&owners));
+    let _ = writeln!(
+        out,
+        "#[rustfmt::skip]\nstatic NULL_UNSET: [bool; {n}] = [{}];\n",
+        null_unset.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    );
+    csr(out, "STEPS", &steps);
     // A link into a gated node also reads its outermost gate: a layer that writes the struct changes
     // whether the link fills, so the link runs again from there.
-    let mut table: Vec<(usize, usize, usize)> = links
+    let mut table: Vec<(usize, usize, &str)> = links
         .iter()
-        .map(|(from, to, k)| (id_of(from), id_of(to), *k))
+        .map(|(from, to, run)| (id_of(from), id_of(to), run.as_str()))
         .collect();
-    for (_, to, k) in links {
+    for (_, to, run) in links {
         if let Some(gate) = plan.patch_nodes.get(to).and_then(|n| n.gates.first().and_then(|g| g.last())) {
-            table.push((id_of(&gate.logical), id_of(to), *k));
+            table.push((id_of(&gate.logical), id_of(to), run.as_str()));
         }
     }
     let mut rows = String::new();
-    for (from, to, k) in &table {
-        let _ = writeln!(rows, "    ({from}, {to}, link_{k}),");
+    for (from, to, run) in &table {
+        let _ = writeln!(rows, "    ({from}, {to}, {run}),");
     }
     let _ = writeln!(
         out,
-        "#[rustfmt::skip]\ntype Link = (u16, u16, fn(&mut {patch_ty}, &mut Vec<::model_core::Refused>));\n\nstatic LINKS: [Link; {}] = [\n{rows}];\n",
+        "#[rustfmt::skip]\ntype Link = (u16, u16, fn(&mut {patch_ty}, &mut Vec<::model_core::Refused>));\n\n#[rustfmt::skip]\nstatic LINKS: [Link; {}] = [\n{rows}];\n",
         table.len()
     );
     let mut by_from: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -1954,19 +1833,7 @@ fn tables(
     csr(out, "CHILDREN", &children);
     let _ = writeln!(
         out,
-        "#[rustfmt::skip]\nfn copy(id: u16, f: &{patch_ty}, i: &mut {patch_ty}) {{\n    match id {{\n{copies}        _ => {{}}\n    }}\n}}\n"
-    );
-    let _ = writeln!(
-        out,
-        "#[rustfmt::skip]\nfn unset(id: u16, f: &{patch_ty}) -> bool {{\n    match id {{\n{unsets}        _ => true,\n    }}\n}}\n"
-    );
-    let _ = writeln!(
-        out,
-        "#[rustfmt::skip]\nfn rebuild(id: u16, total: &mut {total_ty}, i: &{patch_ty}, unset: &mut Vec<String>) {{\n    match id {{\n{rebuilds}        _ => {{}}\n    }}\n}}\n"
-    );
-    let _ = writeln!(
-        out,
-        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    copy,\n    unset,\n    rebuild,\n    inherit,\n    fill,\n    expand,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n    resolve_families,\n    family_from: FAMILY_FROM,\n}};"
+        "#[rustfmt::skip]\npub static TABLES: ::model_core::Tables<{total_ty}> = ::model_core::Tables {{\n    paths: &PATHS,\n    parent: &PARENT,\n    steps: ::model_core::cascade::Csr {{ start: &STEPS_START, items: &STEPS_ITEMS }},\n    null_unset: &NULL_UNSET,\n    by_from: ::model_core::cascade::Csr {{ start: &BY_FROM_START, items: &BY_FROM_ITEMS }},\n    by_to: ::model_core::cascade::Csr {{ start: &BY_TO_START, items: &BY_TO_ITEMS }},\n    children: ::model_core::cascade::Csr {{ start: &CHILDREN_START, items: &CHILDREN_ITEMS }},\n    owner: &OWNER,\n    links: &LINKS,\n    inherit,\n    fill,\n    expand,\n    opaque_fonts: &OPAQUE_FONTS,\n    resolve_colors,\n    resolve_families,\n    family_from: FAMILY_FROM,\n}};"
     );
 }
 

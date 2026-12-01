@@ -1,0 +1,405 @@
+{
+ "a colorless normalized stack beside a centered stack": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-BAR-CENTERED-NO-BASELINE",
+    "charts.c.style.stack",
+    null,
+    "Centered bars share no baseline, so their lengths are hard to compare.",
+    {}
+   ]
+  ]
+ },
+ "a colorless normalized stack beside a second y scale": {
+  "errors": [
+   "ERR-BAR-NORMALIZE-NEEDS-COLOR"
+  ],
+  "warnings": [
+   [
+    "WARN-DUAL-AXIS-COMPETING-SCALES",
+    "charts.c.layers.0.axis_y.position",
+    null,
+    "Chart 'c': 'rate' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+    {}
+   ],
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ]
+  ]
+ },
+ "a colorless normalized stack beside nothing": {
+  "errors": [
+   "ERR-BAR-NORMALIZE-NEEDS-COLOR"
+  ],
+  "warnings": [
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ]
+  ]
+ },
+ "a colorless normalized stack beside redundant encoding": {
+  "errors": [
+   "ERR-BAR-NORMALIZE-NEEDS-COLOR"
+  ],
+  "warnings": [
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ],
+   [
+    "WARN-REDUNDANT-ENCODING",
+    "charts.c.multiples.rows",
+    "month",
+    "Chart 'c': field 'month' is bound to channels multiples.rows, x: binding the same field twice adds no information.",
+    {}
+   ]
+  ]
+ },
+ "a normalized stack with no share beside 60 categories": {
+  "errors": [
+   "ERR-BAR-NORMALIZE-NEEDS-COLOR"
+  ],
+  "warnings": [
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ]
+  ]
+ },
+ "a normalized stack with no share beside a legend value that matches nothing": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-LEGEND-VALUES-UNRESOLVED",
+    "charts.c.style.key.legend.values",
+    "g",
+    "Chart 'c' authored `key.legend.values` entries 'zzz' that did not resolve to exactly one legend entry. Legend domain: p.",
+    {}
+   ],
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ]
+  ]
+ },
+ "a normalized stack with no share beside a y mostly null": {
+  "errors": [
+   "ERR-BAR-NORMALIZE-NEEDS-COLOR"
+  ],
+  "warnings": [
+   [
+    "WARN-Y-ENCODING-MOSTLY-NULL",
+    "charts.c.y",
+    "revenue",
+    "Chart 'c': y field 'revenue' is 100% NULL across 3 rows.",
+    {}
+   ]
+  ]
+ },
+ "a normalized stack with no share beside series words": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE",
+    "charts.c.style.axis_y.labels.format",
+    "revenue",
+    "Chart 'c': percent format '.0%' formats the raw 'revenue' value, not the share the normalized stack paints: one stack group's values sum to 20, not 1, so the hover rows and the value labels multiply a raw number by 100 and print it as a percentage.",
+    {}
+   ]
+  ]
+ },
+ "a null color series beside a centered stack": {
+  "errors": [
+   "ERR-COLOR-NULL-SERIES"
+  ],
+  "warnings": [
+   [
+    "WARN-BAR-CENTERED-NO-BASELINE",
+    "charts.c.style.stack",
+    null,
+    "Centered bars share no baseline, so their lengths are hard to compare.",
+    {}
+   ]
+  ]
+ },
+ "a null color series beside a second y scale": {
+  "errors": [
+   "ERR-COLOR-NULL-SERIES"
+  ],
+  "warnings": [
+   [
+    "WARN-DUAL-AXIS-COMPETING-SCALES",
+    "charts.c.layers.0.axis_y.position",
+    null,
+    "Chart 'c': 'rate' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+    {}
+   ]
+  ]
+ },
+ "a null color series beside nothing": {
+  "errors": [
+   "ERR-COLOR-NULL-SERIES"
+  ],
+  "warnings": []
+ },
+ "a null color series beside redundant encoding": {
+  "errors": [
+   "ERR-COLOR-NULL-SERIES"
+  ],
+  "warnings": [
+   [
+    "WARN-REDUNDANT-ENCODING",
+    "charts.c.multiples.rows",
+    "month",
+    "Chart 'c': field 'month' is bound to channels multiples.rows, x: binding the same field twice adds no information.",
+    {}
+   ]
+  ]
+ },
+ "a text measure beside a centered stack": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": [
+   [
+    "WARN-BAR-CENTERED-NO-BASELINE",
+    "charts.c.style.stack",
+    null,
+    "Centered bars share no baseline, so their lengths are hard to compare.",
+    {}
+   ]
+  ]
+ },
+ "a text measure beside a second y scale": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": [
+   [
+    "WARN-DUAL-AXIS-COMPETING-SCALES",
+    "charts.c.layers.0.axis_y.position",
+    null,
+    "Chart 'c': 'rate' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+    {}
+   ]
+  ]
+ },
+ "a text measure beside nothing": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": []
+ },
+ "a text measure beside redundant encoding": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": [
+   [
+    "WARN-REDUNDANT-ENCODING",
+    "charts.c.multiples.rows",
+    "month",
+    "Chart 'c': field 'month' is bound to channels multiples.rows, x: binding the same field twice adds no information.",
+    {}
+   ]
+  ]
+ },
+ "a trend on bars beside a text measure": {
+  "errors": [
+   "ERR-CHART-MEASURE-IS-TEXT"
+  ],
+  "warnings": [
+   [
+    "WARN-TREND-ON-BARS",
+    "charts.c",
+    null,
+    "Chart 'c': annotation 0 fits a trend to bars. A bar encodes length from zero, so a fitted line over it is a weak read of the pattern.",
+    {}
+   ]
+  ]
+ },
+ "a trend on bars beside duplicate rows": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-TREND-ON-BARS",
+    "charts.c",
+    null,
+    "Chart 'c': annotation 0 fits a trend to bars. A bar encodes length from zero, so a fitted line over it is a weak read of the pattern.",
+    {}
+   ]
+  ]
+ },
+ "a trend on bars, no error": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-TREND-ON-BARS",
+    "charts.c",
+    null,
+    "Chart 'c': annotation 0 fits a trend to bars. A bar encodes length from zero, so a fitted line over it is a weak read of the pattern.",
+    {}
+   ]
+  ]
+ },
+ "a y column the result lacks beside a centered stack": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "a y column the result lacks beside a second y scale": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "a y column the result lacks beside nothing": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "a y column the result lacks beside redundant encoding": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "an all-null layer color beside a centered stack": {
+  "errors": [
+   "ERR-LAYER-COLOR-ALL-NULL"
+  ],
+  "warnings": [
+   [
+    "WARN-BAR-CENTERED-NO-BASELINE",
+    "charts.c.style.stack",
+    null,
+    "Centered bars share no baseline, so their lengths are hard to compare.",
+    {}
+   ]
+  ]
+ },
+ "an all-null layer color beside a second y scale": {
+  "errors": [],
+  "warnings": [
+   [
+    "WARN-DUAL-AXIS-COMPETING-SCALES",
+    "charts.c.layers.0.axis_y.position",
+    null,
+    "Chart 'c': 'rate' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+    {}
+   ]
+  ]
+ },
+ "an all-null layer color beside nothing": {
+  "errors": [
+   "ERR-LAYER-COLOR-ALL-NULL"
+  ],
+  "warnings": []
+ },
+ "an all-null layer color beside redundant encoding": {
+  "errors": [
+   "ERR-LAYER-COLOR-ALL-NULL"
+  ],
+  "warnings": [
+   [
+    "WARN-REDUNDANT-ENCODING",
+    "charts.c.multiples.rows",
+    "month",
+    "Chart 'c': field 'month' is bound to channels multiples.rows, x: binding the same field twice adds no information.",
+    {}
+   ]
+  ]
+ },
+ "an x column the result lacks beside a centered stack": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "an x column the result lacks beside a second y scale": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "an x column the result lacks beside nothing": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "an x column the result lacks beside redundant encoding": {
+  "errors": [
+   "ERR-CHART-COLUMN-NOT-IN-RESULT"
+  ],
+  "warnings": []
+ },
+ "duplicate rows beside a centered stack": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": [
+   [
+    "WARN-BAR-CENTERED-NO-BASELINE",
+    "charts.c.style.stack",
+    null,
+    "Centered bars share no baseline, so their lengths are hard to compare.",
+    {}
+   ]
+  ]
+ },
+ "duplicate rows beside a second y scale": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": [
+   [
+    "WARN-DUAL-AXIS-COMPETING-SCALES",
+    "charts.c.layers.0.axis_y.position",
+    null,
+    "Chart 'c': 'rate' is drawn against its own y-axis, separate from 'revenue'. The two scales are set independently, so where the marks cross, which one sits higher, and how closely they track are artifacts of the axis ranges, not the data: readers will see a relationship that may not exist.",
+    {}
+   ]
+  ]
+ },
+ "duplicate rows beside nothing": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": []
+ },
+ "duplicate rows beside redundant encoding": {
+  "errors": [
+   "ERR-BAR-DUPLICATE-ROWS"
+  ],
+  "warnings": [
+   [
+    "WARN-REDUNDANT-ENCODING",
+    "charts.c.multiples.rows",
+    "month",
+    "Chart 'c': field 'month' is bound to channels multiples.rows, x: binding the same field twice adds no information.",
+    {}
+   ]
+  ]
+ }
+}

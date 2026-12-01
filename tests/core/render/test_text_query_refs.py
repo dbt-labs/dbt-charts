@@ -329,7 +329,6 @@ def test_measured_height_equals_painted_height_for_a_rows_list(
             base_dir=None,
             error_collector=None,
             plan=board.prose_plan,
-            painted_canvas=None,
         )
     assert measured == painted
     assert measured > 0

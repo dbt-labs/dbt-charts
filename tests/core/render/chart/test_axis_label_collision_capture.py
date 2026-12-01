@@ -62,7 +62,7 @@ def _board(n_points: int, width: int) -> str:
 
 def _render_warnings(yaml_text: str) -> list[Diagnostic]:
     result = compile_board(yaml_text)
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     executor = Run(
         result.board,
         env=build_exec_env(FilesystemProject(Path.cwd())),

@@ -16,6 +16,7 @@ import time
 from collections.abc import Generator
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,10 @@ def test_unresponsive_endpoint_is_bounded_and_prints_nothing(
     # Startup plus the 1s shutdown bound; the producer's own default is 10s.
     assert elapsed < 6
     assert result.stderr.splitlines() == [FIRST_RUN_NOTICE]
+
+
+def test_vortex_does_not_install_the_pypi_uuid_package() -> None:
+    # PyPI `uuid` 1.30 is a Python 2 module that shadows the stdlib `uuid`;
+    # dbtlabs-vortex required it before 0.3.0.
+    with pytest.raises(PackageNotFoundError):
+        distribution("uuid")

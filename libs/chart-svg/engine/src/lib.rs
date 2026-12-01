@@ -17,6 +17,7 @@
 //! `ItemId`, and each chart is drawn at every placement in the style of the body that places it.
 //! A failed chart reports its error at each placement, as production does.
 
+mod anchors;
 mod compose;
 mod custom_card;
 pub mod documents;
@@ -24,6 +25,7 @@ pub mod embed;
 mod facts;
 pub mod host;
 pub mod plan;
+pub mod theme_chrome;
 mod plot;
 mod scope;
 mod slot;
@@ -42,7 +44,7 @@ use bind::board::ChartStyles;
 use bind::run::RunResult;
 use board_model::board::Board;
 use board_model::ids::{ChartId, ItemId};
-use diagnostic::{codes, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
 use layout::geom::Rect;
 use measure::shaped::FontBook;
 
@@ -69,6 +71,13 @@ pub struct Report {
     /// board's layout area plus each enclosing nested board's own, with none of the chrome the
     /// composer adds when it draws.
     pub boxes: Vec<(ItemId, ChartId, Rect)>,
+    /// What each cartesian chart's bind decided for the host, at the chart's first placement.
+    pub chart_exports: Vec<(ChartId, bind::bound::Export)>,
+    /// Each bar's plot-height estimate at its narrowest placement (a later placement at the same width replacing an earlier
+    /// one's), by internal chart id: the whole card's, so a faceted bar's is the flat bar's.
+    pub plot_heights: Vec<(String, layout::plot::plot_height::Facts)>,
+    /// The finished lines the plain-text rendering adds about a chart (`(internal chart id, line)`), placed verbatim by the host.
+    pub text_lines: Vec<(String, String)>,
     /// The board's sized width and height (the drawn SVG is taller when a card outgrows its slot).
     pub width: f64,
     pub height: f64,
@@ -102,7 +111,7 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
             }
         }
     });
-    let (laid, boxes, nodes, drawn): Drawn = settled?;
+    let (laid, boxes, nodes, drawn, plot_heights, sunk, text_lines): Drawn = settled?;
     let mut diagnostics: Vec<Diagnostic> = bound
         .charts()
         .values()
@@ -117,15 +126,94 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
     let raised: Vec<&str> = drawn.iter().filter(|d| [&codes::ERR_MULTIPLES_ENDPOINT_LABELS, &codes::ERR_ENDPOINT_LABELS_UNORDERABLE_SORT, &codes::ERR_ENDPOINT_LABELS_NEGATIVE_STACK].iter().any(|code| d.code == code.id)).filter_map(|d| d.params.get("chart_id")?.as_str()).collect();
     diagnostics.extend(bound.diagnostics.iter().filter(|d| !d.params.get("chart_id").and_then(serde_json::Value::as_str).is_some_and(|id| raised.contains(&id))).cloned());
     diagnostics.extend(drawn);
+    diagnostics.extend(
+        sunk.into_iter()
+            .filter(|warning| !diagnostics.contains(warning))
+            .collect::<Vec<_>>(),
+    );
+    anchor_value_labels(&mut diagnostics, board, styles, &bound)?;
+    anchors::anchor_warnings(
+        &mut diagnostics,
+        |public| {
+            let (id, _) = styles.public_ids.iter().find(|(_, shown)| shown.as_str() == public)?;
+            match board.body.charts.get(id.as_str())? {
+                board_model::chart::Chart::Bar(bar) | board_model::chart::Chart::Funnel(bar) => bar.cartesian.x.as_ref().map(|x| x.as_str().to_string()),
+                _ => None,
+            }
+        },
+        |raised| styles.public_ids.iter().find(|(id, _)| id.as_str() == raised).map(|(_, public)| public.clone()),
+    );
+    // The one estimate the host's floor reads (the whole card's, so a faceted bar's is the flat bar's), taken at the chart's narrowest placement.
+    for (internal, facts) in plot_heights.iter().filter(|(_, facts)| facts.below_floor()) {
+        let public = styles
+            .public_ids
+            .iter()
+            .find(|(id, _)| id.as_str() == internal)
+            .map(|(_, public)| public.as_str())
+            .ok_or_else(|| diag::err_internal(format!("no public id for the chart {internal}")))?;
+        diagnostics.push(diag::warn_plot_height_below_minimum(
+            public,
+            facts.plot,
+            facts.card,
+            facts.floor,
+        ));
+    }
     Ok(Rendered {
         charts: host::chart_svgs(&nodes),
         svg: print::print(&nodes),
-        report: Report { diagnostics, boxes, width: laid.width, height: laid.height },
+        report: Report {
+            diagnostics,
+            boxes,
+            chart_exports: chart_exports(board, &bound),
+            plot_heights,
+            text_lines,
+            width: laid.width,
+            height: laid.height,
+        },
         y_rungs,
     })
 }
 
-type Drawn = (layout::board::assemble::Laid, Vec<(ItemId, ChartId, Rect)>, Vec<scene::Node>, Vec<Diagnostic>);
+/// Anchors the value-label warnings (`bind::value_labels::anchor_warnings`) on the labels style of the drawn chart that raised them.
+fn anchor_value_labels(diagnostics: &mut Vec<Diagnostic>, board: &Board, styles: &ChartStyles, bound: &bind::bound::Board) -> Result<(), Diagnostic> {
+    let placed = bound.drawn().charts(board);
+    bind::value_labels::anchor_warnings(diagnostics, |chart, layer| {
+        let (at, id) = placed.iter().find(|(_, id)| id.as_str() == chart).ok_or_else(|| diag::err_internal(format!("no drawn chart {chart}")))?;
+        bind::board::value_labels_site(board, styles, at, id, layer).map(Some)
+    })
+}
+
+/// Each cartesian chart's [`bind::bound::Export`], once per chart (its first placement).
+fn chart_exports(board: &Board, bound: &bind::bound::Board) -> Vec<(ChartId, bind::bound::Export)> {
+    let mut exports: Vec<(ChartId, bind::bound::Export)> = Vec::new();
+    for (at, id) in bound.drawn().charts(board) {
+        let Some(Ok(bind::bound::Family::Cartesian(bind::bound::Cartesian::Plane(plane)))) =
+            bound.charts().get(&at).map(|chart| &chart.family)
+        else {
+            continue;
+        };
+        if !exports.iter().any(|(seen, _)| seen == id) {
+            exports.push((
+                id.clone(),
+                bind::bound::Export {
+                    y_axis: plane.y_axis(),
+                    ..plane.export().clone()
+                },
+            ));
+        }
+    }
+    exports
+}
+
+type Drawn = (
+    layout::board::assemble::Laid,
+    Vec<(ItemId, ChartId, Rect)>,
+    Vec<scene::Node>,
+    Vec<Diagnostic>,
+    Vec<(String, layout::plot::plot_height::Facts)>,
+    Vec<Diagnostic>,
+    Vec<(String, String)>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, templated: &BTreeMap<String, String>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<Drawn, Diagnostic> {
@@ -133,13 +221,20 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
     let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
     let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
     let mut boxes = compose::boxes(board, &laid, &slots, bound.drawn());
-    let (nodes, drawn, pie_heights) = compose::board(board, bound, &slots, &laid, run, pictures, facts, book)?;
+    // Layout raises its geometry warnings into the diagnostic sink as it paints; production reports the painted
+    // render's alone, never what the slot plan or the sizing measured at another width.
+    let ((painted, sunk), text_lines) = diagnostic::collect_text_lines(|| {
+        diagnostic::collect(|| {
+            compose::board(board, bound, &slots, &laid, run, pictures, facts, book)
+        })
+    });
+    let (nodes, drawn, pie_heights, plot_heights) = painted?;
     for (item, _, rect) in &mut boxes {
         if let Some(height) = pie_heights.get(item) {
             rect.height = *height;
         }
     }
-    Ok((laid, boxes, nodes, drawn))
+    Ok((laid, boxes, nodes, drawn, plot_heights, sunk, text_lines))
 }
 
 /// The error tagged with one placement (`slot::scoped`), made that chart's failure at every placement: production

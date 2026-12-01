@@ -9,14 +9,14 @@
         margin: 0;
         padding: 40px 20px;
         background: {{ style.background }};
-        color: {{ style.font.color }};
-        font-family: {{ style.font.family | safe }};
+        color: {{ style.font_color }};
+        font-family: {{ style.font_family | safe }};
       }
       main { max-width: 640px; margin: 0 auto; line-height: 1.5; }
       h1 { color: {{ style.accent }}; font-size: 1.8rem; }
       pre {
         padding: 14px 18px;
-        border: 1px solid {{ style.border.color }};
+        border: 1px solid {{ style.border_color }};
         border-radius: 8px;
         overflow-x: auto;
       }

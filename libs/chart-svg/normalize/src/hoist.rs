@@ -312,10 +312,22 @@ pub fn hoist_charts(
         )));
     }
     let query_boards = found.declared_in;
-    for (name, query) in found.declared {
+    let mut first_at: BTreeMap<String, String> = patch
+        .body
+        .queries
+        .keys()
+        .map(|name| (name.clone(), format!("queries.{name}")))
+        .collect();
+    for (name, at, query) in found.declared {
         if patch.body.queries.insert(name.clone(), query).is_some() {
-            return Err(HoistError::DuplicateQuery(name));
+            let first = first_at.get(&name).cloned().unwrap_or_default();
+            return Err(HoistError::refused(diag::err_duplicate_query_name(
+                name.as_str(),
+                first,
+                at,
+            )));
         }
+        first_at.insert(name, at);
     }
     // Declared charts (the root's and the lifted ones); the inline ones are done.
     for (name, chart) in patch.body.charts.iter_mut() {
@@ -1002,7 +1014,7 @@ struct Found<'f> {
     /// Declared charts' inline queries, stamped once every placement is known.
     pending: Vec<Pending>,
     /// Queries nested boards declare under their own `queries:`, by authored name.
-    declared: Vec<(String, <Query as Leaf>::Patch)>,
+    declared: Vec<(String, String, <Query as Leaf>::Patch)>,
     /// The position of the nested board that declared each of `declared`, by query name.
     declared_in: BTreeMap<String, String>,
     /// Each lifted chart with the authoring path of its declaration.
@@ -1405,7 +1417,7 @@ fn nested_board<'a>(
             name.clone(),
             board_model::ids::ItemId::at(at).as_str().to_string(),
         );
-        found.declared.push((name, query));
+        found.declared.push((name.clone(), format!("{board_at}.queries.{name}"), query));
     }
     found.variable_boards.extend(
         body

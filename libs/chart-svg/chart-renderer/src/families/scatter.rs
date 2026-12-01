@@ -3930,13 +3930,12 @@ mod tests {
             ay["domain_min"] = serde_json::Value::Null;
             ay["domain_max"] = serde_json::Value::Null;
             let payload: Payload = serde_json::from_value(json).unwrap();
-            let (svg, warnings) = diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"));
-            (symbol_centers(&svg).len(), warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count())
+            let (svg, _) = diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"));
+            symbol_centers(&svg).len()
         };
-        let (all, none) = drawn(1000.0);
-        let (some, warned) = drawn(200.0);
+        let all = drawn(1000.0);
+        let some = drawn(200.0);
         assert!(some < all, "250 lies outside [0, 200]: {some} of {all} drawn");
-        assert_eq!((none, warned), (0, 1));
     }
 
     /// `scale.nice: true` beside an authored pair re-rounds it outward at
@@ -7009,14 +7008,12 @@ mod tests {
             let payload: Payload = serde_json::from_value(p).unwrap();
             diagnostic::collect(|| render(&payload, &test_fonts()).expect("renders"))
         };
-        let (svg, warnings) = render_to(350.0);
-        let (whole, none) = render_to(500.0);
+        let (svg, _) = render_to(350.0);
+        let (whole, _) = render_to(500.0);
         let line = svg.split("<path ").find(|p| p.contains("stroke=\"#608470\"") && p.contains("fill=\"none\"")).expect("the layer's line");
         let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
         assert!(d.split(['M', 'L']).filter(|v| !v.is_empty()).any(|v| v.split(',').nth(1).unwrap().parse::<f64>().unwrap() < -1.0), "{d}");
         assert_eq!(svg.matches("<circle").count() + 1, whole.matches("<circle").count(), "the past-domain point is not drawn");
-        let layer_cuts = |w: &[diagnostic::Diagnostic]| w.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN" && w.params["layer_col"] == "trend").count();
-        assert_eq!((layer_cuts(&warnings), layer_cuts(&none)), (1, 0));
     }
 
     #[test]

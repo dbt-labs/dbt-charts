@@ -22,9 +22,6 @@ from dbt_charts.core.compile.models.source import (
     ResolvedSourceConfig,
 )
 from dbt_charts.core.diagnostics import WARN_AXIS_TITLE_TRUNCATED
-from dbt_charts.core.render.chart.text_truncation import (
-    TextTruncation,
-)
 from dbt_charts.core.render.warnings import axis_title_truncated as detector
 from dbt_charts.core.render.warnings.base import WarningContext
 
@@ -47,14 +44,26 @@ _SHORT = "Revenue"
 def _make_ctx(
     chart: Any,
     rows: list[dict[str, Any]],
-    text_truncations: dict[str, Any] | None = None,
+    truncations: dict[str, list[tuple[str, str]]] | None = None,
 ) -> WarningContext:
     resolved = make_test_resolved_chart(chart, rows)
     board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
         board_spec=board,
         chart_results={resolved.id: rows},
-        text_truncations=text_truncations or {},
+        geometry_warnings={
+            chart_id: {
+                WARN_AXIS_TITLE_TRUNCATED.code: [
+                    {
+                        "chart_id": chart_id,
+                        "authored_field": field,
+                        "authored_text": text,
+                    }
+                    for field, text in cuts
+                ]
+            }
+            for chart_id, cuts in (truncations or {}).items()
+        },
     )
 
 
@@ -72,13 +81,7 @@ def test_detector_fires_on_truncated_y_title() -> None:
         id="c1", type="bar", query_name="q", x="month", y="revenue", y_label=_VERY_LONG
     )
     rows = [{"month": "Jan", "revenue": 10}]
-    truncations = {
-        "c1": [
-            TextTruncation(
-                surface="axis_title", authored_field="y_label", authored_text=_VERY_LONG
-            )
-        ]
-    }
+    truncations = {"c1": [("y_label", _VERY_LONG)]}
     ctx = _make_ctx(chart, rows, truncations)
     warnings = detector.detect(ctx)
 
@@ -100,13 +103,7 @@ def test_detector_fires_on_truncated_x_title() -> None:
         id="c2", type="bar", query_name="q", x="month", y="revenue", x_label=_VERY_LONG
     )
     rows = [{"month": "Jan", "revenue": 10}]
-    truncations = {
-        "c2": [
-            TextTruncation(
-                surface="axis_title", authored_field="x_label", authored_text=_VERY_LONG
-            )
-        ]
-    }
+    truncations = {"c2": [("x_label", _VERY_LONG)]}
     ctx = _make_ctx(chart, rows, truncations)
     warnings = detector.detect(ctx)
 
@@ -147,12 +144,8 @@ def test_detector_produces_one_warning_per_truncated_axis() -> None:
     rows = [{"month": "Jan", "revenue": 10}]
     truncations = {
         "c4": [
-            TextTruncation(
-                surface="axis_title", authored_field="x_label", authored_text=_VERY_LONG
-            ),
-            TextTruncation(
-                surface="axis_title", authored_field="y_label", authored_text=_VERY_LONG
-            ),
+            ("x_label", _VERY_LONG),
+            ("y_label", _VERY_LONG),
         ]
     }
     ctx = _make_ctx(chart, rows, truncations)

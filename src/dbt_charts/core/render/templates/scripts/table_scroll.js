@@ -28,7 +28,6 @@
         if (root.__dbtTableScroll) {
             return;
         }
-        root.__dbtTableScroll = true;
         var maxX = num(root, 'data-max-x');
         var maxY = num(root, 'data-max-y');
         root.setAttribute('tabindex', '0');
@@ -41,6 +40,25 @@
         /*{# Where an eased wheel scroll is heading; equal to state at rest. #}*/
         var target = { x: 0, y: 0 };
         var frame = 0;
+        /*{# Only the rows near the viewport stay in the document: the board paints #}*/
+        /*{# as one picture, so every attached row of every table costs each frame. #}*/
+        /*{# A pane's `laid` rows are the ones it shows; the far ones wait parked. #}*/
+        var rowsTop = num(root, 'data-rows-top');
+        var viewport = Math.max(1, num(root, 'data-rows-bottom') - rowsTop);
+        /*{# Only a body clipped to the viewport may park: one that scrolls no rows #}*/
+        /*{# grows as its rows do (an opened list), past the drawn viewport. #}*/
+        var clipped = maxY > 0 || root.hasAttribute('data-dbt-page-overflow');
+        /*{# A row drawn hidden is off its page, which the table runtime owns. #}*/
+        function laidRows(host) {
+            return Array.prototype.filter.call(host.children, function (el) {
+                return el.hasAttribute('data-dbt-h') && el.getAttribute('display') !== 'none';
+            });
+        }
+        var panes = [[rowsHost, 'data-dbt-rows'], [frozenHost, 'data-dbt-rows-frozen'], [edgeHost, 'data-dbt-rules-edge']]
+            .filter(function (pane) { return pane[0]; })
+            .map(function (pane) { return { host: pane[0], hook: pane[1], laid: laidRows(pane[0]) }; });
+        var rowsPane = rowsHost ? panes[0] : null;
+        root.__dbtTableScroll = { panes: panes };
         var groups = root.querySelectorAll('[data-dbt-scroll]');
         var thumbs = root.querySelectorAll('[data-dbt-scroll-thumb]');
         var shadows = root.querySelectorAll('[data-dbt-scroll-shadow]');
@@ -188,7 +206,42 @@
             showThumbs();
         });
 
+        function rowTopOf(el) {
+            return rowBottom(el) - num(el, 'data-dbt-h');
+        }
+
+        /*{# The window spans a viewport either side of the one in view, and moves #}*/
+        /*{# a viewport at a time, so most frames touch no row. #}*/
+        var band = null;
+        var observer = null;
+        function place(force) {
+            if (!clipped) return;
+            var k = Math.floor(state.y / viewport);
+            if (!force && k === band) return;
+            band = k;
+            /*{# Parking is not a change of rows: only the records before it count. #}*/
+            if (observer) onRecords(observer.takeRecords());
+            var lo = rowsTop + (k - 1) * viewport;
+            var hi = rowsTop + (k + 2) * viewport;
+            /*{# A row returns in its place among the laid rows: the document order is #}*/
+            /*{# the reading order. #}*/
+            panes.forEach(function (pane) {
+                var next = null;
+                for (var i = pane.laid.length - 1; i >= 0; i--) {
+                    var el = pane.laid[i];
+                    if (!(rowBottom(el) > lo && rowTopOf(el) < hi)) {
+                        if (el.parentNode === pane.host) pane.host.removeChild(el);
+                        continue;
+                    }
+                    if (el.parentNode !== pane.host || el.nextSibling !== next) pane.host.insertBefore(el, next);
+                    next = el;
+                }
+            });
+            if (observer) observer.takeRecords();
+        }
+
         function paint() {
+            place(false);
             paintRange();
             groups.forEach(function (g) {
                 var axes = g.getAttribute('data-dbt-scroll');
@@ -429,7 +482,7 @@
         }
 
         function rowClones() {
-            return Array.prototype.map.call(rowsHost.children, function (el) {
+            return rowsPane.laid.map(function (el) {
                 return el.cloneNode(true);
             });
         }
@@ -454,8 +507,7 @@
         function fitPage() {
             var bottom = num(root, 'data-rows-bottom');
             var end = bottom;
-            Array.prototype.forEach.call(rowsHost.children, function (el) {
-                if (el.getAttribute('display') === 'none' || !el.hasAttribute('data-dbt-h')) return;
+            rowsPane.laid.forEach(function (el) {
                 end = Math.max(end, rowBottom(el));
             });
             maxY = end - bottom;
@@ -475,13 +527,17 @@
         /*{# pane and the rules over the frozen edge then mirror the rows pane, and #}*/
         /*{# the scroll range follows the rows still shown. #}*/
         function mirror() {
-            if (frozenHost) replaceChildren(frozenHost, rowClones());
-            if (edgeHost) replaceChildren(edgeHost, rowClones().filter(keepRules));
+            panes.forEach(function (pane) {
+                if (pane === rowsPane) return;
+                var clones = pane.host === frozenHost ? rowClones() : rowClones().filter(keepRules);
+                replaceChildren(pane.host, clones);
+                pane.laid = clones;
+            });
             if (rangeEl) {
                 /*{# The rows still shown, where the runtime placed them. #}*/
                 var top = num(root, 'data-rows-top');
                 rowEnds = [];
-                Array.prototype.forEach.call(rowsHost.children, function (el) {
+                rowsPane.laid.forEach(function (el) {
                     if (el.getAttribute('display') === 'none' || el.hasAttribute('data-dbt-row-role')) return;
                     rowEnds.push(rowBottom(el) - top);
                 });
@@ -499,21 +555,32 @@
             stopEasing();
             state.y = target.y = Math.min(target.y, maxY);
             state.x = target.x;
+            band = null;
             paint();
         }
         var pending = false;
-        if (rowsHost && window.MutationObserver) {
-            /*{# The pane is also a scroll group: paint() writing its transform is not a change of rows. #}*/
-            new MutationObserver(function (records) {
-                if (pending) return;
-                if (!records.some(function (r) { return !(r.type === 'attributes' && r.target === rowsHost); })) return;
-                pending = true;
-                window.requestAnimationFrame(function () {
-                    pending = false;
-                    mirror();
-                });
-            }).observe(rowsHost, { subtree: true, childList: true, attributes: true, characterData: true });
+        /*{# The pane is also a scroll group: paint() writing its transform is not a change of rows. #}*/
+        function onRecords(records) {
+            if (pending) return;
+            if (!records.some(function (r) { return !(r.type === 'attributes' && r.target === rowsHost); })) return;
+            pending = true;
+            window.requestAnimationFrame(function () {
+                pending = false;
+                mirror();
+            });
         }
+        if (rowsHost && window.MutationObserver) {
+            observer = new MutationObserver(onRecords);
+            observer.observe(rowsHost, { subtree: true, childList: true, attributes: true, characterData: true });
+            /*{# The table runtime has just laid out its page, in reading order. #}*/
+            rowsHost.addEventListener('dbt-table-rows', function (event) {
+                rowsPane.laid = event.detail;
+            });
+        }
+        /*{# After the frame, so the table runtime binds every row first. #}*/
+        window.requestAnimationFrame(function () {
+            place(true);
+        });
 
         /*{# A page of the scroll pager scrolls to its first row; a static page #}*/
         /*{# toggle shows other rows, so starts them at the top. #}*/
@@ -541,7 +608,25 @@
         scope.querySelectorAll('[data-dbt-table-scroll]').forEach(initializeTable);
     }
 
+    /*{# A copy of the board pictures every laid row, parked ones included. A #}*/
+    /*{# pooled table's runtime then redraws the rows pane from its whole pool. #}*/
+    function pictureRows(svg, copy) {
+        var copies = copy.querySelectorAll('[data-dbt-table-scroll]');
+        svg.querySelectorAll('[data-dbt-table-scroll]').forEach(function (root, i) {
+            if (!root.__dbtTableScroll) return;
+            root.__dbtTableScroll.panes.forEach(function (pane) {
+                var target = copies[i].querySelector('[' + pane.hook + ']');
+                Array.prototype.slice.call(target.children).forEach(function (el) {
+                    if (el.hasAttribute('data-dbt-h')) target.removeChild(el);
+                });
+                pane.laid.forEach(function (el) { target.appendChild(el.cloneNode(true)); });
+            });
+        });
+    }
+
     if (!window.dbtTableScroll) window.dbtTableScroll = { mount: mount };
+    /*{# A static SVG export has no hover runtime and so takes no picture. #}*/
+    if (window.dbtChartHover) window.dbtChartHover.addPictureStep(pictureRows);
     var script = document.currentScript;
     var ownerSvg = script && script.closest ? script.closest('svg') : null;
     if (ownerSvg) window.dbtTableScroll.mount(ownerSvg);

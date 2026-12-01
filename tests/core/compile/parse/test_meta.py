@@ -329,6 +329,16 @@ class TestFindMetaFiles:
         project = local_project(temp_project)
         assert _charts_meta_default_source(project.directory(".")) == "yml_db"
 
+    def test_charts_meta_default_source_of_an_empty_meta_is_none(
+        self, temp_project, local_project: Callable[..., FilesystemProject]
+    ):
+        """An empty meta.yml is an empty patch, not a parse error."""
+        from dbt_charts.core.board import _charts_meta_default_source
+
+        (temp_project / "meta.yml").write_text("# nothing here yet\n")
+        project = local_project(temp_project)
+        assert _charts_meta_default_source(project.directory(".")) is None
+
     def test_explicit_root_finds_meta_at_root(
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
@@ -709,25 +719,6 @@ class TestCompileFileWithMeta:
         assert result.success
         assert result.board.authored_width == 700
         assert result.board.resolved_style.frame.margin == 33
-
-    def test_threads_meta_lint(
-        self, temp_project, local_project: Callable[..., FilesystemProject]
-    ):
-        (temp_project / "meta.yml").write_text(
-            yaml.dump({"lint": {"ignore": ["WARN-REAGGREGATION"]}})
-        )
-        board = {"title": "T", "rows": [{"cols": [{"text": "hi"}]}]}
-        board_path = temp_project / "dashboard.yaml"
-        board_path.write_text(yaml.dump(board))
-
-        project = local_project(temp_project)
-        result = compile_file(
-            project.path("dashboard.yaml").read_board(), apply_meta=True
-        )
-
-        assert result.success
-        assert result.meta_lint is not None
-        assert "WARN-REAGGREGATION" in result.meta_lint.ignore
 
     def test_malformed_meta_fails_loud(
         self, temp_project, local_project: Callable[..., FilesystemProject]

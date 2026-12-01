@@ -41,6 +41,17 @@ impl TimePart {
         })
     }
 
+    /// The name an `axis_x.time_unit` writes the part as.
+    pub fn name(self) -> &'static str {
+        match self {
+            TimePart::MonthOfYear => "monthofyear",
+            TimePart::DayOfWeek => "dayofweek",
+            TimePart::DayOfMonth => "dayofmonth",
+            TimePart::DayOfYear => "dayofyear",
+            TimePart::HourOfDay => "hourofday",
+        }
+    }
+
     /// Where Vega-Lite's `timeUnit` puts the instant `day` (days since the
     /// epoch, fractional for a clock): its unit's own field kept, every other
     /// field on 2012-01-01, a leap year that starts on a Sunday.
@@ -1404,6 +1415,88 @@ pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, S
             Ok(crate::time_format::AuthoredTimeFormat::parse("vega-lite", Some("%Y W%U"))?.expect("%Y W%U is a time format").text(y, m, d))
         }
     }
+}
+
+/// `_opens_fiscal_period` (`time_unit_detect.py`): whether `m` opens a `period_len`-month period of the fiscal year that starts in
+/// month `fiscal_start`.
+pub fn opens_fiscal_period(m: u8, period_len: i32, fiscal_start: u8) -> bool {
+    (m as i32 - fiscal_start as i32).rem_euclid(period_len) == 0
+}
+
+/// Position within `labeled` of the earliest date: the tick that carries the
+/// year-context row, wherever a descending domain paints it.
+pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize {
+    (0..labeled.len()).min_by_key(|&k| dates[labeled[k]]).unwrap_or(0)
+}
+
+/// Format a single cadence-opener date into (row1, row2).
+///
+/// Matches the production label vocabulary described in `time_unit_detect.py`:
+/// - `year`:         ("2024", "")
+/// - `yearquarter`:  ("Q1",   "2024" at anchor/yr-start, else "")
+/// - `yearmonth`:    ("Jan",  "2024" at anchor/Jan, else "")
+/// - `yearweek`/`yearmonthdate`: (day_of_month, "Jan'24" at anchor/yr-start opener, "Jan" at other month openers, else "")
+pub fn format_label(
+    year: i32,
+    month: u8,
+    day: u8,
+    label_tu: TimeUnit,
+    is_first: bool,
+    fiscal_start: u8,
+) -> Result<(String, String), String> {
+    // Mirrors `_fiscal_month_is_year_start`: true when `month` falls in the
+    // fiscal year's first month. A no-op at the default `fiscal_start == 1`.
+    let is_year_start = opens_fiscal_period(month, 12, fiscal_start);
+    let year2 = year % 100;
+
+    Ok(match label_tu {
+        TimeUnit::Year => (format!("{year:04}"), String::new()),
+
+        TimeUnit::YearQuarter => {
+            // Mirrors `_quarter_label`'s `_fiscal_month_expr`: shift the
+            // 0-indexed calendar month so 0 lines up with `fiscal_start`.
+            let offset = fiscal_start as i32 - 1;
+            let fiscal_month = (month as i32 - 1 - offset).rem_euclid(12);
+            let q = fiscal_month / 3 + 1;
+            let row1 = display_text::language::tr("time.quarter", None, &[("n", &q.to_string())])?;
+            let row2 = if is_first || is_year_start {
+                format!("{year:04}")
+            } else {
+                String::new()
+            };
+            (row1, row2)
+        }
+
+        TimeUnit::YearMonth => {
+            let row1 = month_abbr(month)?;
+            let row2 = if is_first || is_year_start {
+                format!("{year:04}")
+            } else {
+                String::new()
+            };
+            (row1, row2)
+        }
+
+        TimeUnit::YearWeek | TimeUnit::YearMonthDate => {
+            let row1 = format!("{day}");
+            // Row 2: "Mon'YY" at anchor or (month-opener AND year-start), "Mon" at other month openers
+            let opens_month = match label_tu {
+                TimeUnit::YearWeek => day <= 7,
+                _ => day == 1,
+            };
+            let row2 = if is_first || (opens_month && is_year_start) {
+                // Anchor or fiscal-year-opening month opener: "Jan'24"
+                let mon = month_abbr(month)?;
+                format!("{mon}'{year2:02}")
+            } else if opens_month {
+                // Other month openers: bare month name
+                month_abbr(month)?
+            } else {
+                String::new()
+            };
+            (row1, row2)
+        }
+    })
 }
 
 #[cfg(test)]

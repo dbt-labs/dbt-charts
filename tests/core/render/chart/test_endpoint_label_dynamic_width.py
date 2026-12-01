@@ -16,10 +16,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style_and_context,
 )
-from dbt_charts.core.render.chart.series_label_truncation import (
-    SeriesLabelTruncation,
-    collect_series_label_truncations,
-)
+from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 
 from ...._results import rows_result
@@ -53,26 +50,24 @@ def make_resolved_chart(make_chart, model_copy_at):
 
 
 def test_truncating_labels_records_the_full_series_names(make_resolved_chart):
-    """The truncation sink names every series the cap cut, with full text."""
+    """The engine's warning names every series the cap cut, with full text."""
     long_name = "Enterprise Cloud Data Platform " + "x" * 69
     resolved, data = make_resolved_chart([long_name, "B"])
 
-    with collect_series_label_truncations() as truncations:
+    with collect_geometry_warnings() as warnings:
         render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE, width=600)
 
-    assert truncations[resolved.id] == [
-        # An unbreakable name is cut even without its value, so the values stay.
-        SeriesLabelTruncation(
-            authored_field="color", series_name=long_name, fate="truncated"
-        ),
-    ]
+    # An unbreakable name is cut even without its value, so the values stay.
+    [warning] = warnings[resolved.id]["WARN-SERIES-LABEL-TRUNCATED"]
+    assert (warning["authored_field"], warning["count"]) == ("color", 1)
+    assert repr(long_name) in warning["labels"]
 
 
 def test_labels_within_the_cap_record_nothing(make_resolved_chart):
     """Series names that fit are not reported as truncated."""
     resolved, data = make_resolved_chart(["Revenue", "Costs"])
 
-    with collect_series_label_truncations() as truncations:
+    with collect_geometry_warnings() as warnings:
         render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE, width=600)
 
-    assert truncations == {}
+    assert "WARN-SERIES-LABEL-TRUNCATED" not in warnings.get(resolved.id, {})

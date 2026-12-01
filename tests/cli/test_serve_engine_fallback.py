@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -11,27 +12,27 @@ from pathlib import Path
 
 import pytest
 
-# The engine refuses this board by name: a scatter bar layer over two rows at one x is the `refuse!` guard
-# "a scatter with a bar layer holding two rows at one x ..." (`libs/chart-svg/sweep/refusal_fixtures/scatter-bind-bar-layer-repeated-x.yml`).
+# The engine refuses this board by name: a line with a bar layer under `multiples:` is not supported
+# (`libs/chart-svg/sweep/refusal_fixtures/line-bind-layer-bar-multiples.yml`).
 # When that guard is lifted, pick another fixture whose ledger row is still a `refuse!`.
 _REFUSED_BOARD = """\
-width: 700
-title: t
+width: 600
 queries:
   q:
     type: values
-    columns: [x, y, z]
+    columns: [d, y, z, g]
     values:
-    - [10, 40, 30]
-    - [20, 55, 70]
-    - [20, 48, 52]
-    - [50, 62, 41]
+    - [a, 40, 30, a]
+    - [b, 55, 42, b]
+    - [c, 48, 36, a]
 charts:
   c:
     query: q
-    type: scatter
-    x: x
+    type: line
+    x: d
     y: y
+    multiples:
+      rows: g
     layers:
     - type: bar
       y: z
@@ -75,6 +76,8 @@ def test_serve_logs_the_engine_refusal_of_a_board_it_draws(tmp_path: Path) -> No
                 "--no-cache",
             ],
             cwd=tmp_path,
+            # The refusal this test reads only exists in `auto`, the default: a shell pinning another mode would change what serve logs.
+            env={**os.environ, "DCT_RENDER_ENGINE": "auto"},
             stdout=subprocess.DEVNULL,
             stderr=err,
         )
@@ -88,7 +91,7 @@ def test_serve_logs_the_engine_refusal_of_a_board_it_draws(tmp_path: Path) -> No
                     assert time.monotonic() < deadline, "serve never came up"
                     time.sleep(0.2)
             assert _get(f"{base}/refused/", timeout=60) == 200
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while "engine refused board" not in err_path.read_text():
                 assert time.monotonic() < deadline, err_path.read_text()
                 time.sleep(0.2)

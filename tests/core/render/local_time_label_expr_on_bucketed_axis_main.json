@@ -1,0 +1,200 @@
+{
+ "area grain detected from the data": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "area timeFormat on a yearmonth axis": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "area timeFormat on a yearquarter axis": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearquarter' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "bar integer year x authored year with toDate": {
+  "field": "year",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'year' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "bar over the bucket budget on a fine grain": {
+  "field": "day",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls month(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonthdate' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "bar python date objects with toDate": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "bar timeFormat toDate": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "bar with a line layer": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "faceted line on a bucketed month": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls month(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "horizontal bar with toDate": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line date accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls date(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line day accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls day(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line integer year x detected": {
+  "field": "year",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls year(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'year' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line month accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls month(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line quarter accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls quarter(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearquarter' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line with a color series": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line with a line layer": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls month(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "line year accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls year(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "silent: an impossible calendar day": null,
+ "silent: area on an unbucketed axis": null,
+ "silent: area utcFormat": null,
+ "silent: area with no authored expr": null,
+ "silent: double-quoted literal naming month(": null,
+ "silent: faceted dense daily panels on a fine grain": null,
+ "silent: faceted interleaved rows with a labeled x": null,
+ "silent: faceted panels ordinal while pooled looks temporal": null,
+ "silent: heatmap": null,
+ "silent: histogram": null,
+ "silent: horizontal bar over the density threshold without toDate": null,
+ "silent: horizontal bar without toDate": null,
+ "silent: monthofyear time part": null,
+ "silent: non-date x with toDate": null,
+ "silent: ordinal bar timeFormat without toDate": null,
+ "silent: scatter": null,
+ "silent: single-quoted literal naming month(": null,
+ "silent: step area timeFormat": null,
+ "silent: step line timeFormat": null,
+ "silent: utcdate": null,
+ "silent: utcmonth": null,
+ "silent: utcquarter": null,
+ "silent: utcyear": null,
+ "sparse bar after the gap fill crosses the density threshold": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "step line month accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls month(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "wide bar datetime strings with toDate": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "wide bar python date objects with toDate": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "wide step area year accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls year(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "wide step line year accessor": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls year(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ },
+ "wide vertical bar over the density threshold": {
+  "field": "month",
+  "fields": {},
+  "fix": "Replace local-time accessors with their utc-prefixed equivalents (utcFormat()/utcyear()/utcmonth()/...), e.g. utcFormat(toDate(datum.value), '%b %Y'), to make the UTC result explicit instead of implying a local-time read that never happens.",
+  "message": "Chart 'c': axis_x.labels.expr calls timeFormat(), which reads datum.value in the render process's time zone. Static rendering pins that to UTC, so the 'yearmonth' bucketing's UTC-midnight tick values resolve in UTC today, not necessarily the zone you or the chart's viewers are actually in, and dbt charts has no way to render this in a different zone.",
+  "path": "charts.c.style.axis_x.labels.expr"
+ }
+}

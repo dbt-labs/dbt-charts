@@ -2,19 +2,18 @@
 //! [`AxisLadder`] are projected onto the shared axis shape and laid, lowest first, over the
 //! placing scope's `charts.axis`, so the cascade resolves tokens, named fonts and inherited
 //! leaves once; the axis's total is what the scope's `charts.axis` ends as (the scope is
-//! `ChartStyles.scope`). Any set leaf the walk does not read is refused by name.
+//! `ChartStyles.scope`).
 
-use board_model::board::theme::{built_in_theme, BASE_THEME};
 use board_model::style::axis::{
-    AxisMirror, AxisYLabelPosition, SwitchOrPixels, TextAlign, TimeUnit, ValueAxisPosition, XAxisPosition,
+    AxisMirror, AxisYLabelPosition, SwitchOrPixels, TextAlign, ValueAxisPosition, XAxisPosition,
     AxisTicksStylePatch, BaseAxisStyle, BaseAxisStylePatch,
 };
-use board_model::style::font::{FontSlant, LetterCase, TextDecoration};
+use board_model::style::font::{FontSlant, LetterCase};
 use board_model::style::charts::ChartsStyle;
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use display_text::font::family_is_tabular;
-use model_core::{DropNulls, Engine, Patch, Resolved, SetLeaves, Tri};
+use model_core::{DropNulls, Engine, Patch, Resolved, Tri};
 
 use super::axis::{AxisLadder, AxisName, AxisRung, TicksShown};
 use crate::column_kind::ChannelType;
@@ -22,105 +21,6 @@ use crate::formats::{is_time_format, ResolvedFormat};
 use crate::families::cartesian::unsupported;
 use crate::walk::sparse;
 use crate::bound::{TickCadence, AxisLabeling, AxisStyle, Side, Face, LabelCrowding, Labels, Line, Ticks, Title, TornBaseline};
-
-/// The leaves of the x axis that act only on a time axis. Every theme sets them, so a rung may
-/// hold them only at the theme's value; `time_unit` may hold `none`, or any unit on a family that reads it into
-/// the x-type law (`reads_time_unit`).
-const TIME_ONLY: [&str; 4] = ["labels.tilt_increments", "fiscal_year_start_month", "fill", "time_unit"];
-
-/// The x-axis leaves a time or ordinal axis reads: the label and tick grains, the tick step and the dates a label keeps
-/// (`label_crowding`), the month its fiscal year opens in (`AxisLadder::fiscal_start`) and how it fills a missing bucket
-/// (`AxisLadder::fill_mode`).
-const TIME_AXIS_READ: [&str; 6] = ["labels.time_unit", "ticks.time_unit", "ticks.step", "labels.values", "fiscal_year_start_month", "fill"];
-
-/// The leaves of a rung the walk reads (`type`, by the x-type law), besides the `scale` block, the band position and the
-/// leaves `AxisLadder::unwalked_leaf` already refuses; any other set leaf is refused by name.
-const WALKED: [&str; 46] = [
-    "type",
-    "grid.visible",
-    "grid.color",
-    "grid.width",
-    "grid.opacity",
-    "grid.dash",
-    "grid.torn_baseline.enabled",
-    "grid.torn_baseline.amplitude",
-    "line.visible",
-    "line.color",
-    "line.width",
-    "ticks.visible",
-    "ticks.color",
-    "ticks.length",
-    "ticks.width",
-    "ticks.offset",
-    "ticks.count",
-    "labels.visible",
-    "labels.format",
-    "labels.expr",
-    "labels.padding",
-    "labels.min_gap",
-    "labels.position",
-    "position",
-    "labels.max_width",
-    "labels.angle",
-    "labels.align",
-    "labels.clock",
-    "labels.font.extends",
-    "labels.font.family",
-    "labels.font.size",
-    "labels.font.weight",
-    "labels.font.color",
-    "labels.font.style",
-    "labels.font.case",
-    "title.visible",
-    "title.padding",
-    "title.angle",
-    "title.align",
-    "title.font.extends",
-    "title.font.family",
-    "title.font.size",
-    "title.font.weight",
-    "title.font.color",
-    "title.font.style",
-    "title.font.case",
-];
-
-/// `labels.flush` is read by a quantitative or time axis, whose labels anchor on it; a band axis
-/// never flushes, so there it may hold only the theme's value.
-fn walked(path: &str, flushes: bool) -> bool {
-    WALKED.contains(&path) || path.starts_with("scale") || path == "band_position" || flushes && path == "labels.flush"
-}
-
-/// The built-in base theme every theme folds over: the values the board's slots hold unless the
-/// board changed them.
-fn theme_base() -> Result<&'static Patch<Style>, Diagnostic> {
-    match &built_in_theme(BASE_THEME).map_err(|e| diag::err_internal(e.to_string()))?.style {
-        Tri::Value(style) => Ok(style),
-        Tri::Null | Tri::Unset => Err(diag::err_internal("the base theme has no style")),
-    }
-}
-
-/// The first leaf of the board's `charts.axis` the walk does not read and the board changed from
-/// the theme's. Every theme sets the leaves matched here, so a board that leaves them alone holds
-/// the theme's value; `grid.threshold.*` is the paint of the zero rule, which each theme colors for
-/// itself.
-fn changed_total_leaf(scope: &Resolved<Style>, base: &Patch<Style>, flushes: bool) -> Option<String> {
-    let raw = scope.raw();
-    let (set, theme) = (&raw.charts.axis, &base.charts.axis);
-    let mut found = None;
-    set.set_leaves("", &mut |path| {
-        let at_theme_value = match path {
-            "labels.bound" => set.labels.bound == theme.labels.bound,
-            "labels.flush" => set.labels.flush == theme.labels.flush,
-            "labels.offset" => set.labels.offset == theme.labels.offset,
-            _ if path.starts_with("labels.overlap.") => set.labels.overlap == theme.labels.overlap,
-            _ => path.starts_with("grid.threshold."),
-        };
-        if !(walked(path, flushes) || at_theme_value) {
-            found.get_or_insert_with(|| path.to_string());
-        }
-    });
-    found
-}
 
 /// An `auto` x tick visibility is unset after the cascade, as `unset_autos` leaves it.
 fn visible(rule: &Option<Engine<bool, board_model::rule::Auto>>) -> Option<bool> {
@@ -156,48 +56,6 @@ impl AxisRung<'_> {
             AxisRung::Total(_) | AxisRung::Column(_) => return None,
         })
     }
-
-    /// The first set leaf the walk does not read, by name: one of the rung's own leaves. A time-only
-    /// leaf passes at the value `theme` gives the board's `axis_x`, the one the walk assumes. `mirrors`: the
-    /// family draws a y axis's `mirror` ghost, so the leaf is read (its relabeled shapes are refused by `parts`).
-    fn unwalked_part(&self, theme: &Patch<Style>, flushes: bool, mirrors: bool, (time, reads_time_unit): (bool, bool)) -> Option<String> {
-        let mut found = None;
-        let at_theme_value = |path: &str| match self {
-            AxisRung::X(p) => {
-                let Tri::Value(base) = &theme.charts.axis_x else { return false };
-                match path {
-                    "labels.tilt_increments" => p.labels.tilt_increments == base.labels.tilt_increments,
-                    "fill" => p.fill == base.fill,
-                    "fiscal_year_start_month" => p.fiscal_year_start_month == base.fiscal_year_start_month,
-                    "time_unit" => matches!(&p.time_unit, Tri::Value(Engine::Value(TimeUnit::None))),
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
-        // The engine draws no tear, so a rung that turns the tear off asks for what it draws.
-        let tear_off = self.shared().is_some_and(|s| s.grid.torn_baseline.enabled == Some(false));
-        let mut note = |path: &str| {
-            let read = walked(path, flushes)
-                || path == "color" && matches!(self, AxisRung::Y(_))
-                || TIME_ONLY.contains(&path) && at_theme_value(path)
-                || path == "mirror" && mirrors
-                || time && (TIME_AXIS_READ.contains(&path) || path == "time_unit" && reads_time_unit)
-                || tear_off && path.starts_with("grid.torn_baseline.");
-            if !read {
-                found.get_or_insert_with(|| path.to_string());
-            }
-        };
-        match self {
-            AxisRung::Axis(p) => p.set_leaves("", &mut note),
-            AxisRung::Quantitative(p) => p.set_leaves("", &mut note),
-            AxisRung::Band(p) => p.set_leaves("", &mut note),
-            AxisRung::X(p) => p.set_leaves("", &mut note),
-            AxisRung::Y(p) => p.set_leaves("", &mut note),
-            AxisRung::Total(_) | AxisRung::Column(_) => {}
-        }
-        found
-    }
 }
 
 impl AxisLadder<'_> {
@@ -225,6 +83,8 @@ impl AxisLadder<'_> {
                     (false, Some(XAxisPosition::Bottom) | None) => Ok(Side::Bottom),
                     (true, Some(XAxisPosition::Left) | None) => Ok(Side::Left),
                     (true, Some(XAxisPosition::Right)) => Ok(Side::Right),
+                    // A bar settles its edges (`settle_axis_edges`): its own wrong edge was refused there, and an inherited one is dropped.
+                    (false, Some(XAxisPosition::Left | XAxisPosition::Right)) if family == "bar" => Ok(Side::Bottom),
                     (false, Some(XAxisPosition::Left | XAxisPosition::Right)) => {
                         Err(unsupported(format!("a {family} x axis sits on the top or bottom edge, never `position: left` or `right`")))
                     }
@@ -233,13 +93,11 @@ impl AxisLadder<'_> {
             }
             AxisName::Y => {
                 match self.y_position() {
-                    Some(Engine::Value(ValueAxisPosition::Top)) if self.horizontal_bar => {
-                        Err(unsupported(refuse!("a horizontal {family} with its value axis above the plot (`axis_y.position: top`) is not supported")))
-                    }
+                    Some(Engine::Value(ValueAxisPosition::Top)) if self.horizontal_bar => Ok(Side::Top),
                     _ if self.horizontal_bar => Ok(Side::Bottom),
                     Some(Engine::Value(ValueAxisPosition::Right)) => Ok(Side::Right),
                     Some(Engine::Value(ValueAxisPosition::Left)) => Ok(Side::Left),
-                    Some(Engine::Value(ValueAxisPosition::Top | ValueAxisPosition::Bottom)) => {
+                    Some(Engine::Value(ValueAxisPosition::Top | ValueAxisPosition::Bottom)) if family != "bar" => {
                         Err(unsupported(format!("a {family} y axis sits on the left or right edge, never `position: top` or `bottom`")))
                     }
                     _ if y_auto_right => Ok(Side::Right),
@@ -322,18 +180,8 @@ impl AxisLadder<'_> {
         })
     }
 
-    /// The board's tiers laid over `scope` rung by rung. A leaf the walk does not read, set on any
-    /// rung, is refused for `family` by name. `mirrors`: a y axis's `mirror: true` draws its ghost.
-    fn laid(&self, scope: &Resolved<Style>, family: &str, horizontal_ruler: bool, mirrors: bool) -> Result<Resolved<Style>, Diagnostic> {
-        let theme = theme_base()?;
-        let flushes = matches!(self.channel, ChannelType::Quantitative | ChannelType::Temporal);
-        let time = self.axis == AxisName::X && self.channel != ChannelType::Quantitative;
-        // A bar's channel is the x-type law's own verdict; a line, area or scatter decides a text x before the law reads
-        // the unit, so only a temporal x takes it. A heatmap's law axis carries none.
-        let reads_time_unit = family == "bar" || matches!(family, "line" | "area" | "scatter") && self.channel == ChannelType::Temporal;
-        if let Some(leaf) = changed_total_leaf(scope, theme, flushes) {
-            return Err(unsupported(refuse!("a {family} axis that sets `{leaf}` is not supported")));
-        }
+    /// The board's tiers laid over `scope` rung by rung.
+    fn laid(&self, scope: &Resolved<Style>, horizontal_ruler: bool) -> Result<Resolved<Style>, Diagnostic> {
         let mut resolved = scope.clone();
         let mut ruler = horizontal_ruler.then(|| self.ruler_face(scope)).flatten();
         for layer in self.rungs.lowest_first() {
@@ -342,9 +190,6 @@ impl AxisLadder<'_> {
                 if let Some(swap) = ruler.take() {
                     resolved = lay(&resolved, swap)?;
                 }
-            }
-            if let Some(leaf) = layer.rung.unwalked_part(theme, flushes, mirrors, (time, reads_time_unit)) {
-                return Err(unsupported(refuse!("a {family} axis that sets `{leaf}` is not supported")));
             }
             let Some(mut shared) = layer.rung.shared() else { continue };
             if layer.overlay {
@@ -363,8 +208,8 @@ impl AxisLadder<'_> {
     /// font's tabular verdict), over the same walked tiers [`Self::parts`] draws. `column_forming`: its
     /// ticks stack in a column.
     #[allow(clippy::too_many_arguments)]
-    pub fn labeling(&self, scope: &Resolved<Style>, chart_id: &str, family: &str, horizontal_ruler: bool, y_auto_right: bool, mirrors: bool, format: &ResolvedFormat, column_forming: bool, side: Option<Side>) -> Result<AxisLabeling, Diagnostic> {
-        let resolved = self.laid(scope, family, horizontal_ruler, mirrors)?;
+    pub fn labeling(&self, scope: &Resolved<Style>, chart_id: &str, family: &str, horizontal_ruler: bool, y_auto_right: bool, format: &ResolvedFormat, column_forming: bool, side: Option<Side>) -> Result<AxisLabeling, Diagnostic> {
+        let resolved = self.laid(scope, horizontal_ruler)?;
         let labels = &resolved.total.charts.axis.labels;
         let font_family = labels.font.family.as_ref().to_string();
         let tabular = family_is_tabular(&font_family);
@@ -424,18 +269,28 @@ impl AxisLadder<'_> {
 
     /// The axis's parts as if its grid and title were shown: the template a dual axis restores a hidden title in and a layer's
     /// `grid.visible: true` over a hidden grid draws with (`LayerGrid::of`).
-    pub fn shown_parts(&self, scope: &Resolved<Style>, family: &str, mirrors: bool) -> Result<AxisStyle, Diagnostic> {
-        let resolved = self.laid(scope, family, false, mirrors)?;
+    pub fn shown_parts(&self, scope: &Resolved<Style>, family: &str) -> Result<AxisStyle, Diagnostic> {
+        let resolved = self.laid(scope, false)?;
         let mut axis = resolved.total.charts.axis.clone();
         axis.grid.visible = true;
         axis.title.visible = Engine::Value(true);
-        parts_of(&axis, self.side(true, family)?, family, None, true, false, None)
+        Ok(self.without_band_flush(parts_of(&axis, self.side(true, family)?, family, None, true, None)?))
+    }
+
+    /// A band axis never flushes its end labels, whatever `labels.flush` says: only a quantitative or time axis reads it.
+    fn without_band_flush(&self, mut parts: AxisStyle) -> AxisStyle {
+        if !matches!(self.channel, ChannelType::Quantitative | ChannelType::Temporal) {
+            for labels in parts.labels.iter_mut().chain(parts.hidden_labels.iter_mut()) {
+                labels.flush = None;
+            }
+        }
+        parts
     }
 
     /// The axis's parts, the rungs laid over `scope`.
     #[allow(clippy::too_many_arguments)]
-    pub fn parts(&self, scope: &Resolved<Style>, family: &str, horizontal_ruler: bool, y_auto_right: bool, caps_bottom: bool, labeled: bool, cased: bool, mirrors: bool, band_format: Option<String>) -> Result<AxisStyle, Diagnostic> {
-        let mut resolved = self.laid(scope, family, horizontal_ruler, mirrors)?;
+    pub fn parts(&self, scope: &Resolved<Style>, family: &str, horizontal_ruler: bool, y_auto_right: bool, caps_bottom: bool, labeled: bool, band_format: Option<String>) -> Result<AxisStyle, Diagnostic> {
+        let mut resolved = self.laid(scope, horizontal_ruler)?;
         if self.ignores_visibility {
             let total = std::sync::Arc::make_mut(&mut resolved.total);
             total.charts.axis.labels.visible = Engine::Value(true);
@@ -450,17 +305,14 @@ impl AxisLadder<'_> {
         });
         // A horizontal ruler's labels sit below it whatever `labels.position` says: production's
         // horizontal bar never reads it.
-        let above = above == Some(&AxisYLabelPosition::AboveGridline) && !horizontal_ruler;
+        let above = above == Some(&AxisYLabelPosition::AboveGridline) && !horizontal_ruler && self.channel == ChannelType::Quantitative;
         // An x axis's `auto` shows its tick stubs where the axis has no gridlines of its own or the y
         // gridlines do not reach the labels (`build_resolved_axis`); no other axis holds the rule.
         let ticks_drawn = match (self.axis, self.ticks_shown()) {
             (AxisName::X, Some(TicksShown::Auto)) => Some(self.grid_visible() != Some(true) || caps_bottom),
             _ => None,
         };
-        // Only a family whose time x axis layout draws cased (`cased`) reads the labels' letter case:
-        // production cases the text it paints and measures (`AxisLabels::cased`).
-        let cases_labels = cased && self.axis == AxisName::X && (self.channel == ChannelType::Temporal || family == "bar");
-        let mut parts = parts_of(&resolved.total.charts.axis, self.side(y_auto_right, family)?, family, ticks_drawn, labeled, cases_labels, band_format)?;
+        let mut parts = self.without_band_flush(parts_of(&resolved.total.charts.axis, self.side(y_auto_right, family)?, family, ticks_drawn, labeled, band_format)?);
         if let Some(labels) = parts.labels.as_mut() {
             labels.expr = self.labels_expr().cloned();
         }
@@ -475,19 +327,22 @@ impl AxisLadder<'_> {
                 Some(Engine::Value(n)) => Some(usize::try_from(*n).unwrap_or(0)),
                 Some(Engine::Rule(_)) | None => None,
             };
-            parts.crowding = Some(label_crowding(&resolved.total.charts, ticks_count, self.hours24(), self.tick_cadence(), self.label_unit(), self.label_values())?);
+            parts.crowding = Some(label_crowding(&resolved.total.charts, self.tilt_increments(), ticks_count, self.hours24(), self.tick_cadence(), self.label_unit(), self.label_values())?);
         }
         Ok(parts)
     }
 }
 
-/// How an x axis crowds its labels: the walked `labels.overlap` switches and the theme's tilt
-/// ladder (`labels.tilt_increments`, which no rung may move off the theme's value) and usable ratio.
-fn label_crowding(charts: &ChartsStyle, ticks_count: Option<usize>, hours24: bool, tick_cadence: Option<TickCadence>, label_unit: Option<String>, values: Option<Vec<serde_json::Value>>) -> Result<LabelCrowding, Diagnostic> {
+/// How an x axis crowds its labels: the walked `labels.overlap` switches and the walked tilt
+/// ladder (`labels.tilt_increments`, the theme's where no rung sets it) and usable ratio.
+fn label_crowding(charts: &ChartsStyle, authored_tilt: Option<Vec<f64>>, ticks_count: Option<usize>, hours24: bool, tick_cadence: Option<TickCadence>, label_unit: Option<String>, values: Option<Vec<serde_json::Value>>) -> Result<LabelCrowding, Diagnostic> {
     let overlap = &charts.axis.labels.overlap;
-    let tilt = match (overlap.tilt, charts.axis_x.labels.tilt_increments.as_ref()) {
-        (true, Tri::Value(angles)) => Some(angles.0.clone()),
-        (true, _) => return Err(diag::err_internal("`labels.overlap.tilt` is on but the theme leaves `labels.tilt_increments` unset")),
+    let tilt = match (overlap.tilt, authored_tilt.or_else(|| match charts.axis_x.labels.tilt_increments.as_ref() {
+        Tri::Value(angles) => Some(angles.0.clone()),
+        Tri::Null | Tri::Unset => None,
+    })) {
+        (true, Some(angles)) => Some(angles),
+        (true, None) => return Err(diag::err_internal("`labels.overlap.tilt` is on but the theme leaves `labels.tilt_increments` unset")),
         (false, _) => None,
     };
     Ok(LabelCrowding { skip: overlap.skip, tilt, usable_ratio: charts.label_usable_ratio, ticks_count, hours24, tick_cadence, label_unit, values })
@@ -505,19 +360,17 @@ fn line(color: &impl AsRef<str>, width: f64) -> Line {
     Line { color: color.as_ref().to_string(), width, opacity: 1.0, dash: None }
 }
 
-fn face(font: &board_model::style::font::FontStyle, family: &str) -> Result<Face, Diagnostic> {
-    if font.style != FontSlant::Normal || font.case != LetterCase::None || font.decoration != TextDecoration::None {
-        return Err(unsupported(refuse!("a {family} axis face with a `font.style`, `font.case` or `font.decoration` is not supported")));
-    }
-    Ok(Face {
+fn face(font: &board_model::style::font::FontStyle) -> Face {
+    Face {
+        italic: font.style == FontSlant::Italic,
         family: font.family.as_ref().to_string(),
         size: font.size,
         weight: font.weight.clone(),
         color: font.color.as_ref().to_string(),
-    })
+    }
 }
 
-fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<bool>, labeled: bool, cases_labels: bool, band_format: Option<String>) -> Result<AxisStyle, Diagnostic> {
+fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<bool>, labeled: bool, band_format: Option<String>) -> Result<AxisStyle, Diagnostic> {
     let shown = |rule: &Engine<bool, board_model::rule::Auto>, auto: bool| match rule {
         Engine::Value(shown) => *shown,
         Engine::Rule(_) => auto,
@@ -530,10 +383,10 @@ fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<
     let gridline = Line { color: grid.color.as_ref().to_string(), width: grid.width, opacity: grid.opacity, dash: grid.dash.clone() };
     let labels_shown = shown(&labels.visible, true);
     let built_labels = || {
-                let case = if cases_labels { labels.font.case } else { LetterCase::None };
+                let case = labels.font.case;
                 let uncased = board_model::style::font::FontStyle { case: LetterCase::None, ..labels.font.clone() };
                 Ok::<_, Diagnostic>(Labels {
-                    face: face(if cases_labels { &uncased } else { &labels.font }, family)?,
+                    face: face(&uncased),
                     case,
                     // Read once, by the ladder's walk, which `parts` lays over this.
                     expr: None,
@@ -553,7 +406,7 @@ fn parts_of(axis: &BaseAxisStyle, side: Side, family: &str, ticks_drawn: Option<
     let title_shown = shown(&title.visible, labeled);
     let built_title = || {
         Ok::<_, Diagnostic>(Title {
-            face: face(&title.font, family)?,
+            face: face(&title.font),
             padding: title.padding,
             angle: title.angle.clone(),
             align: title.align.clone(),

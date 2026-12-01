@@ -302,7 +302,7 @@ class TestFilesystemProjectWithBoardsDirAtRoot:
         )
         board = local_project(tmp_path).path("charts/sub/b.yml").read_board()
         result = compile_file(board)
-        assert result.success, result.diagnostics
+        assert result.success, result.errors
         assert (
             board_container_width(result.board, result.board.variable_defaults) == 900
         )

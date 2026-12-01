@@ -15,46 +15,76 @@ use model_derive::Model;
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(
     read_under = "type",
-    constraint(forbids(support_table, when(is_in(type, "histogram")),
+    constraint(forbids(
+        support_table,
+        when(is_in(type, "histogram")),
         message = "chart.support_table is not supported for chart type 'histogram' in v1. Supported chart types: area, bar, funnel, line."
     )),
-    constraint(not_null(y_start,
+    constraint(not_null(
+        y_start,
         message = "y_start names no column; remove it for bars that start at zero."
     )),
-    constraint(forbids(layers, when(is_in(type, "histogram", "funnel")), nonempty(layers),
+    constraint(forbids(
+        layers,
+        when(is_in(type, "histogram", "funnel")),
+        nonempty(layers),
         message = "chart.layers is not supported for chart type {type!r}. Supported chart types: area, bar, line, scatter."
     )),
-    constraint(forbids(pattern, "style.pattern", when(is_in(type, "histogram")),
+    constraint(forbids(
+        pattern,
+        "style.pattern",
+        when(is_in(type, "histogram")),
         message = "pattern is not supported on type: histogram: its bars are bins of rows, so a column has no single value to pattern by."
     )),
-    constraint(forbids("style.outliers", when(is_in(type, "histogram")),
+    constraint(forbids(
+        "style.outliers",
+        when(is_in(type, "histogram")),
         message = "style.outliers is not supported on type: histogram: its bars are bins of rows, so there is no bar to tear."
     )),
-    constraint(forbids("style.key.type", when(is_in(type, "histogram"), is_in("style.key.type", "direct")),
+    constraint(forbids(
+        "style.key.type",
+        when(is_in(type, "histogram"), is_in("style.key.type", "direct")),
         message = "style.key.type: direct is not supported on type: histogram: it has one series, so there are no series labels to print. Set the type to `legend` or `auto`, or remove it."
     )),
-    constraint(forbids("style.axis_x.type", when(is_in(type, "histogram")),
+    constraint(forbids(
+        "style.axis_x.type",
+        when(is_in(type, "histogram")),
         message = "style.axis_x.type is not supported on type: histogram: a histogram bins a numeric x, so its x scale is always continuous."
     )),
-    constraint(forbids(annotations, when(is_in(type, "histogram")), nonempty(annotations),
+    constraint(forbids(
+        annotations,
+        when(is_in(type, "histogram")),
+        nonempty(annotations),
         message = "annotations are not supported on type: histogram: a histogram bins x, so an anchor has no category or date slot to name."
     )),
-    constraint(forbids(tooltip, when(is_in(type, "histogram")),
+    constraint(forbids(
+        tooltip,
+        when(is_in(type, "histogram")),
         message = "tooltip is not supported on type: histogram: a bar there is a bin of rows, not one row, so a column has no single value to show."
     )),
-    constraint(forbids(tooltip, when(set(y_start)),
+    constraint(forbids(
+        tooltip,
+        when(set(y_start)),
         message = "tooltip is not supported with y_start: a ranged bar's card shows its start, end and difference."
     )),
-    constraint(forbids(y_start, when(is_in(type, "histogram")),
+    constraint(forbids(
+        y_start,
+        when(is_in(type, "histogram")),
         message = "y_start is not supported on type: histogram — a histogram's bars count from zero, so it takes no y_start."
     )),
-    constraint(forbids(y_start, when(is_in(type, "funnel")),
+    constraint(forbids(
+        y_start,
+        when(is_in(type, "funnel")),
         message = "y_start is not supported on type: funnel: a funnel centers each bar, so a bar has no start of its own. Use type: bar for ranged bars."
     )),
-    constraint(forbids(y_start, when(is_in("style.stack", "zero", "normalize", "center")),
+    constraint(forbids(
+        y_start,
+        when(is_in("style.stack", "zero", "normalize", "center")),
         message = "y_start sets each bar's start, so it can't be stacked; remove style.stack or y_start."
     )),
-    constraint(forbids(y_start, when(list(y)),
+    constraint(forbids(
+        y_start,
+        when(list(y)),
         message = "y_start sets one start per bar, so y must name a single column, not a list."
     ))
 )]

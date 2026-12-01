@@ -166,6 +166,65 @@ pub fn colorless_base(label: &str, y: &str, field_labels: &std::collections::Has
     Ok((label.to_string(), vec![label.to_string(), y.to_string(), title]))
 }
 
+/// Where an unlayered chart's legend series come from.
+pub enum SeriesSource<'a> {
+    /// The plain `color:` column: its distinct values, sorted.
+    Color { field: &'a str, rows: &'a [serde_json::Map<String, serde_json::Value>] },
+    /// A wide chart's series: its measures (the labels they paint), each crossed with the `color:` dimension's values where one is authored.
+    Wide { measures: &'a [String], dimension: Option<&'a str>, rows: &'a [serde_json::Map<String, serde_json::Value>], field_labels: &'a std::collections::HashMap<String, String> },
+}
+
+/// An unlayered chart's warning, the one law the bind of a chart the engine refuses and chart-renderer's bind of a line or area read: the
+/// authored `legend.values` against the series the legend lists (`wide_series_names`, shown by `wide_series_display`, each answering to its raw name).
+pub fn series_warning(chart_id: &str, authored: &[String], source: &SeriesSource<'_>) -> Result<Option<Diagnostic>, Diagnostic> {
+    match source {
+        SeriesSource::Wide { measures, dimension, rows, field_labels } => {
+            let labels = display_text::wide_measure_labels(measures, field_labels).map_err(diag::err_internal)?;
+            let raw = crate::wide::wide_series_names(measures, *dimension, rows);
+            let shown: Vec<String> = raw.iter().map(|name| crate::wide::wide_series_display(name, &labels.labels)).collect();
+            let names: Vec<&str> = shown.iter().map(String::as_str).collect();
+            let sets: Vec<Vec<&str>> = raw.iter().map(|name| vec![name.as_str()]).collect();
+            let slices: Vec<&[&str]> = sets.iter().map(Vec::as_slice).collect();
+            Ok(unresolved_warning(chart_id, Some(authored), &names, Some(&slices), None))
+        }
+        SeriesSource::Color { field, rows } => {
+            let domain = crate::rows::color_domain_of(*rows, field);
+            let names: Vec<&str> = domain.iter().map(String::as_str).collect();
+            Ok(unresolved_warning(chart_id, Some(authored), &names, None, Some(field)))
+        }
+    }
+}
+
+/// What a layered chart's `legend_values_unresolved.py` warning reads of its base.
+pub struct LayeredBase<'a> {
+    pub chart_id: &'a str,
+    /// The base's `color:` column and its values, none for a colorless base.
+    pub color: Option<(&'a str, Vec<String>)>,
+    /// The base series' own name and y column, which name a colorless base.
+    pub name: &'a str,
+    pub y: &'a str,
+    /// Production builds a shared color scale only over a quantitative base y: over any other the layers add nothing to it, and a
+    /// colorless base has none.
+    pub quantitative_y: bool,
+}
+
+/// A layered chart's warning, the one law the drawn bars, lines and scatter and the refused path read: the base's color values (sorted, as
+/// `distinct_series_values` lists them) or its label, then each opted-in layer's own values or label (`layered_domain`).
+pub fn layered_warning(base: &LayeredBase<'_>, authored: Option<&[String]>, layers: &[LayerEntry<'_>], field_labels: &std::collections::HashMap<String, String>) -> Result<Option<Diagnostic>, Diagnostic> {
+    let entries: &[LayerEntry<'_>] = if base.quantitative_y { layers } else { &[] };
+    let (shared, field) = match &base.color {
+        Some((field, values)) => {
+            let mut sorted = values.clone();
+            sorted.sort();
+            (sorted.into_iter().map(|value| (value, Vec::new())).collect(), *field)
+        }
+        None if base.quantitative_y => (vec![colorless_base(base.name, base.y, field_labels)?], base.y),
+        None => return Ok(None),
+    };
+    let (domain, spellings) = layered_domain(shared, entries, field_labels)?;
+    Ok(spelled_warning(base.chart_id, authored, &domain, &spellings, Some(field)))
+}
+
 /// [`unresolved_warning`] over a domain that carries its own spellings (`layered_domain`'s result).
 pub fn spelled_warning(chart_id: &str, authored: Option<&[String]>, domain: &[String], spellings: &[Vec<String>], field: Option<&str>) -> Option<Diagnostic> {
     let names: Vec<&str> = domain.iter().map(String::as_str).collect();

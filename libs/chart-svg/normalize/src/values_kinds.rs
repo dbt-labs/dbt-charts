@@ -46,10 +46,7 @@ fn check(path: &str, values: &[Cell]) -> Result<Value, Diagnostic> {
         format!("{path} ")
     };
     if values.is_empty() {
-        return Err(diag::err_result_column_type(
-            column,
-            format!("{where_}holds no non-null value to type"),
-        ));
+        return Err(diagnostic::result_column::holds_no_value(&column, &where_));
     }
     let mut kinds: BTreeSet<&str> = values.iter().map(|c| kind(*c)).collect();
     if kinds == BTreeSet::from(["float", "integer"]) {

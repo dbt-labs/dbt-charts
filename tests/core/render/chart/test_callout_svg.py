@@ -142,7 +142,7 @@ def test_v2_callout_bold_title_matches_title_base_weight() -> None:
 def test_two_callouts_same_tone_are_byte_identical_css() -> None:
     """Two callouts with identical Style (same tone) each render their own
     complete CSS, and it is byte-for-byte identical -- the shared-text
-    property `boards.render_board_svg`'s dedup pass depends on to collapse
+    property `boards.legacy_board_svg`'s dedup pass depends on to collapse
     them into one block once they share a document. No cache or coordination
     is involved: each call is independent."""
     style = callout_style_for_tone("positive")

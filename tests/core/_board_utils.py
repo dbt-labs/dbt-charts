@@ -150,3 +150,24 @@ def apply_static_layout(board: Board) -> Board:
         resolved_style=board.resolved_style,
     )
     return board
+
+
+def legend_width_fallback_context(
+    resolved: Any, rows: Any, pie_mode: Any = None
+) -> Any:
+    """A warning context holding what a render records for a chart a narrow card moved off its
+    authored key edge: the current renderer's producer over the resolved chart, in the engine's params."""
+    from dbt_charts.core.render.chart.geometry_warnings import (  # noqa: PLC0415
+        record_legend_width_fallbacks,
+    )
+    from dbt_charts.core.render.warnings import WarningContext  # noqa: PLC0415
+
+    recorded: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    record_legend_width_fallbacks(recorded, {resolved.id: (resolved, pie_mode)})
+    return WarningContext(
+        board_spec=make_test_resolved_board(charts={resolved.id: resolved}),
+        chart_results={resolved.id: rows},
+        layout_charts={resolved.id: resolved},
+        geometry_warnings=recorded,
+        pie_modes={} if pie_mode is None else {resolved.id: pie_mode},
+    )

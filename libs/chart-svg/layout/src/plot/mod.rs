@@ -18,6 +18,7 @@ pub mod gradient_legend;
 pub mod in_plot_names;
 pub mod key;
 pub mod label;
+pub mod label_view;
 pub mod layer_labels;
 pub mod legend;
 pub mod line_labels;

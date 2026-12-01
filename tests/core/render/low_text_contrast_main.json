@@ -1,0 +1,125 @@
+{
+ "a light gray ink on white": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.title.font.color to a color with more contrast against #ffffff.",
+   "message": "Heading is painted #dddddd on #ffffff -- 1.4:1 contrast, below the 3.0:1 floor for large text.",
+   "path": "rows.0"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #ffffff.",
+   "message": "Body text is painted #dddddd on #ffffff -- 1.4:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.0"
+  }
+ ],
+ "a navy charts background under a white row": [],
+ "a navy row with readable overrides": [],
+ "a navy row with the default ink": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.title.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Heading is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 3.0:1 floor for large text.",
+   "path": "rows.0"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.0"
+  }
+ ],
+ "a raw html block on navy": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "text"
+  }
+ ],
+ "a root text on a navy board": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.title.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Heading is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 3.0:1 floor for large text.",
+   "path": "text"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "text"
+  }
+ ],
+ "a text item inherits its container's background": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.0.cols.0"
+  }
+ ],
+ "a white charts background does not supply the check": [],
+ "the dark theme": [],
+ "the default light theme": [],
+ "three paragraphs in one navy body": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.0"
+  }
+ ],
+ "two navy rows": [
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.title.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Heading is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 3.0:1 floor for large text.",
+   "path": "rows.0"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.0"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.title.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Heading is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 3.0:1 floor for large text.",
+   "path": "rows.1"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Set style.font.color to a color with more contrast against #0b1f3a.",
+   "message": "Body text is painted #222222 on #0b1f3a -- 1.0:1 contrast, below the 4.5:1 floor for normal text.",
+   "path": "rows.1"
+  }
+ ]
+}

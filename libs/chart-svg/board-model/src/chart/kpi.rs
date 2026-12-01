@@ -2,9 +2,9 @@
 
 use super::ChartBase;
 use crate::facet::{Channel, Color, DisplayText};
+use crate::primitives::ScaleTargetConfig;
 use crate::string_enum;
 use crate::style::kpi::KpiChartStyle;
-use crate::primitives::ScaleTargetConfig;
 use model_core::{Cx, FromNode, Leaf, Node, ReadScalar, Spell};
 use model_derive::Model;
 
@@ -17,13 +17,20 @@ string_enum!(
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(value, label, glyph,
+    constraint(at_least_one_of(
+        value,
+        label,
+        glyph,
         message = "Empty `support:` block. Set at least one of `value`, `label`, or `glyph`, or omit the block entirely."
     )),
-    constraint(requires(value, when(set(good)),
+    constraint(requires(
+        value,
+        when(set(good)),
         message = "`support.good` needs `support.value`: the direction is read from the value's sign."
     )),
-    constraint(at_most_one_of(good, glyph,
+    constraint(at_most_one_of(
+        good,
+        glyph,
         message = "`support.good` and `support.glyph` cannot both be set: `good` picks the glyph from the value's sign. Choose the symbols with `style.support.glyph.up`, `.down`, and `.neutral`."
     ))
 )]
@@ -46,10 +53,14 @@ pub struct KpiSupportConfig {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_most_one_of(good, glyph,
+    constraint(at_most_one_of(
+        good,
+        glyph,
         message = "`good` and the chart-root `glyph` cannot both be set: `good` picks the glyph from the value's sign. Choose the symbols with `style.value.glyph.up`, `.down`, and `.neutral`."
     )),
-    constraint(forbids("style.support.tone", when(set("support.good")),
+    constraint(forbids(
+        "style.support.tone",
+        when(set("support.good")),
         message = "`support.good` and `style.support.tone` cannot both be set: `good` picks the tone from the value's sign. Remove one."
     ))
 )]

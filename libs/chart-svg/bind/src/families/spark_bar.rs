@@ -23,7 +23,7 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     // (engine.py:`build_chart_layout`), so its `link:` is never read here.
     let spec = crate::placeholder::Spec { chart_type: "spark_bar", x: chart.x.as_ref().map(|x| x.as_str()), y: chart.y.as_ref().map(|y| y.0.as_str()), multiples: None };
     let dataset = run.rows_or_placeholder(crate::hoisted(chart.shared.base.query.as_ref())?, id, &spec)?;
-    let failure = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))) }));
+    let failure = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }));
     if let Err(mismatch) = dataset.schema.check_rows(&dataset.rows) {
         return failure(mismatch.into_diagnostic().with_sink_param("chart_id", json!(id.as_str())));
     }

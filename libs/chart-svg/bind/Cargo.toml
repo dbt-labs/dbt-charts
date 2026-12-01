@@ -15,6 +15,7 @@ diagnostic = { path = "../diagnostic" }
 display-text = { path = "../display-text" }
 minijinja = "=2.24.0"
 unicase = "2.10"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 template = { path = "../template" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 indexmap = { version = "2", features = ["serde"] }

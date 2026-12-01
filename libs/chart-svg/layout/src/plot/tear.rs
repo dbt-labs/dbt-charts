@@ -438,8 +438,8 @@ pub fn torn_across_at(cubics: &[Cubic], x: f64) -> f64 {
     point(c, param_at(c, x)).1
 }
 
-/// The stretch of the tear from `x1` to `x2`, moved `by` across: a bar's or a cap's share of the
-/// one tear across the plot.
+/// The stretch of the tear from `x1` to `x2`, moved `by` across: a bar's or a cap's share of a
+/// tear across the plot.
 pub fn torn_slice(cubics: &[Cubic], x1: f64, x2: f64, by: f64) -> Vec<Cubic> {
     cubics
         .iter()

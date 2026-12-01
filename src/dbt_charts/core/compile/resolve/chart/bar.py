@@ -822,7 +822,7 @@ def _resolve_bar(
     )
     if normalized.type == "funnel" and orientation == "vertical":
         raise CompilationError.from_code(ERR_FUNNEL_VERTICAL, chart_id=normalized.id)
-    ax_merged, ay_merged, unapplied_axis_edges = settle_axis_edges(
+    ax_merged, ay_merged = settle_axis_edges(
         ax_merged,
         ay_merged,
         plan.axis_overrides,
@@ -1547,7 +1547,6 @@ def _resolve_bar(
         stack=resolved_stack,
         stacked_domain_max=stacked_domain_max,
         torn_break=tear.break_value if tear is not None else None,
-        unapplied_axis_edges=unapplied_axis_edges,
         orientation=orientation,
         annotations=annotations.render(ay, style_tail["axis_x"], resolved_layers, None),
         annotation_gaps=annotations.gaps,

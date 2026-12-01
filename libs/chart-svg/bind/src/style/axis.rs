@@ -151,6 +151,13 @@ impl<'a> AxisRung<'a> {
         }
     }
 
+    fn labels_tilt(&self) -> Tri<&board_model::style::axis::TiltIncrements> {
+        match self {
+            AxisRung::X(p) => p.labels.tilt_increments.as_ref(),
+            _ => Tri::Unset,
+        }
+    }
+
     fn labels_clock(&self) -> Tri<&u32> {
         match self {
             AxisRung::X(p) => p.labels.clock.as_ref(),
@@ -616,9 +623,21 @@ impl<'a> AxisLadder<'a> {
         column_format: Option<std::borrow::Cow<'a, FormatSpec>>,
         temporal_band: bool,
     ) -> Result<Self, Diagnostic> {
+        Self::styled(axis, (channel, channel), tiers, column_format, temporal_band)
+    }
+
+    /// [`Self::new`] for an axis that behaves as `channel` but takes the face of `styled`'s typed axis: a number on a band
+    /// crowds its labels as a band does and is painted as a quantitative channel is (`axis_quantitative`).
+    pub fn styled(
+        axis: AxisName,
+        (channel, styled): (ChannelType, ChannelType),
+        tiers: &Tiers<'a>,
+        column_format: Option<std::borrow::Cow<'a, FormatSpec>>,
+        temporal_band: bool,
+    ) -> Result<Self, Diagnostic> {
         let board = &tiers.charts;
         let tier = |t: &Tier<'a>| {
-            let by_type = match channel {
+            let by_type = match styled {
                 ChannelType::Quantitative => t.axis_quantitative.map(AxisRung::Quantitative),
                 ChannelType::Nominal => t.axis_band.map(AxisRung::Band),
                 ChannelType::Temporal => None,
@@ -629,7 +648,7 @@ impl<'a> AxisLadder<'a> {
             };
             [by_type, by_axis, t.axis.map(AxisRung::Axis)].map(|rung| rung.map(Layer::patch))
         };
-        let board_type = match channel {
+        let board_type = match styled {
             ChannelType::Quantitative => Some(AxisRung::Quantitative(&board.axis_quantitative)),
             ChannelType::Nominal if !temporal_band => Some(AxisRung::Band(&board.axis_band)),
             ChannelType::Nominal | ChannelType::Temporal => None,
@@ -797,14 +816,14 @@ impl<'a> AxisLadder<'a> {
                         serde_json::Value::String(text) => text
                             .trim()
                             .parse()
-                            .map_err(|_| diag::err_internal(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text)))),
+                            .map_err(|_| Diagnostic::raised_by_resolve(format!("ValueError: could not convert string to float: {}", diagnostic::py_str_repr(text)))),
                         other => {
                             let kind = match other {
                                 serde_json::Value::Null => "NoneType",
                                 serde_json::Value::Array(_) => "list",
                                 _ => "dict",
                             };
-                            Err(diag::err_internal(format!("TypeError: float() argument must be a string or a real number, not '{kind}'")))
+                            Err(Diagnostic::raised_by_resolve(format!("TypeError: float() argument must be a string or a real number, not '{kind}'")))
                         }
                     })
                     .collect()
@@ -824,6 +843,11 @@ impl<'a> AxisLadder<'a> {
             .copied()
     }
 
+    /// The walked `labels.tilt_increments`: the angles the tilt remedy walks, `None` where no rung sets them.
+    pub(crate) fn tilt_increments(&self) -> Option<Vec<f64>> {
+        self.rungs.walk(|layer| layer.read(AxisRung::labels_tilt)).map(|angles| angles.0.clone())
+    }
+
     /// Whether the walked `labels.clock` is 24: a sub-day axis words its clock in 24-hour numerals.
     pub fn hours24(&self) -> bool {
         self.rungs.walk(|layer| layer.read(AxisRung::labels_clock)) == Some(&24)
@@ -840,6 +864,20 @@ impl<'a> AxisLadder<'a> {
         match self.rungs.walk(|layer| layer.read(AxisRung::time_unit)) {
             Some(Engine::Value(unit)) => Some(unit.as_str()),
             Some(Engine::Rule(_)) | None => None,
+        }
+    }
+
+    /// Whether the x-type law reads a text x as dates (`resolve_cartesian_x_type` for a line, area or scatter): `type: nominal` never,
+    /// `type: temporal` and a `time_unit` of `none` or a time part (`monthofyear`, `dayofweek`, `dayofmonth`, `dayofyear`,
+    /// `hourofday`) always, `type: ordinal` otherwise not, and any other authored grain does.
+    pub fn reads_text_as_time(&self) -> bool {
+        let unit = self.time_unit();
+        let always = matches!(unit, Some("none" | "monthofyear" | "dayofweek" | "dayofmonth" | "dayofyear" | "hourofday"));
+        match self.x_type() {
+            Some("nominal") => false,
+            Some("temporal") => true,
+            Some("ordinal") => always,
+            _ => unit.is_some(),
         }
     }
 
@@ -966,6 +1004,25 @@ impl<'a> AxisLadder<'a> {
             Some(ScaleType::Sqrt) => ValueScale::Sqrt,
             Some(ScaleType::Symlog) => ValueScale::Symlog { constant: walked!(symlog_constant).copied().unwrap_or(1.0) },
             Some(ScaleType::Temporal) => return Err(Diagnostic::refused(refuse!("a value axis with `scale.continuous.type: temporal` is not supported"))),
+        })
+    }
+
+    /// The walked `scale.continuous.type`, by name; none where no rung sets it.
+    pub fn continuous_scale(&self) -> Option<&'static str> {
+        let walked = self.rungs.walk(|layer| {
+            layer.read(|rung| match rung.scale() {
+                Tri::Value(scale) => scale.continuous_type(),
+                Tri::Null => Tri::Null,
+                Tri::Unset => Tri::Unset,
+            })
+        });
+        walked.map(|kind| match kind {
+            ScaleType::Linear => "linear",
+            ScaleType::Log => "log",
+            ScaleType::Pow => "pow",
+            ScaleType::Sqrt => "sqrt",
+            ScaleType::Symlog => "symlog",
+            ScaleType::Temporal => "temporal",
         })
     }
 

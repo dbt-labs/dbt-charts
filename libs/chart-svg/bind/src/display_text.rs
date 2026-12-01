@@ -19,6 +19,8 @@ use crate::formats::{
 };
 use crate::py_cell::{self, Unreadable};
 use crate::py_order::{self, Unordered, Unrewritable};
+use crate::py_arith;
+use crate::run::TextListings;
 use crate::table_dates;
 use d3rs::py_float::float_repr;
 use diagnostic::{diag, refuse, Diagnostic};
@@ -85,7 +87,7 @@ pub fn filled_chart_text(id: &board_model::ids::ChartId, text: Option<&str>, sty
         return Ok(Some(text.to_string()).filter(|text| !text.is_empty()));
     }
     let queries = crate::display_text::text_datasets(text, Some(id), styles, run)?;
-    let words = crate::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, aliases)?;
+    let words = crate::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?;
     run.env.charge_text(text, &words)?;
     Ok(Some(words).filter(|words| !words.is_empty()))
 }
@@ -98,19 +100,20 @@ pub fn render_text(
     queries: &IndexMap<String, Dataset>,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
-    render_text_in(text, variables, &serde_json::Map::new(), queries, formats)
+    render_text_in(text, variables, &serde_json::Map::new(), queries, &TextListings::default(), formats)
 }
 
 /// [`render_text`] where the host's `builtins` (the directory variables) stand under the board's own: a board
-/// variable of the same name shadows one.
+/// variable of the same name shadows one. `listings` answers the text's `glob_boards` and `glob_folders` calls.
 pub fn render_text_in(
     text: &str,
     variables: &IndexMap<String, VariableValue>,
     builtins: &serde_json::Map<String, Json>,
     queries: &IndexMap<String, Dataset>,
+    listings: &TextListings,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
-    template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, formats))
+    template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, listings, formats))
 }
 
 fn render_masked(
@@ -118,6 +121,7 @@ fn render_masked(
     variables: &IndexMap<String, VariableValue>,
     builtins: &serde_json::Map<String, Json>,
     queries: &IndexMap<String, Dataset>,
+    listings: &TextListings,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
     if !masked.contains("{{") && !masked.contains("{%") {
@@ -130,9 +134,6 @@ fn render_masked(
     if let Some(construct) = info.unanalyzed {
         return Err(Diagnostic::refused(refuse!("display text with {construct} is not supported")));
     }
-    if info.arithmetic {
-        return Err(Diagnostic::refused(refuse!("arithmetic in display text is not supported")));
-    }
     // `~` prints its operands through minijinja, not Python's `str`.
     if !info.concats.is_empty() {
         return Err(Diagnostic::refused(refuse!("`~` in display text is not supported")));
@@ -140,7 +141,8 @@ fn render_masked(
     if info.orderings.iter().any(|site| site.ops.len() > 1) {
         return Err(Diagnostic::refused(refuse!("a chained ordering comparison in display text is not supported")));
     }
-    let source = with_orderings_as_calls(masked, &info.orderings)?;
+    let source = with_python_operators(masked, &info)?;
+    let source = with_attribute_reads(&source)?;
     let mut context = IndexMap::new();
     for (name, value) in builtins {
         if info.variables.contains(name) && !variables.contains_key(name) {
@@ -269,7 +271,11 @@ fn render_masked(
         Ok(Value::from(parts.join(separator.as_deref().unwrap_or_default())))
     });
     let sink = raised.clone();
-    env.add_filter("random", move |_: Value| {
+    env.add_filter("random", move |value: Value| {
+        if py_cell::iterated(&value).is_some_and(|items| items.is_empty()) || value.len() == Some(0) {
+            sink.raise(diag::err_text_empty_sequence("No random item, sequence was empty."));
+            return Value::UNDEFINED;
+        }
         sink.raise(Diagnostic::refused(refuse!("the `random` filter in display text is not supported")));
         Value::UNDEFINED
     });
@@ -284,6 +290,12 @@ fn render_masked(
             }
         }
     });
+    listing_function(&mut env, "glob_boards", &listings.boards, &raised);
+    listing_function(&mut env, "glob_folders", &listings.folders, &raised);
+    let sink = raised.clone();
+    env.add_function(ATTR, move |base: Value, name: String| underscore_attribute(&sink, &base, &name));
+    let sink = raised.clone();
+    env.add_function(py_order::ARITH, move |left: Value, op: String, right: Value| arithmetic(&sink, &left, &op, &right));
     let sink = raised.clone();
     env.add_function(py_order::ORDER, move |left: Value, op: String, right: Value| match order(&left, &op, &right) {
         Ok(holds) => holds,
@@ -298,6 +310,19 @@ fn render_masked(
         return Err(error);
     }
     rendered.map_err(|error| render_error(error, masked))
+}
+
+/// `name(pattern)` over the host's `rows` for that literal pattern; a pattern the host listed nothing for is its bug.
+fn listing_function<T: serde::Serialize>(env: &mut minijinja::Environment<'_>, name: &'static str, rows: &IndexMap<String, Vec<T>>, raised: &Arc<Raised>) {
+    let rows: Arc<IndexMap<String, Value>> = Arc::new(rows.iter().map(|(pattern, rows)| (pattern.clone(), Value::from_serialize(rows))).collect());
+    let sink = raised.clone();
+    env.add_function(name, move |pattern: String| match rows.get(&pattern) {
+        Some(found) => found.clone(),
+        None => {
+            sink.raise(diag::err_internal(format!("the host listed nothing for {name}({})", diagnostic::py_str_repr(&pattern))));
+            Value::UNDEFINED
+        }
+    });
 }
 
 /// The one `FilterArgumentError` text a filter here raises itself; minijinja raises `MissingArgument` for others too.
@@ -347,6 +372,34 @@ fn literal_entries(value: &Value) -> Option<Vec<(Value, Value)>> {
         return None;
     }
     value.try_iter().ok()?.map(|key| value.get_item(&key).ok().map(|item| (key, item))).collect()
+}
+
+/// Python's `left op right` (`py_arith`), a failure raised as production words it: a `TypeError` is `ERR-TEXT-TYPE-ERROR`, and the
+/// exceptions `resolve_jinja_template` does not catch are the uncoded errors its caller stamps `ERR-INTERNAL`.
+fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
+    let kinds = |value: &Value| match value.kind() {
+        ValueKind::Undefined => "an undefined name in arithmetic",
+        _ => "arithmetic over this kind of value",
+    };
+    let modeled = |value: &Value| {
+        let plain = value.downcast_object_ref::<Unreadable>().is_none() && value.downcast_object_ref::<VariableList>().is_none();
+        plain.then(|| py_arith::operand(value)).flatten().ok_or_else(|| kinds(value))
+    };
+    let failure = match (modeled(left), modeled(right)) {
+        (Ok(l), Ok(r)) => match py_arith::py_arith(&l, op, &r) {
+            Ok(value) => return value,
+            Err(failure) => failure,
+        },
+        (Err(what), _) | (_, Err(what)) => py_arith::Failure::Unmodeled(what),
+    };
+    match failure {
+        py_arith::Failure::Type(detail) => raised.raise(diag::err_text_type_error(detail)),
+        py_arith::Failure::ZeroDivision(message) => raised.raise(diag::err_internal(format!("ZeroDivisionError: {message}"))),
+        py_arith::Failure::Overflow(message) => raised.raise(diag::err_internal(format!("OverflowError: {message}"))),
+        py_arith::Failure::Raised(text) => raised.raise(diag::err_internal(text)),
+        py_arith::Failure::Unmodeled(what) => return unordered(raised, py_cell::Unordered::Unmodeled(what.to_string())),
+    }
+    Value::UNDEFINED
 }
 
 /// An ordering filter's failure over a cell, as production words it (`jinja.py`).
@@ -492,15 +545,30 @@ fn python_str(value: &Value, raised: &Raised) -> Option<String> {
                     )));
                     return None;
                 }
-                raised.raise(Diagnostic::refused(refuse!("printing a list in display text is not supported")));
-                None
+                list_text(value, raised)
             }
-            None => {
-                raised.raise(Diagnostic::refused(refuse!("printing a list in display text is not supported")));
-                None
-            }
+            None => list_text(value, raised),
         },
     }
+}
+
+/// `str(list)`: Python's `repr` of each item, in brackets. A row prints nowhere, a list of them included; only a query's own
+/// `rows` and `columns` are known lists, so any sequence the text builds (a tuple included) has no text here.
+fn list_text(value: &Value, raised: &Raised) -> Option<String> {
+    // minijinja keeps a tuple as a list, which Python prints in parentheses: only a query's own `rows` and `columns` are known lists.
+    let Some(items) = value.downcast_object_ref::<QueryItems>() else {
+        raised.raise(Diagnostic::refused(refuse!("printing a list in display text is not supported")));
+        return None;
+    };
+    let mut parts = Vec::with_capacity(items.items.len());
+    for item in &items.items {
+        if let Some(row) = item.downcast_object_ref::<QueryRow>() {
+            raised.raise(diag::err_text_query_access(row.query.as_str(), "cannot print a row directly", "row.<col>"));
+            return None;
+        }
+        parts.push(py_cell::repr(item));
+    }
+    Some(format!("[{}]", parts.join(", ")))
 }
 
 /// `queries` in board text: names resolve only to the results the text references.
@@ -514,10 +582,6 @@ impl Object for QueryResults {
     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
         let name = key.as_str()?;
         if name.starts_with("__") {
-            return None;
-        }
-        if name.starts_with('_') {
-            self.raised.raise(Diagnostic::refused(refuse!("an underscore name on `queries` is not supported")));
             return None;
         }
         match self.results.get(name) {
@@ -574,16 +638,10 @@ impl Object for QueryResult {
                 None
             }
             _ if attribute.starts_with("__") => None,
-            _ if attribute.starts_with('_') => {
-                self.raised.raise(Diagnostic::refused(refuse!("an underscore attribute of a query result is not supported")));
-                None
-            }
             _ => {
-                self.raised.raise(diag::err_text_query_access(
-                    self.name.as_str(),
-                    format!("has no attribute '{attribute}'"),
-                    format!(".one.{attribute}, .rows or .columns"),
-                ));
+                let access = format!("has no attribute {}", diagnostic::py_str_repr(attribute));
+                let usage = if attribute.starts_with('_') { format!(".one['{attribute}'], .rows or .columns") } else { format!(".one.{attribute}, .rows or .columns") };
+                self.raised.raise(diag::err_text_query_access(self.name.as_str(), access, usage));
                 None
             }
         }
@@ -662,9 +720,85 @@ impl Object for QueryRow {
     }
 }
 
-/// `source` with each ordering comparison calling [`py_order::ORDER`], so it runs Python's
-/// rules rather than minijinja's. Chains and `~` are refused before this runs.
-fn with_orderings_as_calls(source: &str, sites: &[template::OperatorSite]) -> Result<String, Diagnostic> {
+/// The function an underscore attribute read (`base._name`) is rewritten to call. A subscript of the same name is no attribute read.
+const ATTR: &str = "__attr";
+
+/// `source` with each `base._name` read calling [`ATTR`]: the sandbox hides an underscore attribute off a query result type and
+/// words it (`underscore_access_error`), where `base['_name']` reads the item, and minijinja sends both through `get_value`.
+fn with_attribute_reads(source: &str) -> Result<String, Diagnostic> {
+    if !source.contains("._") {
+        return Ok(source.to_string());
+    }
+    let info = template::parse(source, Kind::Text).map_err(|_| diag::err_internal("rewritten display text does not parse"))?;
+    // Every edit is an insertion or a replacement of a range no other edit touches; equal offsets keep source order.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for site in &info.underscore_attrs {
+        // The attribute's own `.`, then the base widened over the parentheses that close between them (`(a)._x`).
+        let end = site.end as usize;
+        let name_start = end.checked_sub(site.name.len()).ok_or_else(|| diag::err_internal("an attribute read's span is outside its text"))?;
+        let dot = source.get(..name_start).map(str::trim_end).map(str::len).and_then(|len| len.checked_sub(1)).ok_or_else(|| diag::err_internal("an attribute read's span is outside its text"))?;
+        let (mut start, mut base_end) = (site.base.0 as usize, site.base.1 as usize);
+        let closers = source.get(base_end..dot).map_or(0, |gap| gap.chars().filter(|c| *c == ')').count());
+        for _ in 0..closers {
+            let opened = source.get(..start).map(str::trim_end).filter(|before| before.ends_with('(')).map(str::len);
+            let closed = source.get(base_end..dot).and_then(|gap| gap.find(')')).map(|at| base_end + at + 1);
+            match (opened, closed) {
+                (Some(open), Some(close)) => (start, base_end) = (open - 1, close),
+                _ => break,
+            }
+        }
+        edits.push((start, start, format!("{ATTR}(")));
+        edits.push((base_end, end, format!(", {})", serde_json::Value::String(site.name.clone()))));
+    }
+    edits.sort_by_key(|(start, end, _)| (*start, *end));
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end, text) in edits {
+        out.push_str(source.get(at..start).ok_or_else(|| diag::err_internal("an attribute read's span is outside its text"))?);
+        out.push_str(&text);
+        at = end;
+    }
+    out.push_str(source.get(at..).ok_or_else(|| diag::err_internal("an attribute read's span is outside its text"))?);
+    Ok(out)
+}
+
+/// `base._name` (`underscore_access_error`): a query result type words the hidden attribute; any other base reads it as jinja does.
+fn underscore_attribute(raised: &Raised, base: &Value, name: &str) -> Value {
+    let fallback = || base.get_attr(name).unwrap_or(Value::UNDEFINED);
+    let Some(object) = base.as_object() else { return fallback() };
+    // Python's `getattr` runs first: a name the object does not hold raises its own error (`__getattr__`), one it holds is then
+    // refused as an underscore attribute.
+    let (query, access, usage) = if let Some(results) = object.downcast_ref::<QueryResults>() {
+        if name != "_results" && !results.results.contains_key(name) {
+            return fallback_through(base, name);
+        }
+        (name.to_string(), "cannot be read as an attribute".to_string(), format!("queries['{name}']"))
+    } else if let Some(result) = object.downcast_ref::<QueryResult>() {
+        if !["_columns", "_name", "_rows"].contains(&name) {
+            return fallback_through(base, name);
+        }
+        (result.name.clone(), format!("cannot read {} as an attribute", diagnostic::py_str_repr(name)), format!(".one['{name}'], .rows or .columns"))
+    } else if let Some(row) = object.downcast_ref::<QueryRow>() {
+        if !["_cells", "_match", "_query_name"].contains(&name) && !row.cells.contains_key(name) {
+            return fallback_through(base, name);
+        }
+        (row.query.clone(), format!("cannot read {} as an attribute", diagnostic::py_str_repr(name)), format!("row['{name}']"))
+    } else {
+        return fallback();
+    };
+    raised.raise(diag::err_text_query_access(query, access, usage));
+    Value::UNDEFINED
+}
+
+/// The read of `name` through the object's own `get_value`, which raises the error Python's `__getattr__` does.
+fn fallback_through(base: &Value, name: &str) -> Value {
+    base.get_item(&Value::from(name)).unwrap_or(Value::UNDEFINED)
+}
+
+/// `source` with each ordering comparison calling [`py_order::ORDER`] and each arithmetic operation [`py_order::ARITH`], so it
+/// runs Python's rules rather than minijinja's. `~` is refused before this runs.
+fn with_python_operators(source: &str, info: &template::TemplateInfo) -> Result<String, Diagnostic> {
+    let sites = &info.orderings;
     let within = |inner: &template::OperatorSite, outer: &template::OperatorSite| {
         let (start, end) = (outer.operands[0].0, outer.operands[outer.operands.len() - 1].1);
         !std::ptr::eq(inner, outer) && inner.operands[0].0 >= start && inner.operands[inner.operands.len() - 1].1 <= end
@@ -672,7 +806,7 @@ fn with_orderings_as_calls(source: &str, sites: &[template::OperatorSite]) -> Re
     if sites.iter().any(|outer| sites.iter().any(|inner| within(inner, outer))) {
         return Err(Diagnostic::refused(refuse!("an ordering comparison inside another in display text is not supported")));
     }
-    py_order::with_python_operators(source, sites, &[]).map_err(|why| match why {
+    py_order::with_python_operators(source, sites, &[], &py_order::widened(source, &info.arithmetics)).map_err(|why| match why {
         Unrewritable::Span => diag::err_internal("an ordering comparison's span is outside its text"),
         Unrewritable::Parenthesized => {
             Diagnostic::refused(refuse!("a parenthesized ordering operand in display text is not supported"))
@@ -715,6 +849,14 @@ fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<
     }
     if !extra.is_empty() {
         return usage(format!("{} extra argument(s)", extra.len()));
+    }
+    // An engine grain name the board did not redefine is its own error, not a misused filter.
+    if let Some(name) = spec.as_str().filter(|name| !formats.defines(name)) {
+        if let Err(error) = resolve_format(&AuthoredFormat::named(name), formats) {
+            if error.code == diagnostic::codes::ERR_FORMAT_GRAIN_NAME_NOT_REDEFINED.id {
+                return Err(error);
+            }
+        }
     }
     let Some(spec) = spec.as_str().filter(|spec| is_format_spec(spec, formats)) else {
         return usage(format!("spec {}", python_repr(spec)?));

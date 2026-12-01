@@ -43,7 +43,7 @@ pub(crate) struct Rules {
     nested: Vec<Rule>,
     /// Each rule's point mark under a shape channel, the horizontal rules' then the vertical ones', by its description
     /// (`ShapeScale::rule_hovers`); empty where the base has no such channel.
-    points: Vec<String>,
+    points: Vec<Option<String>>,
 }
 
 /// The threshold style production paints a rule in: solid and opaque.
@@ -73,7 +73,7 @@ pub fn labels_group(plot: &Plane) -> String {
 }
 
 /// The point each rule's layer carries under a shape channel, by description (`ShapeScale::rule_hovers`).
-fn rule_hovers(plot: &Plane) -> Vec<String> {
+fn rule_hovers(plot: &Plane) -> Vec<Option<String>> {
     match plot.layers().first().map(|layer| &layer.mark) {
         Some(Mark::Points { shape: Shape::Channel(scale), .. }) => scale.rule_hovers.clone(),
         _ => Vec::new(),
@@ -257,9 +257,10 @@ impl Rules {
             };
             nodes.push(hidden_mark_group("rule", &format!("layer_{layer}_layer_0_marks"), vec![Node::line(Role::Rule, from, to, attrs)]));
             let circle = scene_path(&VegaSymbol::Circle.draw(RULE_POINT_AREA));
-            let described = aria_attrs(Some(hover), ItemRole::Point).map_err(diag::err_internal)?;
+            let described = aria_attrs(hover.as_deref(), ItemRole::Point).map_err(diag::err_internal)?;
             let point = Node::path(Role::Chrome, circle, Attrs::new().set("fill", rule.color.as_str()).num("stroke-width", rule.width).num("opacity", 1.0).extend(described)).translate(point.0, point.1);
-            nodes.push(mark_group("symbol", &format!("layer_{layer}_layer_1_marks"), vec![point]).map_err(diag::err_internal)?);
+            // An undescribed point stands bare, not as a mark set (`rule_point`).
+            nodes.push(if hover.is_some() { mark_group("symbol", &format!("layer_{layer}_layer_1_marks"), vec![point]).map_err(diag::err_internal)? } else { point });
         }
         Ok(nodes)
     }

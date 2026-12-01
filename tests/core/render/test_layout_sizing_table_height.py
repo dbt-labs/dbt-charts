@@ -990,8 +990,8 @@ class TestSizingProbeRecordsNoWarnings:
     a page the main pass never shows is not a warning about the board."""
 
     def test_a_truncated_cell_on_an_unshown_page_is_not_recorded(self) -> None:
-        from dbt_charts.core.render.chart.text_truncation import (
-            collect_text_truncations,
+        from dbt_charts.core.render.chart.geometry_warnings import (
+            collect_geometry_warnings,
         )
 
         patch = ChartStylePatch.model_validate(
@@ -1012,6 +1012,6 @@ class TestSizingProbeRecordsNoWarnings:
         )
         executor.rendered_at = None
         executor.execute_query_result.return_value = rows_result(rows)
-        with collect_text_truncations() as recorded:
+        with collect_geometry_warnings() as recorded:
             _call_provider(chart, executor)
         assert recorded == {}

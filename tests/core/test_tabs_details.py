@@ -519,7 +519,7 @@ tabs:
         from dbt_charts.core.render.board_resolve import (
             build_resolved_board_static as resolve_board,
         )
-        from dbt_charts.core.render.boards import render_board_svg
+        from dbt_charts.core.render.boards import legacy_board_svg
         from dbt_charts.core.render.converters import to_html
 
         result = compile(yaml_content)
@@ -535,7 +535,7 @@ tabs:
 
         reset_config()
         resolved = resolve_board(result.board)
-        svg = render_board_svg(
+        svg = legacy_board_svg(
             resolved,
             mock_executor,
             {},

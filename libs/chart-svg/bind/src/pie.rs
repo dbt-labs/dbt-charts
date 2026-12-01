@@ -106,18 +106,34 @@ pub fn bind_pie(
     // the chart's error, matched or not.
     let expanded = match mark_conditional::expand("pie", placed.public_id, &style.conditional, &placed.style.fonts) {
         Ok(expanded) => expanded,
-        Err(diagnostic) => return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) })),
+        Err(diagnostic) => return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None })),
     };
     // `resolve/chart/pie.py` raises, as the chart's error, a null or negative theta
     // (`validate_theta_values`), then a bad rule column (`resolve_mark_conditional`), then a visible
     // total with no hole to sit in.
     let resolve_error = |rows: &[Map<String, Value>]| {
-        let total = (chart.radial.total.as_ref().is_some_and(|total| total.visible) && hole <= 0.0).then(|| diag::err_pie_total_without_hole(format!("charts.{}.total", placed.public_id)));
-        expanded.check(rows, &[], &[]).err().or(total).map(|diagnostic| Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) })
+        let total = (chart
+            .radial
+            .total
+            .as_ref()
+            .is_some_and(|total| total.visible)
+            && hole <= 0.0)
+            .then(|| {
+                diag::err_pie_total_without_hole(format!("charts.{}.total", placed.public_id))
+            });
+        expanded
+            .check(rows, &[])
+            .err()
+            .or(total)
+            .map(|diagnostic| Failure {
+                chart: id.clone(),
+                diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()),
+ table: None,
+            })
     };
-    let (theta, color) = match bound_channels(chart, if donut { "donut" } else { "pie" }, placed.public_id, &dataset.rows) {
+    let (theta, color) = match bound_channels(chart, query.is_some(), if donut { "donut" } else { "pie" }, placed.public_id, &dataset.rows) {
         Ok(channels) => channels,
-        Err(diagnostic) => return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()) })),
+        Err(diagnostic) => return Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None })),
     };
     let (theta, authored_color) = (theta.as_deref(), color.as_deref());
     // `pattern_series`: a pattern that is not the chart's `color:` splits the series on its own, so it is the color field.
@@ -127,7 +143,7 @@ pub fn bind_pie(
     let pattern_field = authored_pattern.or(fill_series);
     let color = pattern::series_field(pattern_field, authored_color, &[]);
     let automatic = match crate::tooltip::automatic_link(&chart.tooltip.tooltip, &chart.radial.shared.base, placed, board, run) {
-        Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error })),
+        Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
         automatic => automatic?,
     };
     let link = crate::links::chart_link(chart.radial.shared.base.link.as_ref(), automatic, board)?;
@@ -159,7 +175,7 @@ pub fn bind_pie(
     let identity = color.or_else(|| implicit_identity(rows, theta));
     // `validate_pie_theta` (resolve): a null theta, then a negative one, is the chart's error; a
     // text theta is `refuse_text_measures`' at render.
-    let chart_error = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic }));
+    let chart_error = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
     let null_rows = rows.iter().filter(|row| matches!(row.get(theta), Some(Value::Null))).count();
     if null_rows > 0 {
         return chart_error(diag::err_pie_null_theta(placed.public_id, null_rows, theta));
@@ -232,7 +248,7 @@ pub fn bind_pie(
     let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, None, &vote)?;
     let locale = active_number_locale();
     let extra = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.radial.labels.field_labels, board, query, rows, formats, placed.public_id) {
-        Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error })),
+        Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
         extra => extra?,
     };
     let data_failure = |message: String| chart_error(diag::err_internal(message).with_sink_param("chart_id", placed.public_id.into()));
@@ -240,7 +256,9 @@ pub fn bind_pie(
         Some(authored) => authored.clone(),
         None => match default_label_template(if identity.is_some() { &labels.default_template.with_color } else { &labels.default_template.no_color }, &tooltip.prefix, &tooltip.spec, &tooltip.suffix, placed.public_id) {
             Ok(template) => template,
-            Err(message) => return data_failure(message),
+            Err(diagnostic) => {
+                return chart_error(diagnostic.with_sink_param("chart_id", placed.public_id.into()))
+            }
         },
     };
     // `compute_shares` (resolve) reads the compensated sum and raises on a non-finite one; then the render stage's
@@ -250,7 +268,7 @@ pub fn bind_pie(
         if at_sizing {
             diagnostic = diagnostic.with_sink_param("source_path", format!("charts.{}", placed.public_id).into());
         }
-        Ok(Err(Failure { chart: id.clone(), diagnostic }))
+        Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }))
     };
     let Some(thetas) = parsed else {
         return render_failure(format!("pie: theta {theta:?} holds a value that is not a number"), true);
@@ -318,7 +336,10 @@ pub fn bind_pie(
             None => true,
             Some(Ok(kept)) => kept,
             Some(Err(WhereError::Raised(message))) => {
-                return chart_error(diag::err_internal(message).with_sink_param("chart_id", serde_json::json!(placed.public_id)));
+                return chart_error(
+                    Diagnostic::raised_by_resolve(message)
+                        .with_sink_param("chart_id", serde_json::json!(placed.public_id)),
+                );
             }
             Some(Err(WhereError::Unmodeled(why))) => return chart_error(diag::err_pie_label_where_unsupported(placed.public_id, why)),
         };
@@ -387,7 +408,7 @@ pub fn bind_pie(
 
 /// `resolve_pattern` over the chart's `pattern:` column and merged `style.pattern`.
 /// `pie_dominant_segment.py`: two or more positive slices, one at or above [`DOMINANT_SHARE`] of their sum.
-fn dominant_slice(thetas: &[f64], field: &str) -> Option<Dominant> {
+pub(crate) fn dominant_slice(thetas: &[f64], field: &str) -> Option<Dominant> {
     let positive: Vec<f64> = thetas.iter().copied().filter(|value| *value > 0.0).collect();
     let share = positive.iter().copied().fold(f64::NEG_INFINITY, f64::max) / py_float_sum(&positive);
     (positive.len() >= 2 && share >= DOMINANT_SHARE).then(|| Dominant { field: field.to_string(), share })
@@ -540,7 +561,7 @@ const RADIAL_SHAPES: &[(usize, &[&str])] = &[(1, &["theta"]), (2, &["color", "th
 /// `theta`, else, naming no column at all, the result's columns by position. Naming a column but not `theta` is
 /// `ERR-CHART-CHANNELS-INCOMPLETE`, and a result with no rows to bind from `ERR-CHART-CHANNELS-UNBOUND`
 /// (`_resolve_pie`'s `unbound_error`).
-fn bound_channels(chart: &PieChart, family: &str, chart_id: &str, rows: &[Map<String, Value>]) -> Result<(Option<String>, Option<String>), Diagnostic> {
+fn bound_channels(chart: &PieChart, has_query: bool, family: &str, chart_id: &str, rows: &[Map<String, Value>]) -> Result<(Option<String>, Option<String>), Diagnostic> {
     let radial = &chart.radial;
     let columns: Vec<&str> = rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
     let at = |path: &str| format!("chart {} {path}", diagnostic::py_str_repr(chart_id));
@@ -553,6 +574,10 @@ fn bound_channels(chart: &PieChart, family: &str, chart_id: &str, rows: &[Map<St
     let pinned: Vec<&str> = (!chart.tooltip.tooltip.is_empty()).then_some("tooltip").into_iter().collect();
     if let Some(error) = diagnostic::channels::incomplete(chart_id, family, &named, &pinned, &["theta"]) {
         return Err(error);
+    }
+    // `channel_error`: naming nothing with no query leaves no columns to bind by position.
+    if !has_query {
+        return Err(diag::err_chart_channels_no_query(chart_id, family, "`theta`"));
     }
     if columns.is_empty() {
         return Err(column_refs::unbound(chart_id, family, RADIAL_SHAPES, &columns));
@@ -735,7 +760,7 @@ fn value_width_text(value: f64, format: Option<&ResolvedFormat>) -> Result<Strin
 }
 
 /// The palette a pie paints with (`_effective_palette`): the board's categorical one.
-fn palette(style: &PieChartStyle, scope: &Style) -> Result<Vec<String>, Diagnostic> {
+pub(crate) fn palette(style: &PieChartStyle, scope: &Style) -> Result<Vec<String>, Diagnostic> {
     let board = style
         .color
         .categorical
@@ -752,17 +777,23 @@ fn palette(style: &PieChartStyle, scope: &Style) -> Result<Vec<String>, Diagnost
 /// `default_slice_label_template`: the theme's default label with `{value_line}` filled by the
 /// tooltip's format, its affixes around `{{ value | format(<spec>) }}`. An affix holding `{` would
 /// read as template syntax.
-fn default_label_template(theme: &str, prefix: &str, spec: &str, suffix: &str, chart_id: &str) -> Result<String, String> {
+fn default_label_template(
+    theme: &str,
+    prefix: &str,
+    spec: &str,
+    suffix: &str,
+    chart_id: &str,
+) -> Result<String, Diagnostic> {
     for affix in [prefix, suffix] {
         if affix.contains('{') {
-            return Err(format!("Pie chart {}: the slice format affix {} contains '{{', which the default slice label would read as template syntax. Drop the brace or author `labels.template`.", diagnostic::py_str_repr(chart_id), diagnostic::py_str_repr(affix)));
+            return Err(diag::err_pie_slice_affix_brace(chart_id, affix));
         }
     }
     // `_jinja_string_literal`: the spec embedded in the quote kind it does not hold.
     let quote = match (spec.contains('\''), spec.contains('"')) {
         (false, _) => '\'',
         (true, false) => '"',
-        (true, true) => return Err(format!("Pie chart {}: the slice format spec {} contains both quote characters, so the default slice label cannot embed it.", diagnostic::py_str_repr(chart_id), diagnostic::py_str_repr(spec))),
+        (true, true) => return Err(diag::err_pie_slice_format_quotes(chart_id, spec)),
     };
     let value_line = format!("{prefix}{{{{ value | format({quote}{}{quote}) }}}}{suffix}", spec.replace('\\', "\\\\"));
     Ok(theme.replace("{value_line}", &value_line))
@@ -879,13 +910,19 @@ mod tests {
     #[test]
     fn a_spec_holding_both_quote_kinds_is_the_charts_error() {
         let refused = default_label_template("{value_line}", "", "a'b\"c", "", "p").unwrap_err();
-        assert_eq!(refused, "Pie chart 'p': the slice format spec 'a\\'b\"c' contains both quote characters, so the default slice label cannot embed it.");
+        assert_eq!(
+            refused.code,
+            diagnostic::codes::ERR_PIE_SLICE_FORMAT_QUOTES.id
+        );
     }
 
     #[test]
     fn an_affix_holding_a_brace_is_the_charts_error() {
         let refused = default_label_template("{value_line}", "{", ",.0f", "", "p").unwrap_err();
-        assert_eq!(refused, "Pie chart 'p': the slice format affix '{' contains '{', which the default slice label would read as template syntax. Drop the brace or author `labels.template`.");
+        assert_eq!(
+            refused.code,
+            diagnostic::codes::ERR_PIE_SLICE_AFFIX_BRACE.id
+        );
     }
 
     #[test]

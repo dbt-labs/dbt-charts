@@ -1813,8 +1813,8 @@ pub(super) fn render_horizontal_panel(
         plot.push(crate::torn::torn_node(&t.cubics(linear.scale(t.edge), plot_w, plot_h), true, gc, ax_x.grid.width.unwrap_or(1.0)));
     }
 
-    // Category gridlines end at the break; the torn bars and their caps tear along one wave.
-    let mut torn_caps = Caps::on(Vec::new());
+    // Category gridlines end at the break; the torn bars tear along one wave and their caps along another.
+    let mut torn_caps = Caps::default();
     if let Some(t) = &torn {
         if ax_x.grid.visible.unwrap_or(false) {
             let xc = crate::common::required_ink(ax_x.grid.color.as_deref(), "bar", "axis_x.grid.color")?;
@@ -1823,7 +1823,7 @@ pub(super) fn render_horizontal_panel(
             let attrs = ax_x.grid.faded_stroke(xc, ax_x.grid.width.unwrap_or(1.0));
             plot.push(::layout::contract::grid_group(t.category_grid(&linear, &boundaries, linear.scale(0.0), &attrs)));
         }
-        torn_caps = Caps::on(t.tear(&linear, plot_h, plot_w, band.bandwidth()));
+        torn_caps = t.caps_on(&linear, plot_h, plot_w, band.bandwidth());
     }
 
     // The rail sits a fixed distance above the plot and reserves no room for annotation text.

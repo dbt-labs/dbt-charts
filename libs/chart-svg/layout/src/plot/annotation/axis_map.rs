@@ -39,14 +39,7 @@ impl Site<'_> {
 
     /// Records `WARN-ANNOTATION-NOTHING-DRAWN`; the caller then draws nothing.
     pub fn nothing_drawn(&self, reason: impl Into<String>) {
-        diagnostic::warn(Diagnostic::new(
-            &codes::WARN_ANNOTATION_NOTHING_DRAWN,
-            [
-                ("chart_id", Value::String(self.chart_id.to_string())),
-                ("index", Value::from(self.index)),
-                ("reason", Value::String(reason.into())),
-            ],
-        ));
+        diagnostic::warn(::bind::annotation::nothing_drawn(self.chart_id, self.index, reason));
     }
 }
 

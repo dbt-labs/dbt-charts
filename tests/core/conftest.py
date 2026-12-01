@@ -76,7 +76,6 @@ def _endpoint_labels(visible: bool = False):
         visible=visible,
         overlay=False,
         overlay_x=(),
-        unseen_overlay_x=(),
         label_offset=8.0,
     )
 

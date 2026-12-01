@@ -97,26 +97,26 @@ fn py_names(mut names: Vec<&str>) -> String {
 /// which a row rule's `columns` may name.
 pub fn check(row_rules: &RowRules, first: Option<&Map<String, Value>>, shown: &[&str], transposed: bool) -> Result<(), Diagnostic> {
     if transposed && !row_rules.is_empty() {
-        return Err(diag::err_internal("ValueError: style.row.conditional is not supported with transpose: true: the rows become columns. Use style.columns.<col>.conditional."));
+        return Err(Diagnostic::raised_by_resolve("ValueError: style.row.conditional is not supported with transpose: true: the rows become columns. Use style.columns.<col>.conditional."));
     }
     let mut owners: HashMap<String, &str> = HashMap::new();
     for (tested, rules) in row_rules {
         // With no row there is no column to name: production skips the lookup.
         if let Some(first) = first.filter(|first| !first.contains_key(tested)) {
             let available = py_names(first.keys().map(String::as_str).collect());
-            return Err(diag::err_internal(format!("ValueError: style.row.conditional targets column '{tested}' which is not in the query result. Available: {available}")));
+            return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.row.conditional targets column '{tested}' which is not in the query result. Available: {available}")));
         }
         for path in rules.iter().flat_map(patched) {
             let owner = *owners.entry(path.clone()).or_insert(tested);
             if owner != tested {
-                return Err(diag::err_internal(format!("ValueError: style.row.conditional columns '{owner}' and '{tested}' both patch {path}; rules on two columns may not set the same property")));
+                return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.row.conditional columns '{owner}' and '{tested}' both patch {path}; rules on two columns may not set the same property")));
             }
         }
     }
     for (tested, rules) in row_rules.iter().filter(|_| first.is_some()) {
         for (target, _) in rules.iter().flat_map(|rule| &rule.columns) {
             if !shown.contains(&target.as_str()) {
-                return Err(diag::err_internal(format!("ValueError: style.row.conditional.{tested} targets columns.{target}, which is not a visible query column. Visible: {}", py_names(shown.to_vec()))));
+                return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.row.conditional.{tested} targets columns.{target}, which is not a visible query column. Visible: {}", py_names(shown.to_vec()))));
             }
         }
     }
@@ -130,11 +130,20 @@ pub fn check_column_rules(authored: &IndexMap<String, TableColumnConfig>, first:
         // A pivot's leaf names only exist after its reshape, and with no row there is no column to name.
         if let Some(first) = first.filter(|first| !pivot && !first.contains_key(name)) {
             let available = py_names(first.keys().map(String::as_str).collect());
-            return Err(diag::err_internal(format!("ValueError: style.columns.{name}.conditional targets column '{name}' which is not in the query result. Available: {available}")));
+            return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.columns.{name}.conditional targets column '{name}' which is not in the query result. Available: {available}")));
         }
-        let sets_color = config.conditional.iter().any(|rule| rule.tone.is_some() || rule.glyph_color.is_some());
-        if sets_color && !glyph_possible(config.glyph.is_some(), config.conditional.iter().any(|rule| rule.glyph.is_some()), false) {
-            return Err(diag::err_internal(format!("ValueError: style.columns.{name}.conditional sets tone or glyph_color without a glyph: set glyph in a rule or in style.columns.{name}.")));
+        let sets_color = config
+            .conditional
+            .iter()
+            .any(|rule| rule.tone.is_some() || rule.glyph_color.is_some());
+        if sets_color
+            && !glyph_possible(
+                config.glyph.is_some(),
+                config.conditional.iter().any(|rule| rule.glyph.is_some()),
+                false,
+            )
+        {
+            return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.columns.{name}.conditional sets tone or glyph_color without a glyph: set glyph in a rule or in style.columns.{name}.")));
         }
         if pivot
             && config
@@ -142,8 +151,8 @@ pub fn check_column_rules(authored: &IndexMap<String, TableColumnConfig>, first:
                 .iter()
                 .any(|rule| has_aggregate(&rule.predicate))
         {
-            return Err(diag::err_internal(format!("ValueError: style.columns.{name}.conditional: a pivot table's rule cannot take an aggregate function; name a literal")));
-    }
+            return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.columns.{name}.conditional: a pivot table's rule cannot take an aggregate function; name a literal")));
+        }
     }
     Ok(())
 }

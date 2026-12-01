@@ -880,7 +880,7 @@ def _render_board_svg(yaml_src: str) -> str:
 def test_board_with_same_tone_callouts_shares_one_style_block() -> None:
     """End-to-end: two same-tone callouts on one board, rendered through the
     real render() pipeline, share one style block -- pins that
-    boards.render_board_svg's style-block dedup pass actually runs on a real
+    boards.legacy_board_svg's style-block dedup pass actually runs on a real
     board (each callout emits its own complete, content-addressed CSS on its
     own, via mdsvg's own class scoping; the pass collapses the two identical
     copies once they land in one document). Resolves the actual cascade

@@ -1,36 +1,26 @@
 """Detector: WARN_AXIS_LABEL_COLLISION — see its `doc` in
 core/diagnostics/codes_render.py for what this fires on.
 
-Policy-only, mirroring ``table_columns_overflow.py``: the fact is captured at render
-time (``render/chart/axis_label_collision.py``, from the engine's own skip/tilt
-pick) — this
-detector only reads what was recorded, it does not re-measure anything.
+The engine raises the warning at the point its overlap strategies (skip/tilt) give
+up on an x axis; this detector words each one from its params.
 """
 
 from __future__ import annotations
 
 from dbt_charts.core.diagnostics import WARN_AXIS_LABEL_COLLISION, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
     """Return one Diagnostic per chart whose x-axis labels never fit."""
-    warnings: list[Diagnostic] = []
-
-    for chart_id, collision in ctx.axis_label_collisions.items():
-        warnings.append(
-            Diagnostic.from_code(
-                WARN_AXIS_LABEL_COLLISION,
-                chart=chart_id,
-                path=f"charts.{chart_id}.x",
-                field=collision.field,
-                message=WARN_AXIS_LABEL_COLLISION.message_template.format(
-                    chart_id=chart_id,
-                    field=collision.field,
-                    label_count=collision.label_count,
-                ),
-                fix=WARN_AXIS_LABEL_COLLISION.fix_template,
-            )
+    return [
+        Diagnostic.from_code(
+            WARN_AXIS_LABEL_COLLISION,
+            chart=chart_id,
+            path=f"charts.{chart_id}.x",
+            field=params["field"],
+            message=WARN_AXIS_LABEL_COLLISION.message_template.format(**params),
+            fix=WARN_AXIS_LABEL_COLLISION.fix_template,
         )
-
-    return warnings
+        for chart_id, params in engine_warnings(ctx, WARN_AXIS_LABEL_COLLISION)
+    ]

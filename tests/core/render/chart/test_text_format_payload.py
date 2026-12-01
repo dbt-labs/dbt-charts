@@ -39,6 +39,9 @@ def loaded_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
+@pytest.mark.legacy_render(
+    reason="reads the chart payload the current renderer hands the engine"
+)
 def test_table_payload_keeps_the_text_format_and_blank_cells(
     payloads: list[dict[str, Any]], loaded_rows: list[dict[str, Any]]
 ) -> None:

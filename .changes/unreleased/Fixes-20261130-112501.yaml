@@ -1,0 +1,3 @@
+kind: Fixes
+body: A torn outlier's floating cap no longer mirrors its stub's torn edge, since a piece of the bar is missing between them.
+time: 2026-11-30T11:25:01.228391-08:00

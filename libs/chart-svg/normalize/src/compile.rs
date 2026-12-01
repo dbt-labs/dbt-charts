@@ -36,7 +36,7 @@ use crate::ids::fill_ids;
 use crate::index::{BoardIndex, FactsError, LayoutFacts};
 use crate::lint::lint;
 use crate::meta::merged_patch;
-use crate::query_lints::query_lints;
+use crate::query_lints::{query_lints, QueryLints};
 use crate::scope::{cascade_diagnostics, install, nested_styles, ScopeError, StyleAt};
 use crate::sources::{SourceRegistry, SourceUse};
 use crate::sql::{analyze_queries, QueryFacts};
@@ -102,6 +102,9 @@ pub struct Structure {
     /// Every non-fatal finding, in [`crate::locate::canonical_order`]. An error never lands here:
     /// it refuses the board.
     pub diagnostics: Vec<Diagnostic>,
+    /// The query lints a query's `ignore:`, a `-- dct:ignore` comment or the `meta.yml` chain held
+    /// back, which a host reports as suppressed.
+    pub suppressed: Vec<Diagnostic>,
     pub index: BoardIndex,
     /// Each custom chart's template, with its channels and options checked against its header.
     pub templates: BTreeMap<ChartId, board_model::chart::custom_template::CustomTemplate>,
@@ -214,6 +217,14 @@ pub fn wire_located(
 }
 
 impl Structure {
+    /// [`Self::suppressed`] in the wire shape [`Self::wire_diagnostics`] has.
+    pub fn wire_suppressed(&self) -> Vec<serde_json::Value> {
+        self.suppressed
+            .iter()
+            .map(|d| crate::locate::wire(d, &self.source))
+            .collect()
+    }
+
     /// [`Self::validate_only`] in Python's wire shape, as [`Self::wire_diagnostics`] does.
     pub fn wire_validate_only(&self) -> Vec<serde_json::Value> {
         self.validate_only
@@ -691,6 +702,9 @@ fn structure_found(
     if !unknown.is_empty() {
         return Err(CompileError::Invalid(unknown));
     }
+    // A board that authors `chart_focus:` is compiled narrowed, with no text of its own to read; a
+    // host's focus narrows after the warnings, which judge the whole board.
+    let authored_focus = matches!(patch.chart_focus, Tri::Value(_));
     if let Some(Focus::Chart(named)) = focus {
         let named = board_model::ids::ChartId::try_from(named).map_err(|e| CompileError::internal(&e))?;
         patch.chart_focus = Tri::Value(named);
@@ -712,9 +726,23 @@ fn structure_found(
         &facts,
     ));
     diagnostics.extend(source_zone_warnings(&patch, sources));
+    diagnostics.extend(
+        crate::authoring_warnings::of_file(&as_written).map_err(|e| CompileError::internal(&e))?,
+    );
+    if !authored_focus {
+        let queries_named: BTreeSet<&str> = queries
+            .keys()
+            .map(|id| id.name().as_str())
+            .filter(|name| !name.starts_with('_') && !name.starts_with('@'))
+            .collect();
+        diagnostics.extend(
+            crate::authoring_warnings::undeclared_text_names(&patch, &layout.imported_boards, &declared, &queries_named)
+                .map_err(|d| CompileError::Invalid(vec![d]))?,
+        );
+    }
     let kept = match focus {
         Some(Focus::Item(at)) => {
-            focus_item(&mut patch, at, &index, &deps)?;
+            focus_item(&mut patch, at, &deps)?;
             Some(None)
         }
         Some(Focus::Chart(_)) | None => crate::focus::focus(&mut patch, &index, &deps)?.map(Some),
@@ -764,7 +792,10 @@ fn structure_found(
     diagnostics.extend(found.warnings);
     fill_ids(&mut patch, &layout)?;
     let templates = crate::custom::check(&patch.body.charts, &index.public_ids, &files)?;
-    let query_findings = query_lints(&patch, path, &layout.charts, &queries, &meta_lint);
+    let QueryLints {
+        reported: query_findings,
+        mut suppressed,
+    } = query_lints(&patch, path, &layout.charts, &queries, &meta_lint);
     let mut diagnostics: Vec<Diagnostic> = notices
         .into_iter()
         .map(|message| Notice {
@@ -782,6 +813,7 @@ fn structure_found(
         crate::markdown::without_section_heading_warnings(&mut diagnostics, untitled);
     }
     crate::locate::stamp(&mut diagnostics, &as_written, &text);
+    crate::locate::stamp(&mut suppressed, &as_written, &text);
     let located = files.located();
     let read = files.read.into_inner();
     Ok(Structure {
@@ -791,6 +823,7 @@ fn structure_found(
         queries,
         policies,
         diagnostics,
+        suppressed,
         index,
         templates,
         deps,
@@ -888,6 +921,19 @@ pub struct CompiledBoard {
 }
 
 impl CompiledBoard {
+    /// The host facts, with the format names the root's style resolves.
+    pub fn host_facts(&self) -> Result<crate::host_facts::HostFacts, Diagnostic> {
+        let mut facts = self.structure.host_facts()?;
+        facts.format_names = crate::format_checks::known_names(&self.style);
+        Ok(facts)
+    }
+
+    /// The board document, with the root's resolved frame.
+    pub fn document(&self) -> Result<crate::document::Document, Diagnostic> {
+        let frame = &self.style.total.frame;
+        self.structure.document(crate::document::DocumentFrame { margin: frame.margin, card_padding: frame.card_padding }, self.style.total.variables.presets.0.clone())
+    }
+
     /// The total [`Board`]: the folded patch with every constant fill run, the root's resolved
     /// style in place of its authored layers, each chart's `visible:` on its placements, and no
     /// authored empty title or text (`drop_empty_prose`). An `Err` names each leaf the passes
@@ -1026,8 +1072,10 @@ fn compile_found(
         &|key| public_id(&structure.index, key),
     )?;
     let charts = chart_styles(&structure, &style, &nested, &placed, &mut chart_failures)?;
-    let layer_tokens = layer_color_tokens(&structure, &placed)?;
-    structure.validate_only.extend(layer_tokens);
+    // A layer's color token no palette resolves fails the chart as its own style's does.
+    for (name, token) in layer_color_tokens(&structure, &placed)? {
+        fail_chart(&name, &structure.index, vec![token], &mut chart_failures)?;
+    }
     // Validate reports the error as the cascade raised it, without the render's attribution param.
     structure
         .validate_only
@@ -1252,7 +1300,7 @@ fn effective_theme<'a>(structure: &'a Structure, default_theme: &'a str) -> &'a 
 }
 
 /// The theme's style with `own` folded over it, resolved.
-fn theme_style(theme: &str, own: Option<&<Style as Leaf>::Patch>) -> Result<Resolved<Style>, CompileError> {
+pub fn theme_style(theme: &str, own: Option<&<Style as Leaf>::Patch>) -> Result<Resolved<Style>, CompileError> {
     let built_in = built_in_theme(theme).map_err(|e| CompileError::internal(e.to_string()))?;
     let Tri::Value(base) = &built_in.style else {
         return Err(CompileError::internal(format!(

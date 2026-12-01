@@ -92,17 +92,29 @@ pub fn bind_table_chart(id: &ChartId, chart: &TableChart, placed: &Placed, board
 /// Binds a table to the rows `source` holds.
 pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult, source: Source<'_>) -> Result<Result<Family, Failure>, Diagnostic> {
     let (board_style, own, board_formats) = (&placed.style.charts.table, &placed.own.charts.table, &placed.scope.total.formats);
+    let mut deferred: Option<Failure> = None;
     // `_resolve_table` reads `style.columns` from the chart's own `style:` alone, never a board or family tier's. A table no chart
     // authors (a pie's attached one) has columns of its own making.
     // A flattened table's columns are its own making, whatever authors it.
     let columns = match (source.authored, source.chart) {
         (Some(columns), _) => Some(columns.clone()),
-        (None, Some(_)) => Some(
-            own.columns
-                .iter()
-                .map(|(name, patch)| TableColumnConfig::try_from(patch.clone()).map(|column| (name.clone(), column)).map_err(|unset| diag::err_internal(unset.to_string())))
-                .collect::<Result<_, _>>()?,
-        ),
+        (None, Some(_)) => {
+            // `match_column_refs`: a key spelled unlike the result's column takes the result's spelling.
+            let available: Vec<&str> = source.dataset.rows.first().map(|row| row.keys().map(String::as_str).collect()).unwrap_or_default();
+            let at = |path: &str| format!("chart {} {path}", diagnostic::py_str_repr(id.as_str()));
+            let mut renamed: IndexMap<String, TableColumnConfig> = IndexMap::new();
+            let mut authored: IndexMap<String, &String> = IndexMap::new();
+            for (name, patch) in &own.columns {
+                let config = TableColumnConfig::try_from(patch.clone()).map_err(|unset| diag::err_internal(unset.to_string()))?;
+                let key = crate::column_refs::renamed(name, &available, &at(&format!("style.columns.{name}")))?;
+                if let Some(first) = authored.get(&key) {
+                    return Err(diag::err_column_ref_duplicate(at("style.columns"), first.as_str(), name.as_str(), key));
+                }
+                authored.insert(key.clone(), name);
+                renamed.insert(key, config);
+            }
+            Some(renamed)
+        }
         (None, None) => None,
     };
     let chart_style;
@@ -136,7 +148,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         checked => checked?,
     }
     if pivoted && !style.row.conditional.is_empty() {
-        let error = diag::err_internal("ValueError: style.row.conditional is not supported on a pivot table: its columns are named after the pivoted values. Use style.columns.<col>.conditional.");
+        let error = Diagnostic::raised_by_resolve("ValueError: style.row.conditional is not supported on a pivot table: its columns are named after the pivoted values. Use style.columns.<col>.conditional.");
         return Ok(Err(raised(id, error)));
     }
     // Each rule's aggregate operands are computed over the query's rows, after the checks above and `check` below read the rules
@@ -167,7 +179,10 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     };
     if let Some(carve) = &carve {
         if let Err(text) = table_conditional::check_carves(&style.columns, carve) {
-            return Ok(Err(raised(id, diag::err_internal(text.to_string()))));
+            return Ok(Err(raised(
+                id,
+                Diagnostic::raised_by_resolve(text.to_string()),
+            )));
         }
     }
     // table/bind.rs:`bind_table_chart` lowers the query's rows before `pivot_for` reshapes them, so a text-named row dimension's blank
@@ -426,16 +441,17 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // `_text_link_field`: a number under a text name is an error whichever link wins, and a `url` value must be
         // absolute only when it will link.
         if let Some((format, numeric)) = text_format {
-            let failure = |error: Diagnostic| Ok(Err(chart_failure(id, error)));
+            // Its cells cannot print under the text name, so no table is bound to hug.
             if numeric {
-                return failure(table_text_format::numbers_under_text_name(format));
+                return Ok(Err(chart_failure(id, table_text_format::numbers_under_text_name(format))));
             }
             if own_link.is_none() && !filter {
                 for row in rows {
                     // `text_format_link`: `str(value)`, so a boolean reads as `True` and a list as its Python text.
                     let text = row.get(name).filter(|cell| !cell.is_null()).map(|cell| cell.as_str().map_or_else(|| diagnostic::py_str(cell), str::to_string));
                     if let Err(error) = text.map_or(Ok(None), |text| table_text_format::text_format_link(format, &text, &format!("column '{name}'"))) {
-                        return failure(error);
+                        deferred.get_or_insert_with(|| chart_failure(id, error));
+                        break;
                     }
                 }
             }
@@ -445,7 +461,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // color into a CSS declaration on the anchor, so that color must parse as one CSS color, which a column ID does not.
         if let (true, Some(ink)) = (own_link.is_some() || (text_format.is_some() && !filter), font_ink.as_deref()) {
             if let Err(error) = css_color(ink) {
-                return Ok(Err(chart_failure(id, error)));
+                deferred.get_or_insert_with(|| chart_failure(id, error));
             }
         }
         if hidden {
@@ -588,7 +604,10 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // opens to. A transposed table prints each cell as its text, and a table over no rows draws none.
         let cells = if list && !transposed && !no_rows {
             match list_lines(name, kind, rows) {
-                Err(error) => return Ok(Err(chart_failure(id, error))),
+                Err(error) => {
+                    deferred.get_or_insert_with(|| chart_failure(id, error));
+                    cells
+                }
                 Ok(lines) => cells.into_iter().zip(lines).map(|(cell, lines)| match lines {
                     Some(lines) if lines.is_empty() => TableCell::Text(String::new()),
                     Some(lines) => TableCell::List(lines),
@@ -631,7 +650,8 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         let header_link = match config.and_then(|c| c.header_link.as_ref()).map(|spec| links::spec_link(spec, board).and_then(|(href, open)| Ok(CellLink { href: Href::new(href)?, open }))).transpose() {
             Err(error) if error.code == codes::ERR_LINK_SCHEME_UNSAFE_AT_RENDER.id => {
                 let diagnostic = error.with_sink_param("source_path", json!(format!("charts.{id}"))).with_sink_param("chart_id", json!(id.as_str()));
-                return Ok(Err(Failure { chart: id.clone(), diagnostic }));
+                deferred.get_or_insert(Failure { chart: id.clone(), diagnostic, table: None });
+                None
             }
             link => link?,
         };
@@ -674,6 +694,11 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         return bind_flattened(id, placed, board, run, &source, &columns, labels);
     }
     let header_spans = match header_spans(id, chart, pivot.as_ref().zip(labeled.as_ref().map(|labeled| labeled.levels.as_slice())), &drawn, first) {
+        // A spanner error is raised at draw, after the measure hugged the table: it keeps the table it bound.
+        Err(error) if error.code == codes::ERR_TABLE_SPANNER_UNKNOWN_COLUMN.id || error.code == codes::ERR_TABLE_SPANNER_NOT_ADJACENT.id => {
+            deferred.get_or_insert_with(|| chart_failure(id, error));
+            Vec::new()
+        }
         Err(error) if is_pivot_error(error.code) => return Ok(Err(chart_failure(id, error))),
         spans => spans?,
     };
@@ -682,14 +707,20 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let links = match bind_links(chart, placed.public_id, &drawn, (rows, &roles), first, board, run) {
         Err(error) if error.code == codes::ERR_TABLE_LINK_FILTER_UNKNOWN.id || error.code == codes::ERR_LINK_SCHEME_UNSAFE_AT_RENDER.id => {
             let diagnostic = error.with_sink_param("source_path", json!(format!("charts.{}", placed.public_id))).with_sink_param("chart_id", json!(placed.public_id));
-            return Ok(Err(Failure { chart: id.clone(), diagnostic }));
+            deferred.get_or_insert(Failure { chart: id.clone(), diagnostic, table: None });
+            Default::default()
         }
         links => links?,
     };
-    Ok(Ok(Family::Table(Table { columns, empty: no_rows.then(|| Empty {
+    let table = Table { columns, empty: no_rows.then(|| Empty {
             filters: run.empty_filters_line(placed.public_id),
         }), header_spans, links, page, page_runtime: run.env.page_runtime, row_roles: roles,
-        pins, truncation: dataset.truncation })))
+        pins, truncation: dataset.truncation };
+    // A check only the draw raises (`slot::table_hug`) leaves the table bound: production hugs its slot before the card.
+    Ok(match deferred {
+        Some(failure) => Err(Failure { table: Some(Box::new(table)), ..failure }),
+        None => Ok(Family::Table(table)),
+    })
 }
 
 /// A spark's marks are scaled over the value rows alone and a summary row draws none (`paint_data_rows`): its cell keeps its text.
@@ -794,11 +825,11 @@ pub fn list_lines(column: &str, kind: &ColumnType, rows: &[serde_json::Map<Strin
 
 /// A resolve-time error production raises for this chart alone.
 fn raised(id: &ChartId, diagnostic: Diagnostic) -> Failure {
-    Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", json!(id.as_str())) }
+    Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", json!(id.as_str())), table: None }
 }
 
 fn chart_failure(id: &ChartId, diagnostic: Diagnostic) -> Failure {
-    Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))).with_sink_param("chart_id", json!(id.as_str())) }
+    Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))).with_sink_param("chart_id", json!(id.as_str())), table: None }
 }
 
 /// The entry each wide column of a pivot reads (`_prepare_columns`): one named for its own key (a row dimension, or a
@@ -889,10 +920,12 @@ fn text_named_columns<'r>(
             ColumnType::List(_) | ColumnType::Json => spark,
             _ => false,
         };
-        if !prints_text || config.is_some_and(|c| c.swatch == Some(true)) {
+        // A number column under a text name is `_text_link_field`'s kind error, not a number format.
+        let number_column = matches!(kind, ColumnType::Integer | ColumnType::Float | ColumnType::Decimal);
+        if !(prints_text || number_column) || config.is_some_and(|c| c.swatch == Some(true)) {
             continue;
         }
-        let numeric = rows.iter().any(|row| coerced_number(row.get(name)).is_some());
+        let numeric = number_column || rows.iter().any(|row| coerced_number(row.get(name)).is_some());
         let own_format = config.and_then(|c| c.format.as_ref()).map(authored_format);
         let tiers = Tiers { own: own_format.as_ref(), column: declared.get(name.as_str()), board: defaults_format, inferred: None };
         if let Some(format) = table_text_format::text_name(tiers, numeric, formats)? {

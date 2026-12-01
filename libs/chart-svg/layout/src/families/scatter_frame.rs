@@ -119,7 +119,7 @@ fn width(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
 }
 
 fn text_node(role: Role, at: (f64, f64), anchor: &str, face: &Face, body: &str) -> Node {
-    let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", "normal").set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str());
+    let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str());
     Node::text(role, at, attrs, body)
 }
 

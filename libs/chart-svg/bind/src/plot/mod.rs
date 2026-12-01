@@ -10,5 +10,6 @@ pub mod stack;
 pub mod time;
 pub mod wide;
 pub mod zero;
+pub mod layered_scale;
 pub mod line_gaps;
 pub mod missing_periods;

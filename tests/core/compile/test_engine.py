@@ -3,13 +3,21 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import sql_analysis
-from dbt_charts.core.compile.engine import _Files, engine_compile, engine_index
+from dbt_charts.core.compile.engine import (
+    _Files,
+    engine_compile,
+    engine_index,
+    locate_diagnostics,
+)
+from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic, SourceRange
+from dbt_charts.core.diagnostics.diagnostic import RelatedLocation
 
 from ..._paths import DBT_CHARTS_DIR
 
@@ -373,3 +381,42 @@ def test_a_dct_ignore_comment_suppresses_the_engine_query_lints(
     proj = project(tmp_path, {"a.yml": _CARTESIAN_JOIN.format(comment=comment)})
     codes = [d["code"] for d in engine_compile(proj.path("a.yml")).diagnostics()]
     assert [c for c in codes if c.startswith("WARN-MISSING")] == expected
+
+
+def test_a_finding_raised_after_compile_is_located_in_the_board_file(
+    tmp_path: Path,
+) -> None:
+    proj = project(tmp_path, {"charts/a.yml": BOARD, "base.yml": "title: Base"})
+    board = engine_compile(proj.path("charts/a.yml"))
+
+    def diagnostic(**located: Any) -> Diagnostic:
+        return Diagnostic.from_code(ERR_INTERNAL, message="m", **located)
+
+    # the chart type tag is no YAML key
+    tagged = diagnostic(path="charts.t.table.query")
+    # a query failure naming only its chart lands on the query's SQL, and a related place is located
+    failure = diagnostic(
+        path="charts.t",
+        query="q",
+        related=(RelatedLocation(path="charts.t.columns", message="here"),),
+    )
+    unlocatable = diagnostic(path="charts.gone")
+    placed = diagnostic(
+        path="title", range=SourceRange(file="x", start_line=1, end_line=1)
+    )
+
+    locate_diagnostics(board, [tagged, failure, unlocatable, placed])
+
+    assert tagged.range is not None and tagged.range.start_line == 10
+    assert failure.range is not None and failure.range.start_line == 6
+    assert failure.related[0].range is not None
+    assert failure.related[0].range.start_line == 11
+    assert unlocatable.range is None
+    assert placed.range is not None and placed.range.file == "x"
+
+
+def test_a_malformed_path_is_refused_not_skipped(tmp_path: Path) -> None:
+    proj = project(tmp_path, {"charts/a.yml": BOARD, "base.yml": "title: Base"})
+    board = engine_compile(proj.path("charts/a.yml"))
+    with pytest.raises(ValueError, match="Invalid path"):
+        board.locate("charts..t", None, {})

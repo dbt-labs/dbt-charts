@@ -163,3 +163,89 @@ mod span_tests {
         assert!(!span_rises_only([(Some(1.0), Some(3.0))].into_iter()));
     }
 }
+
+/// The value-label style of one mark: whether `labels.visible` draws any, and the style's own `labels.field`.
+#[derive(Debug, Clone, Default)]
+pub struct MarkLabels {
+    pub drawn: bool,
+    pub field: Option<String>,
+}
+
+/// The marks whose value labels a chart or layer paints, as the family names them.
+#[derive(Debug, Clone)]
+pub enum LabelMarks {
+    Bar(MarkLabels),
+    /// An area's labels ride its line mark.
+    Line(MarkLabels),
+    Point(MarkLabels),
+    /// A line's labels fall back to its point mark while the line's are not drawn.
+    LineOrPoint { line: MarkLabels, point: MarkLabels },
+    /// A point map names its largest points by `style.named` (it has no `marks.<mark>.labels`).
+    Named,
+}
+
+impl LabelMarks {
+    /// The mark key (`bar`, `line` or `point`) and style the judged labels were switched on under.
+    fn painted(&self) -> Option<(&'static str, &MarkLabels)> {
+        Some(match self {
+            LabelMarks::Named => return None,
+            LabelMarks::Bar(labels) => ("bar", labels),
+            LabelMarks::Line(labels) => ("line", labels),
+            LabelMarks::Point(labels) => ("point", labels),
+            LabelMarks::LineOrPoint { line, point } => if line.drawn { ("line", line) } else { ("point", point) },
+        })
+    }
+}
+
+/// `value_labels_crowd_width.py`'s anchor, the one copy engine and chart-renderer both read: the `style.marks.<mark>.labels` the judged
+/// labels of chart `chart_id` (or of its authored layer `layer`) were switched on under, and the column they print (the label style's own
+/// `field`, else `measure`, which is none for a wide chart: its `y` is the folded column no author wrote).
+pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, measure: Option<&str>) -> (diagnostic::ModelPath, Option<String>) {
+    let owner = ["charts".to_string(), chart_id.to_string()].into_iter().chain(layer.into_iter().flat_map(|n| ["layers".to_string(), n.to_string()]));
+    let Some((mark, labels)) = marks.painted() else {
+        return (diagnostic::ModelPath(owner.chain(["style", "named"].map(String::from)).collect()), None);
+    };
+    let path = owner.chain(["style", "marks", mark, "labels"].map(String::from)).collect();
+    (diagnostic::ModelPath(path), labels.field.clone().or_else(|| measure.map(str::to_string)))
+}
+
+/// The value-label warnings (`WARN-VALUE-LABELS-CROWD-WIDTH`, `-THINNED`, `-NO-MARKERS`) of one render, anchored: each takes the path `site`
+/// names for its (chart id, layer), crowding the column it prints too, and a chart or layer that crowds in several facet panels or color groups
+/// keeps its worst overshoot alone. `site` is the caller's reading of its own chart: none for a family whose labels have no style path here.
+pub fn anchor_warnings(
+    warnings: &mut Vec<diagnostic::Diagnostic>,
+    mut site: impl FnMut(&str, Option<usize>) -> Result<Option<(diagnostic::ModelPath, Option<String>)>, diagnostic::Diagnostic>,
+) -> Result<(), diagnostic::Diagnostic> {
+    use diagnostic::codes::{WARN_VALUE_LABELS_CROWD_WIDTH as CROWD, WARN_VALUE_LABELS_NO_MARKERS as NO_MARKERS, WARN_VALUE_LABELS_THINNED as THINNED};
+    use std::collections::BTreeMap;
+    let key = |d: &diagnostic::Diagnostic| (d.params["chart_id"].as_str().unwrap_or_default().to_string(), d.params.get("layer").and_then(Value::as_u64).map(|layer| layer as usize));
+    let overshoot = |d: &diagnostic::Diagnostic| d.params["label_width"].as_f64().unwrap_or(0.0) - d.params["slot_width"].as_f64().unwrap_or(0.0);
+    let mut worst: BTreeMap<(String, Option<usize>), f64> = BTreeMap::new();
+    for d in warnings.iter().filter(|d| d.code == CROWD.id) {
+        let over = overshoot(d);
+        worst.entry(key(d)).and_modify(|seen| *seen = seen.max(over)).or_insert(over);
+    }
+    let mut kept: Vec<(String, Option<usize>)> = Vec::new();
+    warnings.retain(|d| {
+        if d.code != CROWD.id {
+            return true;
+        }
+        let at = key(d);
+        if overshoot(d) < worst[&at] || kept.contains(&at) {
+            return false;
+        }
+        kept.push(at);
+        true
+    });
+    for d in warnings.iter_mut().filter(|d| [CROWD.id, THINNED.id, NO_MARKERS.id].contains(&d.code)) {
+        let (chart, layer) = key(d);
+        let Some((path, field)) = site(&chart, layer)? else { continue };
+        // The host's geometry sinks keep a warning's params alone, so the anchor rides in them too.
+        let mut anchored = d.clone().with_sink_param("path", path.to_string().into()).at_path(path);
+        if let Some(field) = field.filter(|_| d.code == CROWD.id) {
+            anchored = anchored.with_sink_param("field", field.clone().into()).with_field(field);
+        }
+        *d = anchored;
+    }
+    Ok(())
+}

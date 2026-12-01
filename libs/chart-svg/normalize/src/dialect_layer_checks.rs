@@ -3,6 +3,7 @@
 //! `validate/chart_color_tokens.py`.
 
 use crate::compile::{public_id, CompileError, Structure};
+use board_model::chart::annotation::AnnotationAuthored;
 use board_model::chart::layer::CartesianLayerAuthored as Layer;
 use board_model::chart::ChartAuthored;
 use board_model::query::QueryAuthored;
@@ -69,12 +70,13 @@ fn label(dialect: &Tri<board_model::query::QueryDialect>) -> &'static str {
     }
 }
 
-/// One `ERR-COLOR-TOKEN` per placed cartesian chart whose layer style names a color no palette
-/// resolves, against the chart's own scope (`placed`). Python stops a chart at its first bad token.
+/// The first failure (`ERR-COLOR-TOKEN` or `ERR-FONT-UNKNOWN`) of each placed cartesian chart whose layer or annotation style
+/// names a color no palette resolves or a font the registry lacks, against the chart's own scope (`placed`), with the chart's
+/// name. Python stops a chart at its first bad token.
 pub fn layer_color_tokens(
     structure: &Structure,
     placed: &BTreeMap<String, Resolved<Style>>,
-) -> Result<Vec<Diagnostic>, CompileError> {
+) -> Result<Vec<(String, Diagnostic)>, CompileError> {
     let mut found = Vec::new();
     for (pos, name) in &structure.layout.charts {
         let (Some(Some(chart)), Some(scope)) = (
@@ -83,19 +85,43 @@ pub fn layer_color_tokens(
         ) else {
             continue;
         };
-        for layer in layers(chart) {
-            let Err(CascadeError::Refused(refused)) = scope.resolved_layer(&layer) else {
+        for layer in layers(chart).into_iter().chain(annotation_layers(chart)) {
+            let Err(error @ CascadeError::Refused(_)) = scope.apply(&layer) else {
                 continue;
             };
-            let reason = refused.first().map(crate::scope::chart_reason).unwrap_or_default();
-            found.push(diag::err_color_token(
-                format!("chart '{}'", public_id(&structure.index, name)?),
-                reason,
-            ));
+            let label = format!("chart '{}'", public_id(&structure.index, name)?);
+            if let Some(first) = crate::scope::cascade_diagnostics(crate::scope::StyleAt::Chart(&label), &error).into_iter().next() {
+                found.push((name.clone(), first));
+            }
             break;
         }
     }
     Ok(found)
+}
+
+/// Each annotation's own `style:` as a board-style layer, under its kind's slot.
+fn annotation_layers(chart: &ChartAuthored) -> Vec<StylePatch> {
+    let authored = match chart {
+        ChartAuthored::Bar(c) => &c.annotations,
+        ChartAuthored::Line(c) => &c.annotations,
+        ChartAuthored::Area(c) => &c.annotations,
+        ChartAuthored::Scatter(c) => &c.annotations,
+        _ => return Vec::new(),
+    };
+    authored
+        .iter()
+        .flatten()
+        .filter_map(|annotation| {
+            let mut patch = StylePatch::default();
+            match annotation {
+                AnnotationAuthored::Rule(a) => patch.annotations.rule.merge(style(&a.style)?.clone()),
+                AnnotationAuthored::Band(a) => patch.annotations.band.merge(style(&a.style)?.clone()),
+                AnnotationAuthored::Note(a) => patch.annotations.note.note.merge(style(&a.style)?.clone()),
+                AnnotationAuthored::Trend(a) => patch.annotations.trend.trend.merge(style(&a.style)?.clone()),
+            }
+            Some(patch)
+        })
+        .collect()
 }
 
 /// Each layer's `style:` as a board-style layer: its `marks` under its own family's slot.

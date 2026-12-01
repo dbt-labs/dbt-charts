@@ -156,6 +156,10 @@ class Run:
         key = plan_key(ctx.plan, query_keys(ctx), query_name.removeprefix("queries."))
         return render_with_range_filters(ctx, query_name if key is None else key)
 
+    def key_of(self, query_name: str) -> str:
+        key = plan_key(self.ctx.plan, query_keys(self.ctx), query_name)
+        return query_name if key is None else key
+
     def base_column_formats(self, source: str | None) -> RawTableFormats:
         return base_column_formats(self.ctx, source)
 

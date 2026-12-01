@@ -10,8 +10,9 @@ width: 1440
 source: examples_db
 notes: |
   Shapes dbt Charts has no `type:` for, each drawn by a template in `templates/`.
-  The Sankey and funnel answer dbt-labs/dbt-charts#3, the XmR chart answers
+  The Sankey answers dbt-labs/dbt-charts#3, the XmR chart answers
   dbt-labs/dbt-charts#44, and the pictogram follows a 1938 Isotype chart.
+  The funnel is the built-in `type: funnel`.
 style:
   charts:
     category_colors:
@@ -173,14 +174,11 @@ charts:
     x: [source, target]
     value: visitors
   activation:
-    type: custom
-    template: funnel
+    type: funnel
     query: activation_funnel
     title: Activation funnel
     x: stage
     y: users
-    options:
-      label_width: 140
   nps_gauge:
     type: custom
     template: gauge

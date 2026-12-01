@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import string
 from collections import Counter
-from collections.abc import Collection, Generator, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -30,10 +30,10 @@ from dbt_charts.core.compile.image_assets import project_images, resolve_image_r
 from dbt_charts.core.compile.markdown_blocks import image_urls
 from dbt_charts.core.compile.models.board.normalized import (
     NO_TITLE_SHIFT,
-    Board,
     TitleShift,
     VariableValues,
 )
+from dbt_charts.core.compile.models.chart.normalized import CalloutChart, Chart
 from dbt_charts.core.compile.models.chart.resolved import (
     ResolvedCalloutChart,
     ResolvedChart,
@@ -42,13 +42,13 @@ from dbt_charts.core.compile.models.chart.resolved import (
 )
 from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.diagnostics import ERR_INTERNAL
-from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.base import DbtChartsError, displayed_fields
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.category_colors import DefaultView
 from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
-from dbt_charts.core.execute.plan_names import document_keys, plan_key
+from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
-from dbt_charts.core.execute.query_results import DrawnResults
+from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.render.board_links import LinkContext
@@ -138,7 +138,9 @@ def unwired_fields(error: DbtChartsError) -> str | None:
         return _unworded(
             _engine.operation_lead(error.operation.value) + str(fields["detail"]), error
         )
-    return _unworded(error.code.message_template.format(**fields), error)
+    return _unworded(
+        error.code.message_template.format(**displayed_fields(fields)), error
+    )
 
 
 def _unworded(text: str, error: DbtChartsError) -> str | None:
@@ -167,6 +169,17 @@ def failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict:
         wire["operation"] = error.operation.value
     if query_name is not None:
         wire["query_name"] = query_name
+    return wire
+
+
+def bind_failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict:
+    """`failure_wire` with exactly the fields the error's code registers, a missing one carrying the error's text."""
+    wire = failure_wire(query_name, error)
+    registered = _template_params(error)
+    given = wire["fields"]
+    wire["fields"] = {
+        name: given[name] if name in given else str(error) for name in registered
+    }
     return wire
 
 
@@ -203,6 +216,8 @@ class EngineBoard:
     # The formats the host read off the dbt columns each query selects (`dbt_column_formats`), by
     # plan key: set where the render resolves, before the engine's first draw reads them.
     derived_formats: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    # The lineage failure of each dbt-reading query, by plan key: it fails the charts reading that query and no others.
+    format_errors: dict[str, DbtChartsError] = dataclasses.field(default_factory=dict)
     # The documents the engine's draw also writes (its layout words a percent range at the ticks' precision), and
     # the ones it wrote: none where the draw was refused.
     formats: list[_engine.Format] = dataclasses.field(default_factory=list)
@@ -223,13 +238,30 @@ class EngineBoard:
                 failures[chart] = (key, self.errors[key])
             elif chart in self.fk_errors:
                 failures[chart] = (None, self.fk_errors[chart])
+            elif queries["query"] in self.format_errors:
+                failures[chart] = (
+                    queries["query"],
+                    self.format_errors[queries["query"]],
+                )
         return failures
 
     @cached_property
     def chart_errors(self) -> dict[str, JsonDict]:
         """The error of each failed chart, as the engine takes it."""
+        return self._chart_errors(failure_wire)
+
+    @cached_property
+    def bind_chart_errors(self) -> dict[str, JsonDict]:
+        """`chart_errors` for a bind that draws nothing: an error the engine's error wire cannot take as it is
+        (`unwired_fields`) keeps its code and its text, and a field its code registers but it lacks carries
+        that text. The chart is failed either way, and the bind reads no more of it."""
+        return self._chart_errors(bind_failure_wire)
+
+    def _chart_errors(
+        self, wire: Callable[[str | None, DbtChartsError], JsonDict]
+    ) -> dict[str, JsonDict]:
         return {
-            chart: failure_wire(
+            chart: wire(
                 key,
                 error
                 if isinstance(error, DbtChartsError)
@@ -249,6 +281,7 @@ class EngineBoard:
             chart_errors=self.chart_errors,
             empty_filters={},
             automatic_links={},
+            x_date_ranges={},
             fk_column_links={},
             variables=_engine.RunVariables(
                 values={
@@ -267,7 +300,6 @@ class EngineBoard:
             host=_engine.Host(
                 page_runtime=ships_page_runtime(),
                 interactive_controls=False,
-                flat_export=False,
                 template_output_bytes=UNLIMITED_TEMPLATE_OUTPUT,
             ),
             images={},
@@ -323,8 +355,8 @@ def engine_board(board: EngineBoard) -> Generator[None]:
         _current.reset(token)
 
 
-def note_derived_formats(by_query: Mapping[str, dict[str, str]]) -> None:
-    """The formats `by_query` (query name -> column -> format) the render in progress gives the engine's
+def note_derived_formats(by_key: Mapping[str, dict[str, str]]) -> None:
+    """The formats `by_key` (plan key -> column -> format) the render in progress gives the engine's
     queries; outside an engine render, nothing."""
     engine = _current.get()
     if engine is None:
@@ -334,14 +366,16 @@ def note_derived_formats(by_query: Mapping[str, dict[str, str]]) -> None:
             ERR_INTERNAL,
             message="a cell was drawn before the render's derived formats were set",
         )
-    for name, formats in by_query.items():
-        key = plan_key(engine.plan, engine.query_keys, name)
-        if key is None:
-            raise RenderError.from_code(
-                ERR_INTERNAL,
-                message=f"query {name!r} derived formats but has no plan key",
-            )
-        engine.derived_formats[key] = formats
+    engine.derived_formats.update(by_key)
+
+
+def note_format_errors(by_key: Mapping[str, DbtChartsError]) -> None:
+    """The lineage failures `by_key` (plan key -> error) of the render in progress; outside an engine render,
+    nothing."""
+    engine = _current.get()
+    if engine is None:
+        return
+    engine.format_errors.update(by_key)
 
 
 def current_board() -> EngineBoard:
@@ -447,10 +481,12 @@ def cell_args(
     )
 
 
-def chart_images(chart: ResolvedChart) -> dict[str, str]:
+def chart_images(chart: ResolvedChart | Chart) -> dict[str, str]:
     """Each project image ``chart``'s text writes, as `project_images` reads it from the
-    project in scope: a callout's title and message are its only markdown."""
-    if not isinstance(chart, ResolvedCalloutChart):
+    project in scope: a callout's title and message are its only markdown. Images are
+    written out in the authored text (`check_images_written_out`), so the compiled
+    callout names the same ones its resolved text does."""
+    if not isinstance(chart, (ResolvedCalloutChart, CalloutChart)):
         return {}
     texts = [chart.message] if chart.title is None else [chart.title, chart.message]
     return {
@@ -508,6 +544,7 @@ def draw_in_cell(chart: ResolvedChart, placement: str, args: CellArgs) -> str:
         authored_texts(chart),
         record_warnings=True,
         measuring=False,
+        fallback=False,
     )
     return cell.svg
 
@@ -531,53 +568,50 @@ def measure_in_cell(
         authored_texts(chart),
         record_warnings=False,
         measuring=True,
+        fallback=False,
     )
     return cell.height
 
 
 def fk_table_links(
-    board: Board, results: DrawnResults, variables: VariableValues
+    plan: QueryPlan,
+    compiled: _engine.CompiledBoard,
+    results: QueryResults,
+    variables: VariableValues,
 ) -> tuple[dict[str, dict[str, str]], dict[str, Exception]]:
     """Each drawn table's foreign-key drill links the way the resolve applies them
     (`_table.py`): none on the one column that identifies a row. The second is what
     each failed lookup raised, which fails its chart in the resolve. Only the
     charts the link pass plans are asked, as it asks them (`with_link_schema`)."""
-    from dbt_charts.core.compile.resolve import (  # noqa: PLC0415
-        should_fetch_table_fk_links,
-    )
     from dbt_charts.core.compile.resolve.chart.link_keys import (  # noqa: PLC0415
         plan_link_keys,
     )
     from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415
-        _drawn_charts,
         fetch_column_rows_for_link,
         fk_column_links,
+        table_fk_targets,
     )
 
     links: dict[str, dict[str, str]] = {}
     failed: dict[str, Exception] = {}
-    for chart in _drawn_charts(board, {**board.variable_defaults, **variables}):
-        if not should_fetch_table_fk_links(chart, board.links.auto):
-            continue
-        assert chart.query is not None
-        if chart.query_name is not None:
-            try:
-                results.execute_query(chart.query_name, variables)
-            except Exception:  # noqa: BLE001 — a chart whose rows cannot be read fails in the resolve before any lookup
-                continue
+    for chart, name, query in table_fk_targets(plan, compiled):
         try:
-            found = fk_column_links(chart.query, results.link_schema)
+            results.execute_query(name, variables)
+        except Exception:  # noqa: BLE001 — a chart whose rows cannot be read fails in the resolve before any lookup
+            continue
+        try:
+            found = fk_column_links(query, results.link_schema)
             if not found:
                 continue
             identity = frozenset(
                 str(key["name"])
                 for key in plan_link_keys(
-                    fetch_column_rows_for_link(results.link_schema, chart.query)
+                    fetch_column_rows_for_link(results.link_schema, query)
                 )
             )
         except (DbtChartsError, UnplannedLinkSchemaError) as exc:
-            failed[chart.id] = exc
+            failed[chart] = exc
             continue
         protected = identity if len(identity) == 1 else frozenset()
-        links[chart.id] = {k: v for k, v in found.items() if k not in protected}
+        links[chart] = {k: v for k, v in found.items() if k not in protected}
     return links, failed

@@ -88,7 +88,10 @@ fn holds_timestamp(node: &Node) -> bool {
 
 impl ReadScalar for Cell {
     fn read(node: &Node, _: &mut Cx) -> Option<Self> {
-        Some(Self(node.to_json(), holds_timestamp(node).then(|| node.clone())))
+        Some(Self(
+            node.to_json(),
+            holds_timestamp(node).then(|| node.clone()),
+        ))
     }
 }
 
@@ -233,7 +236,10 @@ impl ReadScalar for Row {
         };
         let cell = |n: &Node| Cell(n.to_json(), holds_timestamp(n).then(|| n.clone()));
         Some(Self(
-            cells.iter().map(|(k, e)| (k.clone(), cell(&e.value))).collect(),
+            cells
+                .iter()
+                .map(|(k, e)| (k.clone(), cell(&e.value)))
+                .collect(),
         ))
     }
 }

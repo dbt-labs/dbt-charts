@@ -15,6 +15,17 @@ pub const ORDER: &str = "__dct_order";
 /// The function a `~` operand is rewritten to pass through: Python's `str`.
 pub const STR: &str = "__dct_str";
 
+/// The function an arithmetic operation is rewritten to call: Python's `+ - * / // % **`.
+pub const ARITH: &str = "__dct_arith";
+
+/// What a rewritten site is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Ordering,
+    Concat,
+    Arithmetic,
+}
+
 /// Why a comparison could not be rewritten.
 #[derive(Debug, PartialEq)]
 pub enum Unrewritable {
@@ -32,17 +43,22 @@ pub enum Unordered {
     Kinds,
 }
 
-/// `source` with each ordering comparison calling [`ORDER`] and each `~` operand passing through
-/// [`STR`]. A chain is Python's: `a < b == c` is `(a < b) and (b == c)`, a link evaluated only if
+/// `source` with each ordering comparison calling [`ORDER`], each `~` operand passing through
+/// [`STR`] and each arithmetic operation calling [`ARITH`]. A chain is Python's: `a < b == c` is `(a < b) and (b == c)`, a link evaluated only if
 /// the ones before it held (the operand shared by two links is a pure expression, so it is
 /// written into both).
 pub fn with_python_operators(
     source: &str,
     orderings: &[template::OperatorSite],
     concats: &[template::OperatorSite],
+    arithmetics: &[template::OperatorSite],
 ) -> Result<String, Unrewritable> {
-    let mut sites: Vec<(&template::OperatorSite, bool)> =
-        orderings.iter().map(|s| (s, true)).chain(concats.iter().map(|s| (s, false))).collect();
+    let mut sites: Vec<(&template::OperatorSite, Site)> = orderings
+        .iter()
+        .map(|s| (s, Site::Ordering))
+        .chain(concats.iter().map(|s| (s, Site::Concat)))
+        .chain(arithmetics.iter().map(|s| (s, Site::Arithmetic)))
+        .collect();
     // Outer before inner: by start, then the longer first.
     sites.sort_by_key(|(site, _)| (site.operands[0].0, std::cmp::Reverse(site.operands[site.operands.len() - 1].1)));
     rewrite(source, (0, source.len() as u32), &sites)
@@ -79,12 +95,12 @@ fn widen(source: &str, (mut start, mut end): (u32, u32)) -> (u32, u32) {
 }
 
 /// `range` of `source` with the `sites` inside it rewritten, each site's operands rewritten in turn.
-fn rewrite(source: &str, range: (u32, u32), sites: &[(&template::OperatorSite, bool)]) -> Result<String, Unrewritable> {
+fn rewrite(source: &str, range: (u32, u32), sites: &[(&template::OperatorSite, Site)]) -> Result<String, Unrewritable> {
     let span = |(start, end): (u32, u32)| source.get(start as usize..end as usize).ok_or(Unrewritable::Span);
     let mut out = String::new();
     let mut at = range.0;
     let mut rest = sites;
-    while let Some((&(site, ordering), after)) = rest.split_first() {
+    while let Some((&(site, kind), after)) = rest.split_first() {
         let (start, end) = (site.operands[0].0, site.operands[site.operands.len() - 1].1);
         if start < at || end > range.1 {
             return Err(Unrewritable::Span);
@@ -115,7 +131,13 @@ fn rewrite(source: &str, range: (u32, u32), sites: &[(&template::OperatorSite, b
             operands.push(rewrite(source, operand, &within)?);
         }
         out.push_str(span((at, start))?);
-        out.push_str(&if ordering { chain(&site.ops, &operands, &negations) } else { join(&operands) });
+        out.push_str(&match kind {
+            Site::Ordering => chain(&site.ops, &operands, &negations),
+            Site::Concat => join(&operands),
+            // A site with no left operand is a unary minus.
+            Site::Arithmetic if operands[0].is_empty() => format!("{ARITH}(none, \"neg\", ({}))", operands[1]),
+            Site::Arithmetic => format!("{ARITH}(({}), {:?}, ({}))", operands[0], site.ops[0], operands[1]),
+        });
         at = end;
         rest = outer;
     }

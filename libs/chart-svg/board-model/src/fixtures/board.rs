@@ -119,7 +119,12 @@ fn grid_layout(columns: u32, cells: &[(&str, i64, i64, u32, u32)]) -> LayoutAuth
 }
 
 fn tabs_layout(tabs: &[(&str, &[&str])]) -> LayoutAuthored {
-    LayoutAuthored::Tabs(tabs.iter().enumerate().map(|(i, (t, c))| (t.to_string(), tab(&format!("tab{i}"), c))).collect())
+    LayoutAuthored::Tabs(
+        tabs.iter()
+            .enumerate()
+            .map(|(i, (t, c))| (t.to_string(), tab(&format!("tab{i}"), c)))
+            .collect(),
+    )
 }
 
 /// A titled board with one text block and no charts: the layout is empty rows.

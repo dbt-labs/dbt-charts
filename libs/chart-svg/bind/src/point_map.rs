@@ -211,7 +211,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     if let Some(field) = size_field {
         if matches!(dataset.schema.get(field).map_err(Diagnostic::refused)?, column_types::ColumnType::String) {
             let diagnostic = diag::err_chart_measure_is_text(field).with_sink_param("source_path", json!(format!("charts.{}", placed.public_id))).with_sink_param("chart_id", json!(placed.public_id));
-            return Ok(Err(Failure { chart: id.clone(), diagnostic }));
+            return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
         }
     }
     let mut diagnostics = Vec::new();
@@ -704,8 +704,31 @@ impl Marks<'_> {
         let declared = size_field.map(|field| declared_column_format(self.board, Some(self.query), &[field], formats, false)).transpose()?.flatten();
         let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
         // `_column_numeric_values(data, size)` over the query's own rows, kept at `v >= 0`: the vote sees the rows albersUsa drops.
-        let measured: Vec<f64> = size_field.map(|field| self.raw.iter().filter_map(|row| row.get(field)).filter_map(|cell| cell.as_f64()).filter(|v| *v >= 0.0).collect()).unwrap_or_default();
-        let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, None, &measured)?;
+        let measured: Vec<f64> = size_field
+            .map(|field| {
+                self.raw
+                    .iter()
+                    .filter_map(|row| row.get(field))
+                    .filter_map(|cell| cell.as_f64())
+                    .filter(|v| *v >= 0.0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tooltip = crate::support_table::reject_native(
+            column_format(
+                Kind::Number,
+                Tiers {
+                    column: declared.as_ref(),
+                    board: Some(&board_tooltip),
+                    ..Tiers::default()
+                },
+                formats,
+                None,
+                None,
+                &measured,
+            )?,
+            "style.tooltip.format",
+        )?;
         let locale = crate::formats::locale::active_number_locale();
         let affixed = size_field.is_some() && tooltip.has_affix();
         let fmt = |v: f64| crate::formats::locale::d3_format("", v).map_err(diag::err_internal);

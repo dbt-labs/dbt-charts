@@ -1,9 +1,9 @@
 //! `style/theme/geoshape.py`: the geoshape (choropleth) chart family.
 
-use crate::primitives::PatternStyle;
-use crate::style::chart_base::GeoChartStyle;
 use crate::chart::conditional_formatting::Predicate;
+use crate::primitives::PatternStyle;
 use crate::style::bar::misplaced_defaults;
+use crate::style::chart_base::GeoChartStyle;
 use crate::style::marks::{GeoshapeMarkStyle, GeoshapeMarkStyleConditional};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
@@ -30,10 +30,30 @@ pub struct GeoshapeChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     ))
 )]
@@ -74,7 +94,10 @@ impl GeoshapeChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

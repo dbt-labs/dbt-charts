@@ -26,9 +26,6 @@ from dbt_charts.core.compile.models.style.authored import StylePatch
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.codes_compile import ERR_AXIS_POSITION_WRONG_EDGE
-from dbt_charts.core.diagnostics.codes_render import WARN_AXIS_POSITION_NOT_APPLIED
-from dbt_charts.core.render.warnings import axis_position_not_applied
-from dbt_charts.core.render.warnings.base import WarningContext
 
 ROWS = [{"cat": "a", "v": 3}, {"cat": "b", "v": 2}, {"cat": "c", "v": 1}]
 MONTHS = [{"m": "2026-01-01", "v": 3}, {"m": "2026-02-01", "v": 2}]
@@ -139,49 +136,3 @@ def test_a_horizontal_bars_support_table_defaults_to_the_category_side() -> None
     assert isinstance(out, ResolvedBarChart)
     assert out.effective_support_table_style is not None
     assert out.effective_support_table_style.position == "right"
-
-
-def _warnings(chart: ResolvedBarChart | ResolvedLineChart) -> list[str]:
-    ctx = WarningContext.model_construct(layout_charts={"t": chart})
-    found = axis_position_not_applied.detect(ctx)
-    assert {d.code for d in found} <= {WARN_AXIS_POSITION_NOT_APPLIED.code}
-    assert all(d.chart == "t" for d in found)
-    return [d.message for d in found]
-
-
-@pytest.mark.parametrize(
-    ("board", "key", "instead"),
-    [
-        (
-            {"charts": {"axis_y": {"position": "right"}}},
-            "axis_y.position: right",
-            "axis_x.position",
-        ),
-        (
-            {"charts": {"bar": {"axis_x": {"position": "top"}}}},
-            "axis_x.position: top",
-            "axis_y.position",
-        ),
-    ],
-)
-def test_a_board_edge_that_skips_a_horizontal_bar_warns_once(
-    board: dict[str, Any], key: str, instead: str
-) -> None:
-    (message,) = _warnings(_bar(board=board))
-    assert "'t'" in message and key in message and f"`{instead}" in message
-
-
-def test_a_horizontal_bar_on_the_default_theme_warns_of_nothing() -> None:
-    assert _warnings(_bar()) == []
-    assert _warnings(_bar(board={"charts": {"axis_y": {"position": "auto"}}})) == []
-
-
-def test_a_board_edge_for_a_horizontal_bar_does_not_warn_a_vertical_chart() -> None:
-    board = {"charts": {"axis_y": {"position": "right"}}}
-    out = _resolve(
-        {"type": "bar", "x": "cat", "y": "v", "style": {"orientation": "vertical"}},
-        ROWS,
-        board,
-    )
-    assert isinstance(out, ResolvedBarChart) and out.orientation == "vertical"
-    assert _warnings(out) == []

@@ -346,7 +346,15 @@ fn retired_theme_renames() -> Vec<(&'static str, &'static str)> {
     migrate::THEME_RENAMES.to_vec()
 }
 
+/// The built-in theme `name`'s page chrome as JSON text (see `engine::theme_chrome`).
+#[pyfunction]
+fn theme_chrome_json(py: Python<'_>, name: &str) -> PyResult<String> {
+    let chrome = engine::theme_chrome::theme_chrome(name).map_err(|d| crate::coded_error(py, &d))?;
+    Ok(serde_json::to_string(&chrome).expect("theme chrome is plain data"))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(theme_chrome_json, m)?)?;
     m.add_function(wrap_pyfunction!(migrate_mapping, m)?)?;
     m.add_function(wrap_pyfunction!(plan_text_migration, m)?)?;
     m.add_function(wrap_pyfunction!(retired_keys, m)?)?;

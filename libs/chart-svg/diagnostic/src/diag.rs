@@ -1054,6 +1054,14 @@ pub fn err_pie_null_theta(chart_id: impl Into<Value>, null_rows: impl Into<Value
     Diagnostic::new(&codes::ERR_PIE_NULL_THETA, [("chart_id", chart_id.into()), ("null_rows", null_rows.into()), ("theta_field", theta_field.into())])
 }
 
+pub fn err_pie_slice_affix_brace(chart_id: impl Into<Value>, text: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PIE_SLICE_AFFIX_BRACE, [("chart_id", chart_id.into()), ("text", text.into())])
+}
+
+pub fn err_pie_slice_format_quotes(chart_id: impl Into<Value>, text: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PIE_SLICE_FORMAT_QUOTES, [("chart_id", chart_id.into()), ("text", text.into())])
+}
+
 pub fn err_pie_total_without_hole(field_path: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PIE_TOTAL_WITHOUT_HOLE, [("field_path", field_path.into())])
 }
@@ -1994,10 +2002,6 @@ pub fn warn_spark_label_truncated(chart_id: impl Into<Value>, truncation_count: 
     Diagnostic::new(&codes::WARN_SPARK_LABEL_TRUNCATED, [("chart_id", chart_id.into()), ("truncation_count", truncation_count.into())])
 }
 
-pub fn warn_static_pagination_capped(chart_id: impl Into<Value>, rendered_pages: impl Into<Value>, total_pages: impl Into<Value>, page_rows: impl Into<Value>, total_rows: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_STATIC_PAGINATION_CAPPED, [("chart_id", chart_id.into()), ("rendered_pages", rendered_pages.into()), ("total_pages", total_pages.into()), ("page_rows", page_rows.into()), ("total_rows", total_rows.into())])
-}
-
 pub fn warn_support_table_cell_overflow(chart_id: impl Into<Value>, detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_SUPPORT_TABLE_CELL_OVERFLOW, [("chart_id", chart_id.into()), ("detail", detail.into())])
 }
@@ -2050,8 +2054,8 @@ pub fn warn_too_many_color_categories(chart_id: impl Into<Value>, field: impl In
     Diagnostic::new(&codes::WARN_TOO_MANY_COLOR_CATEGORIES, [("chart_id", chart_id.into()), ("field", field.into()), ("count", count.into()), ("max_categories", max_categories.into())])
 }
 
-pub fn warn_too_many_x_categories(chart_id: impl Into<Value>, field: impl Into<Value>, count: impl Into<Value>, max_categories: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_TOO_MANY_X_CATEGORIES, [("chart_id", chart_id.into()), ("field", field.into()), ("count", count.into()), ("max_categories", max_categories.into())])
+pub fn warn_too_many_x_categories(message: impl Into<Value>, fix: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_TOO_MANY_X_CATEGORIES, [("message", message.into()), ("fix", fix.into())])
 }
 
 pub fn warn_trend_on_bars(chart_id: impl Into<Value>, index: impl Into<Value>) -> Diagnostic {

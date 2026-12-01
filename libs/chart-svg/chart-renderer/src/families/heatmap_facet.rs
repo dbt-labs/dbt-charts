@@ -204,6 +204,7 @@ impl HeatmapXAxis {
             ax_x.fiscal_year_start_month,
             authored,
             true,
+            false,
             crowd_w * usable_ratio,
             crowd_w,
             Some(usable_ratio),

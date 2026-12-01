@@ -72,7 +72,6 @@ def test_a_date_x_resolves_per_series(kind: str) -> None:
     [at] = labels.overlay_x
     assert at.series == "EMEA"
     assert at.x.kind == "value" and at.x.value == "2024-03-01"
-    assert labels.unseen_overlay_x == ()
 
 
 def test_max_reads_each_series_own_span() -> None:
@@ -117,12 +116,11 @@ def test_a_wide_chart_keys_by_column_name() -> None:
     assert [at.series for at in labels.overlay_x] == ["apac"]
 
 
-def test_an_unseen_series_is_collected_not_refused() -> None:
+def test_an_unseen_series_is_not_refused() -> None:
     labels = _chart(
         "line", {"EMEA": date(2024, 3, 1), "Oceania": date(2024, 3, 1)}
     ).style.endpoint_labels
     assert [at.series for at in labels.overlay_x] == ["EMEA"]
-    assert labels.unseen_overlay_x == ("Oceania",)
 
 
 def test_an_x_that_does_not_fit_the_axis_is_refused() -> None:

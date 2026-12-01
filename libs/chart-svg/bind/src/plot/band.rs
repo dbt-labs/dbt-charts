@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use d3rs::py_float::py_float_sum;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};
 
 use crate::bound::{BandDomain, Key};
@@ -78,18 +78,16 @@ pub fn check_sort_field(rows: &[Map<String, Value>], by: &str) -> Result<(), Dia
 /// The domain of a point scale Vega orders with no authored sort, which is how a scatter's category axis
 /// is drawn: the distinct `categories` of the drawn rows (`None` is a null one) ascending as JavaScript
 /// sorts them (`vega_ascending_sort`, a mixed column in V8's order), a null category a band of its own that
-/// Vega prints `null` (`scatter.rs::point_scale_domain`, `category_text`).
+/// Vega prints `null` (`scatter.rs::point_scale_domain`, `category_text`). Vega keys its domain by the printed text, so a
+/// null and the text `null` share the band of whichever the rows name first.
 pub fn ascending_domain(categories: &[Option<&str>]) -> Result<BandDomain, Diagnostic> {
-    let mut seen: HashSet<Option<&str>> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let values: Vec<Value> = categories
         .iter()
         .copied()
-        .filter(|category| seen.insert(*category))
+        .filter(|category| seen.insert(category.unwrap_or("null")))
         .map(|category| category.map_or(Value::Null, |text| Value::String(text.to_string())))
         .collect();
-    if seen.contains(&None) && seen.contains(&Some("null")) {
-        return Err(Diagnostic::refused(refuse!("a category column holding both a null and the text `null` is not supported")));
-    }
     let sorted = vega_ascending_sort(values).expect("distinct text and null values order");
     let (keys, text) = sorted
         .into_iter()
@@ -103,20 +101,20 @@ pub fn ascending_domain(categories: &[Option<&str>]) -> Result<BandDomain, Diagn
 
 /// [`ascending_domain`] under an authored `sort:` (`scatter.rs::point_scale_domain`): the point scale is built over the
 /// UNFILTERED rows, `categories` one per row of `rows`, and ranked by `op: min` of the sort column (`rows::min_ranked`), ties
-/// keeping first appearance. A category no row draws still owns its band, and a null category ranks with the rest.
+/// keeping first appearance. A category no row draws still owns its band, and a null category ranks with the rest; a null and
+/// the text `null` are one category, named by whichever the rows give first, as in [`ascending_domain`].
 pub fn sorted_point_domain(rows: &[Map<String, Value>], categories: &[Option<&str>], sort: Sort) -> Result<BandDomain, Diagnostic> {
     check_sort_field(rows, sort.by)?;
-    let key_of = |category: &Option<&str>| category.map_or(Key::Null, |text| Key::Text(text.to_string()));
     let mut first_seen: Vec<Key> = Vec::new();
-    for key in categories.iter().map(key_of) {
-        if !first_seen.contains(&key) {
-            first_seen.push(key);
-        }
+    let mut key_of_text: HashMap<&str, Key> = HashMap::new();
+    for category in categories {
+        key_of_text.entry(category.unwrap_or("null")).or_insert_with(|| {
+            let key = category.map_or(Key::Null, |text| Key::Text(text.to_string()));
+            first_seen.push(key.clone());
+            key
+        });
     }
-    if first_seen.contains(&Key::Null) && first_seen.contains(&Key::Text("null".to_string())) {
-        return Err(Diagnostic::refused(refuse!("a category column holding both a null and the text `null` is not supported")));
-    }
-    let named: Vec<(Key, &Map<String, Value>)> = rows.iter().zip(categories).map(|(row, category)| (key_of(category), row)).collect();
+    let named: Vec<(Key, &Map<String, Value>)> = rows.iter().zip(categories).map(|(row, category)| (key_of_text[category.unwrap_or("null")].clone(), row)).collect();
     let order = if sort.descending { SortDir::Desc } else { SortDir::Asc };
     let keys = min_ranked(first_seen, &named, &ChartSort { by: sort.by.to_string(), order }).map_err(diag::err_internal)?;
     let text = keys.iter().map(|key| match key {
@@ -244,6 +242,19 @@ mod tests {
         // A total that overflows to infinity ranks as Python ranks inf: above every finite total.
         let huge = rows(json!([{"c": "a", "v": 1e308}, {"c": "a", "v": 1e308}, {"c": "b", "v": 5}]));
         assert_eq!(order(&huge, Some(sum)).unwrap(), ["a", "b"]);
+    }
+
+    /// Vega keys a point scale's domain by the printed text: a null and the text `null` stand on one band, named by the one the rows
+    /// give first, which sorts where its own value does (a null first, the text `null` after `d`).
+    #[test]
+    fn a_null_and_the_text_null_share_one_point_band() {
+        let order = |categories: &[Option<&str>]| ascending_domain(categories).unwrap().keys().to_vec();
+        assert_eq!(order(&[Some("a"), None, Some("null"), Some("d")]), [Key::Null, Key::Text("a".into()), Key::Text("d".into())]);
+        assert_eq!(order(&[Some("a"), Some("null"), None, Some("d")]), [Key::Text("a".into()), Key::Text("d".into()), Key::Text("null".into())]);
+        let rows = rows(json!([{"s": "b"}, {"s": "a"}, {"s": "a"}, {"s": "b"}]));
+        let sort = Sort { by: "s", descending: false, aggregate: Aggregate::Min };
+        let sorted = sorted_point_domain(&rows, &[None, Some("null"), Some("East"), Some("West")], sort).unwrap();
+        assert_eq!(sorted.keys(), [Key::Null, Key::Text("East".into()), Key::Text("West".into())]);
     }
 
     #[test]

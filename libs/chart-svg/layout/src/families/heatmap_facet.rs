@@ -40,8 +40,9 @@ use crate::family::{Constraints, Height, Layout};
 use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::plot::band_axis::BandPlan;
-use crate::plot::cartesian::{AuthoredAngle, axis_group, band_axis, discrete_description, marks_background, parts, plot_height, Bands, Env, Heading, Parts};
-use crate::plot::facet::{grid_style, heading_title_whole, partition, ticks_style, title_chrome};
+use crate::plot::band_axis::CRISP;
+use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, band_axis, discrete_description, marks_background, parts, plot_height, Bands, Env, Heading, Parts};
+use crate::plot::facet::{grid_style, heading_title, partition, ticks_style, title_chrome, warn_title_cut};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::key::Key;
 use crate::plot::legend::{entry_flow, wrap_columns, SideLegend, Unfit};
@@ -66,11 +67,17 @@ struct PanelX<'a> {
 }
 
 impl PanelX<'_> {
+    /// The axis stands above its plot (`axis_x.position: top`).
+    fn above(&self) -> bool {
+        self.parts.edge == Edge::Top
+    }
+
     fn planned(&self, plot_w: f64) -> Result<Planned, Diagnostic> {
         let at = Size { width: plot_w, height: self.height };
         let mut planned = band_planned(self.axis.place(at)?, self.parts, ("X", true), (self.domain, self.axis.blanks), (self.axis.axis.angle().rem_euclid(360.0), &[]));
         // Only the labels the ladder keeps stand over a tick, as in a single heatmap.
         planned.boundaries = self.axis.boundary_xs(plot_w);
+        planned.above = self.above();
         Ok(planned)
     }
 }
@@ -95,8 +102,11 @@ impl FacetXAxis for PanelX<'_> {
         if planned.angle == 0.0 {
             return Ok(None);
         }
-        let bottoms = planned.placement.rungs.iter().filter(|rung| !rung.text.is_empty()).map(|rung| rung.space.y2);
-        Ok(bottoms.reduce(f64::max).map(|bottom| bottom - self.height))
+        let labels = planned.placement.rungs.iter().filter(|rung| !rung.text.is_empty());
+        if self.above() {
+            return Ok(labels.map(|rung| -rung.space.y1).reduce(f64::max));
+        }
+        Ok(labels.map(|rung| rung.space.y2).reduce(f64::max).map(|bottom| bottom - self.height))
     }
 
     /// A band axis hangs from the plot itself.
@@ -107,13 +117,14 @@ impl FacetXAxis for PanelX<'_> {
     /// The axis as a single heatmap draws it, its plot origin at `(plot_left, plot_bottom)` less the plot's
     /// height; its ticks start at the panel's own plot floor (`floor_y`), which the footer may hang below.
     fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), _fonts: &FontBook) -> Result<Vec<Node>, String> {
+        // A top axis hangs from the plot's top edge, which the composer passes as the edge.
+        let origin = if self.above() { plot_bottom } else { plot_bottom - self.height };
         let draw = || -> Result<Node, Diagnostic> {
             let planned = self.planned(plot_w)?;
-            let origin = plot_bottom - self.height;
             let ticks = self.parts.ticks.as_ref().map(|ticks| x_tick_nodes(&planned, ticks, (floor_y - origin, self.height))).unwrap_or_default();
-            axis_group(&planned, "x-axis", None, (self.height, self.height), false, &Rules::none(), ticks, true)
+            axis_group(&planned, ("x-axis", (CRISP, x_baseline(self.height, planned.offset, planned.above))), None, (self.height, self.height), false, &Rules::none(), ticks, true)
         };
-        Ok(vec![draw().map_err(|e| e.to_string())?.translate(plot_left, plot_bottom - self.height)])
+        Ok(vec![draw().map_err(|e| e.to_string())?.translate(plot_left, origin)])
     }
 }
 
@@ -350,7 +361,8 @@ impl<'a> Shared<'a> {
         let x_domain: &'a [String] = if self.narrow_x { &heat.narrowing.x[index] } else { &heat.x.domain };
         let y_domain: &'a [String] = if self.narrow_y { &heat.narrowing.y[index] } else { &heat.y.domain };
         let axis = PanelX { domain: x_domain, axis: &self.x[if self.narrow_x { index } else { 0 }], parts: self.x_parts, height: size.height };
-        let drawn = |x: &PanelX<'_>, left: f64| x.nodes(&(), left, size.width, (size.height, size.height), self.book).map_err(diag::err_internal);
+        let edge = if axis.above() { 0.0 } else { size.height };
+        let drawn = |x: &PanelX<'_>, left: f64| x.nodes(&(), left, size.width, (edge, edge), self.book).map_err(diag::err_internal);
         let cell_x = if self.narrow_x { Some(CellX { ink: cell_axis_ink(&axis.planned(size.width)?, 0.0), nodes: &drawn }) } else { None };
         let described = discrete_description(y_domain.len(), y_domain);
         let caption = (!heat.y_axis_bare).then(|| GhostCaption {
@@ -388,7 +400,7 @@ pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (ext
 /// The widest y label, capped at the label limit: what an extra y axis costs a panel beyond its chrome
 /// (`facet_extra_axis_width_px`).
 fn y_parts_for_budget(heat: &bind::bound::Heatmap, style: &bind::bound::AxisStyle, book: &FontBook) -> Result<f64, Diagnostic> {
-    let parts = parts(style, true, heat.y.title.as_deref(), AuthoredAngle::Refused)?;
+    let parts = parts(style, true, heat.y.title.as_deref(), AuthoredAngle::Ignored)?;
     let font = parts.labels.font();
     let widest = heat.y.domain.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
     Ok(widest.min(parts.limit))
@@ -404,7 +416,10 @@ pub(crate) fn draw_boxed(card: &HeatmapCard, c: &Constraints<Decisions>, env: &E
         Height::Natural => None,
     };
     let laid = fit_box(natural, slot, |height, sizing| {
-        let laid = draw(card, c, env, book, placement, (height, sizing))?;
+        // The facet's warnings are the composite's: the pass whose layout is kept reports them, as one chart's.
+        let (laid, warned) = diagnostic::collect(|| draw(card, c, env, book, placement, (height, sizing)));
+        let mut laid = laid?;
+        laid.diagnostics = warned;
         let canvas = laid.extent()?.height;
         Ok((laid, canvas))
     })?;
@@ -481,16 +496,18 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let (axes, panels) = partition(grid)?;
 
     let (x_box, y_box) = facet_title_boxes((width, height), (cols, rows), mirror, extra_axis_px);
-    let (mut x_parts, y_parts) = (parts(&heat.axes.x, true, heat.x.title.as_deref(), AuthoredAngle::Refused)?, parts(y_style, true, heat.y.title.as_deref(), AuthoredAngle::Refused)?);
+    let (mut x_parts, y_parts) = (parts(&heat.axes.x, true, heat.x.title.as_deref(), AuthoredAngle::Tilts)?, parts(y_style, true, heat.y.title.as_deref(), AuthoredAngle::Ignored)?);
     // The crowding width the x labels' tilt is decided at is the panel's budget, not the card's, and no card the chrome fills crowds them.
     let crowd_w = facet_panel_width(width, cols, false, extra_axis_px);
     if let (Some(text), Some(face)) = (heat.x.title.as_deref(), &x_parts.title) {
         let wrapped = wrapped_title(text, face, x_box, "x_label", env)?;
         x_parts.title_text = Some(wrapped);
         x_parts.wraps_title = true;
+    } else if let Some(warning) = crate::plot::cartesian::hidden_title_warning(&heat.axes.x, "x_label", x_box, env)? {
+        diagnostic::warn(warning);
     }
     let x_texts: Vec<&[String]> = if narrow_x { heat.narrowing.x.iter().map(Vec::as_slice).collect() } else { vec![heat.x.domain.as_slice()] };
-    let x_axes = x_texts.iter().map(|text| band_axis(Bands::Grid { text, grain: heat.x_grain, frozen: None, format: heat.x_format.as_deref(), within: None, pad_over: None }, &heat.axes.x, &x_parts, Side::Bottom, (crowd_w, crowd_w), false, env)).collect::<Result<Vec<_>, _>>()?;
+    let x_axes = x_texts.iter().map(|text| band_axis(Bands::Grid { text, grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: None, format: heat.x_format.as_deref(), within: None, pad_over: None }, &heat.axes.x, &x_parts, if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom }, (crowd_w, crowd_w), false, env)).collect::<Result<Vec<_>, _>>()?;
 
     let widest = y_parts.widest_label(&heat.y.domain, book)?.min(y_parts.limit);
     let own_side = y_parts.labels_own_side(&y_labels.align, false);
@@ -501,7 +518,12 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let title_style = y_parts.title_style();
     let y_title = match (&y_parts.title_text, &y_parts.title) {
         (Some(text), Some(face)) => wrapped_title(text, face, y_box, "y_label", env)?,
-        _ => String::new(),
+        _ => {
+            if let Some(warning) = crate::plot::cartesian::hidden_title_warning(y_style, "y_label", y_box, env)? {
+                diagnostic::warn(warning);
+            }
+            String::new()
+        }
     };
     let title_extra = y_title_extra(&title_style, &y_title);
     let marks = CellMarks::of(&heat.rect)?;
@@ -510,8 +532,8 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let cells_y = narrow_y || independent;
     let y_face = RowStyle {
         size: y_parts.labels.size,
-        weight: f64::from(y_parts.labels.weight).to_string(),
-        style: Some("normal".to_string()),
+        weight: y_parts.labels.written.clone(),
+        style: Some(y_parts.labels.slant().to_string()),
         color: y_parts.labels.color.clone(),
         family: y_parts.labels.family().to_string(),
         tick_len: stub_len,
@@ -537,7 +559,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         hugs_labels: None,
     };
     let (y_grid, y_ticks) = (grid_style(y_style.grid.as_ref()), ticks_style(y_style.ticks.as_ref()));
-    let x_size = heat.axes.x.labels.as_ref().ok_or_else(|| diag::err_internal("a heatmap's x axis draws its labels"))?.face.size;
+    let x_size = heat.axes.x.labels.as_ref().or(heat.axes.x.hidden_labels.as_ref()).ok_or_else(|| diag::err_internal("a heatmap's x axis draws its labels"))?.face.size;
     let header_font_family = heat.legend.style.base.label.element.font.family.as_ref().to_string();
     let spec = FacetSpec {
         family: "heatmap",
@@ -556,14 +578,15 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         cell_x_axis: narrow_x,
         extra_axis_px,
         x_style: &(),
-        axis_facts: FacetAxes { x_top: false, x_labels: XLabels::Shown { size: x_size }, y_label_size: y_face.size, y_labels_above: false, y_grid: &y_grid, y_ticks: &y_ticks },
+        axis_facts: FacetAxes { x_top: x_parts.edge == Edge::Top, x_labels: XLabels::Shown { size: x_size }, y_label_size: y_face.size, y_labels_above: false, y_grid: &y_grid, y_ticks: &y_ticks },
         header_font_family: &header_font_family,
         background: &marks_background(card.frame),
         panel_w_guess,
     };
 
     let heading = (card.title.is_some() || card.subtitle.is_some()).then_some(Heading { chart_id: card.id, style: card.placed, title: &card.frame.title, tier: card.title_width });
-    let title = heading_title_whole((card.title, card.subtitle), heading.as_ref(), width, padding, book)?;
+    let title = heading_title((card.title, card.subtitle), heading.as_ref(), width, padding, book)?;
+    warn_title_cut(title.as_ref());
     let gradient_id = format!("heat_grad-{}", placed_scope(card.id, card.placement));
     let canvas = crate::plot::cartesian::canvas_hex(card.frame);
     let side = placement.edge;

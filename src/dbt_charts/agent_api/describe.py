@@ -15,11 +15,11 @@ from dbt_charts.core.compile.document import (
     DocumentChart,
     DocumentLayout,
     DocumentQuery,
+    DocumentVariable,
     parse_document,
 )
 from dbt_charts.core.compile.engine import engine_compile
 from dbt_charts.core.compile.errors import CompilationError
-from dbt_charts.core.compile.models.variable.authored import Variable
 from dbt_charts.core.compile.template.custom_template import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATES_DIR,
@@ -88,20 +88,17 @@ class VariableDescription(BaseModel):
     options: list[str] | None = None
 
 
-def describe_variables(variables: dict[str, Variable]) -> list[VariableDescription]:
-    """The variables of a board, as a caller passes them to a query."""
-    described: list[VariableDescription] = []
-    for name, var in variables.items():
-        static = var.options.static if var.options is not None else None
-        described.append(
-            VariableDescription(
-                name=name,
-                type=str(var.input),
-                default=var.default,
-                options=[str(o) for o in static] if static else None,
-            )
+def describe_variables(variables: list[DocumentVariable]) -> list[VariableDescription]:
+    """The variables of a board's document, as a caller passes them to a query."""
+    return [
+        VariableDescription(
+            name=v["name"],
+            type=v["input"],
+            default=v["default"],
+            options=[str(o) for o in v["options"]] or None,
         )
-    return described
+        for v in variables
+    ]
 
 
 class LayoutDescription(BaseModel):
@@ -442,15 +439,7 @@ def _describe_resolved(
         notes=document["notes"],
         queries=[_query_description(q) for q in queries],
         charts=[_chart_description(c) for c in charts],
-        variables=[
-            VariableDescription(
-                name=v["name"],
-                type=v["input"],
-                default=v["default"],
-                options=[str(o) for o in v["options"]] or None,
-            )
-            for v in variables
-        ],
+        variables=describe_variables(variables),
         layout=layout_desc,
     )
 

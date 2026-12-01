@@ -35,7 +35,7 @@ use bind::board::ChartStyles;
 use bind::failed::FailedText;
 use bind::bound::{self, Failure, Family, Frame, Sizing};
 use layout::plot::cartesian::plot_height;
-use board_model::board::layout::{LayoutItem, NestedBoard};
+use board_model::board::layout::{Layout, LayoutItem, NestedBoard};
 use indexmap::IndexMap;
 use board_model::board::{items, Board, BoardBody};
 use board_model::chart::{BarChart, Chart as ModelChart, ScatterChart};
@@ -96,6 +96,8 @@ pub(crate) struct Slot<'a> {
     pub facts: Chart,
     /// Whether the run recorded this chart's error before the draw (a resolve failure), as opposed to one the draw raises.
     pub resolve_failed: bool,
+    /// A KPI's [`row_labeled`]; false for any other chart, which reads none.
+    pub row_labeled: bool,
     /// The slot height every width gets: the family's estimate, not its card.
     pub estimate: f64,
     /// The canvas a table paints on, which its wrapper records (`ChartIdentity.canvas`); a KPI,
@@ -106,8 +108,6 @@ pub(crate) struct Slot<'a> {
     pub ink: Option<String>,
     /// The board ink and the canvas it draws on, when this card draws in the ink (`rendering.py` `check_ink_contrast`).
     pub ink_check: Option<(String, String)>,
-    /// The render is a flat export, which every table fits its slot for (`RenderEnv::flat_export`).
-    pub flat_export: bool,
     /// The nested board that declares the chart, which its authored path starts from; a chart of
     /// the root has none.
     pub authored_in: Option<ItemId>,
@@ -190,6 +190,35 @@ pub(crate) fn body_placing<'a>(board: &'a Board, target: &ItemId) -> Result<&'a 
         })
     }
     find(&board.body, &ItemId::root(), target).ok_or_else(|| diag::err_internal(format!("no board places the chart at {target}")))
+}
+
+/// Whether a KPI the chart at `target` lines up with authors a non-empty label: the charts of its own `cols`
+/// row or grid, itself included, or itself alone under `rows`. When none does, a stacked KPI
+/// reserves no label line (`layout::families::kpi::plan`).
+pub(crate) fn row_labeled(board: &Board, target: &ItemId) -> Result<bool, Diagnostic> {
+    fn lined_up<'a>(body: &'a BoardBody, at: &ItemId, target: &ItemId) -> Option<Vec<&'a LayoutItem>> {
+        let placements: Vec<_> = items(body, at).collect();
+        if let Some(hit) = placements.iter().find(|p| &p.id == target && matches!(p.item, LayoutItem::Chart { .. })) {
+            let mut layout = &body.layout;
+            for &tab in &hit.pane {
+                let Layout::Tabs(tabs) = layout else { return None };
+                layout = &tabs.get_index(tab)?.1.body.layout;
+            }
+            return Some(match layout {
+                Layout::Cols(_) | Layout::Grid(_) => placements.iter().filter(|p| p.pane == hit.pane).map(|p| p.item).collect(),
+                Layout::Rows(_) | Layout::Tabs(_) => vec![hit.item],
+            });
+        }
+        placements.iter().find_map(|p| match p.item {
+            LayoutItem::Board(nested) => lined_up(&nested.body, &p.id, target),
+            LayoutItem::Chart { .. } => None,
+        })
+    }
+    let row = lined_up(&board.body, &ItemId::root(), target).ok_or_else(|| diag::err_internal(format!("no board places the chart at {target}")))?;
+    Ok(row.into_iter().any(|item| match item {
+        LayoutItem::Chart { id, .. } => matches!(board.body.charts.get(id.as_str()), Some(ModelChart::Kpi(kpi)) if kpi.label.as_ref().is_some_and(|label| !label.as_str().is_empty())),
+        LayoutItem::Board(_) => false,
+    }))
 }
 
 /// The total style a board scope draws with: normalize puts one on every body.
@@ -288,12 +317,11 @@ fn walk<'a>(
                 let drawn = bound.charts().get(&placement.id).ok_or_else(|| diag::err_internal(format!("chart {id} at {} is not bound", placement.id)))?;
                 let placed = styles.at(&placement.id)?;
                 let own = if drawn.family.is_err() { Some(styles.own_at(&placement.id)?) } else { None };
-                let mut slot = slot(body, chart, placed, own, &placement.id, id, drawn, facts.style(body)?)?;
+                let mut slot = slot(body, chart, placed, own, &placement.id, id, drawn, facts.style(body)?, matches!(chart, ModelChart::Kpi(_)) && row_labeled(board, &placement.id)?)?;
                 slot.authored_in = styles.chart_boards.get(id).cloned();
                 slot.resolve_failed = run.chart_errors.contains_key(id);
                 // Production skips a shifted plot's re-render only where resolving it failed; one that resolves and then fails to draw keeps the row's shift inside its card.
                 slot.facts.absorbs &= !slot.resolve_failed;
-                slot.flat_export = run.env.flat_export;
                 slot.width_pinned = own_width_pinned(chart, styles.own_at(&placement.id)?, styles.own_width_pinned.contains(&placement.id));
                 if let (ModelChart::Table(_), Ok(Family::Table(_))) = (chart, &drawn.family) {
                     let placed = bind::board::placement(board, styles, &placement.id, chart)?;
@@ -415,7 +443,7 @@ fn content_sized_type(chart: &ModelChart) -> bool {
     matches!(chart, ModelChart::Table(_) | ModelChart::Kpi(_) | ModelChart::SparkBar(_) | ModelChart::Callout(_) | ModelChart::Custom(_))
 }
 
-fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: Option<&'a StylePatch>, at: &ItemId, id: &ChartId, bound: &'a bound::Chart, style: &StylePatch) -> Result<Slot<'a>, Diagnostic> {
+fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: Option<&'a StylePatch>, at: &ItemId, id: &ChartId, bound: &'a bound::Chart, style: &StylePatch, row_labeled: bool) -> Result<Slot<'a>, Diagnostic> {
     let drawn = &bound.family;
     let failed = matches!(drawn, Err(_));
     let (preferred, content, table) = match chart {
@@ -514,9 +542,9 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         // kpi, table and callout draw to their content and take spare height only alone
         // (`NON_ASPECT_RATIO_TYPES`, `_takes_spare_height`).
         facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
+        row_labeled,
         estimate,
         resolve_failed: false,
-        flat_export: false,
         canvas: None,
         ink: None,
         ink_check: None,
@@ -564,19 +592,6 @@ impl Heights {
 }
 
 impl<'a> Slot<'a> {
-    /// The table's chart style as this render draws it: a flat export is a picture, which cannot scroll, so every table
-    /// fits its slot with no frozen columns (`render/engine.py`'s flat-export rewrite of `column_layout`).
-    pub(crate) fn table_style(&self) -> std::borrow::Cow<'a, board_model::style::table::TableChartStyle> {
-        let style: &board_model::style::table::TableChartStyle = &self.placed.charts.table;
-        if !self.flat_export {
-            return std::borrow::Cow::Borrowed(style);
-        }
-        let mut flat = style.clone();
-        flat.column_layout.overflow = board_model::style::table::ColumnOverflow::Fit;
-        flat.column_layout.freeze = Default::default();
-        std::borrow::Cow::Owned(flat)
-    }
-
     pub(crate) fn site(&self) -> Result<ChartSite<'_>, Diagnostic> {
         Ok(ChartSite { body: self.body, chart: self.chart, placed: self.placed, id: self.facts.id.as_str(), placement: 0, title_width: self.tier()? })
     }
@@ -1078,8 +1093,8 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
 
     /// The width a board with no authored `width:` hugs an unpinned table to (`_make_chart_width_measurer`): its natural
     /// column width inside the card and chart padding. A table pinned by a `preferred_width` of its own, or one the run
-    /// recorded an error for (a resolve failure), keeps the configured width a slot already holds. A table whose own draw
-    /// fails at draw hugs to a width production measures before the error, which is not modeled: it is refused. The title's tier
+    /// recorded an error for (a resolve failure), keeps the configured width a slot already holds. A table whose check only the draw raises
+    /// hugs to its bound table's width, as production's measure does before the error. The title's tier
     /// reads the estimate, as the production resolve does.
     fn table_hug(&self, at: &ItemId, slot: &Slot) -> Result<Option<f64>, Diagnostic> {
         if !matches!(slot.chart, ModelChart::Table(_)) || self.slots.width_authored || self.slots.styles.own_at(at)?.charts.table.preferred_width.is_some() {
@@ -1088,14 +1103,13 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
         let table = match slot.drawn {
             Ok(Family::Table(table)) => table,
             // Production hugs a table to the width its measure returns, and the measure only binds: a failure it raises (or a resolve
-            // failure) leaves the configured width. Any other failure is raised at draw, after the measure took a natural width a
-            // failed bind cannot give.
-            Err(failure) if slot.resolve_failed || bind::checks::raised_at_table_measure(&failure.diagnostic) => return Ok(None),
+            // failure) leaves the configured width. A check only the draw raises keeps the table it bound, which the hug measures.
+            Err(failure) if slot.resolve_failed || bind::checks::raised_at_table_measure(&failure.diagnostic) || bind::checks::raised_at_table_resolve(&failure.diagnostic) => return Ok(None),
+            Err(Failure { table: Some(table), .. }) => table,
             Err(_) => return Err(Diagnostic::refused(diagnostic::refuse!("a table that failed, on a board with no `width:`, is not supported"))),
             Ok(_) => return Err(diag::err_internal("a table chart draws a table")),
         };
-        let table_style = slot.table_style();
-        let chart_style = &*table_style;
+        let chart_style = &slot.placed.charts.table;
         let faces = TableFaces::of(chart_style, slot.placed, slot.title, slot.subtitle, chart_style.preferred_width, &table.pins)?;
         let natural = table::intrinsic(&TableCard { table, style: chart_style, faces: &faces, cell: None }, self.book)?;
         let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
@@ -1140,8 +1154,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
             // padding leaves (`_get_table_height_from_data`), plus that padding (`_vertical_inset`).
             (Ok(Family::Table(bound_table)), ModelChart::Table(_)) => {
                 let style = self.facts.style(slot.body)?;
-                let table_style = slot.table_style();
-                let chart_style = &*table_style;
+                let chart_style = &slot.placed.charts.table;
                 let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
                 let (left, right, top, bottom) = additive_padding(card_padding, &chart_style.padding);
                 let faces = TableFaces::of(chart_style, slot.placed, slot.title, slot.subtitle, slot.tier()?, &bound_table.pins)?;
@@ -1272,7 +1285,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let faces = KpiFaces::of(chart_style).ruled_by(kpi);
                 let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
                 let (left, right, top, bottom) = additive_padding(card_padding, &chart_style.padding);
-                let card = KpiCard { id: chart.id.as_str(), kpi, style: chart_style, faces: &faces, pad: Insets { top, right, bottom, left } };
+                let card = KpiCard { id: chart.id.as_str(), kpi, style: chart_style, faces: &faces, pad: Insets { top, right, bottom, left }, row_labeled: slot.row_labeled };
                 let natural = natural_pass(&card, (width - left - right).max(0.0), self.book)?;
                 // `get_chart_content_height` (sizing.py) reads the board's `kpi.default_height`, not the chart's. A `grid` sizes its KPI cells by it alone
                 // and never grows them for what a card draws (a support line or a wrapped label makes the card overflow its cell, which is its stamp); a card

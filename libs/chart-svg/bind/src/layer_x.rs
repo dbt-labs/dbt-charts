@@ -109,12 +109,16 @@ pub fn union_x_domain(base_domain: &[String], layers: &[(&[Map<String, Value>], 
 
 /// A band domain after each layer's own x joins it, and the paint-order values that went unplaced (`union_x_domain`).
 pub fn widen_band(categories: &BandDomain, layers: &[(&[Map<String, Value>], &str)], sorted: bool) -> Result<(BandDomain, Option<Vec<Value>>), Diagnostic> {
-    let union = union_x_domain(categories.text(), layers, sorted);
-    if union.domain == categories.text() {
+    // A layer reads the bands by their raw values: the dates a date band labels, not the labels.
+    let base = categories.listed();
+    let union = union_x_domain(&base, layers, sorted);
+    if union.domain == base {
         return Ok((categories.clone(), None));
     }
     let keys = union.domain.iter().map(|text| Key::Text(text.clone())).collect();
-    let widened = BandDomain::new(keys, union.domain).map_err(|invalid| diag::err_internal(format!("a widened band domain is invalid: {invalid:?}")))?;
+    // A dated band's layer dates join it raw: its caller labels the whole union as it labels the dates.
+    let text = union.domain.clone();
+    let widened = BandDomain::new(keys, text).map_err(|invalid| diag::err_internal(format!("a widened band domain is invalid: {invalid:?}")))?;
     Ok((widened, union.paint_order))
 }
 
@@ -130,7 +134,12 @@ pub struct Slots {
 
 impl Slots {
     pub fn band(domain: &BandDomain) -> Self {
-        Self { at: domain.text().iter().enumerate().map(|(slot, text)| (text.clone(), (slot, Pos::Band(slot)))).collect(), header: HashMap::new(), unplaced: HashSet::new() }
+        Self { at: domain.listed().into_iter().enumerate().map(|(slot, text)| (text, (slot, Pos::Band(slot)))).collect(), header: HashMap::new(), unplaced: HashSet::new() }
+    }
+
+    /// These slots whose hover opens on `header` for the x texts it names.
+    pub fn headed(self, header: HashMap<String, String>) -> Self {
+        Self { header, ..self }
     }
 
     /// A dated band: each x text stands in the slot of the bucket holding it.

@@ -1,7 +1,7 @@
 //! What execute hands render: the datasets, variables, chart errors and ambient inputs of one
 //! run. Its wire form (serde, version) comes with the host that sends it.
 
-use board_model::ids::{ChartId, QueryId};
+use board_model::ids::{BoardId, ChartId, QueryId};
 use column_types::Dataset;
 use diagnostic::{diag, refuse, Diagnostic};
 use serde_json::json;
@@ -12,6 +12,33 @@ use std::collections::{BTreeMap, BTreeSet};
 /// read from the project (`image_assets.resolve_image_ref`): the engine reads no files, and a reference
 /// the host did not supply is refused by name where it is drawn.
 pub type Images = BTreeMap<String, String>;
+
+/// One `glob_boards` row: a board's link path and its own labels (`BoardListing`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardListing {
+    pub path: String,
+    pub title: String,
+    pub notes: String,
+    pub tags: Vec<String>,
+}
+
+/// One `glob_folders` row: a folder holding at least one board (`FolderListing`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderListing {
+    pub path: String,
+    pub name: String,
+    pub title: String,
+}
+
+/// What one board's text listing calls return, keyed by the literal pattern each call writes (`TextListings`).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextListings {
+    pub boards: IndexMap<String, Vec<BoardListing>>,
+    pub folders: IndexMap<String, Vec<FolderListing>>,
+}
 
 /// The run of a board's queries under one variable state.
 #[derive(Debug, Clone)]
@@ -53,6 +80,11 @@ pub struct RunResult {
     /// for a chart that authors no `link:` (`links::chart_link`). Run input: the compiled board cannot
     /// know the synthesized one.
     pub automatic_links: IndexMap<String, String>,
+    /// For each bar, by its public id, the first and last day (ISO dates) its x column is proven filtered to
+    /// (`chart_resolution.chart_x_date_range`: sqlglot's proof over the SQL its `filter_date_range()` rendered into, which the host
+    /// runs). It pins the bar's continuous time scale (`bar/time_x.rs::range_domain`); production draws no other chart from it. A
+    /// chart with no entry has no proof. Run input: the compiled board cannot know the dates a variable held.
+    pub x_date_ranges: IndexMap<String, [String; 2]>,
     /// For each table, by its public id, the drill link of each column that declares a foreign key (`automatic_link.fk_column_links`,
     /// less the identity key `_materialize_table_columns` protects), as its template. The host resolves them from the
     /// query's base table at run time on a `links.auto` board, so the compiled board cannot know them; a column that
@@ -69,6 +101,13 @@ pub struct RunResult {
     /// reference (`ERR-IMAGE-REF-UNRESOLVED`'s `reason`): production draws such an image as an error marker where it stood and
     /// reports the error. A reference in neither map is the host's bug.
     pub image_failures: BTreeMap<String, String>,
+    /// Why each query that failed did (`str(error)`), by query: a variable whose options come from one is `ERR-VARIABLE-OPTIONS-FAILED`
+    /// (`query_option_rows`). A query that failed and feeds a chart is that chart's error in `chart_errors`.
+    pub query_errors: IndexMap<QueryId, String>,
+    /// What each board's text listing calls return, by the board's id: the host resolves a call against the directory of
+    /// the file the text was written in (`text_listings`), so one text in two directories is two lists. A board whose
+    /// text calls none has no entry; a call with no row here is the host's bug.
+    pub listings: IndexMap<BoardId, TextListings>,
     /// The directory variables the host adds to every template's `variables` beyond the board's own
     /// (`dir_context.py`: `this_dir`, `parent_dir`, `siblings`, `tree`), as production's template
     /// payload holds them (`json_default`: a lazy listing is its Python text). A board variable of the
@@ -156,10 +195,6 @@ pub struct RenderEnv {
     /// The host acts on the controls it draws (`controls.controls_are_interactive()`): a select's option list rides on
     /// its group for the runtime that opens it. An export has no runtime to open one, so it carries none.
     pub interactive_controls: bool,
-    /// The render is for a flat export (a PNG or PDF, or a host converting the SVG itself): a picture cannot scroll, so
-    /// every table fits its slot (`column_layout.overflow: fit`, no frozen columns) whatever it authored
-    /// (`controls.is_flat_export()`).
-    pub flat_export: bool,
     /// What the board's template output budget has left after Python's compile and execute
     /// (`resolve_max_template_output_bytes`). The engine charges each templated text once, in draw order
     /// (titles, subtitles, markdown, `visible:` conditions, value labels, a failed chart's title), then each

@@ -225,8 +225,12 @@ pub(crate) fn resolve_column_aggregates<R: Clone>(rules: &[R], predicate: impl F
 pub(crate) fn missing_column(column: &str, row: &serde_json::Map<String, Value>) -> Diagnostic {
     let mut available: Vec<&str> = row.keys().map(String::as_str).collect();
     available.sort_unstable();
-    let available = available.iter().map(|name| diagnostic::py_str_repr(name)).collect::<Vec<_>>().join(", ");
-    diag::err_internal(format!("ValueError: style.conditional targets column '{column}' which is not in the query result. Available: [{available}]"))
+    let available = available
+        .iter()
+        .map(|name| diagnostic::py_str_repr(name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Diagnostic::raised_by_resolve(format!("ValueError: style.conditional targets column '{column}' which is not in the query result. Available: [{available}]"))
 }
 
 /// `_computed`'s `ValueError` for the first aggregate operand of `p` that reads a cell it cannot: a column that is not numeric
@@ -276,7 +280,7 @@ pub(crate) fn aggregate_error(
         } else {
             "a numeric"
         };
-        Some(diag::err_internal(format!(
+        Some(Diagnostic::raised_by_resolve(format!(
             "ValueError: {at}: {name} needs {reads} column, got {}",
             diagnostic::py_repr(bad)
         )))

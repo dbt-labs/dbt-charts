@@ -456,7 +456,6 @@ style:
             resolved_style=resolve_style(get_theme_style()),
             base_dir=None,
             error_collector=None,
-            painted_canvas=None,
             plan=full_width_plan(resolve_style(get_theme_style()), 400.0),
         )
         assert "<foreignObject" not in svg
@@ -481,7 +480,6 @@ style:
             resolved_style=resolved_style,
             base_dir=None,
             error_collector=None,
-            painted_canvas=None,
             plan=full_width_plan(resolved_style, container_width),
         )
 

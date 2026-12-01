@@ -10,7 +10,8 @@ use crate::deps::Dependencies;
 use crate::index::BoardIndex;
 use board_model::board::layout::{LayoutAuthored, LayoutItemAuthored};
 use diagnostic::{diag, refuse, Diagnostic};
-use model_core::Tri;
+use board_model::variable::Variable;
+use model_core::{Leaf, ToPatch, Tri};
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
@@ -67,7 +68,7 @@ pub fn focus(
 /// `patch` narrowed to its top-level layout item `at` (Python's `focus_on_item`), the one a markdown
 /// fence compiles to: rows of that item alone, no title and no authored width, keeping only the
 /// variables its charts read. Queries and charts stay, since names are board-global.
-pub fn focus_item(patch: &mut Patch, at: usize, index: &BoardIndex, all: &Dependencies) -> Result<(), CompileError> {
+pub fn focus_item(patch: &mut Patch, at: usize, all: &Dependencies) -> Result<(), CompileError> {
     let Some(LayoutAuthored::Rows(items)) = &mut patch.body.layout else {
         return Err(CompileError::internal("an item focus needs a board laid out as rows"));
     };
@@ -75,21 +76,49 @@ pub fn focus_item(patch: &mut Patch, at: usize, index: &BoardIndex, all: &Depend
         return Err(CompileError::internal("an item focus names an item the board does not have"));
     }
     let item = items.swap_remove(at);
+    // Python's registry keeps a variable the focused charts read wherever the page declares it (`_kept_registry`), though its own
+    // board went with a dropped item: it stays declared, hidden, so nothing draws a control for it.
+    let mut elsewhere = Vec::new();
+    items.iter().for_each(|dropped| declared_variables(dropped, &mut elsewhere));
     if matches!(item, LayoutItemAuthored::InlineChart(_)) {
         return Err(CompileError::internal("an item focus runs after hoist, which leaves no inline chart in a layout"));
     }
     let mut placed = Vec::new();
     placed_charts_of_item(&item, &mut placed);
-    // A variable a nested board declares is not cut out with the item, so the board stays whole (as `chart_focus` does).
-    if placed.iter().filter_map(|id| all.charts.get(id.as_str())).flatten().any(|name| index.variable_boards.contains_key(name)) {
-        return Err(CompileError::Invalid(vec![Diagnostic::refused(refuse!("an item focus on charts that read a variable a nested board declares is not supported"))]));
-    }
     let needed: std::collections::BTreeSet<&String> = placed.iter().filter_map(|id| all.charts.get(id.as_str())).flatten().collect();
     patch.body.variables.retain(|name, _| needed.contains(name));
+    for (name, variable) in elsewhere {
+        if needed.contains(&name) && !patch.body.variables.contains_key(&name) {
+            let mut hidden = variable.to_patch();
+            hidden.visible = Some(false);
+            patch.body.variables.insert(name, hidden);
+        }
+    }
     patch.body.layout = Some(LayoutAuthored::Rows(vec![item]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
     Ok(())
+}
+
+/// The variables the boards nested in `item` declare.
+fn declared_variables(item: &LayoutItemAuthored, out: &mut Vec<(String, <Variable as Leaf>::Authored)>) {
+    if let LayoutItemAuthored::Board(board) = item {
+        out.extend(board.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
+        board.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
+    }
+}
+
+fn declared_in_layout(layout: &LayoutAuthored, out: &mut Vec<(String, <Variable as Leaf>::Authored)>) {
+    match layout {
+        LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().for_each(|i| declared_variables(i, out)),
+        LayoutAuthored::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| declared_variables(i, out)),
+        LayoutAuthored::Tabs(tabs) => {
+            for tab in tabs.values() {
+                out.extend(tab.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
+                tab.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
+            }
+        }
+    }
 }
 
 /// The charts an item places, a nested board's included.

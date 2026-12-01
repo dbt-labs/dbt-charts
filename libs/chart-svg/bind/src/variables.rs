@@ -5,13 +5,12 @@
 //!
 //! Settled from `RunResult.variables` and `overridden`, by `variables_resolve.py`'s laws: the
 //! widget, label, drawn and committed text, ticked state, slider bounds and unset label of a
-//! `text`, `number`, `checkbox`, `slider`, `select` (static options), `radio` (static string options: a
-//! button row; none: a field), `date` or `daterange` input (its presets a button row under
+//! `text`, `number`, `checkbox`, `slider`, `select`, `radio` (static string options: a button row; a query's or none: a
+//! field), `date`, `datepicker` or `daterange` input (its presets a button row under
 //! `presets_display: buttons`).
 //!
 //! Compile settles `input: auto` to a widget, so an unsettled one is an internal error. What this
-//! slice does not model is refused by name: a radio bound to a query or over numbers, the aliases of
-//! the inputs it does draw, a select whose options a query answers, an `enabled:` that is not a
+//! slice does not model is refused by name: a radio over numbers, an `enabled:` that is not a
 //! literal, and a value a widget does not show. A multiselect settles like a select over the list it
 //! holds: its text is the one chosen value, or a count beside the first, and it commits the list as JSON.
 
@@ -304,12 +303,12 @@ fn control(
         InputType::Radio => Widget::Radio,
         InputType::Multiselect => Widget::Multiselect,
         InputType::Date => Widget::Date,
+        InputType::Datepicker => Widget::Datepicker,
         InputType::Daterange => Widget::Daterange,
-        other => return Err(not_modeled(other.as_str())),
     };
-    // Every select reads its options, which is where a query form this slice does not draw is refused.
+    // Every select, radio and multiselect reads its options (`resolve_options`), an options query that fails included.
     let options = match widget {
-        Widget::Select | Widget::Multiselect => Some(match static_options(variable) {
+        Widget::Select | Widget::Radio | Widget::Multiselect => Some(match static_options(variable) {
             Some(statics) => statics.spelled(),
             None => query_option_values(name, variable, run, &styles.root_queries)?,
         }),
@@ -477,21 +476,13 @@ fn control(
             let statics = static_options(variable);
             if widget == Widget::Radio {
                 // `_segments`: a radio draws buttons with static options and a field otherwise, and
-                // `_refine` leaves it as it is whatever its options are. A radio bound to a query also
-                // draws a field in production, but no recorded board pins that draw, so it stays
-                // refused until one does.
-                match statics {
-                    Some(statics) => {
-                        let options = statics.spelled();
-                        let chosen = if blank { None } else { Some(text_of(current.expect("not blank"))) };
-                        let mut seen = std::collections::BTreeSet::new();
-                        let entries = options.iter().filter(|value| seen.insert(value.as_str())).map(|value| (value.clone(), value.clone()));
-                        control.segments = segments(run, name, entries, chosen.as_deref(), !variable.required)?;
-                    }
-                    None if options_queried(variable) || variable.options.as_ref().is_some_and(|o| o.query.is_some()) => {
-                        return Err(Diagnostic::refused(refuse!("a radio whose options come from a query is not supported")));
-                    }
-                    None => {}
+                // `_refine` leaves it as it is whatever its options are.
+                if let Some(statics) = statics {
+                    let options = statics.spelled();
+                    let chosen = if blank { None } else { Some(text_of(current.expect("not blank"))) };
+                    let mut seen = std::collections::BTreeSet::new();
+                    let entries = options.iter().filter(|value| seen.insert(value.as_str())).map(|value| (value.clone(), value.clone()));
+                    control.segments = segments(run, name, entries, chosen.as_deref(), !variable.required)?;
                 }
             }
             let all = unset_label("controls.all")?;
@@ -735,7 +726,7 @@ fn committed_list(members: &[Option<&Atom>]) -> String {
 /// `_committed_value`). The text always reads the resolved dates. A preset-valued range commits its
 /// preset id (`RunResult::presets`), which keeps a link to it rolling; any other range commits its
 /// pair of ends, empty ends included; a control holding no value commits nothing, or the blank text
-/// it was given. A value `date.fromisoformat` reads that is not `YYYY-MM-DD` is refused.
+/// it was given.
 fn daterange_text(name: &str, variable: &Variable, run: &RunResult, unset: String) -> Result<(String, String), Diagnostic> {
     let preset = run.presets.get(name);
     if preset.is_none() && matches!(variable.default, Some(DefaultValue::Text(_))) && !run.overridden.contains(name) {
@@ -750,8 +741,6 @@ fn daterange_text(name: &str, variable: &Variable, run: &RunResult, unset: Strin
         Some(_) => return Err(diag::err_internal(format!("the daterange {name} holds a value that is not a range"))),
     };
     let open = |end: &Option<String>| end.as_deref().is_none_or(str::is_empty);
-    // The label first: it refuses any end that is not an ISO date, which is what lets the pair below
-    // quote an end as plain text.
     let label = match (open(&start), open(&end)) {
         (true, true) => unset,
         (true, false) => tr("controls.until", None, &[("date", &date_label(end.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
@@ -778,7 +767,9 @@ fn range_committed(start: &Option<String>, end: &Option<String>) -> String {
 
 /// `format_daterange_label`: the board language's words for a closed range.
 fn range_label(start: &str, end: &str) -> Result<String, Diagnostic> {
-    let (s, e) = (iso_date(start)?, iso_date(end)?);
+    let (Some(s), Some(e)) = (iso_date(start), iso_date(end)) else {
+        return tr("controls.range", None, &[("start", start), ("end", end)]).map_err(diag::err_internal);
+    };
     let no_year = |d: &jiff::civil::Date| tr("controls.date_no_year", None, &[("day", &d.day().to_string()), ("month", &short_month(d)?)]).map_err(diag::err_internal);
     if s == e {
         return date_label(start);
@@ -795,12 +786,32 @@ fn range_label(start: &str, end: &str) -> Result<String, Diagnostic> {
     tr("controls.range", None, &[("start", &first), ("end", &last)]).map_err(diag::err_internal)
 }
 
-/// A `YYYY-MM-DD` day; Python reads more spellings (3.11+), which are refused.
-fn iso_date(iso: &str) -> Result<jiff::civil::Date, Diagnostic> {
-    (iso.len() == 10)
-        .then(|| iso.parse::<jiff::civil::Date>().ok())
-        .flatten()
-        .ok_or_else(|| Diagnostic::refused(refuse!("a date value other than YYYY-MM-DD is not supported")))
+/// The day `datetime.date.fromisoformat` (3.11+) reads `iso` as: `YYYY-MM-DD` or `YYYYMMDD`, and the ISO week forms `YYYY-Www`,
+/// `YYYY-Www-D`, `YYYYWww` and `YYYYWwwD`; `None` where it raises `ValueError`.
+fn iso_date(iso: &str) -> Option<jiff::civil::Date> {
+    iso_date_of(iso).filter(|date| date.year() >= 1)
+}
+
+fn iso_date_of(iso: &str) -> Option<jiff::civil::Date> {
+    let digits = |from: usize, to: usize| -> Option<i16> {
+        let part = iso.get(from..to)?;
+        part.bytes().all(|b| b.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let at = |index: usize, byte: u8| iso.as_bytes().get(index) == Some(&byte);
+    let week = |year: i16, week: i16, day: i16| {
+        let weekday = jiff::civil::Weekday::from_monday_one_offset(i8::try_from(day).ok()?).ok()?;
+        jiff::civil::ISOWeekDate::new(year, i8::try_from(week).ok()?, weekday).ok().map(|date| date.date())
+    };
+    let day = |year: i16, month: i16, day: i16| jiff::civil::Date::new(year, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok();
+    match iso.len() {
+        10 if at(4, b'-') && at(7, b'-') => day(digits(0, 4)?, digits(5, 7)?, digits(8, 10)?),
+        10 if at(4, b'-') && at(5, b'W') && at(8, b'-') => week(digits(0, 4)?, digits(6, 8)?, digits(9, 10)?),
+        8 if iso.bytes().all(|b| b.is_ascii_digit()) => day(digits(0, 4)?, digits(4, 6)?, digits(6, 8)?),
+        8 if at(4, b'-') && at(5, b'W') => week(digits(0, 4)?, digits(6, 8)?, 1),
+        8 if at(4, b'W') => week(digits(0, 4)?, digits(5, 7)?, digits(7, 8)?),
+        7 if at(4, b'W') => week(digits(0, 4)?, digits(5, 7)?, 1),
+        _ => None,
+    }
 }
 
 
@@ -880,7 +891,12 @@ pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResul
     };
     let key = query.as_str().strip_prefix("queries.").unwrap_or(query.as_str());
     let id = queries.get(key).ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} is not one of the board's")))?;
-    let dataset = run.datasets.get(id).ok_or_else(|| diag::err_engine_needs_data(id.to_string()))?;
+    // `query_option_rows`: an options query that failed is `ERR-VARIABLE-OPTIONS-FAILED`, never an empty dropdown.
+    let dataset = match (run.datasets.get(id), run.query_errors.get(id)) {
+        (Some(dataset), _) => dataset,
+        (None, Some(cause)) => return Err(diag::err_variable_options_failed(name, key, cause.as_str())),
+        (None, None) => return Err(diag::err_engine_needs_data(id.to_string())),
+    };
     let Some(first) = dataset.rows.first() else {
         return Ok(Vec::new());
     };
@@ -889,10 +905,6 @@ pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResul
     let column = option_value_column(&columns, key, name, declared)?
         .ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} returned a row with no columns")))?;
     Ok(dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).collect())
-}
-
-fn not_modeled(input: &str) -> Diagnostic {
-    Diagnostic::refused(refuse!("a variable with `input: {input}` is not supported"))
 }
 
 /// Python's `str(value)` of a variable's value.
@@ -906,11 +918,10 @@ pub fn text_of(atom: &Atom) -> String {
     }
 }
 
-/// `format_date_label`: the board language's date words around the day, short month and year.
-/// Production falls back to the raw text on what `date.fromisoformat` rejects, which reads more
-/// than `YYYY-MM-DD` (3.11+), so only that form is read and any other is refused.
+/// `format_date_label`: the board language's date words around the day, short month and year; the raw text where
+/// `date.fromisoformat` rejects it.
 fn date_label(iso: &str) -> Result<String, Diagnostic> {
-    let date = iso_date(iso)?;
+    let Some(date) = iso_date(iso) else { return Ok(iso.to_string()) };
     tr(
         "controls.date",
         None,
@@ -972,6 +983,28 @@ mod multiselect_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What CPython 3.14's `datetime.date.fromisoformat` answers for each text (recorded by running it).
+    #[test]
+    fn a_date_reads_as_fromisoformat_reads_it() {
+        let read = |iso: &str| iso_date(iso).map(|date| date.to_string());
+        for (iso, day) in [
+            ("2024-01-15", "2024-01-15"),
+            ("20240115", "2024-01-15"),
+            ("2024-W03", "2024-01-15"),
+            ("2024-W03-2", "2024-01-16"),
+            ("2024W03", "2024-01-15"),
+            ("2024W032", "2024-01-16"),
+            ("2020-W53-7", "2021-01-03"),
+            ("2020-W53", "2020-12-28"),
+            ("0001-01-01", "0001-01-01"),
+        ] {
+            assert_eq!(read(iso).as_deref(), Some(day), "{iso}");
+        }
+        for iso in ["2024-13-01", "2024-02-30", "2024-W53", "abc", "", "2024-1-5", "2024-W00", "2024-W01-8", "2024-W01-0", "0000-01-01", "2024-01-15T00:00", "2024-W3-1"] {
+            assert_eq!(read(iso), None, "{iso}");
+        }
+    }
 
     /// `controls.py::compact_preset_label` of `parse_daterange_preset(name)`, as production draws it.
     #[test]

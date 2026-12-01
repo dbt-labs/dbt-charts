@@ -31,7 +31,7 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
     let dataset = run.rows_of(query, id)?;
     if let Err(mismatch) = dataset.schema.check_rows(&dataset.rows) {
         let diagnostic = mismatch.into_diagnostic().with_sink_param("chart_id", json!(id.as_str()));
-        let family = Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))) });
+        let family = Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None });
         return Ok(Chart { title: None, subtitle: None, frame: None, family });
     }
     let aliases = crate::formats::aliases(&scope.formats);

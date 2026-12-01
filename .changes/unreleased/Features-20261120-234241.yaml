@@ -1,3 +1,0 @@
-kind: Features
-body: Boards render with the new engine, and fall back to the current renderer when it cannot draw one; dct serve prints a warning each time that happens.
-time: 2026-11-20T23:42:41.574738911Z

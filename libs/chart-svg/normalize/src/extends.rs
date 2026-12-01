@@ -42,7 +42,7 @@ pub struct Folded {
     pub lint: MetaLint,
 }
 
-/// The lint suppressions of a `meta.yml` chain (`resolve_meta_lint`): the union of every meta's
+/// The lint suppressions of a `meta.yml` chain: the union of every meta's
 /// `lint.ignore`, and of its `lint.ignore_queries` per query name. A leaf adds codes; it never
 /// removes one.
 #[derive(Debug, Clone, Default, PartialEq)]

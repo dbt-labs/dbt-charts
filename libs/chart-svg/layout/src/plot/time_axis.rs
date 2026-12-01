@@ -57,7 +57,7 @@ use bind::temporal::{enumerate_continuous_span, floor_to_bucket_start, next_buck
 use bind::time_format::AuthoredTimeFormat;
 use board_model::style::font::LetterCase;
 use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
 use crate::plot::label::tilted_anchor;
@@ -72,6 +72,7 @@ use crate::time_ladder::{
     interval_instants, ladder_zone, no_cadence, zone_instants, AuthoredTickCadence,
 };
 use clock::{Bare, Mark};
+use crate::time_part::{named_label_unit_of, part_default_tick_count, part_min_step_days, part_tick_text};
 
 /// An x axis' labels as resolved: the face, the width a label is cut at, how far below the axis
 /// line they hang (tick size plus label padding), the least gap Vega's parity rule leaves between
@@ -262,6 +263,16 @@ struct Dropped {
     ladder: bool,
 }
 
+/// A time-part axis (`axis_x.time_unit: monthofyear` .. `hourofday`): Vega's own ticks over the part's cycle, labeled by the
+/// part's text, under the crowding verdict of its band texts (`_generic_temporal_labels`).
+#[derive(Debug, Clone, Copy)]
+struct Parted {
+    part: TimePart,
+    angle: f64,
+    parity: bool,
+    collision: Option<usize>,
+}
+
 pub struct TimeAxis<'a> {
     labels: TimeLabels<'a>,
     book: &'a FontBook,
@@ -271,6 +282,7 @@ pub struct TimeAxis<'a> {
     grained: Option<Grained>,
     dropped: Option<Dropped>,
     clock: Option<ClockPlan>,
+    parted: Option<Parted>,
     ascent: f64,
     descent: f64,
     bare: bool,
@@ -286,6 +298,8 @@ pub struct TimeAxis<'a> {
     /// The axis stands on the plot's top edge (`XEdge::Top`): its first label row rises above the plot.
     above: bool,
     expr: Option<crate::labels_expr::Expr>,
+    /// `labels.visible: false`: the ticks stay, no label is drawn and none reserves a row.
+    hidden: bool,
 }
 
 impl<'a> TimeAxis<'a> {
@@ -293,11 +307,6 @@ impl<'a> TimeAxis<'a> {
     /// Whether no instant feeds the axis: it draws neither tick, label nor the offset that holds them.
     pub fn is_bare(&self) -> bool {
         self.bare
-    }
-
-    /// Whether the axis labels times of day on one row, the clock axis a tilt leaves as it is.
-    pub fn is_single_row_clock(&self) -> bool {
-        self.clock.as_ref().is_some_and(|clock| !clock.stacked())
     }
 
     pub fn is_grained(&self) -> bool {
@@ -319,11 +328,6 @@ impl<'a> TimeAxis<'a> {
         book: &'a FontBook,
         authored_angle: Option<f64>,
     ) -> Result<Self, Diagnostic> {
-        if labels.format.is_some() && domain.unit == Some(TimeUnit::YearWeek) {
-            return Err(Diagnostic::refused(refuse!(
-                "a weekly time axis with an authored labels.format is not supported"
-            )));
-        }
         if !labels.inset.is_finite() {
             return Err(diag::err_internal(format!(
                 "a time axis inset of {} px is not a pixel count",
@@ -342,6 +346,7 @@ impl<'a> TimeAxis<'a> {
         let cadence = match (labels.tick_unit, labels.tick_count) {
             (TimeUnitSetting::Absent, count) => count.map(AuthoredTickCadence::Count),
             (TimeUnitSetting::Auto, _) => return Err(no_cadence("auto")),
+            (TimeUnitSetting::Part(_), _) => return Err(diag::err_internal("`ticks.time_unit` names a time part")),
             (TimeUnitSetting::Unit(unit), None) => {
                 Some(AuthoredTickCadence::authored(unit, labels.tick_step))
             }
@@ -356,7 +361,7 @@ impl<'a> TimeAxis<'a> {
         let aware = domain.aware();
         // An authored format words every tick itself, so it replaces the clock's vocabulary (`label_override`).
         let clock = match domain.axis_clock_extent() {
-            _ if labels.format.is_some() || labels.expr.is_some() => None,
+            _ if labels.format.is_some() || labels.expr.is_some() || domain.axis.grain().part.is_some() => None,
             None => None,
             Some(_) if domain.unit.is_some() => {
                 return Err(diag::err_internal(
@@ -387,6 +392,7 @@ impl<'a> TimeAxis<'a> {
         let extent = day_extent(domain, labels.spans_buckets);
         let expr = labels.expr.map(|src| crate::labels_expr::parse_on(src, "x").map_err(Diagnostic::refused)).transpose()?;
         let run = book.run("0", &labels.font).map_err(diag::err_internal)?;
+        let parted = domain.axis.grain().part.filter(|_| !bare).map(|part| Self::parted(domain, part, &labels, book)).transpose()?;
         let grained = domain
             .unit
             .filter(|_| !bare)
@@ -400,6 +406,7 @@ impl<'a> TimeAxis<'a> {
             dropped,
             aware,
             clock,
+            parted,
             cadence,
             ascent: run.ascent,
             descent: run.descent,
@@ -410,7 +417,25 @@ impl<'a> TimeAxis<'a> {
             authored_domain: domain.pinned.is_some(),
             above: false,
             expr,
+            hidden: false,
         })
+    }
+
+    /// The crowding verdict of a part axis's band texts: one text per distinct label of the part's vocabulary (or the authored
+    /// `labels.time_unit`'s), each measured with a space, judged as a flat, parity or tilted row.
+    fn parted(domain: &TimeDomain, part: TimePart, labels: &TimeLabels, book: &FontBook) -> Result<Parted, Diagnostic> {
+        let dates = bind::time_axis::Dates {
+            text: domain.buckets.iter().map(|b| b.iso.clone()).collect(),
+            day: domain.buckets.iter().map(|b| Some(b.at)).collect(),
+            date: domain.buckets.iter().map(|b| Some(b.date)).collect(),
+        };
+        let texts = crate::time_part::part_band_texts(&dates, part, named_label_unit_of(labels.label_unit), labels.format).map_err(diag::err_internal)?;
+        let measure = |text: &str| time_cadence::decision_width(book, text, &labels.font);
+        let gap = measure(" ")?;
+        let widths = texts.iter().map(|text| Ok(measure(text)? + gap)).collect::<Result<Vec<_>, Diagnostic>>()?;
+        let Crowding { skip, tilt, usable_width, font_size, .. } = labels.crowding;
+        let layout = generic_layout(&widths, usable_width, skip, tilt.is_some(), tilt, font_size).map_err(diag::err_internal)?;
+        Ok(Parted { part, angle: layout.angle, parity: layout.parity || layout.collision.is_some() && skip, collision: layout.collision })
     }
 
     /// The grain the labels read at and whether it is the data's own (`label_unit_with_boundary`): a week names an
@@ -523,7 +548,7 @@ impl<'a> TimeAxis<'a> {
 
     /// `WARN-AXIS-LABEL-COLLISION` when every strategy was tried and the labels still collide.
     pub fn collision(&self, chart_id: &str, field: &str) -> Option<Diagnostic> {
-        let count = self.grained.as_ref()?.cadence.collision?;
+        let count = self.parted.map_or_else(|| self.grained.as_ref()?.cadence.collision, |parted| parted.collision)?;
         Some(diag::warn_axis_label_collision(chart_id, field, count))
     }
 
@@ -540,6 +565,9 @@ impl<'a> TimeAxis<'a> {
         // one instant included.
         if let Some(AuthoredTickCadence::Count(0) | AuthoredTickCadence::UncappedCount(0)) = self.cadence {
             return Ok(Vec::new());
+        }
+        if let Some(parted) = self.parted {
+            return self.part_instants(parted.part, length);
         }
         if lo == hi {
             return Ok(vec![lo]);
@@ -563,6 +591,22 @@ impl<'a> TimeAxis<'a> {
             ),
         };
         ticks.map_err(Diagnostic::refused)
+    }
+
+    /// Vega's ticks of a part's own scale (`time_part_ticks`): d3's local-time ladder over the cycle's extent, at the authored
+    /// `ticks.count` or Vega-Lite's default for the part, capped by the unit's `tickMinStep`.
+    fn part_instants(&self, part: TimePart, length: f64) -> Result<Vec<f64>, Diagnostic> {
+        let (lo, hi) = self.extent;
+        if lo == hi {
+            return Ok(vec![lo]);
+        }
+        let authored = match self.cadence {
+            Some(AuthoredTickCadence::Count(count) | AuthoredTickCadence::UncappedCount(count)) => Some(count),
+            _ => None,
+        };
+        let count = authored.or_else(|| part_default_tick_count(part, length)).unwrap_or(10);
+        let count = part_min_step_days(part).map_or(count, |step| count.min(crate::time_ladder::min_step_ticks(hi - lo, step)));
+        zone_instants(lo, hi, count, None).map_err(diag::err_internal)
     }
 
     /// Whether the axis authors what pins its labels to their ticks and keeps end points off (`labels_unpinned`):
@@ -615,15 +659,42 @@ impl<'a> TimeAxis<'a> {
         self.above
     }
 
-    /// The axis' room over a plot on its top edge: the tallest visible label's first row, one font size of ink at its offset, stands above the
-    /// plot and its further rows inside it (`union_label_ink`, `XEdge::Top`: `-ink.y1`).
-    fn above_gutter(&self, placed: &Placement) -> Insets {
-        Insets { top: self.above_reach(placed), bottom: 0.0, ..placed.gutter }
+    /// The axis' room over a plot `width` across on its top edge: the tallest visible label's first row, one font size of ink at its
+    /// offset, stands above the plot and its further rows inside it (`union_label_ink`, `XEdge::Top`: `-ink.y1`).
+    fn above_gutter(placed: &Placement, size: f64, width: f64) -> Insets {
+        placed.labels.iter().filter(|label| label.visible).fold(Insets::ZERO, |gutter, label| Insets {
+            top: gutter.top.max(Self::rise(label, size)),
+            right: gutter.right.max(label.space.x2 - width),
+            left: gutter.left.max(-label.space.x1),
+            ..gutter
+        })
     }
 
-    /// How far the tallest visible label's first row reaches above the axis' anchor.
-    fn above_reach(&self, placed: &Placement) -> f64 {
-        placed.labels.iter().filter(|label| label.visible).map(|label| label.y + self.labels.font.size).fold(0.0, f64::max)
+    /// How far a label's box reaches above its anchor's row: a flat label's first row is one font size of ink above it, a turned
+    /// label's reserved `space` hangs from it ([`Self::above_space`]).
+    pub(crate) fn rise(label: &PlacedLabel, size: f64) -> f64 {
+        if label.angle == 0.0 { label.y + size } else { 2.0 * label.y - label.space.y1 }
+    }
+
+    /// A turned label's box as production reserves it over a top axis, hung from its anchor on the axis' line: the box of the
+    /// anchor a top axis has (`line/layout.rs`'s `tilt_reach`, `-ink.y1`, over `tilted_temporal_label`'s
+    /// `vl_x_label_anchor(angle, edge == Bottom)`), though its labels are painted on the bottom edge's anchor.
+    fn above_space(&self, label: &PlacedLabel) -> Result<Bounds, Diagnostic> {
+        let (align, baseline) = tilted_anchor(label.angle.rem_euclid(360.0), false);
+        let align = self.authored_align.unwrap_or(align);
+        let rows: Vec<&str> = label.text.split('\n').collect();
+        let width = rows.iter().try_fold(0.0_f64, |widest, row| Ok::<_, Diagnostic>(widest.max(self.advance(row)?)))?;
+        let across = match align {
+            Align::Left => (label.x, label.x + width),
+            Align::Center => (label.x - width / 2.0, label.x + width / 2.0),
+            Align::Right => (label.x - width, label.x),
+        };
+        Ok(vega_space(across, (label.x, label.y), baseline, self.labels.font.size, rows.len(), label.angle))
+    }
+
+    /// The axis whose labels are hidden: they stand nowhere and the gutter keeps no row for them.
+    pub fn labels_hidden(self, hidden: bool) -> Self {
+        Self { hidden, ..self }
     }
 
     /// The axis whose labels all stand as `align` says.
@@ -640,8 +711,15 @@ impl<'a> TimeAxis<'a> {
     /// The ticks and labels on a plot `plot` across, and the title past them (below, or above on the top edge) when the axis has one, with the room they take.
     pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
         let mut placed = self.place_labels(plot)?;
-        if self.above {
-            placed.gutter = self.above_gutter(&placed);
+        if self.hidden {
+            placed.labels.iter_mut().for_each(|label| label.visible = false);
+            placed.gutter = Insets::ZERO;
+        }
+        if self.above && !self.hidden {
+            for label in placed.labels.iter_mut().filter(|label| label.angle != 0.0) {
+                label.space = self.above_space(label)?;
+            }
+            placed.gutter = Self::above_gutter(&placed, self.labels.font.size, plot.width);
         }
         let Some((title, offset)) = self.title else { return Ok(placed) };
         // The title stands past the last label row's top edge whatever the labels' angle: production sets it from the row
@@ -663,7 +741,7 @@ impl<'a> TimeAxis<'a> {
             })
         };
         let band = title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size);
-        placed.title = Some(place_across_title(self.book, title, plot, label_baseline, (!self.above, title.wraps))?);
+        placed.title = Some(place_across_title(self.book, title, plot, label_baseline, 0.0, (!self.above, title.wraps))?);
         if self.above {
             placed.gutter.top += band;
         } else {
@@ -748,7 +826,7 @@ impl<'a> TimeAxis<'a> {
         };
         // A bare axis flushes on the fraction of the whole plot, not of the inset range
         // (`bare_label_anchor`).
-        let angle = self.authored_angle.unwrap_or(0.0);
+        let angle = self.authored_angle.or(self.parted.map(|parted| parted.angle)).unwrap_or(0.0);
         let mut cut = Vec::new();
         let mut vega = Vec::new();
         let mut inks = Vec::new();
@@ -784,6 +862,10 @@ impl<'a> TimeAxis<'a> {
                         .advance,
                 );
             }
+            // A turned line label paints its first row alone, though its ink reserves every row (`line.rs`, `LineXAxisBody::Bare`).
+            if angle != 0.0 && self.is_line() {
+                text.truncate(1);
+            }
             let x = self.x_of(tick.day, plot.width);
             let (align, baseline, ink, space) = if angle == 0.0 {
                 let align = flush_align(tick.frac * plot.width, plot.width, self.labels.crowding.flush);
@@ -801,8 +883,10 @@ impl<'a> TimeAxis<'a> {
             aligns.push((tick, x, align, baseline));
             cut.push(text.join("\n"));
         }
-        // A dropped grain under an authored expression keeps every label: production sets no overlap removal there.
-        let shown = if self.expr.is_some() && self.dropped.is_some() { vec![true; vega.len()] } else { parity_visible(&vega, self.labels.min_gap) };
+        // A dropped grain under an authored expression keeps every label: production sets no overlap removal there, and
+        // an authored angle skips the overlap ladder (`bare_label_layout`).
+        let keeps_all = self.expr.is_some() && self.dropped.is_some() || self.authored_angle.is_some() || self.parted.is_some_and(|parted| !parted.parity);
+        let shown = if keeps_all { vec![true; vega.len()] } else { parity_visible(&vega, self.labels.min_gap) };
         let labels: Vec<PlacedLabel> = aligns
             .into_iter()
             .zip(cut)
@@ -855,17 +939,28 @@ impl<'a> TimeAxis<'a> {
             .iter()
             .enumerate()
             .map(|(index, &day)| {
-                let wall = if self.aware {
+                // A part's instants are its cycle's, never an aware timestamp's.
+                let wall = if self.aware && self.parted.is_none() {
                     bind::time_zone::wall_day(day).map_err(diag::err_internal)?
                 } else {
                     day
                 };
+                // A point plot's expression reads the tick's whole day: `datum.label` names the day's midnight and an
+                // unaware `datum.value` is that midnight (`scatter_axis.rs`: `labels_on_scale`).
+                let whole_day = self.expr.is_some() && !self.is_line();
                 let own = match &self.labels.format {
                     Some(format) => format.text_at(wall),
-                    None => d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale).map_err(diag::err_internal)?,
+                    None if self.parted.is_some() => part_tick_text(self.parted.expect("checked").part, wall).map_err(diag::err_internal)?,
+                    None => {
+                        let named = if whole_day { wall.floor() } else { wall };
+                        d3rs::time_format::multi_format((named * MS_PER_DAY).round(), 0.0, &locale).map_err(diag::err_internal)?
+                    }
                 };
                 let text = match &self.expr {
-                    Some(expr) => crate::labels_expr::speak_instant(expr, day * MS_PER_DAY, &own, index, instants.len())?,
+                    Some(expr) => {
+                        let valued = if whole_day && !self.aware { day.floor() } else { day };
+                        crate::labels_expr::speak_instant(expr, valued * MS_PER_DAY, &own, index, instants.len())?
+                    }
                     None => own,
                 };
                 Ok(Bare {

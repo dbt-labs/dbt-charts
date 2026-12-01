@@ -6,7 +6,7 @@ pinned slot (explicit height, grid row, equalized siblings) can be shorter:
 faithful table while half the data moved to page 2.
 
 This module is the seam that lets a warning detector see that cut,
-mirroring ``table_overflow.py`` and ``table_static_pagination.py``: the renderer
+mirroring ``table_overflow.py`` and ``table_text_lines.py``: the renderer
 records it at the exact point it settles on a page smaller than the one the
 table's own pagination asked for, into a sink that ``TABLE_PAGE_SQUEEZED`` reads
 via ``WarningContext.table_page_squeezes``.

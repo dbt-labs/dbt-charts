@@ -33,10 +33,14 @@ pub struct TableSpanner {
         nonempty(rows, columns, values),
         message = "'spanners' cannot be combined with the pivot channels rows/columns/values: a pivot already draws its own spanners from its column dimensions."
     )),
-    constraint(unique(rows, columns, values,
+    constraint(unique(
+        rows,
+        columns,
+        values,
         message = "Field {dup!r} appears on both '{first}' and '{second}' channels. A field may appear on at most one of rows/columns/values."
     )),
-    constraint(unique("spanners[*].columns",
+    constraint(unique(
+        "spanners[*].columns",
         message = "Column {dup!r} is in both {first} and {second}; a column may sit in at most one spanner."
     ))
 )]

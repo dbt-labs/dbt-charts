@@ -10,8 +10,6 @@ import json
 from collections.abc import Mapping
 from typing import Literal, TypedDict
 
-from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
-
 HOST_FACTS_VERSION = 1
 
 
@@ -30,6 +28,8 @@ class SqlHostQuery(_QueryFacts):
     sql: str
     setup_sql: str | None
     dialect: str | None
+    #: The query's own `formats:` (column to format), empty when it authors none.
+    formats: dict[str, str]
 
 
 class DataHostQuery(_QueryFacts):
@@ -71,6 +71,10 @@ class HostFacts(TypedDict):
     # (field path, link, exempt from anchoring), as `iter_board_links` yields them.
     links: list[tuple[str, str, bool]]
     warnings_ignore: dict[str, list[str]]
+    #: `links.auto`: table charts link each row to its table's detail page.
+    links_auto: bool
+    #: Every format name the board resolves, sorted.
+    format_names: list[str]
 
 
 def parse_host_facts(text: str) -> HostFacts:
@@ -82,28 +86,6 @@ def parse_host_facts(text: str) -> HostFacts:
             f"{HOST_FACTS_VERSION} this reader knows"
         )
     return facts
-
-
-def sql_host_queries(registry: Mapping[str, AnyQuery]) -> dict[str, HostQuery]:
-    """The SQL queries of a Python-compiled registry, as the facts list them.
-
-    The render path compiles in Python until it switches to the engine; its
-    host checks read the same shape `dct validate` reads off the engine.
-    """
-    return {
-        name: {
-            "label": name,
-            "name": name,
-            "authored": True,
-            "type": "sql",
-            "source": query.source,
-            "sql": query.sql,
-            "setup_sql": query.setup_sql,
-            "dialect": query.dialect,
-        }
-        for name, query in registry.items()
-        if is_sql_query(query)
-    }
 
 
 def sql_texts(queries: Mapping[str, HostQuery]) -> dict[str, SqlHostQuery]:

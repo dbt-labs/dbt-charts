@@ -257,3 +257,4 @@ pub fn role_checks(
         .chain(std::iter::once(root))
         .find_map(|s| role_error(&s.total))
 }
+

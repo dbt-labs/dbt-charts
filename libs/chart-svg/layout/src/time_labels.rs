@@ -35,7 +35,7 @@ use crate::plot::time_cadence::{
 };
 use ::bind::table_dates::{strftime, Moment};
 use ::bind::time_format::AuthoredTimeFormat;
-use ::bind::temporal::{clock_hour, enumerate_continuous_span, floor_to_bucket_start, next_bucket, NamedLabelUnit, TimePart, TimeUnit};
+use ::bind::temporal::{chronological_first, format_label, opens_fiscal_period, clock_hour, enumerate_continuous_span, floor_to_bucket_start, next_bucket, NamedLabelUnit, TimePart, TimeUnit};
 use ::bind::time_axis::Dates;
 use d3rs::calendar::{civil_from_days, days_from_civil, weekday};
 use serde::Deserialize;
@@ -143,10 +143,6 @@ pub fn opens_label_period(y: i32, m: u8, d: u8, data_tu: TimeUnit, label_tu: Tim
         (Year, tu) if tu != Year => opens_fiscal_period(m, 12, fiscal_start) && day_clause(),
         _ => true,
     }
-}
-
-pub fn opens_fiscal_period(m: u8, period_len: i32, fiscal_start: u8) -> bool {
-    (m as i32 - fiscal_start as i32).rem_euclid(period_len) == 0
 }
 
 /// True when `(year, month, day)` (data grain `data_tu`) opens a new period
@@ -509,9 +505,10 @@ pub fn resolve_label_visibility(
                     return Ok((candidate, candidate, 1));
                 }
             }
-        } else {
+        } else if data_tu == TimeUnit::YearMonthDate {
             // One measured space per label: production's `_fits_flat` over
-            // gapped native widths (`_label_overlap.py:620-650`).
+            // gapped native widths (`_label_overlap.py:620-650`). A week's axis has no
+            // native rung here: it goes straight to the month openers (`resolve_vega_label_layout`).
             let gap = measure(" ")?;
             let mut gapped = |s: &str| -> Result<f64, String> { Ok(measure(s)? + gap) };
             let native = openers_at(dates, data_tu, data_tu, 1, fiscal_start);
@@ -763,6 +760,8 @@ pub fn ordinal_date_labels(
     authored: Option<AuthoredTimeFormat>,
     // Production's `bucket_aligned_temporal`: a bar's band sets it, a step line's does not (`resolve_vega_x_labels`).
     bucket_aligned: bool,
+    // Production's `continuous`: a scatter's point scale thins its labels over every calendar bucket between the first and the last date, not the buckets its rows fill.
+    continuous: bool,
     // The width the cadence ladder measures against, and the chart's own width
     // that the crowding remedies scale by `label_usable_ratio`.
     ladder_w: f64,
@@ -820,7 +819,7 @@ pub fn ordinal_date_labels(
                 // `temporal_edge_labels_flushed` is false for it.
                 false,
                 bucket_aligned,
-                false,
+                continuous,
                 fiscal_start,
                 skip,
                 authored,
@@ -1130,12 +1129,6 @@ pub fn label_openers(
         .collect()
 }
 
-/// Position within `labeled` of the earliest date: the tick that carries the
-/// year-context row, wherever a descending domain paints it.
-pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize {
-    (0..labeled.len()).min_by_key(|&k| dates[labeled[k]]).unwrap_or(0)
-}
-
 /// Deduplication key for a cadence opener. Only the bucketed grains
 /// (`year`/`yearquarter`/`yearmonth`) collapse multiple data points into one
 /// period — `yearweek`/`yearmonthdate` are the finest grains this module
@@ -1167,78 +1160,6 @@ pub fn label_rows(
         Some(format) => Ok((format.text(year, month, day), String::new())),
         None => format_label(year, month, day, label_tu, is_first, fiscal_start),
     }
-}
-
-/// Format a single cadence-opener date into (row1, row2).
-///
-/// Matches the production label vocabulary described in `time_unit_detect.py`:
-/// - `year`:         ("2024", "")
-/// - `yearquarter`:  ("Q1",   "2024" at anchor/yr-start, else "")
-/// - `yearmonth`:    ("Jan",  "2024" at anchor/Jan, else "")
-/// - `yearweek`/`yearmonthdate`:
-///                   (day_of_month, "Jan'24" at anchor/yr-start opener,
-///                                  "Jan" at other month openers, else "")
-pub fn format_label(
-    year: i32,
-    month: u8,
-    day: u8,
-    label_tu: TimeUnit,
-    is_first: bool,
-    fiscal_start: u8,
-) -> Result<(String, String), String> {
-    // Mirrors `_fiscal_month_is_year_start`: true when `month` falls in the
-    // fiscal year's first month. A no-op at the default `fiscal_start == 1`.
-    let is_year_start = opens_fiscal_period(month, 12, fiscal_start);
-    let year2 = year % 100;
-
-    Ok(match label_tu {
-        TimeUnit::Year => (format!("{year:04}"), String::new()),
-
-        TimeUnit::YearQuarter => {
-            // Mirrors `_quarter_label`'s `_fiscal_month_expr`: shift the
-            // 0-indexed calendar month so 0 lines up with `fiscal_start`.
-            let offset = fiscal_start as i32 - 1;
-            let fiscal_month = (month as i32 - 1 - offset).rem_euclid(12);
-            let q = fiscal_month / 3 + 1;
-            let row1 = display_text::language::tr("time.quarter", None, &[("n", &q.to_string())])?;
-            let row2 = if is_first || is_year_start {
-                format!("{year:04}")
-            } else {
-                String::new()
-            };
-            (row1, row2)
-        }
-
-        TimeUnit::YearMonth => {
-            let row1 = month_abbr(month)?;
-            let row2 = if is_first || is_year_start {
-                format!("{year:04}")
-            } else {
-                String::new()
-            };
-            (row1, row2)
-        }
-
-        TimeUnit::YearWeek | TimeUnit::YearMonthDate => {
-            let row1 = format!("{day}");
-            // Row 2: "Mon'YY" at anchor or (month-opener AND year-start), "Mon" at other month openers
-            let opens_month = match label_tu {
-                TimeUnit::YearWeek => day <= 7,
-                _ => day == 1,
-            };
-            let row2 = if is_first || (opens_month && is_year_start) {
-                // Anchor or fiscal-year-opening month opener: "Jan'24"
-                let mon = month_abbr(month)?;
-                format!("{mon}'{year2:02}")
-            } else if opens_month {
-                // Other month openers: bare month name
-                month_abbr(month)?
-            } else {
-                String::new()
-            };
-            (row1, row2)
-        }
-    })
 }
 
 /// Port of `_submonth_candidate_indices` (`_label_overlap.py:254-259`): the

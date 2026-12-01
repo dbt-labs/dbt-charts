@@ -1,19 +1,13 @@
-"""Detector: WARN_TABLE_PAGE_SQUEEZED — see its `doc` in
-core/diagnostics/codes_render.py for what this fires on.
+"""Detector: WARN_TABLE_PAGE_SQUEEZED — fires when the layout slot forced a smaller table page than the table asked for.
 
-Tables are a custom SVG renderer, not Vega-Lite, so there is no spec to
-inspect. Instead the renderer records the squeeze at the exact point the slot
-overrides the table's own page size, into
-``WarningContext.table_page_squeezes`` (see
-``render/chart/table_page_squeeze.py``). This detector is policy-only: it reads
-that captured state, so the warning fires on exactly what rendered — no second
-row-fitting computation to drift from the paginator's.
+The engine measures it where it lays the table out and raises the warning; this
+detector words it.
 """
 
 from __future__ import annotations
 
 from dbt_charts.core.diagnostics import WARN_TABLE_PAGE_SQUEEZED, Diagnostic
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
@@ -22,15 +16,8 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
         Diagnostic.from_code(
             WARN_TABLE_PAGE_SQUEEZED,
             chart=chart_id,
-            message=WARN_TABLE_PAGE_SQUEEZED.message_template.format(
-                chart_id=chart_id,
-                drawn_rows=squeeze.drawn_rows,
-                page_rows=squeeze.page_rows,
-                total_rows=squeeze.total_rows,
-            ),
-            fix=WARN_TABLE_PAGE_SQUEEZED.fix_template.format(
-                chart_id=chart_id, drawn_rows=squeeze.drawn_rows
-            ),
+            message=WARN_TABLE_PAGE_SQUEEZED.message_template.format(**params),
+            fix=WARN_TABLE_PAGE_SQUEEZED.fix_template.format(**params),
         )
-        for chart_id, squeeze in ctx.table_page_squeezes.items()
+        for chart_id, params in engine_warnings(ctx, WARN_TABLE_PAGE_SQUEEZED)
     ]

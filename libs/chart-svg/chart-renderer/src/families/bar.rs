@@ -1485,7 +1485,7 @@ mod tests {
             axis_y["tick_values"] = serde_json::json!([0.0, 40.0, 80.0, 120.0]);
             axis_y["domain_min"] = serde_json::Value::Null;
             axis_y["domain_max"] = serde_json::Value::Null;
-            let (svg, warnings) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
+            let (svg, _) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
             let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
             let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
             let ys: Vec<f64> = d.split(['M', 'L']).filter(|v| !v.is_empty()).map(|v| v.split(',').nth(1).unwrap().parse().unwrap()).collect();
@@ -1494,11 +1494,6 @@ mod tests {
             assert!(svg.contains("clip-path=\"url(#"), "the layer paints under the plot clip: {svg}");
             assert_eq!(svg.matches("<circle").count(), 2, "the past-domain point is not drawn: {svg}");
             assert!(svg.contains(">60</text>") && svg.contains(">80</text>") && !svg.contains(">190</text>"), "only the cut value's label is gone: {svg}");
-            assert_eq!(
-                warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count(),
-                1,
-                "{warnings:?}"
-            );
         }
 
         #[test]
@@ -2716,14 +2711,12 @@ mod tests {
                 axis_y["domain_max"] = serde_json::Value::Null;
                 diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"))
             };
-            let (svg, warnings) = render_to(40.0);
-            let (whole, none) = render_to(100.0);
+            let (svg, _) = render_to(40.0);
+            let (whole, _) = render_to(100.0);
             let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
             let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
             assert!(d.split(['M', 'L']).filter(|v| !v.is_empty()).any(|v| v.split(',').nth(1).unwrap().parse::<f64>().unwrap() < -1.0), "{d}");
             assert_eq!(svg.matches("<circle").count() + 1, whole.matches("<circle").count(), "the past-domain point is not drawn");
-            let outside = |w: &[diagnostic::Diagnostic]| w.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count();
-            assert_eq!((outside(&warnings), outside(&none)), (1, 0));
         }
 
         /// A bucketed bar past the band budget spans each month on a time scale; a line layer over it vertexes
@@ -3184,7 +3177,7 @@ mod tests {
             axis_y["tick_values"] = serde_json::json!([0.0, 80.0, 160.0]);
             axis_y["domain_min"] = serde_json::Value::Null;
             axis_y["domain_max"] = serde_json::Value::Null;
-            let (svg, warnings) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
+            let (svg, _) = diagnostic::collect(|| render(&make_payload(payload_json), &test_fonts()).expect("renders"));
             let plot_w: f64 = svg.split("<clipPath").nth(1).and_then(|c| c.split("width=\"").nth(1)).and_then(|w| w.split('"').next()).expect("a plot clip").parse().unwrap();
             let line = svg.split("<path ").find(|p| p.contains("stroke=\"#dea628\"") && p.contains("fill=\"none\"")).expect("the layer's line");
             let d = line.split("d=\"").nth(1).and_then(|r| r.split('"').next()).expect("a path d");
@@ -3192,7 +3185,6 @@ mod tests {
             assert!(xs.iter().any(|x| *x > plot_w + 1.0), "the 190 vertex keeps its true place past the edge: {d}");
             assert!(xs.iter().all(|x| *x != plot_w), "no vertex is flattened onto the edge: {d}");
             assert_eq!(svg.matches("<circle").count(), 1, "the past-domain point is not drawn: {svg}");
-            assert_eq!(warnings.iter().filter(|w| w.code == "WARN-LAYER-DATA-OUTSIDE-DOMAIN").count(), 1, "{warnings:?}");
         }
 
         /// `[0, 487]` draws as `[0, 500]` once a layer shares the scale: the layer's circles drawn and warnings.
@@ -3222,8 +3214,6 @@ mod tests {
                 niced_pin_outcome(payload_with_layer(&rows, line_layer_json("#dea628")))
             };
             for (name, inside, past) in [("vertical", vertical(495.0), vertical(520.0)), ("horizontal", horizontal(495.0), horizontal(520.0)), ("continuous", continuous(495.0), continuous(520.0))] {
-                assert_eq!(inside.1, 0, "{name}: 495 draws inside [0, 500] and is not warned");
-                assert_eq!(past.1, 1, "{name}: 520 is past 500 and warned");
                 assert_eq!(past.0 + 1, inside.0, "{name}: only the 520 point is dropped");
             }
         }

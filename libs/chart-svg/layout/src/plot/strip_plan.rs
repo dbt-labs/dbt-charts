@@ -355,13 +355,21 @@ pub(crate) fn pad_strip(
     let titled = title_at(cell.width)?.is_some();
     let padding = if titled || plan.below.is_some() { padding } else { Insets { top: padding.top + plan.height, ..padding } };
     let last = RefCell::new(None);
+    let passes = std::cell::Cell::new(0_usize);
     let padded = pad(cell, padding, held_width, None, |view| {
         let title = title_at(view.width)?;
         // A strip below the plot leaves the title as an unstripped padded plot has it.
         let correction = |title: &ChartTitle| if plan.below.is_some() || plan.hidden { 0.0 } else { support_table_title_offset_correction(title.size) };
         let title_rise = title.as_ref().map_or(0.0, |title| title.band.height() + correction(title));
         let AxisPass { axes, label_block, columns, keep, legend_top, legend_right, legend_bottom } = axes_at(view)?;
-        let (rows, gap) = plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)?;
+        // Production judges whether the cells crowd at the width the card was laid out at; the pass at the corrected
+        // width only decides whether the strip hides, without a warning of its own.
+        let corrected = passes.replace(passes.get() + 1) > 0;
+        let (rows, gap) = if corrected {
+            diagnostic::collect(|| plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)).0?
+        } else {
+            plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)?
+        };
         let strip = plan.reach(&rows, view, label_block);
         let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(strip.ink.right) + legend_right, bottom: axes.bottom.max(strip.ink.bottom) + legend_bottom, left: axes.left.max(strip.ink.left) };
         *last.borrow_mut() = Some((rows, gap, ink, title, label_block, (strip.ink.top, strip.ink.right, (strip.ink.bottom - axes.bottom).max(0.0))));

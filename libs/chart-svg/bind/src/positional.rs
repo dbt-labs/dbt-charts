@@ -242,6 +242,122 @@ impl Respell<'_> {
     }
 }
 
+/// The channels a cartesian chart names, and the columns outside the set that it pins (`CHANNELS`, `PINNED_FIELDS`), in
+/// the order `channel_error` reports them.
+fn named_and_pinned(chart: &Chart) -> (Vec<&'static str>, Vec<&'static str>) {
+    let fields = cartesian(chart).expect("a positional chart is cartesian");
+    let mut named: Vec<&'static str> = [
+        fields.x.is_some().then_some("x"),
+        fields.y.is_some().then_some("y"),
+        fields.color.is_some().then_some("color"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if matches!(chart, Chart::Histogram(_)) {
+        named.retain(|channel| *channel == "x");
+    }
+    let mut pinned: Vec<&'static str> = Vec::new();
+    let (pattern, size, shape, y_start, connect, layers, tooltip) = match chart {
+        Chart::Bar(c) | Chart::Funnel(c) => (
+            c.pattern.pattern.is_some(),
+            false,
+            false,
+            c.y_start.is_some(),
+            false,
+            !c.layers.is_empty(),
+            !c.tooltip.tooltip.is_empty(),
+        ),
+        Chart::Line(c) => (
+            false,
+            false,
+            false,
+            false,
+            c.connect.is_some(),
+            !c.layers.is_empty(),
+            !c.tooltip.tooltip.is_empty(),
+        ),
+        Chart::Area(c) => (
+            c.pattern.pattern.is_some(),
+            false,
+            false,
+            false,
+            false,
+            !c.layers.is_empty(),
+            !c.tooltip.tooltip.is_empty(),
+        ),
+        Chart::Scatter(c) => (
+            false,
+            c.size.is_some(),
+            c.shape.is_some(),
+            false,
+            false,
+            !c.layers.is_empty(),
+            !c.tooltip.tooltip.is_empty(),
+        ),
+        Chart::Heatmap(c) => (
+            c.pattern.pattern.is_some(),
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        _ => (false, false, false, false, false, false, false),
+    };
+    named.extend(
+        [
+            pattern.then_some("pattern"),
+            size.then_some("size"),
+            shape.then_some("shape"),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    let multiples = fields.multiples.is_some();
+    // `PINNED_FIELDS`: a heatmap pins `multiples` alone, and a histogram none.
+    let pins_layered = !matches!(chart, Chart::Heatmap(_) | Chart::Histogram(_));
+    pinned.extend(
+        [y_start.then_some("y_start"), connect.then_some("connect")]
+            .into_iter()
+            .flatten(),
+    );
+    if pins_layered {
+        pinned.extend([layers.then_some("layers")].into_iter().flatten());
+    }
+    if multiples && !matches!(chart, Chart::Histogram(_)) {
+        pinned.push("multiples");
+    }
+    if pins_layered && tooltip {
+        pinned.push("tooltip");
+    }
+    (named, pinned)
+}
+
+/// `channel_error` over the chart's own fields, whatever its query returns: a chart naming some of its channels or
+/// pinning a column outside the set is `ERR-CHART-CHANNELS-INCOMPLETE`, and one naming nothing with no query has no
+/// columns to bind by position, `ERR-CHART-CHANNELS-NO-QUERY`. An unnamed chart with a query binds by position, which needs its columns.
+fn channel_error(chart: &Chart, public_id: &str, family: &str) -> Option<Diagnostic> {
+    let (named, pinned) = named_and_pinned(chart);
+    let required: &[&str] = if matches!(chart, Chart::Histogram(_)) {
+        &["x"]
+    } else {
+        REQUIRED
+    };
+    if !named.is_empty() || !pinned.is_empty() {
+        return diagnostic::channels::incomplete(public_id, family, &named, &pinned, required);
+    }
+    let has_query = chart.base().and_then(|base| base.query.as_ref()).is_some();
+    (!has_query).then(|| {
+        diag::err_chart_channels_no_query(
+            public_id,
+            family,
+            diagnostic::channels::names(required, "and"),
+        )
+    })
+}
+
 /// `chart` with its columns bound to its query's result (`bind_channels`): references in the
 /// result's spelling, and a chart that names no channel reading the result by position. `None` is
 /// a chart with no rows to bind from, which stays unbound and draws the no-data card. The error is
@@ -249,6 +365,9 @@ impl Respell<'_> {
 /// otherwise fill a channel (`ERR-CHART-CHANNELS-INCOMPLETE`). Only a cartesian chart is passed.
 pub fn bound(chart: &Chart, own: &StylePatch, id: &ChartId, public_id: &str, run: &RunResult) -> Result<Option<Chart>, Diagnostic> {
     let (family, shapes) = shapes(chart).expect("`bound` is called for a cartesian chart");
+    if let Some(error) = channel_error(chart, public_id, family) {
+        return Err(error);
+    }
     // A chart with no `query:` holds no rows (production hands it empty data), so it draws the no-data card.
     let Some(query) = crate::hoisted(chart.base().and_then(|base| base.query.as_ref()))? else { return Ok(None) };
     let dataset = run.dataset(query, id)?;

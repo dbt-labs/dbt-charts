@@ -69,10 +69,13 @@ def test_an_invalid_board_carries_wire_diagnostics() -> None:
 def test_the_handle_exposes_documents_and_no_board_model() -> None:
     board = _engine.compile(Files({"a.yml": "title: A\n"}), "a.yml", **HOST)
     assert sorted(n for n in dir(board) if not n.startswith("_")) == [
+        "chart_facts_json",
         "diagnostics",
         "document_json",
         "host_facts_json",
         "index_json",
+        "locate",
+        "suppressed_diagnostics",
         "validate_findings",
     ]
 

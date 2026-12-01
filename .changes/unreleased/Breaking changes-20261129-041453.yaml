@@ -1,3 +1,0 @@
-kind: Breaking changes
-body: 'The `json` and `yaml` render formats are now written by the engine: `json` carries a `version` and each chart holds the fields its author wrote, and the resolved-theme fields it used to dump are gone.'
-time: 2026-11-29T04:14:53.676794905Z

@@ -30,6 +30,8 @@ pub mod diag;
 pub mod channels;
 pub mod hints;
 mod message;
+pub mod annotation_reason;
+pub mod result_column;
 mod restated;
 use d3rs::py_float::float_repr;
 pub use message::MessageError;
@@ -155,6 +157,47 @@ pub struct ModelPath(pub Vec<String>);
 impl fmt::Display for ModelPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&dotted(&self.0))
+    }
+}
+
+impl ModelPath {
+    /// The segments of `path`, Python's `split_path`: the inverse of [`dotted`]. `None` for a malformed path.
+    pub fn parse(path: &str) -> Option<Self> {
+        let mut segments = Vec::new();
+        let mut rest = path;
+        while !rest.is_empty() {
+            if let Some(quoted) = rest.strip_prefix("[\"") {
+                let mut chars = quoted.char_indices();
+                let end = loop {
+                    match chars.next()? {
+                        (_, '\\') => {
+                            chars.next()?;
+                        }
+                        (i, '"') => break i,
+                        _ => {}
+                    }
+                };
+                segments.push(serde_json::from_str(&format!("\"{}\"", quoted.get(..end)?)).ok()?);
+                rest = quoted.get(end + 1..)?.strip_prefix(']')?;
+            } else {
+                let end = rest.find(['.', '[']).unwrap_or(rest.len());
+                if end == 0 {
+                    return None;
+                }
+                let (segment, after) = rest.split_at_checked(end)?;
+                segments.push(segment.to_string());
+                rest = after;
+            }
+            if let Some(after) = rest.strip_prefix('.') {
+                if after.is_empty() {
+                    return None;
+                }
+                rest = after;
+            } else if !rest.is_empty() && !rest.starts_with('[') {
+                return None;
+            }
+        }
+        Some(Self(segments))
     }
 }
 
@@ -369,7 +412,27 @@ impl Diagnostic {
             [("message", Value::String(message.into()))],
         )
     }
+
+    /// The engine's copy of an exception production's resolve raises for one chart (a bare `ValueError`, which the render
+    /// turns into that chart's `ERR-INTERNAL` card): `message` is the card's text, exception name included. The flag is what
+    /// tells it from an engine bug, which is an `ERR-INTERNAL` without it.
+    pub fn raised_by_resolve(message: impl Into<String>) -> Self {
+        Diagnostic::new(
+            &codes::ERR_INTERNAL,
+            [("message", Value::String(message.into()))],
+        )
+        .with_sink_param(RAISED_BY_RESOLVE, Value::Bool(true))
+    }
+
+    /// Whether this is [`Diagnostic::raised_by_resolve`]'s.
+    pub fn is_raised_by_resolve(&self) -> bool {
+        self.code == codes::ERR_INTERNAL.id
+            && self.params.get(RAISED_BY_RESOLVE) == Some(&Value::Bool(true))
+    }
 }
+
+/// The param that marks an `ERR-INTERNAL` as production's own resolve error (`Diagnostic::raised_by_resolve`).
+pub const RAISED_BY_RESOLVE: &str = "raised_by_resolve";
 
 /// Declines a shape the renderer does not draw. The text names the shape and
 /// ends in the ledger form, "... is not supported"; `refusal_inventory` ledgers
@@ -518,6 +581,8 @@ pub fn py_str(v: &Value) -> String {
 pub struct RenderOutput {
     pub svg: String,
     pub warnings: Vec<Diagnostic>,
+    /// The finished lines the plain-text rendering adds about the chart (`(chart id, line)`).
+    pub text_lines: Vec<(String, String)>,
     pub natural_height: Option<f64>,
 }
 
@@ -547,6 +612,33 @@ pub fn collect<T>(render: impl FnOnce() -> T) -> (T, Vec<Diagnostic>) {
     (result, warnings)
 }
 
+thread_local! {
+    static TEXT_LINES: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+/// Record a finished line of the board's plain-text rendering about `chart` into the innermost open `collect_text_lines`; a
+/// no-op when none is open. The host places the text verbatim.
+pub fn text_line(chart: &str, line: String) {
+    TEXT_LINES.with(|sink| {
+        if let Some(open) = sink.borrow_mut().as_mut() {
+            let entry = (chart.to_string(), line);
+            if !open.contains(&entry) {
+                open.push(entry);
+            }
+        }
+    });
+}
+
+/// Run `render`, returning its result and the `(chart, line)` pairs it recorded. Nested calls each collect their own.
+pub fn collect_text_lines<T>(render: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
+    let outer = TEXT_LINES.with(|sink| sink.replace(Some(Vec::new())));
+    let result = render();
+    let lines = TEXT_LINES
+        .with(|sink| sink.replace(outer))
+        .unwrap_or_default();
+    (result, lines)
+}
+
 #[cfg(test)]
 mod py_repr_containers {
     use super::*;
@@ -555,5 +647,30 @@ mod py_repr_containers {
     fn a_list_and_an_object_print_as_python_does() {
         assert_eq!(py_repr(&serde_json::json!([1, "a", null, [true], 2.5])), "[1, 'a', None, [True], 2.5]");
         assert_eq!(py_repr(&serde_json::json!({"k": [1, 2], "o'k": {}})), "{'k': [1, 2], \"o'k\": {}}");
+    }
+}
+
+#[cfg(test)]
+mod model_path_parse {
+    use super::*;
+
+    #[test]
+    fn a_path_reads_back_as_the_segments_it_was_written_from() {
+        for segments in [
+            vec!["charts", "c1", "style", "axis_y"],
+            vec!["tabs", "Q1.5 / Q2", "rows", "0"],
+            vec!["a\"b", "c\\d", ""],
+        ] {
+            let text = dotted(&segments);
+            let expected = ModelPath(segments.iter().map(ToString::to_string).collect());
+            assert_eq!(ModelPath::parse(&text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_path_is_none() {
+        for bad in ["a..b", "a.", ".a", "a[0]x", "a[\"b]", "[\"b\""] {
+            assert_eq!(ModelPath::parse(bad), None, "{bad}");
+        }
     }
 }

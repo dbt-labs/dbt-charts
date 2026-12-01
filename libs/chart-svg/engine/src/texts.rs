@@ -128,7 +128,7 @@ fn fill_pane_titles(layout: &mut Layout, owner: &BoardId, styles: &ChartStyles, 
                 let pane = owner.pane(index);
                 if let Some(title) = &tab.body.title {
                     if has_template_syntax(title.as_str()) {
-                        let filled = words(title.as_str(), facts.pane_style(&pane)?, styles, run)?;
+                        let filled = words(title.as_str(), &pane, facts.pane_style(&pane)?, styles, run)?;
                         tab.body.title = Some(filled.try_into().map_err(|_| diag::err_internal("a filled tab title is not a display text"))?);
                     }
                 }
@@ -171,14 +171,14 @@ fn fill(body: &mut BoardBody, shown: &BTreeSet<BoardId>, drawn: &DrawnSet, style
         return fill_layout(&mut body.layout, shown, drawn, styles, run, facts, verdicts);
     }
     if let Some(title) = &body.title {
-        let filled = if has_template_syntax(title.as_str()) { words(title.as_str(), facts.style(body)?, styles, run)? } else { title.as_str().to_string() };
+        let filled = if has_template_syntax(title.as_str()) { words(title.as_str(), &body.id, facts.style(body)?, styles, run)? } else { title.as_str().to_string() };
         verdicts.record(title.as_str(), &filled, &filled)?;
         if filled != title.as_str() {
             body.title = Some(filled.try_into().map_err(|_| diag::err_internal("a filled board title is not a display text"))?);
         }
     }
     if let Some(text) = &body.text {
-        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), facts.style(body)?, styles, run)? } else { text.as_str().to_string() };
+        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), &body.id, facts.style(body)?, styles, run)? } else { text.as_str().to_string() };
         let linked = bind::links::rewrite_board_links(&filled, run.env.link_context.as_ref());
         verdicts.record(text.as_str(), &filled, &linked)?;
         if linked != text.as_str() {
@@ -195,7 +195,7 @@ fn fill_open_pane(layout: &mut Layout, owner: &BoardId, drawn: &DrawnSet, styles
     let pane = owner.pane(open);
     let tab = &mut tabs[open].body;
     if let Some(text) = &tab.text {
-        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), facts.pane_style(&pane)?, styles, run)? } else { text.as_str().to_string() };
+        let filled = if has_template_syntax(text.as_str()) { words(text.as_str(), &pane, facts.pane_style(&pane)?, styles, run)? } else { text.as_str().to_string() };
         verdicts.record(text.as_str(), &filled, &filled)?;
         if filled != text.as_str() {
             tab.text = Some(filled.try_into().map_err(|_| diag::err_internal("a filled tab text is not markdown"))?);
@@ -224,10 +224,11 @@ fn fill_layout(layout: &mut Layout, shown: &BTreeSet<BoardId>, drawn: &DrawnSet,
     Ok(())
 }
 
-/// `text` of `body` rendered against the variables and the results of the queries it reads.
-fn words(text: &str, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult) -> Result<String, Diagnostic> {
+/// `text` of the board `board` rendered against the variables, the results of the queries it reads and what its listing calls return.
+fn words(text: &str, board: &BoardId, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult) -> Result<String, Diagnostic> {
     let queries = bind::display_text::text_datasets(text, None, styles, run)?;
-    let words = bind::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &bind::formats::aliases_patch(&style.formats))?;
+    let listings = run.listings.get(board).cloned().unwrap_or_default();
+    let words = bind::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &listings, &bind::formats::aliases_patch(&style.formats))?;
     run.env.charge_text(text, &words)?;
     Ok(words)
 }

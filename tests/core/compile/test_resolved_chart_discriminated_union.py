@@ -397,7 +397,6 @@ _LINE_AREA_ENDPOINT_LABELS_D = {
     **_ENDPOINT_LABELS_D,
     "overlay": False,
     "overlay_x": [],
-    "unseen_overlay_x": [],
 }
 # Table style has many required nested fields — dump the real cascade rather
 # than hand-enumerate them (TableChartStyle isn't constructible from {}).

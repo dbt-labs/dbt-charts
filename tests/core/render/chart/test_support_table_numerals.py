@@ -140,20 +140,21 @@ def _render_share_strip(
 
 def test_cells_wider_than_their_band_record_an_overflow():
     """27 bands in 600px leave ~22px each; "142" plus padding needs far more."""
-    from dbt_charts.core.render.chart.text_truncation import collect_text_truncations
+    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 
-    with collect_text_truncations() as sink:
+    with collect_geometry_warnings() as found:
         _render_share_strip("percent_whole", [1.42] * 27)
-    assert [t.surface for t in sink["hang_suffix"]] == ["support_table_cell_overflow"]
+    assert len(found["hang_suffix"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]) == 1
 
 
 def test_cells_that_fit_their_band_record_nothing():
-    from dbt_charts.core.render.chart.text_truncation import collect_text_truncations
+    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 
-    with collect_text_truncations() as sink:
+    with collect_geometry_warnings() as found:
         _render_share_strip("percent_whole", [0.03, 0.05, 0.07])
-    surfaces = {t.surface for records in sink.values() for t in records}
-    assert "support_table_cell_overflow" not in surfaces
+    assert not any(
+        "WARN-SUPPORT-TABLE-CELL-OVERFLOW" in codes for codes in found.values()
+    )
 
 
 def _render_per_series_label(orientation: str, stack: str | None) -> str:
@@ -224,11 +225,11 @@ def test_per_series_label_still_names_a_grouped_bar_column():
 
 def test_cells_that_run_together_record_an_overflow():
     """40 bands leave ~13px: two-digit cells, right-aligned, no longer clear each other."""
-    from dbt_charts.core.render.chart.text_truncation import collect_text_truncations
+    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 
-    with collect_text_truncations() as sink:
+    with collect_geometry_warnings() as found:
         _render_share_strip("percent_whole", [0.55] * 40)
-    assert [t.surface for t in sink["hang_suffix"]] == ["support_table_cell_overflow"]
+    assert len(found["hang_suffix"]["WARN-SUPPORT-TABLE-CELL-OVERFLOW"]) == 1
 
 
 @pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
@@ -282,13 +283,14 @@ def test_a_wide_row_and_a_percent_anchor_in_different_rows_do_not_add_up():
     """The widest bare cell (an integer row) and the "%" anchor belong to
     different rows; each row clears its own neighbors, so nothing warns.
     """
-    from dbt_charts.core.render.chart.text_truncation import collect_text_truncations
+    from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 
-    with collect_text_truncations() as sink:
+    with collect_geometry_warnings() as found:
         _render_share_strip(
             "percent_whole",
             [0.03] * 13,
             extra_entries=[{"source": "big", "format": ",d"}],
         )
-    surfaces = {t.surface for records in sink.values() for t in records}
-    assert "support_table_cell_overflow" not in surfaces
+    assert not any(
+        "WARN-SUPPORT-TABLE-CELL-OVERFLOW" in codes for codes in found.values()
+    )

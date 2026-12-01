@@ -111,7 +111,7 @@ Also exist: `annotations`, `axis_quantitative`, `title`, `preferred_width`, `min
 - `variant` (torn|torn_with_cap): How a torn bar is drawn
 Also exist: `reveal`, `cap`.
 
-Tearing is on by default. `torn` draws vertical bars only; a horizontal, stacked or grouped bar warns, so set `variant: torn_with_cap` for those.
+Tearing is on by default. `torn` draws vertical bars only; a horizontal or stacked bar warns, so set `variant: torn_with_cap` for those.
 
 ### Axes
 

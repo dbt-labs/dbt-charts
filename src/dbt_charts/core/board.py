@@ -23,14 +23,14 @@ import logging
 import time
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, get_args
 
 _logger = logging.getLogger(__name__)
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from dbt_charts import _engine
 from dbt_charts.core.compile import (
@@ -45,12 +45,14 @@ from dbt_charts.core.compile.config import (
 )
 from dbt_charts.core.compile.engine import (
     engine_compile_board,
+    locate_diagnostics,
     refusal_diagnostics,
+    wire_diagnostic,
 )
 from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.cache import CachePolicy
-from dbt_charts.core.compile.parse.source_map import stamp_diagnostics
+from dbt_charts.core.compile.normalize.chart_focus import focus_on_item
 from dbt_charts.core.compile.template.output_budget import template_output_budget
 from dbt_charts.core.diagnostics import (
     ERR_FORMAT_UNSUPPORTED,
@@ -94,10 +96,8 @@ if TYPE_CHECKING:
     from dbt_charts.core.compile.models.board.normalized import Board
 
 
-from dbt_charts.core.compile.compiler import validate_compiled_queries
-from dbt_charts.core.compile.host_facts import sql_host_queries
+from dbt_charts.core.compile.host_facts import parse_host_facts
 from dbt_charts.core.compile.image_assets import image_scope
-from dbt_charts.core.compile.validate.links import iter_board_links
 from dbt_charts.core.dbt_ref_check import check_manifest_refs
 from dbt_charts.core.link_targets import check_link_targets
 from dbt_charts.core.render import RenderError, render
@@ -106,7 +106,6 @@ from dbt_charts.core.render.dir_context import eager_values, lazy_dir_context
 from dbt_charts.core.render.renderer import EVERY_TAB_FORMATS, prefetch_tab_queries
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
 from dbt_charts.core.render_format import RenderFormat
-from dbt_charts.core.session_time_zone_check import check_session_time_zones
 
 # "failed" — no output produced (board_error, or validation_errors from a failed
 #   compile).
@@ -130,6 +129,9 @@ class BoardRenderResult(BaseModel):
     warnings: list[Diagnostic] = []
     suppressed_warnings: list[Diagnostic] = []
     chart_errors: list[Diagnostic] = []
+    # The chart errors that invalidate `data` in the requested format (see
+    # `RenderResult.payload_errors`); not part of the serialized result.
+    payload_errors: list[Diagnostic] = Field(default_factory=list, exclude=True)
     board_error: Diagnostic | None = None
     # The `dct serve` / MCP preview URL for this render. Populated only when
     # `server_port` is passed to `render_dashboard` (i.e. `dct serve` and
@@ -213,23 +215,55 @@ def _charts_meta_default_source(charts_dir: ProjectDirectory) -> str | None:
     works for both the filesystem and a host-injected file plugin (Cloud's git
     backend) — and feed it to the compiler as the host default source.
     """
-    from dbt_charts.core.compile.parse.parser import load_yaml_mapping
+    from dbt_charts.core.compile.parse.parser import load_yaml_mapping, load_yaml_text
 
     for name in ("meta.yml", "meta.yaml"):
         meta_path = charts_dir / name
         if meta_path.exists():
-            source = load_yaml_mapping(meta_path.read_text()).get("source")
+            text = meta_path.read_text()
+            # An empty meta.yml is an empty patch, as the cascade reads it.
+            if load_yaml_text(text, source=meta_path.relpath) is None:
+                return None
+            source = load_yaml_mapping(text).get("source")
             return source if isinstance(source, str) else None
     return None
 
 
-def _check_manifest_refs(result: CompileResult, project: Project) -> None:
-    for diagnostic in check_manifest_refs(
-        sql_host_queries(result.query_registry), project
-    ):
-        (result.errors if diagnostic.level == "error" else result.warnings).append(
-            diagnostic
-        )
+def _engine_compile_findings(
+    compiled: _engine.CompiledBoard,
+    project: Project,
+    relpath: str | None,
+    ignore_codes: set[str] | None,
+    project_codes: frozenset[str],
+) -> tuple[list[Diagnostic], list[Diagnostic], list[Diagnostic]]:
+    """The compile-time warnings of a board, all decided by the engine's compile.
+
+    They are its diagnostics and the project checks that read the manifest and the boards beside
+    it, under the render-time ignore layers (``--ignore-warning``, ``dbt_charts.yml``, each
+    chart's own ``warnings_ignore``). Returns the active warnings, the ones a suppression held
+    back (the engine's own query-lint suppression included), and the errors those checks found.
+    """
+    facts = parse_host_facts(compiled.host_facts_json())
+    checks = check_manifest_refs(facts["queries"], project)
+    if relpath is not None:
+        checks += check_link_targets(facts["links"], project, relpath)
+    active, suppressed = partition_compile_warnings(
+        [
+            *(wire_diagnostic(wire) for wire in compiled.diagnostics()),
+            *(d for d in checks if d.level == "warning"),
+        ],
+        {chart: set(codes) for chart, codes in facts["warnings_ignore"].items()},
+        ignore_codes,
+        project_codes,
+    )
+    return (
+        active,
+        [
+            *(wire_diagnostic(wire) for wire in compiled.suppressed_diagnostics()),
+            *suppressed,
+        ],
+        [d for d in checks if d.level == "error"],
+    )
 
 
 def _input_error(message: str) -> BoardRenderResult:
@@ -445,55 +479,39 @@ def prefetch_dashboard(
     result_cache: QueryResultCache | None,
     max_workers: int | None = None,
     builtin_variables: VariableValues | None = None,
-    compile_result: CompileResult | None = None,
     clock: Callable[[], datetime] = utc_now,
 ) -> dict[str, Exception | None]:
     """Warm the result cache with the tabs a drawn render of ``board`` skipped.
 
     Plans ``board`` on its active tabs and runs ``prefetch_tab_queries``: the
     queries of every hidden tab (inner tabs of a hidden tab included) whose cache
-    policy sets ``prefetch: true``. Pass the ``compile_result`` the render got to
-    skip recompiling. Returns each query's outcome (``None`` or its exception).
-    Raises ``CompilationError`` when ``board`` no longer compiles.
+    policy sets ``prefetch: true``. Returns each query's outcome (``None`` or its
+    exception). Raises ``CompilationError`` when ``board`` no longer compiles.
     """
     with template_output_budget(resolve_max_template_output_bytes()):
         now = clock()
 
-        def plan_job() -> Planned:
-            return plan_for_board(
-                board,
-                project,
-                variables,
-                builtin_variables,
-                now,
-                strict=False,
-                active_tab_only=True,
-                sources=env_sources(env),
-            )
+        def plan(active_tab_only: bool) -> Planned:
+            try:
+                return plan_for_board(
+                    board,
+                    project,
+                    variables,
+                    builtin_variables,
+                    now,
+                    strict=False,
+                    active_tab_only=active_tab_only,
+                    sources=env_sources(env),
+                )
+            except _engine.CompileError as refusal:
+                raise CompilationError(
+                    "; ".join(d.message for d in refusal_diagnostics(refusal))
+                ) from refusal
 
-        alongside = (
-            nullcontext((compile_result, plan_job))
-            if compile_result is not None
-            else _compile_alongside(
-                lambda: compile_file(board), plan_job, env.release_thread
-            )
-        )
-        with alongside as (result, plan_of):
-            if not result.success or result.board is None:
-                raise CompilationError("; ".join(e.message for e in result.errors))
-            hidden = plan_of().plan["prefetch"]
+        hidden = plan(active_tab_only=True).plan["prefetch"]
         # The active-tab plan omits the hidden tabs' queries; the plan that warms
         # them covers every tab under the same values and clock.
-        every_tab = plan_for_board(
-            board,
-            project,
-            variables,
-            builtin_variables,
-            now,
-            strict=False,
-            active_tab_only=False,
-            sources=env_sources(env),
-        )
+        every_tab = plan(active_tab_only=False)
         ctx = make_context(
             every_tab,
             env,
@@ -531,10 +549,6 @@ def window_dashboard(
             ``window`` is invalid for its result.
     """
     with template_output_budget(resolve_max_template_output_bytes()):
-        result = compile_file(board)
-        if not result.success or result.board is None:
-            raise CompilationError("; ".join(e.message for e in result.errors))
-        compiled = result.board
         try:
             planned = plan_for_board(
                 board,
@@ -575,7 +589,7 @@ def window_dashboard(
     return slice_rows(
         rows,
         window,
-        compiled.regional.time_zone,
+        planned.plan["time_zone"],
         truncated=key in ledger.truncations,
     )
 
@@ -600,7 +614,6 @@ def render_dashboard(
     ignore_codes: set[str] | None = None,
     url_mount_dir: str = "",
     max_workers: int | None = None,
-    compile_result: CompileResult | None = None,
     builtin_variables: VariableValues | None = None,
     max_rows_per_query: int = NO_ROW_CAP,
     clock: Callable[[], datetime] = utc_now,
@@ -609,13 +622,6 @@ def render_dashboard(
     **render_options: Any,
 ) -> BoardRenderResult:
     """Validate, compile, and render a dbt charts dashboard.
-
-    Pass ``compile_result`` to skip the compile step when the caller has already
-    compiled (e.g. the serve layer compiles once to read the board's theme for
-    the nav strip, then renders without recompiling). ``board`` is still used for
-    error-file stamping, dir-navigation variables, and the preview URL even when
-    ``compile_result`` is supplied — pass both when the caller has a real board
-    location alongside a pre-compiled result.
 
     ``board`` binds the content to compile to its project location (the
     ``charts/meta.yml`` cascade anchor, relative-ref base, and error/link path);
@@ -627,11 +633,9 @@ def render_dashboard(
     own directory-listing semantics.
     ``clock`` is the render's time source, handed to its context.
     ``markdown_metadata_table`` puts a markdown board's front matter above its body, for
-    the compile this call makes and for the engine's; a caller that passes its own
-    ``compile_result`` passes the same value it compiled that with.
+    the compile this call makes and for the engine's.
     ``only_charts`` plans only those charts and what they read, for a caller that
-    drew a focused board (``compile_result`` narrowed to them); ``chart`` is the
-    one-chart case of it.
+    draws a focused board; ``chart`` is the one-chart case of it.
     ``strict_variables`` rejects a variable the board does not declare, and a
     choice value outside its static options, instead of running the queries as
     if it were never set. A host whose variables are a browser's query string,
@@ -656,32 +660,25 @@ def render_dashboard(
             # The preview URL points at a saved board on the store; pathless
             # in-memory content has no addressable URL.
             return _input_error("as_link=True requires a located board")
-        result = compile_file(board)
-        if not result.success:
-            return _compile_failed(result, ignore_codes, _warnings_ignore)
-        validate_compiled_queries(result)
-        _check_manifest_refs(result, project)
-        check_session_time_zones(result, project)
-        if result.board is not None:
-            result.warnings += check_link_targets(
-                iter_board_links(result.board), project, board.path.relpath
+        try:
+            compiled = engine_compile_board(board, project)
+        except _engine.CompileError as refusal:
+            return BoardRenderResult(
+                status="failed",
+                validation_errors=refusal_diagnostics(refusal, board.path.relpath),
             )
-        if result.errors:
-            # Ref/source errors land here: this arm has no execution layer to
-            # catch them per chart, and a board that cannot execute must not
-            # come back "ok" with a preview URL.
-            return _compile_failed(result, ignore_codes, _warnings_ignore)
-        active, suppressed = partition_compile_warnings(
-            list(result.warnings),
-            board_warning_codes(result.board),
-            ignore_codes,
-            _warnings_ignore,
+        active, suppressed, errors = _engine_compile_findings(
+            compiled, project, board.path.relpath, ignore_codes, _warnings_ignore
         )
         return BoardRenderResult(
-            status="ok",
+            # A ref/source error lands here: this arm has no execution layer to
+            # catch it per chart, and a board that cannot execute must not
+            # come back "ok" with a preview URL.
+            status="failed" if errors else "ok",
+            validation_errors=errors,
             warnings=active,
-            suppressed_warnings=[*result.suppressed_warnings, *suppressed],
-            url=_view_url(board.path, variables, port=server_port),
+            suppressed_warnings=suppressed,
+            url=None if errors else _view_url(board.path, variables, port=server_port),
         )
 
     if env is None:
@@ -729,61 +726,36 @@ def render_dashboard(
             focus=_focus(chart, item),
         )
 
-    alongside: AbstractContextManager[tuple[CompileResult, Callable[[], Planned]]]
-    if compile_result is not None:
-        # validate_compiled_queries/check_manifest_refs below append to
-        # errors/warnings/suppressed_warnings/diagnostics in place. A caller
-        # that renders the same compile_result more than once (one compile
-        # authorizing several renders off it) must get the same answer every
-        # time, so this copies the four mutable lists rather than working on
-        # the caller's object directly -- board/query_registry/source_map
-        # etc. are frozen data every call reads, never appends to.
-        result = dataclasses.replace(
-            compile_result,
-            errors=list(compile_result.errors),
-            warnings=list(compile_result.warnings),
-            suppressed_warnings=list(compile_result.suppressed_warnings),
-            diagnostics=list(compile_result.diagnostics),
+    def python_compile() -> CompileResult:
+        if board.path is not None:
+            return compile_file(board, markdown_metadata_table=markdown_metadata_table)
+        # Pathless in-memory content: no meta.yml cascade to run, so
+        # compile the string directly.
+        return compile(
+            board.content,
+            base_dir=project.directory(CHARTS_SUBDIR),
+            project_sources=env.sources.runtime_config(),
+            project_cache=project.cache,
+            host_default_source=_charts_meta_default_source(
+                project.directory(CHARTS_SUBDIR)
+            ),
         )
-        alongside = nullcontext((result, plan_job))
-    else:
 
-        def python_compile() -> CompileResult:
-            if board.path is not None:
-                return compile_file(
-                    board, markdown_metadata_table=markdown_metadata_table
-                )
-            # Pathless in-memory content: no meta.yml cascade to run, so
-            # compile the string directly.
-            return compile(
-                board.content,
-                base_dir=project.directory(CHARTS_SUBDIR),
-                project_sources=project.sources,
-                project_cache=project.cache,
-                host_default_source=_charts_meta_default_source(
-                    project.directory(CHARTS_SUBDIR)
-                ),
-            )
-
-        alongside = _compile_alongside(python_compile, plan_job, env.release_thread)
+    alongside = _compile_alongside(python_compile, plan_job, env.release_thread)
     with alongside as (result, plan_of):
         _t_compile = time.perf_counter()
 
         if not result.success:
             return _compile_failed(result, ignore_codes, _warnings_ignore)
 
-        validate_compiled_queries(result)
-        # Errors this appends are re-derived per chart by DbtRefResolver during
-        # execution, which contains them to the failing chart instead of failing the
-        # whole board; only WARN-DBT-MANIFEST-MISSING needs the board-level call.
-        _check_manifest_refs(result, project)
-        check_session_time_zones(result, project)
-        if file_path is not None:
-            if result.board is not None:
-                result.warnings += check_link_targets(
-                    iter_board_links(result.board), project, file_path.relpath
-                )
         compiled_board = result.board
+        if compiled_board is not None and item is not None:
+            try:
+                compiled_board = focus_on_item(compiled_board, item)
+            except DbtChartsError as exc:
+                return BoardRenderResult(
+                    status="failed", validation_errors=[exc.to_diagnostic()]
+                )
         if compiled_board is not None and chart is not None:
             # Reuse-by-reference: render one existing chart (with its dependent
             # variables) instead of the whole board. Unknown ids fail loudly with
@@ -805,15 +777,9 @@ def render_dashboard(
                 ),
             )
 
-        # `result.suppressed_warnings` matched a compile-time layer (query-level
-        # `ignore:` or meta.yml lint config); `compile_suppressed` matched a
-        # render-time layer. Both belong in the result.
-    compile_active, compile_suppressed = partition_compile_warnings(
-        list(result.warnings),
-        board_warning_codes(compiled_board),
-        ignore_codes,
-        _warnings_ignore,
-    )
+    # The engine's compile findings come with its plan, which is not in until the try below.
+    compile_active: list[Diagnostic] = []
+    compile_suppressed: list[Diagnostic] = []
 
     from dbt_charts.core.render.render_result import RenderResult as _RenderResult
 
@@ -829,6 +795,15 @@ def render_dashboard(
                     refusal, None if file_path is None else file_path.relpath
                 ),
             )
+        # Ref errors are re-derived per chart by DbtRefResolver during execution, which
+        # contains them to the failing chart instead of failing the whole board.
+        compile_active, compile_suppressed, _ = _engine_compile_findings(
+            planned.compiled,
+            project,
+            None if file_path is None else file_path.relpath,
+            ignore_codes,
+            _warnings_ignore,
+        )
         # A stored board's file slug goes on every cache entry it writes.
         ctx = make_context(
             planned,
@@ -883,35 +858,21 @@ def render_dashboard(
                 **render_options,
             )
         _t_done = time.perf_counter()
-        # Render-side diagnostics (a chart runtime error's authored_path, a
-        # from-query warning's queries.<name> path, ...) are stamped against
-        # the compile-time source map here: render never re-parses the
-        # authored text, it reuses the map compile already built.
-        stamp_diagnostics(
-            render_result.chart_errors,
-            result.source_map,
-            result.sql_blocks,
-            result.container_paths,
+        # Render-side diagnostics (a chart runtime error's path, a from-query warning's
+        # queries.<name> path, ...) are located by the engine's compile of the board file.
+        locate_diagnostics(
+            planned.compiled,
+            [
+                *render_result.chart_errors,
+                *render_result.warnings,
+                *render_result.suppressed_warnings,
+                *(
+                    []
+                    if render_result.board_error is None
+                    else [render_result.board_error]
+                ),
+            ],
         )
-        stamp_diagnostics(
-            render_result.warnings,
-            result.source_map,
-            result.sql_blocks,
-            result.container_paths,
-        )
-        stamp_diagnostics(
-            render_result.suppressed_warnings,
-            result.source_map,
-            result.sql_blocks,
-            result.container_paths,
-        )
-        if render_result.board_error is not None:
-            stamp_diagnostics(
-                [render_result.board_error],
-                result.source_map,
-                result.sql_blocks,
-                result.container_paths,
-            )
         _logger.debug(
             "render_dashboard %s compile=%.0fms execute+render=%.0fms total=%.0fms cache=%s",
             format,
@@ -926,9 +887,9 @@ def render_dashboard(
                 board_error=render_result.board_error,
                 data=_preserved_walk_data(render_result.output, format),
                 chart_errors=render_result.chart_errors,
+                payload_errors=render_result.payload_errors,
                 warnings=[*compile_active, *render_result.warnings],
                 suppressed_warnings=[
-                    *result.suppressed_warnings,
                     *compile_suppressed,
                     *render_result.suppressed_warnings,
                 ],
@@ -958,20 +919,13 @@ def render_dashboard(
         # board-level fatals with nothing to isolate. A chart's own resolve
         # failure does not reach here — _require_resolved records it and the
         # tile renders as an error.
-        fatal_diagnostic = e.to_diagnostic(
-            file=file_path.relpath if file_path is not None else None
-        )
-        stamp_diagnostics(
-            [fatal_diagnostic],
-            result.source_map,
-            result.sql_blocks,
-            result.container_paths,
-        )
         return BoardRenderResult(
             status="failed",
-            board_error=fatal_diagnostic,
+            board_error=e.to_diagnostic(
+                file=file_path.relpath if file_path is not None else None
+            ),
             warnings=compile_active,
-            suppressed_warnings=[*result.suppressed_warnings, *compile_suppressed],
+            suppressed_warnings=compile_suppressed,
         )
 
     url = (
@@ -983,9 +937,9 @@ def render_dashboard(
         status="partial" if render_result.chart_errors else "ok",
         data=data,
         chart_errors=render_result.chart_errors,
+        payload_errors=render_result.payload_errors,
         warnings=[*compile_active, *render_result.warnings],
         suppressed_warnings=[
-            *result.suppressed_warnings,
             *compile_suppressed,
             *render_result.suppressed_warnings,
         ],

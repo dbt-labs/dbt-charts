@@ -436,7 +436,7 @@ class TestGeometryNeverEvaluatesBehavior:
         from dbt_charts.core.render.board_resolve import (
             build_resolved_board_static as resolve_board,
         )
-        from dbt_charts.core.render.boards import render_board_svg
+        from dbt_charts.core.render.boards import legacy_board_svg
 
         from .._board_utils import apply_static_layout
 
@@ -483,7 +483,7 @@ rows:
                     return [{"is_enabled": True}]
                 return [{"month": "Jan", "revenue": 100}]
 
-        svg = render_board_svg(
+        svg = legacy_board_svg(
             resolve_board(board),
             _Executor(),
             board.variable_defaults,
@@ -1099,7 +1099,7 @@ def test_a_board_with_a_bare_date_daterange_default_renders() -> None:
     from dbt_charts.core.render.board_resolve import (
         build_resolved_board_static as resolve_board,
     )
-    from dbt_charts.core.render.boards import render_board_svg
+    from dbt_charts.core.render.boards import legacy_board_svg
 
     from .._board_utils import apply_static_layout
 
@@ -1129,7 +1129,7 @@ rows:
     assert result.success, result.errors
     board = apply_static_layout(result.board)
 
-    svg = render_board_svg(
+    svg = legacy_board_svg(
         resolve_board(board),
         _NoQueries(),
         board.variable_defaults,

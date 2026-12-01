@@ -13,7 +13,7 @@ from dbt_charts.core.compile.models.query.normalized import ValuesQuery
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.text_truncation import collect_text_truncations
+from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 from dbt_charts.core.text.case import apply_case
 
 from ..._engine_render import render_pie_svg
@@ -124,11 +124,9 @@ def test_a_cut_title_records_a_chart_title_truncation() -> None:
         },
         width=200,
     )
-    with collect_text_truncations() as truncations:
+    with collect_geometry_warnings() as found:
         render_pie_svg(chart, _ROWS, width=200)
-    records = truncations["p"]
-    assert [(r.surface, r.authored_field) for r in records] == [
-        ("chart_title", "title")
-    ]
+    records = found["p"]["WARN-CHART-TITLE-TRUNCATED"]
+    assert [r["authored_field"] for r in records] == ["title"]
     # Recorded as painted: with the title's case applied, as on the Vega path.
-    assert records[0].authored_text == apply_case(title, chart.title_style.font.case)
+    assert records[0]["authored_text"] == apply_case(title, chart.title_style.font.case)

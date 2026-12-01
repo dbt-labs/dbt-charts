@@ -531,8 +531,8 @@ pub fn band(
         .zip(&layout.boxes)
         .filter(|(_, placed)| placed.overflowed)
         .map(|(control, placed)| {
-            let at = if path.is_empty() { serde_json::Value::Null } else { format!("{path}.{}", control.name).into() };
-            diag::warn_variable_buttons_overflow(control.name.as_str(), placed.buttons_width, width).with_sink_param("path", at)
+            let warning = diag::warn_variable_buttons_overflow(control.name.as_str(), placed.buttons_width, width);
+            if path.is_empty() { warning } else { warning.at_path(diagnostic::ModelPath(format!("{path}.{}", control.name).split('.').map(String::from).collect())) }
         })
         .collect();
     let ink = Ink {

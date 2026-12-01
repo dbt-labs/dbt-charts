@@ -644,9 +644,11 @@ string_enum!(
 /// both may be set (rows-only a row stack, columns-only a strip, both a grid), at least one is
 /// required.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(at_least_one_of(rows, columns,
-        message = "multiples requires at least one of `rows` or `columns`."
-    )))]
+#[model(constraint(at_least_one_of(
+    rows,
+    columns,
+    message = "multiples requires at least one of `rows` or `columns`."
+)))]
 pub struct MultiplesConfig {
     /// Column whose distinct values become vertically stacked panel rows.
     #[model(absent = "no row partition")]

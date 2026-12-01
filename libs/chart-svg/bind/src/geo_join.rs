@@ -98,16 +98,6 @@ pub fn description(cell: &Value) -> Result<String, Diagnostic> {
     }
 }
 
-/// Python's `str(value)` of a JSON cell.
-fn python_str(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        Value::Number(n) if n.is_f64() => diagnostic::py_repr(value),
-        other => other.to_string(),
-    }
-}
-
 /// `utils.is_integer_key_value`.
 fn is_integer_key(value: &Value) -> bool {
     match value {
@@ -127,7 +117,7 @@ pub fn check_lookup_key(chart_id: &str, source: &GeoInput, lookup: &str, rows: &
     }
     let mut samples: Vec<String> = Vec::new();
     for value in rows.iter().filter_map(|row| row.get(lookup)).filter(|v| !v.is_null()) {
-        let text = python_str(value);
+        let text = crate::rows::python_str(value);
         if !samples.contains(&text) {
             samples.push(text);
         }

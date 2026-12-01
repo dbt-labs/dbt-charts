@@ -4,12 +4,14 @@
 //! only meant "copy the global text mark", which the enclosing `marks` slot's leaf mirroring
 //! does here, so the field is the total model.
 
-use crate::primitives::PatternStyle;
-use crate::style::chart_base::{CartesianChartStyle, LegendKeyedChartStyleBase};
 use crate::chart::conditional_formatting::Predicate;
+use crate::primitives::PatternStyle;
 use crate::style::axis::AxisXConditional;
 use crate::style::bar::misplaced_defaults;
-use crate::style::marks::{RectMarkStyle, RectMarkStyleConditional, TextMarkStyle, TextMarkStyleConditional};
+use crate::style::chart_base::{CartesianChartStyle, LegendKeyedChartStyleBase};
+use crate::style::marks::{
+    RectMarkStyle, RectMarkStyleConditional, TextMarkStyle, TextMarkStyleConditional,
+};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Tri};
@@ -40,13 +42,35 @@ pub struct HeatmapChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(axis_x, marks,
+    constraint(at_least_one_of(
+        axis_x,
+        marks,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -97,7 +121,10 @@ impl HeatmapChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

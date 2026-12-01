@@ -520,7 +520,7 @@ class TestDbtProfileBoardRenderRefResolution:
             "  - c\n"
         )
         result = compile(board_yaml)
-        assert result.success, result.diagnostics
+        assert result.success, result.errors
         board = result.board
 
         registry = build_exec_env(local_project(tmp_path), read_only=True)
@@ -568,7 +568,7 @@ class TestDbtProfileBoardRenderRefResolution:
             "  - c\n"
         )
         result = compile(board_yaml)
-        assert result.success, result.diagnostics
+        assert result.success, result.errors
         board = result.board
 
         registry = build_exec_env(local_project(tmp_path), read_only=True)
@@ -627,7 +627,7 @@ class TestDbtProfileBoardRenderRefResolution:
             "  - c\n"
         )
         result = compile(board_yaml)
-        assert result.success, result.diagnostics
+        assert result.success, result.errors
         board = result.board
 
         registry = build_exec_env(local_project(tmp_path), read_only=True)

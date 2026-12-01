@@ -1,3 +1,0 @@
-kind: Fixes
-body: A layered chart whose series crowd one shared y scale warns of the crushed series from the engine, and a bar, scatter or area layer that runs past its own clipped y domain is cut at the plot edge.
-time: 2026-11-29T09:03:59.819866844Z

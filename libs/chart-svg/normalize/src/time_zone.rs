@@ -1,4 +1,4 @@
-//! Python's `check_session_time_zones`: a warning where a source cannot honor the board's
+//! A warning where a source cannot honor the board's
 //! `regional.time_zone`, once per named source a SQL query uses, in first-use order.
 //!
 //! The host supplies each source's facts ([`SourceZone`]) for the sources it parsed and whose type

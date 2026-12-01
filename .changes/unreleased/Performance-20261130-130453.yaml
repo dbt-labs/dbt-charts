@@ -1,0 +1,3 @@
+kind: Performance
+body: Scrolling a table stays smooth on boards with many long tables.
+time: 2026-11-30T13:04:53.089874-08:00

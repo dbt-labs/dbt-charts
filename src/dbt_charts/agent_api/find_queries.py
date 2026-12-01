@@ -272,7 +272,6 @@ def _board_answer(
     loaded = load_board(Path(hit.board_path), project)
     if isinstance(loaded, BoardFailure):
         return BoardAnswer(**shown, variables=[], queries=[], errors=loaded.errors)
-    board = loaded.board
     now = datetime.now(UTC)
     try:
         board_plan = loaded.plan({})
@@ -304,7 +303,7 @@ def _board_answer(
             return BoardAnswer(**shown, variables=[], queries=[], errors=[str(exc)])
     return BoardAnswer(
         **shown,
-        variables=describe_variables(board.variables),
+        variables=describe_variables(loaded.variables),
         queries=[
             _query_answer(
                 name,

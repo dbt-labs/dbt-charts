@@ -369,7 +369,7 @@ impl Where {
         if let Some(construct) = info.unanalyzed {
             return Err(construct.to_string());
         }
-        let source = py_order::with_python_operators(clause, &py_order::widened(clause, &[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &py_order::widened(clause, &info.concats)).map_err(|why| match why {
+        let source = py_order::with_python_operators(clause, &py_order::widened(clause, &[info.orderings.as_slice(), info.equalities.as_slice()].concat()), &py_order::widened(clause, &info.concats), &[]).map_err(|why| match why {
             Unrewritable::Span => format!("an operator's span lies outside its text: {clause}"),
             Unrewritable::Parenthesized => format!("a parenthesized operand of a comparison or `~`: {clause}"),
         })?;

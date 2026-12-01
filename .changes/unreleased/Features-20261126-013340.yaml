@@ -1,3 +1,0 @@
-kind: Features
-body: Charts render through the Rust engine, which is faster; a chart the engine cannot draw yet falls back to the previous renderer.
-time: 2026-11-26T01:33:40.642730105Z

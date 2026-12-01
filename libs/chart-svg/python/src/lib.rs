@@ -92,7 +92,8 @@ fn dataset_handles(datasets: HashMap<String, Bound<'_, Rows>>) -> HashMap<String
     datasets.into_iter().map(|(name, rows)| (name, rows.get().0.clone())).collect()
 }
 
-/// Render one chart to `(svg, warnings, natural_height)`. `layout_json` is the
+/// Render one chart to `(svg, warnings, natural_height, text_lines)`; `text_lines` is a list of the finished lines the plain-text
+/// rendering adds about the chart, placed verbatim. `layout_json` is the
 /// payload the `chart-renderer payload.json out.svg` CLI reads, minus `rows`,
 /// `datasets` and `schema`, which arrive as `rows` (the chart's own result) and
 /// `datasets` (every result by query name, the layers' beside `rows`'). The SVG
@@ -108,7 +109,7 @@ fn render_chart<'py>(
     rows: &Bound<'py, Rows>,
     datasets: HashMap<String, Bound<'py, Rows>>,
     layout_json: &str,
-) -> PyResult<(String, Bound<'py, PyAny>, Option<f64>)> {
+) -> PyResult<(String, Bound<'py, PyAny>, Option<f64>, Vec<String>)> {
     let rows = rows.get().0.clone();
     let datasets = dataset_handles(datasets);
     // `Payload` holds a `RefCell` report, so it is built inside the detached
@@ -116,10 +117,13 @@ fn render_chart<'py>(
     let output = py.detach(|| {
         let payload = Payload::from_layout(layout_json, &rows, &datasets)?;
         let fonts = fonts_for(payload.fonts_dir.as_deref())?;
-        render_measured(&payload, &fonts)
+        let mut output = render_measured(&payload, &fonts)?;
+        chart_renderer::label_site::anchor(&payload, &mut output.warnings)?;
+        chart_renderer::label_site::bound_warnings(&payload, &mut output.warnings)?;
+        Ok(output)
     });
     let output = output.map_err(|diagnostic| coded_error(py, &diagnostic))?;
-    Ok((output.svg, json_to_py(py, &output.warnings)?, output.natural_height))
+    Ok((output.svg, json_to_py(py, &output.warnings)?, output.natural_height, output.text_lines.into_iter().map(|(_, line)| line).collect()))
 }
 
 /// How much of a pie its box lets it draw: `(mode, radius, free_radius,
@@ -194,13 +198,6 @@ fn table_title_geometry(py: Python<'_>, payload_json: &str) -> PyResult<(f64, f6
     });
     geometry.map_err(|diagnostic| coded_error(py, &diagnostic))
 }
-
-/// A line's drawn runs of day positions, split where the engine breaks the line.
-#[pyfunction]
-fn split_line_gaps(runs: Vec<Vec<f64>>, extent: f64) -> Vec<Vec<f64>> {
-    chart_renderer::families::line::gaps::split_runs(runs, true, extent)
-}
-
 /// A dashed border's pattern stretched so a closed outline `length` px long holds whole periods
 /// (an open stroke, `closed` false, starts and ends on ink): the engine's `layout::dash` law.
 #[pyfunction]
@@ -355,7 +352,6 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(font_loads, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_decodes, m)?)?;
     m.add_function(wrap_pyfunction!(check_template, m)?)?;
-    m.add_function(wrap_pyfunction!(split_line_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(fit_dash, m)?)?;
     m.add_function(wrap_pyfunction!(fit_dash_pattern, m)?)?;
     m.add_function(wrap_pyfunction!(rect_perimeter, m)?)?;

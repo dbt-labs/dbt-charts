@@ -53,6 +53,14 @@ pub type Prepared = (
     BTreeMap<BoardId, StylePatch>,
 );
 
+/// What the compiled board's cascade decides about each chart, by public chart id, with no data
+/// (`bind::board::chart_facts`).
+pub fn chart_facts(
+    compiled: &normalize::CompiledBoard,
+) -> Result<bind::board::FactsReport, Diagnostic> {
+    bind::board::chart_facts(&board_of(compiled)?, &crate::chart_styles(compiled)?)
+}
+
 /// The total [`Board`] of `compiled`.
 pub fn board_of(compiled: &normalize::CompiledBoard) -> Result<Board, Diagnostic> {
     let mut board = compiled.board().map_err(|e| diag::err_internal(format!("{e:?}")))?;
@@ -243,7 +251,8 @@ pub fn instant(name: &str, text: &str) -> Result<Timestamp, String> {
 /// under the board's variable defaults, which rank the category colors (empty when the render runs under them), `truncations` `{plan key: cut}` the queries a limit cut short, `chart_errors`
 /// `{chart id: execute error}` (see [`failure`]), `empty_filters` the filters that reach each chart that can draw empty
 /// (`RunResult::empty_filters`), `automatic_links` the link the host synthesized for each chart at run time
-/// (`RunResult::automatic_links`), `fk_column_links` the foreign-key drill the host resolved for each table's columns on a
+/// (`RunResult::automatic_links`), `x_date_ranges` the date range each bar's x is proven filtered to
+/// (`RunResult::x_date_ranges`), `fk_column_links` the foreign-key drill the host resolved for each table's columns on a
 /// `links.auto` board (`RunResult::fk_column_links`), `variables` the values `plan` returned, `presets` `plan`'s
 /// `variables.presets` and `overridden` the names the caller set, `derived_formats` `{plan key: {column: format}}` the formats the
 /// host read off the dbt columns each query selects (see [`widened`]), `preset_windows` each daterange preset's `[start, end]` today, `geo` the
@@ -258,6 +267,7 @@ pub struct RunFacts {
     pub chart_errors: serde_json::Map<String, Value>,
     pub empty_filters: IndexMap<String, Vec<(String, String)>>,
     pub automatic_links: IndexMap<String, String>,
+    pub x_date_ranges: IndexMap<String, [String; 2]>,
     pub fk_column_links: IndexMap<String, IndexMap<String, String>>,
     pub variables: IndexMap<String, VariableValue>,
     pub presets: IndexMap<String, String>,
@@ -267,6 +277,8 @@ pub struct RunFacts {
     pub geo: IndexMap<String, bind::geo_source::GeoInput>,
     pub images: bind::run::Images,
     pub image_failures: BTreeMap<String, String>,
+    pub query_errors: IndexMap<String, String>,
+    pub listings: IndexMap<String, bind::run::TextListings>,
     pub builtins: serde_json::Map<String, Value>,
     pub env: RenderEnv,
 }
@@ -283,6 +295,7 @@ impl RunFacts {
             chart_errors: serde_json::Map::new(),
             empty_filters: IndexMap::new(),
             automatic_links: IndexMap::new(),
+            x_date_ranges: IndexMap::new(),
             fk_column_links: IndexMap::new(),
             variables: IndexMap::new(),
             presets: IndexMap::new(),
@@ -292,6 +305,8 @@ impl RunFacts {
             geo: IndexMap::new(),
             images: BTreeMap::new(),
             image_failures: BTreeMap::new(),
+            query_errors: IndexMap::new(),
+            listings: IndexMap::new(),
             builtins: serde_json::Map::new(),
             env: RenderEnv {
                 rendered_at,
@@ -299,7 +314,6 @@ impl RunFacts {
                 link_context: None,
                 page_runtime: false,
                 interactive_controls: false,
-                flat_export: false,
                 template_output_bytes: u64::MAX,
                 template_spent: Default::default(),
                 // A board's render draws each chart over its own query's rows: production's board path never asks for placeholders.
@@ -323,6 +337,10 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
             })
             .collect()
     };
+    // A chart whose own style does not fold (an unknown font or color token) fails before its query runs, as Python's resolve
+    // raises it ahead of any execute error.
+    let mut chart_errors = decoded_errors(&by_public(compiled), &facts.chart_errors)?;
+    chart_errors.extend(compiled.chart_failures.clone());
     Ok(RunResult {
         focused_item: facts.focused_item,
         datasets: queries("dataset", facts.datasets)?,
@@ -340,13 +358,34 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
         variables: facts.variables,
         presets: facts.presets,
         overridden: facts.overridden.into_iter().collect::<BTreeSet<_>>(),
-        chart_errors: decoded_errors(&by_public(compiled), &facts.chart_errors)?,
+        chart_errors,
         empty_filters: facts.empty_filters,
         automatic_links: facts.automatic_links,
+        x_date_ranges: facts.x_date_ranges,
         fk_column_links: facts.fk_column_links,
         geo: facts.geo,
         images: facts.images,
         image_failures: facts.image_failures,
+        query_errors: facts
+            .query_errors
+            .into_iter()
+            .map(|(key, cause)| {
+                if !board.body.queries.contains_key(&key) {
+                    return Err(format!("query error {key}: the board has no query with that plan key"));
+                }
+                Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("query error {key}: {e:?}"))?, cause))
+            })
+            .collect::<Result<_, String>>()?,
+        listings: facts
+            .listings
+            .into_iter()
+            .map(|(board, listings)| {
+                if !compiled.structure.layout.board_ids.values().any(|id| *id == board) {
+                    return Err(format!("listings {board}: the board has no board with that id"));
+                }
+                Ok((board_model::ids::BoardId::try_from(board.clone()).map_err(|e| format!("listings {board}: {e}"))?, listings))
+            })
+            .collect::<Result<_, String>>()?,
         builtins: facts.builtins,
         preset_windows: facts.preset_windows,
         env: facts.env,
@@ -437,7 +476,7 @@ pub struct InCell {
 /// selection boxes) is the host's, so it is not drawn here. A chart the engine refuses is that refusal;
 /// a family not drawn in a cell yet, and a chart that failed to run, are refused by name.
 pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult, book: &measure::shaped::FontBook, placement: &str, cell: Cell, images: &bind::run::Images) -> Result<InCell, Diagnostic> {
-    crate::scope::of(board.regional.as_ref())?.within(|| {
+    let mut drawn = crate::scope::of(board.regional.as_ref())?.within(|| {
         let (at, chart_id, ordinal) = bind::board::placed_as(board, styles, run, placement)?;
         // The board's color plan the family binds with.
         let scales = match board.body.charts.get(chart_id.as_str()) {
@@ -465,7 +504,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
                 let placed = styles.at(&at)?;
                 // A host's cell height is a request: the card draws at the larger of it and its `min_height`, and the host reads the height back.
                 let id = styles.public_id(&chart_id)?;
-                let (extent, content, diagnostics) = crate::compose::kpi_card(placed, kpi, id, cell.inset, grown(cell), book)?;
+                let (extent, content, diagnostics) = crate::compose::kpi_card(placed, kpi, id, crate::slot::row_labeled(board, &at)?, cell.inset, grown(cell), book)?;
                 let svg = scene::Node::new(scene::Role::Chrome, scene::Attrs::new(), scene::Shape::Svg { extent, children: content });
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height: extent.height, diagnostics })
             }
@@ -530,7 +569,9 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             }
             Ok(_) => Err(diag::err_internal(format!("the chart {chart_id} bound as another family"))),
         }
-    })
+    })?;
+    crate::anchors::anchor_warnings(&mut drawn.diagnostics, |_| None, |_| None);
+    Ok(drawn)
 }
 
 /// One render's board, styles and run, prepared once for every chart the host draws in a cell: the
@@ -544,6 +585,8 @@ pub struct CellBoard {
     /// `{chart id: execute error}` as the host sent it, decoded per draw: an error of a chart the host
     /// never asks to draw (one whose template fields are incomplete, say) cannot reject another's.
     errors: serde_json::Map<String, Value>,
+    /// The charts whose own style does not fold: each draws as that failure, ahead of any execute error.
+    failures: IndexMap<ChartId, Diagnostic>,
 }
 
 impl CellBoard {
@@ -557,7 +600,8 @@ impl CellBoard {
             return Err(format!("chart_errors: the board has no chart {chart}"));
         }
         let run = run_result(compiled, &board, facts)?;
-        Ok(Self { board, styles, run, by_public, errors })
+        let failures = compiled.chart_failures.clone();
+        Ok(Self { board, styles, run, by_public, errors, failures })
     }
 
     /// [`check_presets`] over the render's run, which every draw shares.
@@ -593,6 +637,7 @@ impl CellBoard {
             })
             .collect();
         self.run.chart_errors = decoded_errors(&self.by_public, &errors)?;
+        self.run.chart_errors.extend(self.failures.clone());
         self.run.empty_filters = IndexMap::from([(drawn.to_string(), empty_filters)]);
         self.run.automatic_links = automatic_link.into_iter().map(|link| (drawn.to_string(), link)).collect();
         Ok(render_chart_in_cell(&self.board, &self.styles, &self.run, book, placement, cell, images))

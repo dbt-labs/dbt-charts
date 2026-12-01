@@ -13,9 +13,7 @@ place:
 
   GEOMETRY-dependent: reads ``ctx.geometry_warnings`` or another WarningContext field
     a render-at-a-real-width pass populates (``table_overflows``,
-    ``authored_chart_heights``, ``series_label_truncations``,
-    ``text_truncations``, ``static_paginations``,
-    ``x_domain_paint_orders``). A chart that never
+    ``authored_chart_heights``). A chart that never
     laid out (an inactive tab, a collapsed `details:` section) has none of
     these, which keeps the detector silent for such a chart.
     ``renderer.py``'s ``_collect_render_warnings`` only renders a chart with a
@@ -53,6 +51,7 @@ import dbt_charts.core.render.warnings.direct_overlay_collides as direct_overlay
 import dbt_charts.core.render.warnings.direct_overlay_x_unseen as direct_overlay_x_unseen
 import dbt_charts.core.render.warnings.dual_axis_competing_scales as dual_axis_competing_scales
 import dbt_charts.core.render.warnings.endpoint_label_gap_overflow as endpoint_label_gap_overflow
+import dbt_charts.core.render.warnings.engine_relayed as engine_relayed
 import dbt_charts.core.render.warnings.facet_panel_width_below_minimum as facet_panel_width_below_minimum
 import dbt_charts.core.render.warnings.gradient_hinge_mismatch as gradient_hinge_mismatch
 import dbt_charts.core.render.warnings.kpi_align_overflow as kpi_align_overflow
@@ -87,7 +86,6 @@ import dbt_charts.core.render.warnings.scatter_stacked_in_columns as scatter_sta
 import dbt_charts.core.render.warnings.series_label_truncated as series_label_truncated
 import dbt_charts.core.render.warnings.series_labels_repeat_word as series_labels_repeat_word
 import dbt_charts.core.render.warnings.spark_label_truncated as spark_label_truncated
-import dbt_charts.core.render.warnings.static_pagination_capped as static_pagination_capped
 import dbt_charts.core.render.warnings.support_table_cell_overflow as support_table_cell_overflow
 import dbt_charts.core.render.warnings.table_align_no_visible_effect as table_align_no_visible_effect
 import dbt_charts.core.render.warnings.table_columns_overflow as table_columns_overflow
@@ -108,7 +106,7 @@ import dbt_charts.core.render.warnings.value_labels_thinned as value_labels_thin
 import dbt_charts.core.render.warnings.variable_buttons_overflow as variable_buttons_overflow
 import dbt_charts.core.render.warnings.wide_measure_label_collision as wide_measure_label_collision
 import dbt_charts.core.render.warnings.y_encoding_mostly_null as y_encoding_mostly_null
-from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.render.warnings.base import WarningContext
 
 logger = logging.getLogger(__name__)
@@ -148,7 +146,6 @@ _GEOMETRY_DETECTORS: list[ModuleType] = [
     point_map_out_of_projection,
     series_label_truncated,
     spark_label_truncated,
-    static_pagination_capped,
     support_table_cell_overflow,
     table_align_no_visible_effect,
     table_columns_overflow,
@@ -193,6 +190,7 @@ _DATA_DETECTORS: list[ModuleType] = [
     too_many_color_categories,
     too_many_x_categories,
     variable_buttons_overflow,
+    engine_relayed,
     wide_measure_label_collision,
     y_encoding_mostly_null,
 ]
@@ -203,15 +201,21 @@ DETECTORS: list[ModuleType] = _GEOMETRY_DETECTORS + _DATA_DETECTORS
 def run_all(ctx: WarningContext) -> list[Diagnostic]:
     """Run every registered detector and return the concatenated warnings.
 
-    A detector that raises must not abort the render — exceptions are caught
-    here, logged, and skipped.
+    A detector that raises must not abort the render, and must not vanish: the render goes on
+    and the result carries an ERR-INTERNAL diagnostic naming the detector and what it raised.
     """
     results: list[Diagnostic] = []
     for detector in DETECTORS:
         try:
             results.extend(detector.detect(ctx))
-        except Exception:  # noqa: BLE001 — detector failures must not break renders
-            logger.exception("Warning detector %r raised; skipping", detector)
+        except Exception as error:  # noqa: BLE001 — a failing detector must not break the render; it is reported as ERR-INTERNAL, never dropped
+            logger.exception("Warning detector %r raised", detector)
+            results.append(
+                Diagnostic.from_code(
+                    ERR_INTERNAL,
+                    message=f"Warning detector {detector.__name__} raised {type(error).__name__}: {error}",
+                )
+            )
     # A detector that knows which authored key its complaint is about composes
     # its own `charts.<id>.<anchor>` path, so the squiggle lands on that field
     # rather than the whole chart block. The fallback below is for the

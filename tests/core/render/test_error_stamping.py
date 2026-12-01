@@ -28,9 +28,6 @@ _RENDER_ROOT = DBT_CHARTS_PKG_DIR / "core" / "render"
 # code yet, so they still fall back to ERR-INTERNAL. Shrinks only.
 ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
-        # warnings/legend_position_width_fallback.py: sizing records a mode on
-        # every placed pie, so a pie without one is a sizing bug, not a finding.
-        ("warnings/legend_position_width_fallback.py", "detect"),
         # sizing.py: same theme-cascade guarantee (layout.tabs.font is
         # inherited from style.font, so a resolved style always carries it).
         ("sizing.py", "tab_font"),
@@ -73,7 +70,6 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # warning with no sink, is an engine/registry contract break, never
         # author input.
         ("engine.py", "chart_data_error"),
-        ("engine.py", "record_engine_warnings"),
         # engine_cell.py: an execute error with no code is a host bug, never author input.
         ("engine_cell.py", "failure_wire"),
         ("engine_cell.py", "_template_params"),

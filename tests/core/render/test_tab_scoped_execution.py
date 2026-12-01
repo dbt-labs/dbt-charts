@@ -266,7 +266,6 @@ def test_prefetch_dashboard_warms_the_hidden_tab(
         project=project,
         env=build_exec_env(project),
         result_cache=None,
-        compile_result=compile(_TWO_TAB_BOARD),
     )
 
     assert prefetched == {"hidden": None}

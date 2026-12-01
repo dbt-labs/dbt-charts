@@ -139,10 +139,14 @@ struct Cap {
     aria: Option<String>,
 }
 
-/// The tear across the plot, the caps, and each column's band extent and the far end
-/// of its stack, keyed by the column's start along the band axis.
+/// The two tears across the plot, the caps, and each column's band extent and the far end
+/// of its stack, keyed by the column's start along the band axis. `tear` is the bottom of the
+/// chunk a torn bar is missing, `far_tear` its top: the stubs and start caps take the one, the end
+/// caps the other, so a cap never mates with its stub.
+#[derive(Default)]
 pub struct Caps {
     tear: Vec<Cubic>,
+    far_tear: Vec<Cubic>,
     caps: Vec<Cap>,
     ends: HashMap<u64, Column>,
 }
@@ -152,13 +156,6 @@ struct Column {
     along: (f64, f64),
     end: f64,
     aria: Option<String>,
-}
-
-impl Caps {
-    /// The caps of a plot torn along `tear`, `Torn::tear_line`'s cubics.
-    pub fn on(tear: Vec<Cubic>) -> Self {
-        Self { tear, caps: Vec::new(), ends: HashMap::new() }
-    }
 }
 
 /// What one painted segment hands `Torn::segment`.
@@ -203,12 +200,15 @@ impl Torn {
         }
     }
 
-    /// The torn edge across the plot at the break that every torn bar and its caps take their
-    /// stretch of, so a stub and its cap are the two halves of one tear. Torn paper sized to the
-    /// bars' `thickness`, seeded by the break. It is never drawn itself.
-    pub fn tear(&self, linear: &Continuous, plot_along: f64, plot_depth: f64, thickness: f64) -> Vec<Cubic> {
+    /// The caps of a plot torn at the break, with its two torn edges across the plot that every
+    /// torn bar and its caps take their stretch of: a chunk of each torn bar is missing, so its
+    /// stub and its cap are cut by two different tears. Torn paper sized to the bars'
+    /// `thickness`, both seeded by the break. Neither is drawn itself.
+    pub fn caps_on(&self, linear: &Continuous, plot_along: f64, plot_depth: f64, thickness: f64) -> Caps {
         let edge = linear.scale(self.break_value);
-        crate::plot::tear::ragged_cubics((0.0, plot_along), edge, crate::plot::tear::torn_inward(edge, 0.0, plot_depth), thickness, self.break_value.to_bits())
+        let tear = |seed| crate::plot::tear::ragged_cubics((0.0, plot_along), edge, crate::plot::tear::torn_inward(edge, 0.0, plot_depth), thickness, seed);
+        let seed = self.break_value.to_bits();
+        Caps { tear: tear(seed), far_tear: tear(!seed), ..Caps::default() }
     }
 
     /// Category gridlines at `boundaries` (band-axis pixels) from the plot's zero edge up to the break.
@@ -325,7 +325,7 @@ impl Torn {
     /// Every cap and its label, and the tallest untorn bar's label. Caps of different values
     /// never overlap along the value axis: a higher value always sits wholly further out.
     pub fn caps(&self, caps: Caps, linear: &Continuous, font: &CapLabels) -> Result<Vec<Node>, String> {
-        let Caps { tear, mut caps, ends } = caps;
+        let Caps { tear, far_tear, mut caps, ends } = caps;
         let ink = font.color.unwrap_or(font.ink);
         // A label names its bar's datum inside a value-label group, so hover recedes it with its bar.
         let text_node = |at: (f64, f64), anchor: &str, baseline: &str, fill: &str, text: String, aria: Option<&str>| -> Result<Node, String> {
@@ -383,7 +383,7 @@ impl Torn {
         // `cap` bar thicknesses, but never under `MIN_CAP_LINES` label lines, however thin the bar.
         let len = (self.cap * thickest).max(MIN_CAP_LINES * font.size * squeeze).min((band_len - lift - (longest - 1.0) * ladder.space) / longest);
         if len < 1.0 {
-            return Err(diagnostic::refuse!("bar: torn_outlier caps that do not fit the cap band are not supported"));
+            return Err(diagnostic::refuse!("bar: outlier caps that do not fit the cap band (raise style.outliers.cap.band or the chart height) are not supported"));
         }
         // Each cap's near edge (its distance past the tear) maps its value linearly onto the
         // band, then moves up just enough to clear the caps it must, and back down under the
@@ -408,11 +408,13 @@ impl Torn {
         }
         for (i, (cap, near)) in caps.iter().zip(near).enumerate() {
             let (near_px, far_px) = (break_px + s * near, break_px + s * (near + len));
-            // A cap's torn edge is its bar's stretch of the tear: an end cap's faces the tear, its
-            // lowest notch `near` past it; a start cap's faces away, as a torn bar's top does.
-            let (top, depth) = below(&torn_slice(&tear, cap.along.0, cap.along.1, 0.0));
+            // A cap's torn edge is its bar's stretch of a tear: an end cap's faces the break, its
+            // lowest notch `near` past it, cut by the far tear; a start cap's faces away and is
+            // cut by the near one, as a torn bar's top is.
+            let edge = if cap.start { &tear } else { &far_tear };
+            let (top, depth) = below(&torn_slice(edge, cap.along.0, cap.along.1, 0.0));
             let (by, flat) = if cap.start { (s * (near + len + top), near_px) } else { (s * (near + depth), far_px) };
-            let cubics = torn_slice(&tear, cap.along.0, cap.along.1, by);
+            let cubics = torn_slice(edge, cap.along.0, cap.along.1, by);
             let mut attrs = Attrs::new().set("class", "torn-cap").set("fill", cap.fill.as_str()).num_some("fill-opacity", cap.opacity);
             if cap.stroke_w > 0.0 && cap.stroke != "none" && !cap.stroke.is_empty() {
                 attrs = attrs.set("stroke", cap.stroke.as_str()).num("stroke-width", cap.stroke_w);

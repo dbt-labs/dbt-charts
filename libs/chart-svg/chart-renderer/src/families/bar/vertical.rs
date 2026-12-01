@@ -3991,8 +3991,8 @@ pub(crate) fn render_vertical_panel(
         plot.push(crate::torn::torn_node(&t.cubics(linear.scale(t.edge), plot_h, plot_w), false, gc, ax_x.grid.width.unwrap_or(1.0)));
     }
 
-    // Category gridlines end at the break; the torn bars and their caps tear along one wave.
-    let mut torn_caps = Caps::on(Vec::new());
+    // Category gridlines end at the break; the torn bars tear along one wave and their caps along another.
+    let mut torn_caps = Caps::default();
     let mut off_chart = off_chart_max.map(|_| OffChart::new(r, linear_domain_max, -plot_top));
     // A tear's wave spans a band's width, which a dated x's bands (each owning its extent) do not share.
     if torn.is_some() && band.is_anchored() {
@@ -4013,7 +4013,7 @@ pub(crate) fn render_vertical_panel(
             let attrs = ax_x.grid.faded_stroke(xc, ax_x.grid.width.unwrap_or(1.0));
             plot.push(::layout::contract::grid_group(t.category_grid(&linear, &boundaries, linear.scale(0.0), &attrs)));
         }
-        torn_caps = Caps::on(t.tear(&linear, plot_w, plot_h, band.bandwidth()));
+        torn_caps = t.caps_on(&linear, plot_w, plot_h, band.bandwidth());
     }
 
     // Dual axis: each layer's own independent scale draws its OWN grid —

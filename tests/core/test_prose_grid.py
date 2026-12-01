@@ -307,6 +307,9 @@ def test_edges_follow_the_card_gap_and_padding_the_theme_sets() -> None:
     assert_on(column_starts(svg, ["READOUT"])["READOUT"], card_edges(svg, 3))
 
 
+@pytest.mark.legacy_render(
+    reason="counts the Python prose grid plan the sizing pass and the current renderer share"
+)
 def test_one_plan_serves_sizing_and_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
     """The grid is decided once per run, and both passes read it."""
     calls: list[int] = []

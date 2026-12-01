@@ -49,7 +49,7 @@ rows:
 
 def _container(style: str, body: str) -> float:
     result = compile_board(f"title: T\n{style}{_QUERY}{body}")
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     return board_container_width(result.board, result.board.variable_defaults)
 
 
@@ -66,7 +66,7 @@ def test_authored_width_narrower_than_content_still_binds() -> None:
 def test_unauthored_width_is_still_bounded_by_the_theme() -> None:
     """No width anywhere: wide content is bounded by the theme's max_width."""
     result = compile_board(f"title: T\n{_QUERY}{_TWO_BARS}")
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     assert board_container_width(result.board, result.board.variable_defaults) == float(
         result.board.resolved_style.frame.max_width
     )
@@ -171,7 +171,7 @@ def _chart_slot(board, chart_id: str, local_project: Callable) -> float:
 def test_chart_width_pins_slot_in_bound_board(local_project: Callable) -> None:
     """Board width 700, chart width 320: the slot is 320, not the full row."""
     result = compile_board(f"title: T\nwidth: 700\n{_QUERY}{_FIXED_CHART}")
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     assert board_container_width(result.board, result.board.variable_defaults) == 700.0
     assert _chart_slot(result.board, "c1", local_project) == 320.0
 
@@ -193,7 +193,7 @@ def test_percent_rows_item_width_is_half_the_row(local_project: Callable) -> Non
     """
     for style in ("", "width: 1600\n"):
         result = compile_board(_percent_rows_board(style))
-        assert result.success, result.diagnostics
+        assert result.success, result.errors
         board = result.board
         content = board_container_width(board, board.variable_defaults) - 2 * float(
             board.resolved_style.frame.margin

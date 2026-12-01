@@ -16,40 +16,40 @@
 //! `width:` takes the width its title and text ask for (`Facts::own`). A nested board's own title, text and variables
 //! band draw under one `header` block, inside its border. A `cols` row draws a pie no taller than it sizes.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use bind::bound::{self, Family};
 use bind::run::RunResult;
+use bind::variables::Controls;
 use board_model::board::layout::LayoutItem;
+use board_model::board::BoardBody;
+use board_model::board::Layout;
 use board_model::board::{items, Board};
 use board_model::chart::Chart as ModelChart;
 use board_model::ids::{ChartId, ItemId};
+use board_model::style::page::TimestampPosition;
+use board_model::style::style::Style;
 use d3rs::py_float::float_repr;
 use diagnostic::{diag, Diagnostic};
 use layout::board::assemble::{board_geometry, Laid, LaidBoard, LaidItem, Placed, PlacedBoard};
-use board_model::board::BoardBody;
-use board_model::style::page::TimestampPosition;
-use board_model::style::style::Style;
-use layout::board::{card, chrome, contrast, frame, prose, variables};
-use board_model::board::Layout;
-use bind::variables::Controls;
-use layout::board::tree::Kind;
-use layout::families::callout::{CalloutCard, CalloutStyle};
-use layout::family::{Constraints, Family as CardFamily, Height, Layout as Laying};
-use layout::families::kpi::{KpiCard, KpiFaces};
-use layout::families::spark_bar::{self, SparkBarCard};
-use layout::families::table::{Cell as TableCell, TableCard, TableFaces};
-use layout::geom::{Insets, Rect, Size};
 use layout::board::band::TitleShift;
 use layout::board::bands::{self, Page};
 use layout::board::prose_plan::{Plan, ProsePlans};
+use layout::board::tree::Kind;
+use layout::board::{card, chrome, contrast, frame, prose, variables};
+use layout::families::callout::{CalloutCard, CalloutStyle};
+use layout::families::kpi::{KpiCard, KpiFaces};
+use layout::families::spark_bar::{self, SparkBarCard};
+use layout::families::table::{Cell as TableCell, TableCard, TableFaces};
+use layout::family::{Constraints, Family as CardFamily, Height, Layout as Laying};
+use layout::geom::{Insets, Rect, Size};
 use measure::shaped::FontBook;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Shape};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use crate::plot;
 use crate::slot::{total_style, Slots, Words};
-use layout::board::assemble::leaf;
 use crate::{Background, EngineFacts};
+use layout::board::assemble::leaf;
 
 /// `svg_utils.px`: Python's `round`, half to even.
 pub(crate) fn px(v: f64) -> f64 {
@@ -67,38 +67,101 @@ fn translated(nodes: Vec<Node>, x: f64, y: f64) -> Vec<Node> {
 /// `translate_group` with `layouts._flow_item_attrs`: on a live page an item carries the top and height it reflows
 /// by, which keeps its wrapper even at a zero translate.
 fn translated_flowing(nodes: Vec<Node>, x: f64, y: f64, flow: Option<(f64, f64)>) -> Vec<Node> {
-    let Some((flow_y, flow_h)) = flow else { return translated(nodes, x, y) };
-    vec![Node::group(Role::Chrome, Attrs::new().num("data-dbt-flow-y", flow_y).num("data-dbt-flow-h", flow_h), nodes).translate(x, y)]
+    let Some((flow_y, flow_h)) = flow else {
+        return translated(nodes, x, y);
+    };
+    vec![Node::group(
+        Role::Chrome,
+        Attrs::new()
+            .num("data-dbt-flow-y", flow_y)
+            .num("data-dbt-flow-h", flow_h),
+        nodes,
+    )
+    .translate(x, y)]
 }
 
 /// Every drawn chart's cell in sizing's frame: its place in its board's layout area plus each
 /// enclosing nested board's own.
-pub(crate) fn boxes(board: &Board, laid: &Laid, slots: &Slots, drawn: &bind::bound::DrawnSet) -> Vec<(ItemId, ChartId, Rect)> {
+pub(crate) fn boxes(
+    board: &Board,
+    laid: &Laid,
+    slots: &Slots,
+    drawn: &bind::bound::DrawnSet,
+) -> Vec<(ItemId, ChartId, Rect)> {
     /// A collapsed details board sizes its charts at nothing, where its content would start.
-    fn collapsed(body: &BoardBody, at: &ItemId, (x, y): (f64, f64), out: &mut Vec<(ItemId, ChartId, Rect)>) {
+    fn collapsed(
+        body: &BoardBody,
+        at: &ItemId,
+        (x, y): (f64, f64),
+        out: &mut Vec<(ItemId, ChartId, Rect)>,
+    ) {
         for placement in items(body, at) {
             sized_at_nothing(placement.item, placement.id, (x, y), out);
         }
     }
-    fn sized_at_nothing(item: &LayoutItem, at: ItemId, (x, y): (f64, f64), out: &mut Vec<(ItemId, ChartId, Rect)>) {
+    fn sized_at_nothing(
+        item: &LayoutItem,
+        at: ItemId,
+        (x, y): (f64, f64),
+        out: &mut Vec<(ItemId, ChartId, Rect)>,
+    ) {
         match item {
-            LayoutItem::Chart { id, .. } => out.push((at, id.clone(), Rect { x, y, width: 0.0, height: 0.0 })),
+            LayoutItem::Chart { id, .. } => out.push((
+                at,
+                id.clone(),
+                Rect {
+                    x,
+                    y,
+                    width: 0.0,
+                    height: 0.0,
+                },
+            )),
             LayoutItem::Board(nested) => collapsed(&nested.body, &at, (x, y), out),
         }
     }
-    fn walk(board: &LaidBoard, (x0, y0): (f64, f64), slots: &Slots, drawn: &bind::bound::DrawnSet, out: &mut Vec<(ItemId, ChartId, Rect)>) {
+    fn walk(
+        board: &LaidBoard,
+        (x0, y0): (f64, f64),
+        slots: &Slots,
+        drawn: &bind::bound::DrawnSet,
+        out: &mut Vec<(ItemId, ChartId, Rect)>,
+    ) {
         for item in &board.items {
             match item {
-                LaidItem::Chart(p) => out.push((p.item.clone(), p.chart.clone(), Rect { x: x0 + p.x, y: y0 + p.y + p.sized_dy, width: p.width, height: p.height })),
+                LaidItem::Chart(p) => out.push((
+                    p.item.clone(),
+                    p.chart.clone(),
+                    Rect {
+                        x: x0 + p.x,
+                        y: y0 + p.y + p.sized_dy,
+                        width: p.width,
+                        height: p.height,
+                    },
+                )),
                 LaidItem::Board(b) => match slots.boards.get(&b.item) {
-                    Some(body) if body.details.is_some() && drawn.details_open(&body.id) != Some(true) => collapsed(body, &b.item, (x0 + b.x, y0 + b.y), out),
-                    _ => walk(&b.layout, (x0 + b.x, y0 + b.y + b.sized_dy), slots, drawn, out),
+                    Some(body)
+                        if body.details.is_some() && drawn.details_open(&body.id) != Some(true) =>
+                    {
+                        collapsed(body, &b.item, (x0 + b.x, y0 + b.y), out)
+                    }
+                    _ => walk(
+                        &b.layout,
+                        (x0 + b.x, y0 + b.y + b.sized_dy),
+                        slots,
+                        drawn,
+                        out,
+                    ),
                 },
             }
         }
     }
     /// A hidden item is sized at nothing, at the origin, with every chart beneath it.
-    fn hidden(body: &BoardBody, at: &ItemId, drawn: &bind::bound::DrawnSet, out: &mut Vec<(ItemId, ChartId, Rect)>) {
+    fn hidden(
+        body: &BoardBody,
+        at: &ItemId,
+        drawn: &bind::bound::DrawnSet,
+        out: &mut Vec<(ItemId, ChartId, Rect)>,
+    ) {
         if body.details.is_some() && drawn.details_open(&body.id) != Some(true) {
             return;
         }
@@ -122,18 +185,53 @@ pub(crate) fn boxes(board: &Board, laid: &Laid, slots: &Slots, drawn: &bind::bou
 /// The selection boxes of a card with no padding (`selection_boxes`, the outer and inner boxes are
 /// one) and its content: the children of a chart wrapper whose card fills it.
 fn unpadded(width: f64, height: f64, content: Vec<Node>) -> Vec<Node> {
-    let selection = |class: &str| Node::rect(Role::Chrome, (0.0, 0.0, px(width), px(height)), Attrs::new().set("class", class).set("fill", "transparent"));
-    [vec![selection("dbt-box-outer"), selection("dbt-box-inner")], content].concat()
+    let selection = |class: &str| {
+        Node::rect(
+            Role::Chrome,
+            (0.0, 0.0, px(width), px(height)),
+            Attrs::new().set("class", class).set("fill", "transparent"),
+        )
+    };
+    [
+        vec![selection("dbt-box-outer"), selection("dbt-box-inner")],
+        content,
+    ]
+    .concat()
 }
 
 /// A card moved inside its padding (left, right, top, bottom; `padded_authoring_content`): the outer
 /// and inner selection boxes, then the content.
-fn padded(extent: Extent, content: Vec<Node>, (left, right, top, bottom): (f64, f64, f64, f64), grows: bool) -> Vec<Node> {
+fn padded(
+    extent: Extent,
+    content: Vec<Node>,
+    (left, right, top, bottom): (f64, f64, f64, f64),
+    grows: bool,
+) -> Vec<Node> {
     let boxes = [
-        ("dbt-box-outer", (0.0, 0.0, px(extent.width + left + right), px(extent.height + top + bottom))),
-        ("dbt-box-inner", (px(left), px(top), px(extent.width), px(extent.height))),
+        (
+            "dbt-box-outer",
+            (
+                0.0,
+                0.0,
+                px(extent.width + left + right),
+                px(extent.height + top + bottom),
+            ),
+        ),
+        (
+            "dbt-box-inner",
+            (px(left), px(top), px(extent.width), px(extent.height)),
+        ),
     ]
-    .map(|(class, rect)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent").set_if(grows, "data-dbt-flow-bg", "")));
+    .map(|(class, rect)| {
+        Node::rect(
+            Role::Chrome,
+            rect,
+            Attrs::new()
+                .set("class", class)
+                .set("fill", "transparent")
+                .set_if(grows, "data-dbt-flow-bg", ""),
+        )
+    });
     [boxes.to_vec(), translated(content, px(left), px(top))].concat()
 }
 
@@ -148,12 +246,36 @@ pub(crate) struct CardBox {
 /// A KPI card drawn in `cell`, the cell inside `pad` (left, right, top, bottom), the padding the host shrank
 /// it by. Its `<svg>` extent, its content with the card's background reaching back out over the padding, and the
 /// warnings production raises, in its order. The board's slot and a host's cell both draw a KPI through this.
-pub(crate) fn kpi_card(placed: &Style, kpi: &bind::bound::Kpi, id: &str, pad: (f64, f64, f64, f64), cell: CardBox, book: &FontBook) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn kpi_card(
+    placed: &Style,
+    kpi: &bind::bound::Kpi,
+    id: &str,
+    row_labeled: bool,
+    pad: (f64, f64, f64, f64),
+    cell: CardBox,
+    book: &FontBook,
+) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let chart_style = &placed.charts.kpi;
     let faces = KpiFaces::of(chart_style).ruled_by(kpi);
     let (left, right, top, bottom) = pad;
-    let card = KpiCard { id, kpi, style: chart_style, faces: &faces, pad: Insets { top, right, bottom, left } };
-    let Laying { nodes, diagnostics: warnings, .. } = laid(&card, cell, None, book)?;
+    let card = KpiCard {
+        id,
+        kpi,
+        style: chart_style,
+        faces: &faces,
+        pad: Insets {
+            top,
+            right,
+            bottom,
+            left,
+        },
+        row_labeled,
+    };
+    let Laying {
+        nodes,
+        diagnostics: warnings,
+        ..
+    } = laid(&card, cell, None, book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, warnings))
 }
@@ -175,10 +297,29 @@ fn marks_root(nodes: Vec<Node>) -> Vec<Node> {
 /// A callout card drawn at (width, height), or at its content's height with none, with the project
 /// `images` its host read: its `<svg>` extent, its content and the warnings production raises. The board's slot and a host's cell both draw a callout
 /// through this.
-pub(crate) fn callout_card(placed: &Style, body: &BoardBody, callout: &bind::bound::Callout, id: &str, images: &bind::run::Images, scope: Option<&RefCell<mdsvg::StyleScope>>, cell: CardBox, book: &FontBook) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn callout_card(
+    placed: &Style,
+    body: &BoardBody,
+    callout: &bind::bound::Callout,
+    id: &str,
+    images: &bind::run::Images,
+    scope: Option<&RefCell<mdsvg::StyleScope>>,
+    cell: CardBox,
+    book: &FontBook,
+) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let style = CalloutStyle::of(&placed.charts.callout, total_style(body)?)?;
-    let card = CalloutCard { callout, style: &style, id, images, scope };
-    let Laying { nodes, diagnostics: warnings, .. } = laid(&card, cell, None, book)?;
+    let card = CalloutCard {
+        callout,
+        style: &style,
+        id,
+        images,
+        scope,
+    };
+    let Laying {
+        nodes,
+        diagnostics: warnings,
+        ..
+    } = laid(&card, cell, None, book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, warnings))
 }
@@ -187,13 +328,31 @@ pub(crate) fn callout_card(placed: &Style, body: &BoardBody, callout: &bind::bou
 /// host's caller adds it, as production's `render` does), or at its natural height with no height; the host pads it from outside. Its extent,
 /// its content and the warnings its natural layout raised.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn spark_bar_card(placed: &Style, spark: &bind::bound::SparkBar, heading: &spark_bar::Heading, id: &str, cell: CardBox, band: TitleShift, book: &FontBook) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn spark_bar_card(
+    placed: &Style,
+    spark: &bind::bound::SparkBar,
+    heading: &spark_bar::Heading,
+    id: &str,
+    cell: CardBox,
+    band: TitleShift,
+    book: &FontBook,
+) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let chart_style = &placed.charts.spark_bar;
     let face = spark_bar::face_of(chart_style);
     let fill = spark_bar::fill_of(placed)?;
     let placeholder = spark_bar::overlay_of(spark, placed, &face)?;
-    let card = SparkBarCard { id, spark, heading, style: chart_style, face: &face, fill: &fill, placeholder };
-    let Laying { nodes, diagnostics, .. } = laid(&card, cell, Some(band), book)?;
+    let card = SparkBarCard {
+        id,
+        spark,
+        heading,
+        style: chart_style,
+        face: &face,
+        fill: &fill,
+        placeholder,
+    };
+    let Laying {
+        nodes, diagnostics, ..
+    } = laid(&card, cell, Some(band), book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, diagnostics))
 }
@@ -203,18 +362,38 @@ pub(crate) fn spark_bar_card(placed: &Style, spark: &bind::bound::SparkBar, head
 /// `min_height` is a request: the card draws at its `min_height` and the caller reads the height back
 /// (production draws a card at least that tall and stacks by what it drew). A height the natural layout already has is that layout:
 /// the fill would lay the same nodes out again.
-fn laid<F: CardFamily>(card: &F, CardBox { width, height }: CardBox, band: Option<TitleShift>, book: &FontBook) -> Result<Laying<F::Decisions>, Diagnostic> {
-    let natural = card.layout(&Constraints { band, ..Constraints::natural(width) }, book)?;
-    let Some(height) = height else { return Ok(natural) };
+fn laid<F: CardFamily>(
+    card: &F,
+    CardBox { width, height }: CardBox,
+    band: Option<TitleShift>,
+    book: &FontBook,
+) -> Result<Laying<F::Decisions>, Diagnostic> {
+    let natural = card.layout(
+        &Constraints {
+            band,
+            ..Constraints::natural(width)
+        },
+        book,
+    )?;
+    let Some(height) = height else {
+        return Ok(natural);
+    };
     let height = height.max(natural.min_height);
     if height == natural.extent()?.height {
         return Ok(natural);
     }
-    let fill = Constraints { height: Height::Fill(height), frozen: Some(natural.decisions), band, ..Constraints::natural(width) };
+    let fill = Constraints {
+        height: Height::Fill(height),
+        frozen: Some(natural.decisions),
+        band,
+        ..Constraints::natural(width)
+    };
     let drawn = card.layout(&fill, book)?;
-    Ok(Laying { diagnostics: F::settled(natural.diagnostics, drawn.diagnostics.clone()), ..drawn })
+    Ok(Laying {
+        diagnostics: F::settled(natural.diagnostics, drawn.diagnostics.clone()),
+        ..drawn
+    })
 }
-
 
 /// What a row's `stretch` may be before it counts: the layout's own arithmetic leaves float noise at zero.
 const STRETCH_NOISE: f64 = 1e-9;
@@ -228,7 +407,16 @@ const STRETCH_NOISE: f64 = 1e-9;
 /// table pie composes its own canvas, which the slot was sized to, so no height fills it: its wheel and
 /// table sit in the chart's box with no card padding around them. A cell below the wheel's
 /// `min_height` is a request: the wheel draws at least that tall.
-pub(crate) fn pie_card(site: &crate::slot::ChartSite, sized: &crate::slot::ChartSite, heights: &crate::slot::Heights, pie: &bind::bound::Pie, CardBox { width, height }: CardBox, stretched: bool, shift: TitleShift, book: &FontBook) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn pie_card(
+    site: &crate::slot::ChartSite,
+    sized: &crate::slot::ChartSite,
+    heights: &crate::slot::Heights,
+    pie: &bind::bound::Pie,
+    CardBox { width, height }: CardBox,
+    stretched: bool,
+    shift: TitleShift,
+    book: &FontBook,
+) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
     let card = crate::slot::pie_card(site, sized, heights, pie)?;
     let natural = crate::slot::pie_natural_height(sized, heights, width)?;
     let authored = matches!(site.chart, ModelChart::Pie(c) | ModelChart::Donut(c) if c.radial.height.is_some());
@@ -238,69 +426,147 @@ pub(crate) fn pie_card(site: &crate::slot::ChartSite, sized: &crate::slot::Chart
         Some(height) => height.min(natural),
         None => natural,
     };
-    let natural_pass = card.layout(&Constraints { band: Some(shift), ..Constraints::natural(width) }, book)?;
+    let natural_pass = card.layout(
+        &Constraints {
+            band: Some(shift),
+            ..Constraints::natural(width)
+        },
+        book,
+    )?;
     // The warnings are the drawn pass's: a total wider than its hole is measured on the wheel drawn.
     let planned = match height {
         Some(_) if !natural_pass.decisions.is_table() => {
             let filled = wheel.max(natural_pass.min_height);
-            card.layout(&Constraints { height: Height::Fill(filled), band: Some(shift), frozen: Some(natural_pass.decisions), ..Constraints::natural(width) }, book)?
+            card.layout(
+                &Constraints {
+                    height: Height::Fill(filled),
+                    band: Some(shift),
+                    frozen: Some(natural_pass.decisions),
+                    ..Constraints::natural(width)
+                },
+                book,
+            )?
         }
         _ => natural_pass,
     };
     let mut planned = planned;
     // A table pie keeps its own canvas, but the slot it is drawn in is the box its mode is judged against.
     if let Some(slot) = height {
-        planned.diagnostics.extend(card.hybrid_sized_mode_warning(book, &planned.decisions, (width, slot), shift)?);
+        planned.diagnostics.extend(card.hybrid_sized_mode_warning(
+            book,
+            &planned.decisions,
+            (width, slot),
+            shift,
+        )?);
     }
     let drawn = planned.extent()?.height;
-    let [svg] = <[Node; 1]>::try_from(planned.nodes).map_err(|_| diag::err_internal("a pie lays out to one root <svg>"))?;
-    let inner = if planned.decisions.is_table() { (0.0, 0.0, px(width), px(drawn)) } else { (px(card.pad.0), px(card.pad.2), px(width - card.pad.0 - card.pad.1), px(drawn - card.pad.2 - card.pad.3)) };
+    let [svg] = <[Node; 1]>::try_from(planned.nodes)
+        .map_err(|_| diag::err_internal("a pie lays out to one root <svg>"))?;
+    let inner = if planned.decisions.is_table() {
+        (0.0, 0.0, px(width), px(drawn))
+    } else {
+        (
+            px(card.pad.0),
+            px(card.pad.2),
+            px(width - card.pad.0 - card.pad.1),
+            px(drawn - card.pad.2 - card.pad.3),
+        )
+    };
     Ok((drawn, svg, inner, planned.diagnostics))
 }
 
 /// A map's card in `(width, height)`: its height, its `<svg>`, the card's inner box and the title's warnings. The
 /// height is the slot's, or the aspect ratio's natural one when the host gives none; a cell below the map's
 /// `min_height` is a request the map draws at least as tall as (see [`laid`]).
-pub(crate) fn geoshape_card(site: &crate::slot::ChartSite, heights: &crate::slot::Heights, geo: &bind::bound::Geoshape, cell: CardBox, shift: TitleShift, book: &FontBook) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn geoshape_card(
+    site: &crate::slot::ChartSite,
+    heights: &crate::slot::Heights,
+    geo: &bind::bound::Geoshape,
+    cell: CardBox,
+    shift: TitleShift,
+    book: &FontBook,
+) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
     let card = crate::slot::geoshape_card(site, heights, geo, cell.width)?;
     let pad = card.pad;
     let laying = laid(&card, cell, Some(shift), book)?;
     let height = laying.extent()?.height;
-    let [svg] = <[Node; 1]>::try_from(laying.nodes).map_err(|_| diag::err_internal("a map lays out to one <svg>"))?;
-    let inner = (px(pad.0), px(pad.2), px(cell.width - pad.0 - pad.1), px(height - pad.2 - pad.3));
+    let [svg] = <[Node; 1]>::try_from(laying.nodes)
+        .map_err(|_| diag::err_internal("a map lays out to one <svg>"))?;
+    let inner = (
+        px(pad.0),
+        px(pad.2),
+        px(cell.width - pad.0 - pad.1),
+        px(height - pad.2 - pad.3),
+    );
     Ok((height, svg, inner, laying.diagnostics))
 }
 
 /// A point map's card in `(width, height)`, as [`geoshape_card`] gives a base map's.
-pub(crate) fn point_map_card(site: &crate::slot::ChartSite, heights: &crate::slot::Heights, map: &bind::bound::PointMap, cell: CardBox, shift: TitleShift, book: &FontBook) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn point_map_card(
+    site: &crate::slot::ChartSite,
+    heights: &crate::slot::Heights,
+    map: &bind::bound::PointMap,
+    cell: CardBox,
+    shift: TitleShift,
+    book: &FontBook,
+) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
     let card = crate::slot::point_map_card(site, heights, map, cell.width)?;
     let pad = card.pad;
     let laying = laid(&card, cell, Some(shift), book)?;
     let height = laying.extent()?.height;
-    let [svg] = <[Node; 1]>::try_from(laying.nodes).map_err(|_| diag::err_internal("a map lays out to one <svg>"))?;
-    let inner = (px(pad.0), px(pad.2), px(cell.width - pad.0 - pad.1), px(height - pad.2 - pad.3));
+    let [svg] = <[Node; 1]>::try_from(laying.nodes)
+        .map_err(|_| diag::err_internal("a map lays out to one <svg>"))?;
+    let inner = (
+        px(pad.0),
+        px(pad.2),
+        px(cell.width - pad.0 - pad.1),
+        px(height - pad.2 - pad.3),
+    );
     Ok((height, svg, inner, laying.diagnostics))
 }
 
 /// A plot's selection boxes: the slot, and the slot inside the card and chart padding.
-fn selection_boxes((width, height): (f64, f64), own: &board_model::style::board::PaddingStyle, card_padding: f64) -> Vec<Node> {
+fn selection_boxes(
+    (width, height): (f64, f64),
+    own: &board_model::style::board::PaddingStyle,
+    card_padding: f64,
+) -> Vec<Node> {
     let (left, top) = (card_padding + own.left, card_padding + own.top);
-    let inner = ((width - left - card_padding - own.right).max(0.0), (height - top - card_padding - own.bottom).max(0.0));
-    [("dbt-box-outer", (0.0, 0.0, px(width), px(height))), ("dbt-box-inner", (px(left), px(top), px(inner.0), px(inner.1)))]
-        .map(|(class, rect)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent")))
-        .to_vec()
+    let inner = (
+        (width - left - card_padding - own.right).max(0.0),
+        (height - top - card_padding - own.bottom).max(0.0),
+    );
+    [
+        ("dbt-box-outer", (0.0, 0.0, px(width), px(height))),
+        (
+            "dbt-box-inner",
+            (px(left), px(top), px(inner.0), px(inner.1)),
+        ),
+    ]
+    .map(|(class, rect)| {
+        Node::rect(
+            Role::Chrome,
+            rect,
+            Attrs::new().set("class", class).set("fill", "transparent"),
+        )
+    })
+    .to_vec()
 }
 
 /// A card or title drawn as its chrome and one `<svg>`, last: its extent, then its chrome and its children,
 /// which the wrapper takes in the `<svg>`'s place.
 fn card_svg(mut nodes: Vec<Node>) -> Result<(Extent, Vec<Node>), Diagnostic> {
-    let card = nodes.pop().ok_or_else(|| diag::err_internal("a card or title is laid out to nodes".to_string()))?;
+    let card = nodes
+        .pop()
+        .ok_or_else(|| diag::err_internal("a card or title is laid out to nodes".to_string()))?;
     match card.shape {
         Shape::Svg { extent, children } => {
             nodes.extend(children);
             Ok((extent, nodes))
         }
-        _ => Err(diag::err_internal("a card or title ends in its <svg>".to_string())),
+        _ => Err(diag::err_internal(
+            "a card or title ends in its <svg>".to_string(),
+        )),
     }
 }
 
@@ -327,15 +593,37 @@ pub(crate) struct Header {
 /// padding before the content (`selection_boxes`, `padded_authoring_content`), so the ink lands
 /// where it would untagged and the tagged box is the padded outer one. `mark` is the
 /// `(top, height)` of the words inside a block that reserved more height than they fill.
-fn tagged(path: &str, kind: &str, content: Vec<Node>, (x, y): (f64, f64), (width, height): (f64, f64), (pad_left, pad_right, pad_top): (f64, f64, f64), mark: Option<(f64, f64)>) -> Node {
+fn tagged(
+    path: &str,
+    kind: &str,
+    content: Vec<Node>,
+    (x, y): (f64, f64),
+    (width, height): (f64, f64),
+    (pad_left, pad_right, pad_top): (f64, f64, f64),
+    mark: Option<(f64, f64)>,
+) -> Node {
     let (outer_width, outer_height) = (width + pad_left + pad_right, height + pad_top);
     let (mark_y, mark_height) = mark.map_or((0.0, outer_height), |(top, h)| (top + pad_top, h));
-    let rect = |class: &str, rect: (f64, f64, f64, f64)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent"));
+    let rect = |class: &str, rect: (f64, f64, f64, f64)| {
+        Node::rect(
+            Role::Chrome,
+            rect,
+            Attrs::new().set("class", class).set("fill", "transparent"),
+        )
+    };
     let boxes = vec![
-        rect("dbt-box-outer", (0.0, px(mark_y), px(outer_width), px(mark_height))),
-        rect("dbt-box-inner", (px(pad_left), px(pad_top), px(width), px(height))),
+        rect(
+            "dbt-box-outer",
+            (0.0, px(mark_y), px(outer_width), px(mark_height)),
+        ),
+        rect(
+            "dbt-box-inner",
+            (px(pad_left), px(pad_top), px(width), px(height)),
+        ),
     ];
-    let attrs = Attrs::new().set("data-authored-path", path).set("data-authored-kind", kind);
+    let attrs = Attrs::new()
+        .set("data-authored-path", path)
+        .set("data-authored-kind", kind);
     let children = [boxes, translated(content, px(pad_left), px(pad_top))].concat();
     Node::group(Role::Chrome, attrs, children).translate(px(x - pad_left), px(y - pad_top))
 }
@@ -374,9 +662,29 @@ impl HeaderFrame {
     /// A nested board's frame: its blocks open at its padding and are separated by its own `style.gap`. Production
     /// draws the header with that gap alone and sizes it with the card gap added (`nested_board_sizing_context`),
     /// so the board's draw passes a `card_gap` of 0 and its sizing the board's.
-    pub(crate) fn nested(geometry: &layout::board::assemble::BoardGeometry, card_gap: f64, has_items: bool, opens_with_text: bool, title_kind: prose::TitleKind, shift: TitleShift, header_path: HeaderPath) -> Self {
+    pub(crate) fn nested(
+        geometry: &layout::board::assemble::BoardGeometry,
+        card_gap: f64,
+        has_items: bool,
+        opens_with_text: bool,
+        title_kind: prose::TitleKind,
+        shift: TitleShift,
+        header_path: HeaderPath,
+    ) -> Self {
         let gap = geometry.gap.unwrap_or(0.0) + card_gap;
-        Self { origin: (geometry.padding.left + geometry.border_width, geometry.padding.top + geometry.border_width), pitch: gap, has_items, opens_with_text, title_kind, shift, header_path, nested: true }
+        Self {
+            origin: (
+                geometry.padding.left + geometry.border_width,
+                geometry.padding.top + geometry.border_width,
+            ),
+            pitch: gap,
+            has_items,
+            opens_with_text,
+            title_kind,
+            shift,
+            header_path,
+            nested: true,
+        }
     }
 }
 
@@ -386,25 +694,57 @@ impl Header {
         self.non_layout_height + self.gap_before_layout
     }
 
-    pub(crate) fn of(words: &Words, frame: &HeaderFrame, book: &FontBook, controls: &Controls, content_width: f64, plan: Option<Plan>, pictures: prose::Pictures<'_>, scope: &mut mdsvg::StyleScope) -> Result<Self, Diagnostic> {
-        let Words { title: title_words, text: text_words, total, trusted_raw } = *words;
+    pub(crate) fn of(
+        words: &Words,
+        frame: &HeaderFrame,
+        book: &FontBook,
+        controls: &Controls,
+        content_width: f64,
+        plan: Option<Plan>,
+        pictures: prose::Pictures<'_>,
+        scope: &mut mdsvg::StyleScope,
+    ) -> Result<Self, Diagnostic> {
+        let Words {
+            title: title_words,
+            text: text_words,
+            total,
+            trusted_raw,
+        } = *words;
         let (page_padding, card_padding) = (frame.origin.0, total.frame.card_padding);
-        let HeaderFrame { pitch, has_items, .. } = frame;
+        let HeaderFrame {
+            pitch, has_items, ..
+        } = frame;
         let (pitch, has_items) = (*pitch, *has_items);
         let header_path = &frame.header_path;
         let prose_width = prose::title_width(content_width, card_padding);
-        let title = title_words.map(|text| prose::title(total, text, book, prose_width, frame.title_kind, pictures)).transpose()?;
-        let title_height = title.as_ref().map_or(0.0, |t| t.height.max(total.title.base.min_height));
+        let title = title_words
+            .map(|text| prose::title(total, text, book, prose_width, frame.title_kind, pictures))
+            .transpose()?;
+        let title_height = title
+            .as_ref()
+            .map_or(0.0, |t| t.height.max(total.title.base.min_height));
         // `_nested_variables_path`: a nested board's controls are tagged by its own path.
         let variables_path = match header_path {
             HeaderPath::Root => "variables".to_string(),
             HeaderPath::Nested(path) => format!("{path}.variables"),
             HeaderPath::Pathless => String::new(),
         };
-        let heading = title.as_ref().map(|t| variables::Headline { height: title_height, baseline: t.baseline, one_line_width: t.one_line_width });
+        let heading = title.as_ref().map(|t| variables::Headline {
+            height: title_height,
+            baseline: t.baseline,
+            one_line_width: t.one_line_width,
+        });
         // `should_use_title_inline_band`: the controls share the title's row when they fit beside it.
         let mut inline = match &heading {
-            Some(heading) if !controls.list.is_empty() => variables::inline(controls, heading, (content_width - 2.0 * card_padding).max(1.0), card_padding, &variables_path, total, book)?,
+            Some(heading) if !controls.list.is_empty() => variables::inline(
+                controls,
+                heading,
+                (content_width - 2.0 * card_padding).max(1.0),
+                card_padding,
+                &variables_path,
+                total,
+                book,
+            )?,
             _ => None,
         };
         // The inline band holds the title's content, not its `<svg>`, so its markdown rules and the
@@ -414,24 +754,47 @@ impl Header {
         }
         let text = text_words
             .map(|t| {
-                let plan = plan.ok_or_else(|| diag::err_internal("a board's text is planned before it is drawn"))?;
-                prose::text(total, t, book, prose::Slot { width: prose::slot_width(content_width, card_padding), plan }, pictures, trusted_raw, scope)
+                let plan = plan.ok_or_else(|| {
+                    diag::err_internal("a board's text is planned before it is drawn")
+                })?;
+                prose::text(
+                    total,
+                    t,
+                    book,
+                    prose::Slot {
+                        width: prose::slot_width(content_width, card_padding),
+                        plan,
+                    },
+                    pictures,
+                    trusted_raw,
+                    scope,
+                )
             })
             .transpose()?;
         let text_height = text.as_ref().map_or(0.0, |t| t.height);
         let inline_used = inline.is_some();
         // Resolving the title's and the text's images reports first, as production draws them before the controls.
         let mut warnings = [
-            title.as_ref().map(|t| t.diagnostics.clone()).unwrap_or_default(),
-            text.as_ref().map(|t| t.diagnostics.clone()).unwrap_or_default(),
-            inline.as_mut().map(|band| std::mem::take(&mut band.warnings)).unwrap_or_default(),
+            title
+                .as_ref()
+                .map(|t| t.diagnostics.clone())
+                .unwrap_or_default(),
+            text.as_ref()
+                .map(|t| t.diagnostics.clone())
+                .unwrap_or_default(),
+            inline
+                .as_mut()
+                .map(|band| std::mem::take(&mut band.warnings))
+                .unwrap_or_default(),
         ]
         .concat();
         let strip = if controls.list.is_empty() || inline.is_some() {
             None
         } else {
-            let (width, align) = variables::standalone(title_words.is_some(), content_width, card_padding, total);
-            let (strip, height, strip_warnings) = variables::band(controls, width, align, &variables_path, total, book)?;
+            let (width, align) =
+                variables::standalone(title_words.is_some(), content_width, card_padding, total);
+            let (strip, height, strip_warnings) =
+                variables::band(controls, width, align, &variables_path, total, book)?;
             warnings.extend(strip_warnings);
             Some((strip, height))
         };
@@ -440,19 +803,53 @@ impl Header {
         let shift = frame.shift;
         // Text that opens a nested board with no title is its row's title: it moves onto the shared baseline as a title
         // would, and the card is as much taller (`_build_board_content_items`' `text_shift`).
-        let text_shift = if text.is_some() && (title.is_none() || inline_used) { frame.shift.title_dy } else { 0.0 };
-        let stacked_title_height = if inline.is_some() { 0.0 } else if title.is_some() { title_height + shift.body_dy } else { title_height };
+        let text_shift = if text.is_some() && (title.is_none() || inline_used) {
+            frame.shift.title_dy
+        } else {
+            0.0
+        };
+        let stacked_title_height = if inline.is_some() {
+            0.0
+        } else if title.is_some() {
+            title_height + shift.body_dy
+        } else {
+            title_height
+        };
         // The space above the variables band: a nested board's is `style.variables.gap`, the root's its board gap.
-        let variables_gap = if frame.nested { total.variables.gap } else { pitch };
-        let band = prose::content_box(stacked_title_height, inline_height, text_height + text_shift, variables_height, pitch, variables_gap, has_items, frame.opens_with_text, card_padding);
-        let (x, mut y) = (page_padding + card_padding, frame.origin.1 + band.content_top);
+        let variables_gap = if frame.nested {
+            total.variables.gap
+        } else {
+            pitch
+        };
+        let band = prose::content_box(
+            stacked_title_height,
+            inline_height,
+            text_height + text_shift,
+            variables_height,
+            pitch,
+            variables_gap,
+            has_items,
+            frame.opens_with_text,
+            card_padding,
+        );
+        let (x, mut y) = (
+            page_padding + card_padding,
+            frame.origin.1 + band.content_top,
+        );
         let header_start = y;
         // The handle's mark follows a stacked title only: an inline band draws none of its own.
         let line_box = title.as_ref().filter(|_| !inline_used).map(|t| t.line_box);
         // A nested board's title and text are one `header` block: each piece sits at its offset from the
         // block's own origin (`header_piece`).
         let mut pieces: Vec<Node> = Vec::new();
-        let piece = |kind: &str, content: Vec<Node>, at: f64| Node::group(Role::Chrome, Attrs::new().set("data-authored-kind", kind), content).translate(0.0, px(at) - px(header_start));
+        let piece = |kind: &str, content: Vec<Node>, at: f64| {
+            Node::group(
+                Role::Chrome,
+                Attrs::new().set("data-authored-kind", kind),
+                content,
+            )
+            .translate(0.0, px(at) - px(header_start))
+        };
         let mut nodes = Vec::new();
         match (title, inline) {
             (Some(title), Some(inline)) => {
@@ -462,17 +859,45 @@ impl Header {
                 // `extract_svg_inner_content`: the band holds the title's content, not its `<svg>`, so
                 // its markdown rules dedupe against the text's in one scope.
                 let (_, content) = card_svg(vec![title.svg])?;
-                let strip = translated(vec![inline.strip], px(inline.strip_dx), px(inline.strip_dy));
+                let strip =
+                    translated(vec![inline.strip], px(inline.strip_dx), px(inline.strip_dy));
                 // Under a header handle, or with no handle at all, the title carries its bare kind.
-                let bare = || Node::group(Role::Chrome, Attrs::new().set("data-authored-kind", "title"), content.clone()).translate(px(card_padding), px(inline.title_dy));
+                let bare = || {
+                    Node::group(
+                        Role::Chrome,
+                        Attrs::new().set("data-authored-kind", "title"),
+                        content.clone(),
+                    )
+                    .translate(px(card_padding), px(inline.title_dy))
+                };
                 match header_path {
                     // A nested board's header handle covers the band: the band is one piece of the handle,
                     // offset from the content's origin.
-                    HeaderPath::Nested(_) => pieces.extend(translated([vec![bare()], strip].concat(), px(page_padding) - px(x), px(y) - px(header_start))),
-                    HeaderPath::Pathless => nodes.extend(translated([vec![bare()], strip].concat(), px(page_padding), px(y))),
+                    HeaderPath::Nested(_) => pieces.extend(translated(
+                        [vec![bare()], strip].concat(),
+                        px(page_padding) - px(x),
+                        px(y) - px(header_start),
+                    )),
+                    HeaderPath::Pathless => nodes.extend(translated(
+                        [vec![bare()], strip].concat(),
+                        px(page_padding),
+                        px(y),
+                    )),
                     HeaderPath::Root => {
-                        let block = tagged("title", "title", content, (card_padding, inline.title_dy), (inline.title_width, title_height), pad, Some(title.line_box));
-                        nodes.extend(translated([vec![block], strip].concat(), px(page_padding), px(y)));
+                        let block = tagged(
+                            "title",
+                            "title",
+                            content,
+                            (card_padding, inline.title_dy),
+                            (inline.title_width, title_height),
+                            pad,
+                            Some(title.line_box),
+                        );
+                        nodes.extend(translated(
+                            [vec![block], strip].concat(),
+                            px(page_padding),
+                            px(y),
+                        ));
                     }
                 }
                 y += inline.height;
@@ -489,7 +914,15 @@ impl Header {
                 y += title_height + shift.body_dy;
             }
             (Some(title), None) => {
-                let block = tagged("title", "title", vec![title.svg], (x, y), (prose_width, title_height), (card_padding, card_padding, band.content_top), Some(title.line_box));
+                let block = tagged(
+                    "title",
+                    "title",
+                    vec![title.svg],
+                    (x, y),
+                    (prose_width, title_height),
+                    (card_padding, card_padding, band.content_top),
+                    Some(title.line_box),
+                );
                 nodes.push(block);
                 y += title_height;
             }
@@ -498,13 +931,25 @@ impl Header {
         if let Some(text) = text {
             y += text_shift;
             // The band's top inset is claimed once, by whichever block opens it.
-            let top = if title_words.is_some() { 0.0 } else { band.content_top };
+            let top = if title_words.is_some() {
+                0.0
+            } else {
+                band.content_top
+            };
             if matches!(header_path, HeaderPath::Nested(_)) {
                 pieces.push(piece("text", text.nodes, y));
             } else if matches!(header_path, HeaderPath::Pathless) {
                 nodes.extend(translated(text.nodes, px(x), px(y)));
             } else {
-                nodes.push(tagged("text", "text", text.nodes, (x, y), (prose_width, text_height), (card_padding, card_padding, top), None));
+                nodes.push(tagged(
+                    "text",
+                    "text",
+                    text.nodes,
+                    (x, y),
+                    (prose_width, text_height),
+                    (card_padding, card_padding, top),
+                    None,
+                ));
             }
             y += text_height;
         }
@@ -512,8 +957,25 @@ impl Header {
             // A combined header opening with a title is seated the way the standalone title is, and ends
             // where the header ends: the title's trailing margin is the rhythm to the text under it.
             let height = y - header_start;
-            let mark = line_box.map(|(top, line_height)| (top, if text_words.is_some() { height - top } else { line_height }));
-            nodes.push(tagged(path, "header", pieces, (x, header_start), (prose_width, height), (card_padding, card_padding, band.content_top), mark));
+            let mark = line_box.map(|(top, line_height)| {
+                (
+                    top,
+                    if text_words.is_some() {
+                        height - top
+                    } else {
+                        line_height
+                    },
+                )
+            });
+            nodes.push(tagged(
+                path,
+                "header",
+                pieces,
+                (x, header_start),
+                (prose_width, height),
+                (card_padding, card_padding, band.content_top),
+                mark,
+            ));
         }
         if let Some((strip, _)) = strip {
             // Title or text above it: one gap (`compute_board_content_box`).
@@ -522,7 +984,13 @@ impl Header {
             }
             nodes.extend(translated(vec![strip], px(x), px(y)));
         }
-        Ok(Header { nodes, non_layout_height: band.non_layout_height, gap_before_layout: band.gap_before_layout, inline: inline_used, warnings })
+        Ok(Header {
+            nodes,
+            non_layout_height: band.non_layout_height,
+            gap_before_layout: band.gap_before_layout,
+            inline: inline_used,
+            warnings,
+        })
     }
 }
 
@@ -549,6 +1017,8 @@ struct Composer<'a, F> {
     placements: RefCell<BTreeMap<String, usize>>,
     /// The narrowest width each map placed more than once has drawn at so far, whose warnings speak for it.
     claims: RefCell<BTreeMap<String, f64>>,
+    /// A bar's plot-height estimate at its narrowest placement so far (a later placement at the same width replaces an earlier one's), with that width.
+    plot_heights: RefCell<BTreeMap<String, (f64, layout::plot::plot_height::Facts)>>,
     prose: &'a ProsePlans,
     /// The markdown rules written so far into the `<svg>` being composed.
     scope: RefCell<mdsvg::StyleScope>,
@@ -563,28 +1033,90 @@ pub(crate) fn board<F: EngineFacts>(
     pictures: prose::Pictures<'_>,
     facts: &F,
     book: &FontBook,
-) -> Result<(Vec<Node>, Vec<Diagnostic>, BTreeMap<ItemId, f64>), Diagnostic> {
+) -> Result<
+    (
+        Vec<Node>,
+        Vec<Diagnostic>,
+        BTreeMap<ItemId, f64>,
+        Vec<(String, layout::plot::plot_height::Facts)>,
+    ),
+    Diagnostic,
+> {
     let style = facts.style(&board.body)?;
     let body = &board.body;
     let total = total_style(body)?;
     let page_padding = board_geometry(style)?.frame_margin;
     let background = leaf(style.background.as_ref(), "style.background")?.as_str();
     let root_canvas = contrast::composite_over_canvas(background, None);
-    let composer = Composer { bound, slots, facts, book, run, pictures, warnings: RefCell::new(Vec::new()), canvas: RefCell::new(root_canvas.clone()), pie_heights: RefCell::new(BTreeMap::new()), first_pies: RefCell::new(BTreeMap::new()), placements: RefCell::new(BTreeMap::new()), claims: RefCell::new(BTreeMap::new()), prose: &laid.prose, scope: RefCell::default() };
+    let composer = Composer {
+        bound,
+        slots,
+        facts,
+        book,
+        run,
+        pictures,
+        warnings: RefCell::new(Vec::new()),
+        canvas: RefCell::new(root_canvas.clone()),
+        pie_heights: RefCell::new(BTreeMap::new()),
+        first_pies: RefCell::new(BTreeMap::new()),
+        placements: RefCell::new(BTreeMap::new()),
+        claims: RefCell::new(BTreeMap::new()),
+        plot_heights: RefCell::new(BTreeMap::new()),
+        prose: &laid.prose,
+        scope: RefCell::default(),
+    };
     let content_width = (laid.width - 2.0 * page_padding).max(0.0);
     let controls = bind::variables::controls(body, run, total, slots.styles)?;
     // Production keeps the items it hides in the root's layout, which then draws as an empty rectangle
     // with the gap before it: a layout "has items" when it authors any, hidden ones included.
     let has_items = crate::slot::authored_items(body);
-    let frame = HeaderFrame { origin: (page_padding, page_padding), pitch: laid.root.pitch, has_items, opens_with_text: layout::board::assemble::opens_with_text(body, &ItemId::root(), bound.drawn()), title_kind: slots.title_kind(&ItemId::root(), true)?, shift: TitleShift::default(), header_path: HeaderPath::Root, nested: false };
-    let words = Words { title: title_text(body), text: prose::board_text(body), total, trusted_raw: prose::trusts_raw_html(body) };
-    let header = Header::of(&words, &frame, book, &controls, content_width, laid.prose.get(&ItemId::root()), pictures, &mut composer.scope.borrow_mut())?;
+    let frame = HeaderFrame {
+        origin: (page_padding, page_padding),
+        pitch: laid.root.pitch,
+        has_items,
+        opens_with_text: layout::board::assemble::opens_with_text(
+            body,
+            &ItemId::root(),
+            bound.drawn(),
+        ),
+        title_kind: slots.title_kind(&ItemId::root(), true)?,
+        shift: TitleShift::default(),
+        header_path: HeaderPath::Root,
+        nested: false,
+    };
+    let words = Words {
+        title: title_text(body),
+        text: prose::board_text(body),
+        total,
+        trusted_raw: prose::trusts_raw_html(body),
+    };
+    let header = Header::of(
+        &words,
+        &frame,
+        book,
+        &controls,
+        content_width,
+        laid.prose.get(&ItemId::root()),
+        pictures,
+        &mut composer.scope.borrow_mut(),
+    )?;
     if let Some(ink) = slots.styles.board_inks.get(&ItemId::root()) {
-        composer.warnings.borrow_mut().extend(contrast::check_ink_contrast(ink, root_canvas.as_deref())?);
+        composer
+            .warnings
+            .borrow_mut()
+            .extend(contrast::check_ink_contrast(ink, root_canvas.as_deref())?);
     }
     composer.warnings.borrow_mut().extend(header.warnings);
     if let Some(text) = words.text.filter(|text| !text.is_empty()) {
-        composer.warnings.borrow_mut().extend(contrast::check_markdown_contrast(text, total, root_canvas.as_deref(), Some("text"))?);
+        composer
+            .warnings
+            .borrow_mut()
+            .extend(contrast::check_markdown_contrast(
+                text,
+                total,
+                root_canvas.as_deref(),
+                Some("text"),
+            )?);
     }
     let (items, layout_height) = composer.layout(&laid.root)?;
     let actual_height = header.non_layout_height + header.gap_before_layout + layout_height;
@@ -593,14 +1125,29 @@ pub(crate) fn board<F: EngineFacts>(
     if has_items {
         let layout_bg = Node::new(
             Role::Chrome,
-            Attrs::new().set("fill", background).set_if(run.env.page_runtime, "data-dbt-flow-bg", ""),
-            Shape::Rect { x: 0.0, y: 0.0, w: content_width, h: layout_height, rx: 4.0 },
+            Attrs::new().set("fill", background).set_if(
+                run.env.page_runtime,
+                "data-dbt-flow-bg",
+                "",
+            ),
+            Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: content_width,
+                h: layout_height,
+                rx: 4.0,
+            },
         );
-        layout.extend(translated([vec![layout_bg], items].concat(), px(page_padding), px(page_padding + header.non_layout_height + header.gap_before_layout)));
+        layout.extend(translated(
+            [vec![layout_bg], items].concat(),
+            px(page_padding),
+            px(page_padding + header.non_layout_height + header.gap_before_layout),
+        ));
     }
     let total_width = laid.width.max(content_width + 2.0 * page_padding);
     let stamp = bands::stamp_text(total, run.env.data_as_of.unwrap_or(run.env.rendered_at))?;
-    let total_height = laid.height.max(actual_height + 2.0 * page_padding) + bands::footer_height(total, book, total_width, &stamp)?;
+    let total_height = laid.height.max(actual_height + 2.0 * page_padding)
+        + bands::footer_height(total, book, total_width, &stamp)?;
     let chrome = facts.chrome();
     let mut children = vec![frame::defs(facts.stylesheet(), chrome.grid)];
     let page_fill = if chrome.grid {
@@ -615,8 +1162,16 @@ pub(crate) fn board<F: EngineFacts>(
     if let Some(fill) = page_fill {
         children.push(Node::new(
             Role::Chrome,
-            Attrs::new().set("fill", fill).set_if(run.env.page_runtime, "data-dbt-flow-bg", ""),
-            Shape::Rect { x: 0.0, y: 0.0, w: total_width, h: total_height, rx: 0.0 },
+            Attrs::new()
+                .set("fill", fill)
+                .set_if(run.env.page_runtime, "data-dbt-flow-bg", ""),
+            Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: total_width,
+                h: total_height,
+                rx: 0.0,
+            },
         ));
     }
     children.extend(layout);
@@ -625,16 +1180,37 @@ pub(crate) fn board<F: EngineFacts>(
         const MARGIN_INSET: f64 = 16.0;
         let (left, right) = (page_padding, total_width - page_padding);
         for x in [left, left + MARGIN_INSET, right, right - MARGIN_INSET] {
-            children.push(Node::line(Role::Chrome, (x, 0.0), (x, total_height), Attrs::new().set("stroke", "rgba(219, 112, 147, 0.45)").set("stroke-width", "1")));
+            children.push(Node::line(
+                Role::Chrome,
+                (x, 0.0),
+                (x, total_height),
+                Attrs::new()
+                    .set("stroke", "rgba(219, 112, 147, 0.45)")
+                    .set("stroke-width", "1"),
+            ));
         }
     }
     // `{layout}\n\n{timestamp}\n{footer}\n`: the row closes the root.
-    let row = bands::draw(total, book, Page { width: total_width, height: total_height }, &stamp)?;
+    let row = bands::draw(
+        total,
+        book,
+        Page {
+            width: total_width,
+            height: total_height,
+        },
+        &stamp,
+    )?;
     let newline = || Node::chars(Chars::new("\n", Escape::Attr));
     children.push(Node::chars(Chars::new("\n\n", Escape::Attr)));
     // On a live page the footer, and a timestamp that is not at the top, ride the bottom edge down.
     let live = run.env.page_runtime;
-    let follow = |nodes: Vec<Node>| Node::group(Role::Chrome, Attrs::new().set("data-dbt-flow-follow", ""), nodes);
+    let follow = |nodes: Vec<Node>| {
+        Node::group(
+            Role::Chrome,
+            Attrs::new().set("data-dbt-flow-follow", ""),
+            nodes,
+        )
+    };
     if !live {
         children.extend(row.timestamp);
         children.push(newline());
@@ -644,21 +1220,58 @@ pub(crate) fn board<F: EngineFacts>(
         children.push(newline());
         children.push(follow(row.footer));
     } else {
-        let tail = [row.timestamp.into_iter().collect(), vec![newline()], row.footer].concat();
+        let tail = [
+            row.timestamp.into_iter().collect(),
+            vec![newline()],
+            row.footer,
+        ]
+        .concat();
         children.push(follow(tail));
     }
     children.push(newline());
     let page_title = title_text(body).unwrap_or("dbt Charts");
-    let attrs = frame::root_attrs(style, total.font.family.as_str(), page_title, &run.env.rendered_at, run.env.page_runtime)?;
-    let svg = Node::new(Role::Chrome, attrs, Shape::Svg { extent: Extent { width: total_width, height: total_height }, children });
-    Ok((vec![svg], contrast::without_repeated_inks(composer.warnings.into_inner()), composer.pie_heights.into_inner()))
+    let attrs = frame::root_attrs(
+        style,
+        total.font.family.as_str(),
+        page_title,
+        &run.env.rendered_at,
+        run.env.page_runtime,
+    )?;
+    let svg = Node::new(
+        Role::Chrome,
+        attrs,
+        Shape::Svg {
+            extent: Extent {
+                width: total_width,
+                height: total_height,
+            },
+            children,
+        },
+    );
+    let plot_heights = composer
+        .plot_heights
+        .into_inner()
+        .into_iter()
+        .map(|(id, (_, facts))| (id, facts))
+        .collect();
+    Ok((
+        vec![svg],
+        contrast::without_repeated_inks(composer.warnings.into_inner()),
+        composer.pie_heights.into_inner(),
+        plot_heights,
+    ))
 }
 
 impl<'a, F: EngineFacts> Composer<'a, F> {
     /// `render_rows_layout`, `render_cols_layout` and `render_grid_layout`: the items placed, and the
     /// height they actually drew.
     fn layout(&self, board: &LaidBoard) -> Result<(Vec<Node>, f64), Diagnostic> {
-        if let Kind::Tabs { pane_offset, pane_top, rail } = board.kind {
+        if let Kind::Tabs {
+            pane_offset,
+            pane_top,
+            rail,
+        } = board.kind
+        {
             return self.tabs(board, (pane_offset, pane_top), rail);
         }
         let mut nodes = Vec::new();
@@ -677,20 +1290,39 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             match board.kind {
                 // The next item stacks by what this one drew (`render_rows_layout`), whatever its cell was.
                 Kind::Rows => {
-                    nodes.extend(translated_flowing(content, 0.0, px(y), self.flow(px(y), height)));
+                    nodes.extend(translated_flowing(
+                        content,
+                        0.0,
+                        px(y),
+                        self.flow(px(y), height),
+                    ));
                     drawn = y + height;
                     y += height + board.pitch;
                 }
                 // The row is the tallest drawn cell.
                 Kind::Cols => {
-                    nodes.extend(translated_flowing(content, px(x_box), 0.0, self.flow(0.0, height)));
+                    nodes.extend(translated_flowing(
+                        content,
+                        px(x_box),
+                        0.0,
+                        self.flow(0.0, height),
+                    ));
                     drawn = drawn.max(height);
                 }
                 Kind::Grid { .. } => {
-                    nodes.extend(translated_flowing(content, px(x_box), px(y_box), self.flow(px(y_box), height)));
+                    nodes.extend(translated_flowing(
+                        content,
+                        px(x_box),
+                        px(y_box),
+                        self.flow(px(y_box), height),
+                    ));
                     drawn = drawn.max(y_box + height);
                 }
-                Kind::Tabs { .. } => return Err(diag::err_internal("a tabs layout composes through `tabs`".to_string())),
+                Kind::Tabs { .. } => {
+                    return Err(diag::err_internal(
+                        "a tabs layout composes through `tabs`".to_string(),
+                    ))
+                }
             }
         }
         Ok((nodes, drawn))
@@ -711,7 +1343,13 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 return;
             }
             claims.insert(id.to_string(), width);
-            self.warnings.borrow_mut().retain(|warning| warning.params.get("chart_id").and_then(serde_json::Value::as_str) != Some(id));
+            self.warnings.borrow_mut().retain(|warning| {
+                warning
+                    .params
+                    .get("chart_id")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(id)
+            });
         }
         self.warnings.borrow_mut().extend(warnings);
     }
@@ -721,13 +1359,24 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
     /// painted placement that overflows writes it (`pie_total_overflow`, never reset), since the hole depends on the slot's height as
     /// well as its width; every other warning a pie card raises is its placement's.
     fn pie_warnings(&self, id: &str, width: f64, warnings: Vec<Diagnostic>) {
-        let is_chart = |warning: &Diagnostic| warning.params.get("chart_id").and_then(serde_json::Value::as_str) == Some(id);
-        let (truncations, others): (Vec<_>, Vec<_>) = warnings.into_iter().partition(|warning| warning.code == diagnostic::codes::WARN_CHART_TITLE_TRUNCATED.id);
+        let is_chart = |warning: &Diagnostic| {
+            warning
+                .params
+                .get("chart_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(id)
+        };
+        let (truncations, others): (Vec<_>, Vec<_>) = warnings
+            .into_iter()
+            .partition(|warning| warning.code == diagnostic::codes::WARN_CHART_TITLE_TRUNCATED.id);
         if self.slots.placements_of(id) > 1 {
             let mut claims = self.claims.borrow_mut();
             if !claims.get(id).is_some_and(|narrowest| width > *narrowest) {
                 claims.insert(id.to_string(), width);
-                self.warnings.borrow_mut().retain(|warning| !(is_chart(warning) && warning.code == diagnostic::codes::WARN_CHART_TITLE_TRUNCATED.id));
+                self.warnings.borrow_mut().retain(|warning| {
+                    !(is_chart(warning)
+                        && warning.code == diagnostic::codes::WARN_CHART_TITLE_TRUNCATED.id)
+                });
                 self.warnings.borrow_mut().extend(truncations);
             }
         } else {
@@ -755,7 +1404,9 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             *drawn - 1
         };
         if let Some((ink, canvas)) = &slot.ink_check {
-            self.warnings.borrow_mut().extend(contrast::check_ink_contrast(ink, Some(canvas))?);
+            self.warnings
+                .borrow_mut()
+                .extend(contrast::check_ink_contrast(ink, Some(canvas))?);
         }
         let style = self.facts.style(slot.body)?;
         let drawn = self.bound.charts().get(&placed.item);
@@ -763,10 +1414,18 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // A plot that binds as a tiny card draws it raises production's error on a card above the tiny tier.
         let wide_failure;
         let body = match body {
-            Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) if layout::plot::legend::wide_error(plane, placed.width).is_some() => {
-                let diagnostic = layout::plot::legend::wide_error(plane, placed.width).cloned().ok_or_else(|| diag::err_internal("a wide error is read twice"))?;
+            Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane))))
+                if layout::plot::legend::wide_error(plane, placed.width).is_some() =>
+            {
+                let diagnostic = layout::plot::legend::wide_error(plane, placed.width)
+                    .cloned()
+                    .ok_or_else(|| diag::err_internal("a wide error is read twice"))?;
                 self.warnings.borrow_mut().push(diagnostic.clone());
-                wide_failure = Err(bound::Failure { chart: placed.chart.clone(), diagnostic });
+                wide_failure = Err(bound::Failure {
+                    chart: placed.chart.clone(),
+                    diagnostic,
+ table: None,
+                });
                 Some(&wide_failure)
             }
             other => other,
@@ -774,142 +1433,503 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // A live table placed on a board opens rows in place, and its card grows with them.
         let grows = self.run.env.page_runtime && matches!(body, Some(Ok(Family::Table(_))));
         // A family's own plan or draw that refuses is this chart's refusal; the error card's is the board's.
-        let card = || -> Result<(&str, String, f64, Vec<Node>), Diagnostic> { Ok(match body {
-            Some(Err(failure)) => {
-                // The legend's width fallback is decided at resolve, so a chart that fails at render still reports it.
-                if let Some((authored, asked_endpoints)) = self.bound.held_legend(&placed.item) {
-                    self.warnings.borrow_mut().extend(layout::plot::legend::width_fallback_of(authored, *asked_endpoints, placed.width, id));
+        let card = || -> Result<(&str, String, f64, Vec<Node>), Diagnostic> {
+            Ok(match body {
+                Some(Err(failure)) => {
+                    // The legend's width fallback is decided at resolve, so a chart that fails at render still reports it.
+                    if let Some((authored, asked_endpoints)) = self.bound.held_legend(&placed.item)
+                    {
+                        self.warnings
+                            .borrow_mut()
+                            .extend(layout::plot::legend::width_fallback_of(
+                                authored,
+                                *asked_endpoints,
+                                placed.width,
+                                id,
+                            ));
+                    }
+                    let card = crate::slot::error_card(
+                        self.facts,
+                        slot,
+                        failure,
+                        placed.width,
+                        placed.shift,
+                        self.slots.root_style()?,
+                        self.book,
+                    )?;
+                    let (extent, children) = card_svg(
+                        laid(
+                            &card,
+                            CardBox {
+                                width: placed.width,
+                                height: Some(placed.height),
+                            },
+                            None,
+                            self.book,
+                        )?
+                        .nodes,
+                    )?;
+                    let children = unpadded(placed.width, extent.height, children);
+                    (
+                        "dbt-chart dbt-chart-callout",
+                        id.to_string(),
+                        extent.height,
+                        children,
+                    )
                 }
-                let card = crate::slot::error_card(self.facts, slot, failure, placed.width, placed.shift, self.slots.root_style()?, self.book)?;
-                let (extent, children) = card_svg(laid(&card, CardBox { width: placed.width, height: Some(placed.height) }, None, self.book)?.nodes)?;
-                let children = unpadded(placed.width, extent.height, children);
-                ("dbt-chart dbt-chart-callout", id.to_string(), extent.height, children)
-            }
-            Some(Ok(Family::Kpi(kpi))) => {
-                let chart_style = &slot.placed.charts.kpi;
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
-                // A KPI draws at its own height wherever its cell stands: production gives the host no height for it (`chart/session.py`), so a taller slot,
-                // a `cols` row beside a taller chart or table included, leaves room below the card (#14879).
-                let inner_width = (placed.width - pad.0 - pad.1).max(0.0);
-                let (extent, content, warnings) = kpi_card(slot.placed, kpi, id, pad, CardBox { width: inner_width, height: None }, self.book)?;
-                self.warnings.borrow_mut().extend(warnings);
-                let children = padded(extent, content, pad, false);
-                // The wrapper names the chart by its authored label, not the one the slot's case transform drew.
-                let authored = kpi.title.clone();
-                let title = authored.unwrap_or_else(|| id.to_string());
-                ("dbt-chart", title, extent.height + px(pad.2) + px(pad.3), children)
-            }
-            Some(Ok(Family::Table(bound_table))) => {
-                let table_style = slot.table_style();
-                let chart_style = &*table_style;
-                let faces = TableFaces::of(chart_style, slot.placed, slot.title, slot.subtitle, slot.tier()?, &bound_table.pins)?;
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
-                let card = TableCard { table: bound_table, style: chart_style, faces: &faces, cell: Some(TableCell { id, placement, padding: pad }) };
-                let inner = Constraints { band: Some(placed.shift), ..Constraints::natural((placed.width - pad.0 - pad.1).max(0.0)) };
-                // A cell shorter than the table can draw is a request: the table draws at its own least height.
-                let least = card.layout(&inner, self.book)?.min_height;
-                let planned = card.layout(&Constraints { height: Height::Fill((placed.height - px(pad.2) - px(pad.3)).max(least)), ..inner }, self.book)?;
-                self.warnings.borrow_mut().extend(planned.diagnostics);
-                let (extent, content) = card_svg(planned.nodes)?;
-                let children = padded(extent, content, pad, grows);
-                ("dbt-chart", slot.title.map_or_else(|| id.to_string(), str::to_string), extent.height + px(pad.2) + px(pad.3), children)
-            }
-            Some(Ok(Family::Pie(bound_pie))) => {
-                let first = self.first_pies.borrow_mut().entry((id.to_string(), placed.width.to_bits())).or_insert_with(|| placed.item.clone()).clone();
-                let first_slot = self.slots.get(&first)?;
-                let heights = crate::slot::Heights::of_patch(self.facts.style(first_slot.body)?)?;
-                let sized = crate::slot::ChartSite { placement, ..first_slot.site()? };
-                let (height, svg, inner, warnings) = pie_card(&crate::slot::ChartSite { placement, ..slot.site()? }, &sized, &heights, bound_pie, CardBox { width: placed.width, height: Some(placed.height) }, placed.stretch > STRETCH_NOISE, placed.shift, self.book)?;
-                self.pie_warnings(id, placed.width, warnings);
-                self.pie_heights.borrow_mut().insert(placed.item.clone(), height);
-                let selection = |class: &str, rect: (f64, f64, f64, f64)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent"));
-                let children = vec![selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))), selection("dbt-box-inner", inner), svg];
-                ("dbt-chart", bound_pie.title.clone().unwrap_or_else(|| id.to_string()), height, children)
-            }
-            Some(Ok(Family::Geoshape(geo))) => {
-                let (height, svg, inner, warnings) = geoshape_card(&crate::slot::ChartSite { placement, ..slot.site()? }, &crate::slot::Heights::of_patch(style)?, geo, CardBox { width: placed.width, height: Some(placed.height) }, placed.shift, self.book)?;
-                self.claim(id, placed.width, warnings);
-                let selection = |class: &str, rect: (f64, f64, f64, f64)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent"));
-                let children = vec![selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))), selection("dbt-box-inner", inner), svg];
-                ("dbt-chart", geo.title.clone().unwrap_or_else(|| id.to_string()), height, children)
-            }
-            Some(Ok(Family::PointMap(map))) => {
-                let (height, svg, inner, warnings) = point_map_card(&crate::slot::ChartSite { placement, ..slot.site()? }, &crate::slot::Heights::of_patch(style)?, map, CardBox { width: placed.width, height: Some(placed.height) }, placed.shift, self.book)?;
-                self.claim(id, placed.width, warnings);
-                let selection = |class: &str, rect: (f64, f64, f64, f64)| Node::rect(Role::Chrome, rect, Attrs::new().set("class", class).set("fill", "transparent"));
-                let children = vec![selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))), selection("dbt-box-inner", inner), svg];
-                ("dbt-chart", map.title.clone().unwrap_or_else(|| id.to_string()), height, children)
-            }
-            Some(Ok(Family::SparkBar(bound_spark))) => {
-                let chart_style = &slot.placed.charts.spark_bar;
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
-                let inner = ((placed.width - pad.0 - pad.1).max(0.0), Some((placed.height - px(pad.2) - px(pad.3)).max(0.0)));
-                let heading = spark_bar::Heading::of(bound_spark.title.as_deref(), bound_spark.subtitle.as_deref(), slot.placed, placed.width)?;
-                let (extent, content, warnings) = spark_bar_card(slot.placed, bound_spark, &heading, id, CardBox { width: inner.0, height: inner.1 }, placed.shift, self.book)?;
-                self.warnings.borrow_mut().extend(warnings);
-                // The selection boxes are the slot's (`padded_authoring_content`), though a card floored at
-                // `min_width` draws wider than the slot leaves it.
-                let boxed = Extent { width: inner.0, height: extent.height };
-                ("dbt-chart", bound_spark.title.clone().unwrap_or_else(|| id.to_string()), extent.height + px(pad.2) + px(pad.3), padded(boxed, content, pad, false))
-            }
-            Some(Ok(Family::Callout(callout))) => {
-                // A callout paints its own border and background, and takes neither the card padding
-                // nor the chart's own (`_uses_svg_family_layout_padding`): its card fills the wrapper.
-                let (extent, content, warnings) = callout_card(slot.placed, slot.body, callout, id, &self.run.images, Some(&self.scope), CardBox { width: placed.width, height: Some(placed.height) }, self.book)?;
-                self.warnings.borrow_mut().extend(warnings);
-                let title = callout.title.clone().unwrap_or_else(|| id.to_string());
-                ("dbt-chart dbt-chart-callout", title, extent.height, unpadded(placed.width, extent.height, content))
-            }
-            Some(Ok(Family::Custom(custom))) => {
-                let heights = crate::slot::Heights::of_patch(style)?;
-                let inputs = crate::custom_card::Inputs::of(slot.placed, bind::derived::scoped_ink(slot.placed, self.slots.styles.scope_at(&placed.item)?), id, placement, slot.tier()?, heights.card_padding)?;
-                let variables = crate::custom_card::context_variables(self.run)?;
-                let run = inputs.run(&variables, self.run.env.link_context.as_ref(), self.run.env.template_left());
-                let card = custom::family::CustomCard { custom, title: slot.title, subtitle: slot.subtitle, style: &inputs.style, run: &run, natural_height: placed.height - placed.shift.body_dy };
-                // The template draws once, at the cell's height: the card has no natural pass to decide.
-                let height = placed.height.max(card.min_height(placed.width, placed.shift, self.book)?);
-                let planned = card.draw(&Constraints { height: Height::Fill(height), band: Some(placed.shift), ..Constraints::natural(placed.width) }, self.book).map_err(|error| crate::custom_card::failed(&placed.item, error))?;
-                let used = print::print(&planned.nodes).len() as u64;
-                if !self.run.env.charge(used as usize) {
-                    // `draw_down_template_output`: the framed SVG crossed the ceiling, which is that chart's `ERR-CUSTOM-RENDER`.
-                    let env = &self.run.env;
-                    let emitted = env.template_spent.load(std::sync::atomic::Ordering::Relaxed);
-                    let reason = format!("template output exceeded {} bytes (emitted {emitted} bytes before stopping)", env.template_output_bytes);
-                    return Err(crate::slot::scoped(&placed.item, diag::err_custom_render(id, reason)));
+                Some(Ok(Family::Kpi(kpi))) => {
+                    let chart_style = &slot.placed.charts.kpi;
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
+                    // A KPI draws at its own height wherever its cell stands: production gives the host no height for it (`chart/session.py`), so a taller slot,
+                    // a `cols` row beside a taller chart or table included, leaves room below the card (#14879).
+                    let inner_width = (placed.width - pad.0 - pad.1).max(0.0);
+                    let (extent, content, warnings) = kpi_card(
+                        slot.placed,
+                        kpi,
+                        id,
+                        slot.row_labeled,
+                        pad,
+                        CardBox {
+                            width: inner_width,
+                            height: None,
+                        },
+                        self.book,
+                    )?;
+                    self.warnings.borrow_mut().extend(warnings);
+                    let children = padded(extent, content, pad, false);
+                    // The wrapper names the chart by its authored label, not the one the slot's case transform drew.
+                    let authored = kpi.title.clone();
+                    let title = authored.unwrap_or_else(|| id.to_string());
+                    (
+                        "dbt-chart",
+                        title,
+                        extent.height + px(pad.2) + px(pad.3),
+                        children,
+                    )
                 }
-                self.warnings.borrow_mut().extend(planned.diagnostics);
-                let (extent, content) = card_svg(planned.nodes)?;
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                ("dbt-chart", slot.title.map_or_else(|| id.to_string(), str::to_string), extent.height, [selection_boxes((placed.width, extent.height), &slot.placed.charts.padding, card_padding), content].concat())
-            }
-            Some(Ok(Family::Cartesian(cartesian))) => {
-                let drawn = drawn.ok_or_else(|| diag::err_internal(format!("chart {id} is not bound")))?;
-                let frame = drawn.frame.as_ref().ok_or_else(|| diag::err_internal("a plot carries its frame"))?;
-                // A chart over no rows draws no plot, whose layout would have reported the legend's width fallback.
-                if let (bound::Cartesian::NoData { .. }, Some((authored, asked_endpoints))) = (cartesian, self.bound.held_legend(&placed.item)) {
-                    self.warnings.borrow_mut().extend(layout::plot::legend::width_fallback_of(authored, *asked_endpoints, placed.width, id));
+                Some(Ok(Family::Table(bound_table))) => {
+                    let chart_style = &slot.placed.charts.table;
+                    let faces = TableFaces::of(
+                        chart_style,
+                        slot.placed,
+                        slot.title,
+                        slot.subtitle,
+                        slot.tier()?,
+                        &bound_table.pins,
+                    )?;
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
+                    let card = TableCard {
+                        table: bound_table,
+                        style: chart_style,
+                        faces: &faces,
+                        cell: Some(TableCell {
+                            id,
+                            placement,
+                            padding: pad,
+                        }),
+                    };
+                    let inner = Constraints {
+                        band: Some(placed.shift),
+                        ..Constraints::natural((placed.width - pad.0 - pad.1).max(0.0))
+                    };
+                    // A cell shorter than the table can draw is a request: the table draws at its own least height.
+                    let least = card.layout(&inner, self.book)?.min_height;
+                    let planned = card.layout(
+                        &Constraints {
+                            height: Height::Fill(
+                                (placed.height - px(pad.2) - px(pad.3)).max(least),
+                            ),
+                            ..inner
+                        },
+                        self.book,
+                    )?;
+                    self.warnings.borrow_mut().extend(planned.diagnostics);
+                    let (extent, content) = card_svg(planned.nodes)?;
+                    let children = padded(extent, content, pad, grows);
+                    (
+                        "dbt-chart",
+                        slot.title.map_or_else(|| id.to_string(), str::to_string),
+                        extent.height + px(pad.2) + px(pad.3),
+                        children,
+                    )
                 }
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                let cell = Size { width: placed.width, height: placed.height };
-                let (drawn_height, nodes, warnings) = plot::draw_plot(drawn, (id, placement), cell, placed.shift, self.book, &self.slots.draws, slot.placed, card_padding, placed.in_cols, slot.tier()?)?;
-                self.warnings.borrow_mut().extend(warnings);
-                ("dbt-chart", drawn.title.clone().unwrap_or_else(|| id.to_string()), drawn_height, [selection_boxes((placed.width, drawn_height), &frame.padding, card_padding), marks_root(nodes)].concat())
+                Some(Ok(Family::Pie(bound_pie))) => {
+                    let first = self
+                        .first_pies
+                        .borrow_mut()
+                        .entry((id.to_string(), placed.width.to_bits()))
+                        .or_insert_with(|| placed.item.clone())
+                        .clone();
+                    let first_slot = self.slots.get(&first)?;
+                    let heights =
+                        crate::slot::Heights::of_patch(self.facts.style(first_slot.body)?)?;
+                    let sized = crate::slot::ChartSite {
+                        placement,
+                        ..first_slot.site()?
+                    };
+                    let (height, svg, inner, warnings) = pie_card(
+                        &crate::slot::ChartSite {
+                            placement,
+                            ..slot.site()?
+                        },
+                        &sized,
+                        &heights,
+                        bound_pie,
+                        CardBox {
+                            width: placed.width,
+                            height: Some(placed.height),
+                        },
+                        placed.stretch > STRETCH_NOISE,
+                        placed.shift,
+                        self.book,
+                    )?;
+                    self.pie_warnings(id, placed.width, warnings);
+                    self.pie_heights
+                        .borrow_mut()
+                        .insert(placed.item.clone(), height);
+                    let selection = |class: &str, rect: (f64, f64, f64, f64)| {
+                        Node::rect(
+                            Role::Chrome,
+                            rect,
+                            Attrs::new().set("class", class).set("fill", "transparent"),
+                        )
+                    };
+                    let children = vec![
+                        selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))),
+                        selection("dbt-box-inner", inner),
+                        svg,
+                    ];
+                    (
+                        "dbt-chart",
+                        bound_pie.title.clone().unwrap_or_else(|| id.to_string()),
+                        height,
+                        children,
+                    )
+                }
+                Some(Ok(Family::Geoshape(geo))) => {
+                    let (height, svg, inner, warnings) = geoshape_card(
+                        &crate::slot::ChartSite {
+                            placement,
+                            ..slot.site()?
+                        },
+                        &crate::slot::Heights::of_patch(style)?,
+                        geo,
+                        CardBox {
+                            width: placed.width,
+                            height: Some(placed.height),
+                        },
+                        placed.shift,
+                        self.book,
+                    )?;
+                    self.claim(id, placed.width, warnings);
+                    let selection = |class: &str, rect: (f64, f64, f64, f64)| {
+                        Node::rect(
+                            Role::Chrome,
+                            rect,
+                            Attrs::new().set("class", class).set("fill", "transparent"),
+                        )
+                    };
+                    let children = vec![
+                        selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))),
+                        selection("dbt-box-inner", inner),
+                        svg,
+                    ];
+                    (
+                        "dbt-chart",
+                        geo.title.clone().unwrap_or_else(|| id.to_string()),
+                        height,
+                        children,
+                    )
+                }
+                Some(Ok(Family::PointMap(map))) => {
+                    let (height, svg, inner, warnings) = point_map_card(
+                        &crate::slot::ChartSite {
+                            placement,
+                            ..slot.site()?
+                        },
+                        &crate::slot::Heights::of_patch(style)?,
+                        map,
+                        CardBox {
+                            width: placed.width,
+                            height: Some(placed.height),
+                        },
+                        placed.shift,
+                        self.book,
+                    )?;
+                    self.claim(id, placed.width, warnings);
+                    let selection = |class: &str, rect: (f64, f64, f64, f64)| {
+                        Node::rect(
+                            Role::Chrome,
+                            rect,
+                            Attrs::new().set("class", class).set("fill", "transparent"),
+                        )
+                    };
+                    let children = vec![
+                        selection("dbt-box-outer", (0.0, 0.0, px(placed.width), px(height))),
+                        selection("dbt-box-inner", inner),
+                        svg,
+                    ];
+                    (
+                        "dbt-chart",
+                        map.title.clone().unwrap_or_else(|| id.to_string()),
+                        height,
+                        children,
+                    )
+                }
+                Some(Ok(Family::SparkBar(bound_spark))) => {
+                    let chart_style = &slot.placed.charts.spark_bar;
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
+                    let inner = (
+                        (placed.width - pad.0 - pad.1).max(0.0),
+                        Some((placed.height - px(pad.2) - px(pad.3)).max(0.0)),
+                    );
+                    let heading = spark_bar::Heading::of(
+                        bound_spark.title.as_deref(),
+                        bound_spark.subtitle.as_deref(),
+                        slot.placed,
+                        placed.width,
+                    )?;
+                    let (extent, content, warnings) = spark_bar_card(
+                        slot.placed,
+                        bound_spark,
+                        &heading,
+                        id,
+                        CardBox {
+                            width: inner.0,
+                            height: inner.1,
+                        },
+                        placed.shift,
+                        self.book,
+                    )?;
+                    self.warnings.borrow_mut().extend(warnings);
+                    // The selection boxes are the slot's (`padded_authoring_content`), though a card floored at
+                    // `min_width` draws wider than the slot leaves it.
+                    let boxed = Extent {
+                        width: inner.0,
+                        height: extent.height,
+                    };
+                    (
+                        "dbt-chart",
+                        bound_spark.title.clone().unwrap_or_else(|| id.to_string()),
+                        extent.height + px(pad.2) + px(pad.3),
+                        padded(boxed, content, pad, false),
+                    )
+                }
+                Some(Ok(Family::Callout(callout))) => {
+                    // A callout paints its own border and background, and takes neither the card padding
+                    // nor the chart's own (`_uses_svg_family_layout_padding`): its card fills the wrapper.
+                    let (extent, content, warnings) = callout_card(
+                        slot.placed,
+                        slot.body,
+                        callout,
+                        id,
+                        &self.run.images,
+                        Some(&self.scope),
+                        CardBox {
+                            width: placed.width,
+                            height: Some(placed.height),
+                        },
+                        self.book,
+                    )?;
+                    self.warnings.borrow_mut().extend(warnings);
+                    let title = callout.title.clone().unwrap_or_else(|| id.to_string());
+                    (
+                        "dbt-chart dbt-chart-callout",
+                        title,
+                        extent.height,
+                        unpadded(placed.width, extent.height, content),
+                    )
+                }
+                Some(Ok(Family::Custom(custom))) => {
+                    let heights = crate::slot::Heights::of_patch(style)?;
+                    let inputs = crate::custom_card::Inputs::of(
+                        slot.placed,
+                        bind::derived::scoped_ink(
+                            slot.placed,
+                            self.slots.styles.scope_at(&placed.item)?,
+                        ),
+                        id,
+                        placement,
+                        slot.tier()?,
+                        heights.card_padding,
+                    )?;
+                    let variables = crate::custom_card::context_variables(self.run)?;
+                    let run = inputs.run(
+                        &variables,
+                        self.run.env.link_context.as_ref(),
+                        self.run.env.template_left(),
+                    );
+                    let card = custom::family::CustomCard {
+                        custom,
+                        title: slot.title,
+                        subtitle: slot.subtitle,
+                        style: &inputs.style,
+                        run: &run,
+                        natural_height: placed.height - placed.shift.body_dy,
+                    };
+                    // The template draws once, at the cell's height: the card has no natural pass to decide.
+                    let height = placed.height.max(card.min_height(
+                        placed.width,
+                        placed.shift,
+                        self.book,
+                    )?);
+                    let planned = card
+                        .draw(
+                            &Constraints {
+                                height: Height::Fill(height),
+                                band: Some(placed.shift),
+                                ..Constraints::natural(placed.width)
+                            },
+                            self.book,
+                        )
+                        .map_err(|error| crate::custom_card::failed(&placed.item, error))?;
+                    let used = print::print(&planned.nodes).len() as u64;
+                    if !self.run.env.charge(used as usize) {
+                        // `draw_down_template_output`: the framed SVG crossed the ceiling, which is that chart's `ERR-CUSTOM-RENDER`.
+                        let env = &self.run.env;
+                        let emitted = env
+                            .template_spent
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                        let reason = format!("template output exceeded {} bytes (emitted {emitted} bytes before stopping)", env.template_output_bytes);
+                        return Err(crate::slot::scoped(
+                            &placed.item,
+                            diag::err_custom_render(id, reason),
+                        ));
+                    }
+                    self.warnings.borrow_mut().extend(planned.diagnostics);
+                    let (extent, content) = card_svg(planned.nodes)?;
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    (
+                        "dbt-chart",
+                        slot.title.map_or_else(|| id.to_string(), str::to_string),
+                        extent.height,
+                        [
+                            selection_boxes(
+                                (placed.width, extent.height),
+                                &slot.placed.charts.padding,
+                                card_padding,
+                            ),
+                            content,
+                        ]
+                        .concat(),
+                    )
+                }
+                Some(Ok(Family::Cartesian(cartesian))) => {
+                    let drawn = drawn
+                        .ok_or_else(|| diag::err_internal(format!("chart {id} is not bound")))?;
+                    let frame = drawn
+                        .frame
+                        .as_ref()
+                        .ok_or_else(|| diag::err_internal("a plot carries its frame"))?;
+                    // A chart over no rows draws no plot, whose layout would have reported the legend's width fallback.
+                    if let (bound::Cartesian::NoData { .. }, Some((authored, asked_endpoints))) =
+                        (cartesian, self.bound.held_legend(&placed.item))
+                    {
+                        self.warnings
+                            .borrow_mut()
+                            .extend(layout::plot::legend::width_fallback_of(
+                                authored,
+                                *asked_endpoints,
+                                placed.width,
+                                id,
+                            ));
+                    }
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let cell = Size {
+                        width: placed.width,
+                        height: placed.height,
+                    };
+                    let (drawn_height, nodes, warnings) = plot::draw_plot(
+                        drawn,
+                        (id, placement),
+                        cell,
+                        placed.shift,
+                        self.book,
+                        &self.slots.draws,
+                        slot.placed,
+                        card_padding,
+                        placed.in_cols,
+                        slot.tier()?,
+                    )?;
+                    self.warnings.borrow_mut().extend(warnings);
+                    if let Some(facts) = crate::plot::plot_height(
+                        drawn,
+                        (id, placement),
+                        placed.width,
+                        placed.shift,
+                        self.book,
+                        card_padding,
+                    )? {
+                        let mut heights = self.plot_heights.borrow_mut();
+                        if !heights
+                            .get(id)
+                            .is_some_and(|(narrowest, _)| placed.width > *narrowest)
+                        {
+                            heights.insert(id.to_string(), (placed.width, facts));
+                        }
+                    }
+                    (
+                        "dbt-chart",
+                        drawn.title.clone().unwrap_or_else(|| id.to_string()),
+                        drawn_height,
+                        [
+                            selection_boxes(
+                                (placed.width, drawn_height),
+                                &frame.padding,
+                                card_padding,
+                            ),
+                            marks_root(nodes),
+                        ]
+                        .concat(),
+                    )
+                }
+                Some(Ok(Family::Heatmap(heat))) => {
+                    let drawn = drawn
+                        .ok_or_else(|| diag::err_internal(format!("chart {id} is not bound")))?;
+                    let frame = drawn
+                        .frame
+                        .as_ref()
+                        .ok_or_else(|| diag::err_internal("a heatmap carries its frame"))?;
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let laying = laid(
+                        &crate::slot::heatmap_card(slot, heat, card_padding, placement)?,
+                        CardBox {
+                            width: placed.width,
+                            height: Some(placed.height),
+                        },
+                        Some(placed.shift),
+                        self.book,
+                    )?;
+                    let height = laying.extent()?.height;
+                    self.warnings.borrow_mut().extend(laying.diagnostics);
+                    (
+                        "dbt-chart",
+                        drawn.title.clone().unwrap_or_else(|| id.to_string()),
+                        height,
+                        [
+                            selection_boxes((placed.width, height), &frame.padding, card_padding),
+                            marks_root(laying.nodes),
+                        ]
+                        .concat(),
+                    )
+                }
+                _ => {
+                    return Err(diag::err_internal(format!(
+                        "chart {id} is not drawn by the engine"
+                    )))
+                }
+            })
+        };
+        let (class, title, extent_height, children) = card().map_err(|refusal| {
+            if matches!(body, Some(Err(_))) {
+                refusal
+            } else {
+                crate::slot::scoped(&placed.item, refusal)
             }
-            Some(Ok(Family::Heatmap(heat))) => {
-                let drawn = drawn.ok_or_else(|| diag::err_internal(format!("chart {id} is not bound")))?;
-                let frame = drawn.frame.as_ref().ok_or_else(|| diag::err_internal("a heatmap carries its frame"))?;
-                let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
-                let laying = laid(&crate::slot::heatmap_card(slot, heat, card_padding, placement)?, CardBox { width: placed.width, height: Some(placed.height) }, Some(placed.shift), self.book)?;
-                let height = laying.extent()?.height;
-                self.warnings.borrow_mut().extend(laying.diagnostics);
-                ("dbt-chart", drawn.title.clone().unwrap_or_else(|| id.to_string()), height, [selection_boxes((placed.width, height), &frame.padding, card_padding), marks_root(laying.nodes)].concat())
-            }
-            _ => return Err(diag::err_internal(format!("chart {id} is not drawn by the engine"))),
-        }) };
-        let (class, title, extent_height, children) = card().map_err(|refusal| if matches!(body, Some(Err(_))) { refusal } else { crate::slot::scoped(&placed.item, refusal) })?;
+        })?;
         let family = match slot.chart {
             ModelChart::Kpi(_) => "kpi",
             ModelChart::Table(_) => "table",
@@ -934,14 +1954,22 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // Where the chart was authored: the `charts:` of the nested board that declares it, else the root's.
         // A chart an imported file declares has no coordinates in this one (`_chart_source_path`).
         // The chart's `Chart.id`, which for an inline chart is not its position.
-        let public_id = self.slots.styles.public_ids.get(&placed.chart).map(String::as_str).ok_or_else(|| diag::err_internal(format!("no public id for chart {id}")))?;
+        let public_id = self
+            .slots
+            .styles
+            .public_ids
+            .get(&placed.chart)
+            .map(String::as_str)
+            .ok_or_else(|| diag::err_internal(format!("no public id for chart {id}")))?;
         let chart_path = match &slot.authored_in {
             // A chart a `charts:` ref brought in is declared in another file: it is no handle here.
             _ if self.slots.styles.imported_charts.contains(&id.to_string()) => None,
             Some(board) if self.slots.styles.pathless(board) => None,
             Some(board) => Some(format!("{}.charts.{id}", self.authored_path(board)?)),
             // An inline chart has no key under `charts:`: it is stamped with its item's path.
-            None if id.to_string().starts_with('@') => (!self.slots.styles.pathless(&placed.item)).then(|| self.authored_path(&placed.item)).transpose()?,
+            None if id.to_string().starts_with('@') => (!self.slots.styles.pathless(&placed.item))
+                .then(|| self.authored_path(&placed.item))
+                .transpose()?,
             None => Some(format!("charts.{id}")),
         };
         let attrs = Attrs::new()
@@ -954,23 +1982,60 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             .set("data-chart-height", float_repr(extent_height))
             .set("role", "group")
             .set_if(grows, "data-dbt-flow-box", "")
-            .set("aria-roledescription", display_text::language::tr("aria.chart", None, &[])?)
+            .set(
+                "aria-roledescription",
+                display_text::language::tr("aria.chart", None, &[])?,
+            )
             .set("aria-label", title.as_str());
         let attrs = match chart_path {
-            Some(path) => attrs.set("data-authored-path", path).set("data-authored-kind", "chart"),
+            Some(path) => attrs
+                .set("data-authored-path", path)
+                .set("data-authored-kind", "chart"),
             None => attrs,
         };
         // `data-chart-notes`: the authored notes, for the runtime and AI search, never painted; an empty note writes none.
-        let attrs = match slot.chart.base().and_then(|base| base.notes.as_ref()).map(|notes| notes.as_str()).filter(|notes| !notes.is_empty()) {
+        let attrs = match slot
+            .chart
+            .base()
+            .and_then(|base| base.notes.as_ref())
+            .map(|notes| notes.as_str())
+            .filter(|notes| !notes.is_empty())
+        {
             Some(notes) => attrs.set("data-chart-notes", notes),
             None => attrs,
         };
-        let attrs = self.slots.styles.chart_variables.get(&placed.chart).into_iter().flatten().fold(attrs, |attrs, name| attrs.set(format!("data-var-{name}"), "true"));
+        let attrs = self
+            .slots
+            .styles
+            .chart_variables
+            .get(&placed.chart)
+            .into_iter()
+            .flatten()
+            .fold(attrs, |attrs, name| {
+                attrs.set(format!("data-var-{name}"), "true")
+            });
         let attrs = match body {
-            Some(Ok(Family::Pie(pie))) if pie.magnitude_colored => attrs.set("data-dbt-magnitude-colored", "true"),
-            Some(Ok(Family::Cartesian(bind::bound::Cartesian::Plane(plane)))) if plane.magnitude_colored() => attrs.set("data-dbt-magnitude-colored", "true"),
-            Some(Ok(Family::Heatmap(heat))) if heat.magnitude_colored => attrs.set("data-dbt-magnitude-colored", "true"),
-            Some(Err(failure)) if bind::checks::raised_at_render(&failure.diagnostic) && bind::channels::failed_magnitude_colored(slot.chart, self.slots.styles.own_at(&placed.item)?, self.run)? => attrs.set("data-dbt-magnitude-colored", "true"),
+            Some(Ok(Family::Pie(pie))) if pie.magnitude_colored => {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
+            Some(Ok(Family::Cartesian(bind::bound::Cartesian::Plane(plane))))
+                if plane.magnitude_colored() =>
+            {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
+            Some(Ok(Family::Heatmap(heat))) if heat.magnitude_colored => {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
+            Some(Err(failure))
+                if bind::checks::raised_at_render(&failure.diagnostic)
+                    && bind::channels::failed_magnitude_colored(
+                        slot.chart,
+                        self.slots.styles.own_at(&placed.item)?,
+                        self.run,
+                    )? =>
+            {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
             _ => attrs,
         };
         let canvas = match (body, drawn.and_then(|chart| chart.frame.as_ref())) {
@@ -986,8 +2051,12 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             _ => slot.canvas.clone(),
         };
         let attrs = match body {
-            Some(Ok(Family::Geoshape(geo))) if geo.magnitude_colored => attrs.set("data-dbt-magnitude-colored", "true"),
-            Some(Ok(Family::PointMap(map))) if map.magnitude_colored => attrs.set("data-dbt-magnitude-colored", "true"),
+            Some(Ok(Family::Geoshape(geo))) if geo.magnitude_colored => {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
+            Some(Ok(Family::PointMap(map))) if map.magnitude_colored => {
+                attrs.set("data-dbt-magnitude-colored", "true")
+            }
             _ => attrs,
         };
         let attrs = match &canvas {
@@ -998,11 +2067,15 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // draws no entry to change it still holds the view.
         let attrs = match body {
             Some(Ok(Family::Pie(pie))) => match &pie.held_view {
-                Some(held) => attrs.set("data-dbt-legend-view", held.param.as_str()).set("data-dbt-legend-active", held.value.as_str()),
+                Some(held) => attrs
+                    .set("data-dbt-legend-view", held.param.as_str())
+                    .set("data-dbt-legend-active", held.value.as_str()),
                 None => attrs,
             },
             Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) => match plane.view() {
-                Some(view) => attrs.set("data-dbt-legend-view", view.held.param.as_str()).set("data-dbt-legend-active", view.held.value.as_str()),
+                Some(view) => attrs
+                    .set("data-dbt-legend-view", view.held.param.as_str())
+                    .set("data-dbt-legend-active", view.held.value.as_str()),
                 None => attrs,
             },
             _ => attrs,
@@ -1018,28 +2091,62 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             Some(Ok(Family::SparkBar(spark))) => spark.subtitle.as_deref(),
             _ => drawn.and_then(|chart| chart.subtitle.as_deref()),
         };
-        let placement_key = if placement == 0 { id.to_string() } else { format!("{id}#{}", placement + 1) };
-        let children = self.card_chrome(slot, body, canvas.as_deref(), children, (placed.width, extent_height), grows.then_some(placement_key.as_str()))?;
+        let placement_key = if placement == 0 {
+            id.to_string()
+        } else {
+            format!("{id}#{}", placement + 1)
+        };
+        let children = self.card_chrome(
+            slot,
+            body,
+            canvas.as_deref(),
+            children,
+            (placed.width, extent_height),
+            grows.then_some(placement_key.as_str()),
+        )?;
         let description = subtitle.map(|text| {
-            let desc = scene::Element { tag: "desc".to_string(), attrs: Attrs::new(), children: vec![scene::Child::Text(Chars::new(text, Escape::Mdsvg))] };
+            let desc = scene::Element {
+                tag: "desc".to_string(),
+                attrs: Attrs::new(),
+                children: vec![scene::Child::Text(Chars::new(text, Escape::Mdsvg))],
+            };
             Node::element(desc)
         });
-        Ok((vec![Node::group(Role::Chrome, attrs, description.into_iter().chain(children).collect())], extent_height))
+        Ok((
+            vec![Node::group(
+                Role::Chrome,
+                attrs,
+                description.into_iter().chain(children).collect(),
+            )],
+            extent_height,
+        ))
     }
 
     /// `_wrap_rendered_chart_svg`'s chrome around a chart's card `content`: the board's drop shadow
     /// under it, filled with the canvas the card paints on (`_card_shadow`), and the border over it
     /// (`_card_border`). A callout draws its own border; a KPI, a table, a geoshape and a point map carry theirs on their own
     /// style, a failed chart and every other family the board's `charts.border`.
-    fn card_chrome(&self, slot: &crate::slot::Slot, body: Option<&Result<Family, bound::Failure>>, canvas: Option<&str>, content: Vec<Node>, size: (f64, f64), grows_with: Option<&str>) -> Result<Vec<Node>, Diagnostic> {
+    fn card_chrome(
+        &self,
+        slot: &crate::slot::Slot,
+        body: Option<&Result<Family, bound::Failure>>,
+        canvas: Option<&str>,
+        content: Vec<Node>,
+        size: (f64, f64),
+        grows_with: Option<&str>,
+    ) -> Result<Vec<Node>, Diagnostic> {
         let charts = &slot.placed.charts;
         let (border, inked) = match (body, slot.chart) {
             (Some(Err(_)), _) => (Some(&charts.border), true),
             (_, ModelChart::Callout(_)) => (None, true),
             (_, ModelChart::Kpi(_)) => (Some(&charts.kpi.border), true),
             (_, ModelChart::Table(_)) => (Some(&charts.table.border), false),
-            (_, ModelChart::Geoshape(_) | ModelChart::Map(_)) => (Some(&charts.geoshape.geo.border), false),
-            (_, ModelChart::PointMap(_) | ModelChart::BubbleMap(_)) => (Some(&charts.point_map.geo.border), false),
+            (_, ModelChart::Geoshape(_) | ModelChart::Map(_)) => {
+                (Some(&charts.geoshape.geo.border), false)
+            }
+            (_, ModelChart::PointMap(_) | ModelChart::BubbleMap(_)) => {
+                (Some(&charts.point_map.geo.border), false)
+            }
             _ => (Some(&charts.border), false),
         };
         // A callout's shadow follows its own radius; every other card's the border it draws.
@@ -1051,38 +2158,70 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             None => None,
             Some(shadow) => {
                 let fill = if inked { slot.ink.as_deref() } else { canvas };
-                let fill = fill.ok_or_else(|| diag::err_internal("a chart card under a drop shadow knows its canvas"))?;
-                Some(card::Shadow { shadow, fill, radius })
+                let fill = fill.ok_or_else(|| {
+                    diag::err_internal("a chart card under a drop shadow knows its canvas")
+                })?;
+                Some(card::Shadow {
+                    shadow,
+                    fill,
+                    radius,
+                })
             }
         };
-        let radius = if border.is_some() || shadow.is_some() { radius } else { 0.0 };
+        let radius = if border.is_some() || shadow.is_some() {
+            radius
+        } else {
+            0.0
+        };
         card::card_layers(content, size, radius, border, shadow, grows_with)
     }
 
     /// An item's authored path as production writes it: `@rows[1]` is `rows.1`, a tab its label.
     fn authored_path(&self, at: &ItemId) -> Result<String, Diagnostic> {
-        board_model::board::layout::authored_path_in(self.body(&ItemId::root())?, at, self.run.focused_item).map(|segments| diagnostic::dotted(&segments)).map_err(diag::err_internal)
+        board_model::board::layout::authored_path_in(
+            self.body(&ItemId::root())?,
+            at,
+            self.run.focused_item,
+        )
+        .map(|segments| diagnostic::dotted(&segments))
+        .map_err(diag::err_internal)
     }
 
     fn body(&self, at: &ItemId) -> Result<&'a BoardBody, Diagnostic> {
-        self.slots.boards.get(at).copied().ok_or_else(|| diag::err_internal(format!("board {at} has no body")))
+        self.slots
+            .boards
+            .get(at)
+            .copied()
+            .ok_or_else(|| diag::err_internal(format!("board {at} has no body")))
     }
 
     /// A nested board in the layout of `parent`: a details section draws its bar and, when open, the board
     /// beneath it (`render_details_item`), any other board is itself.
-    fn board_item(&self, parent: &LaidBoard, placed: &PlacedBoard) -> Result<(Vec<Node>, f64), Diagnostic> {
+    fn board_item(
+        &self,
+        parent: &LaidBoard,
+        placed: &PlacedBoard,
+    ) -> Result<(Vec<Node>, f64), Diagnostic> {
         let body = self.body(&placed.item)?;
-        let Some(details) = &body.details else { return self.nested(placed, self.facts.style(body)?) };
+        let Some(details) = &body.details else {
+            return self.nested(placed, self.facts.style(body)?);
+        };
         // The bar is drawn in the style of the layout that holds the section.
         let style = self.slots.style_of(&parent.at)?;
-        let facts = self.slots.styles.details.get(&placed.item).ok_or_else(|| diag::err_internal(format!("no details facts for the board at {}", placed.item)))?;
+        let facts = self.slots.styles.details.get(&placed.item).ok_or_else(|| {
+            diag::err_internal(format!("no details facts for the board at {}", placed.item))
+        })?;
         let open = self.bound.drawn().details_open(&body.id) == Some(true);
         let summary = chrome::plain(details.summary.as_str(), "a details summary")?;
         let label = match (&details.expanded_title, open) {
             (Some(title), true) => chrome::plain(title.as_str(), "a details summary")?,
             _ => summary,
         };
-        let href = bind::variables::variable_link(self.run, &facts.variable, if open { "false" } else { "true" })?;
+        let href = bind::variables::variable_link(
+            self.run,
+            &facts.variable,
+            if open { "false" } else { "true" },
+        )?;
         let bar = chrome::draw_details_bar(style, label, open, &href, placed.width);
         let summary_height = chrome::summary_height(style);
         if !open {
@@ -1091,73 +2230,162 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         // The cell less the chrome sizing reserved above the content (`details_chrome_height`: the bar, the
         // container's item gap and its card gap) is the content's box; the content draws `content_y_offset` below the bar.
         let content_offset = style.layout.details.content_y_offset;
-        let content = PlacedBoard { height: (placed.height - summary_height - parent.pitch).max(0.0), ..placed.clone() };
+        let content = PlacedBoard {
+            height: (placed.height - summary_height - parent.pitch).max(0.0),
+            ..placed.clone()
+        };
         let (nested, height) = self.nested(&content, self.facts.style(body)?)?;
         let content_y = px(summary_height + content_offset);
         let actual = content_y + height;
-        let mut nodes = vec![chrome::draw_details_border(style, placed.width, actual, self.run.env.page_runtime), bar];
+        let mut nodes = vec![
+            chrome::draw_details_border(style, placed.width, actual, self.run.env.page_runtime),
+            bar,
+        ];
         nodes.extend(translated(nested, 0.0, content_y));
         // On a live page the section grows, border and all, with a table inside it that opens rows.
         if self.run.env.page_runtime {
-            nodes = vec![Node::group(Role::Chrome, Attrs::new().set("data-dbt-flow-box", ""), nodes)];
+            nodes = vec![Node::group(
+                Role::Chrome,
+                Attrs::new().set("data-dbt-flow-box", ""),
+                nodes,
+            )];
         }
         Ok((nodes, actual))
     }
 
     /// `render_tabs_layout`: the tab strip and the open tab's pane at `pane` (below a top bar, beside a
     /// rail), the layout never shorter than `rail`.
-    fn tabs(&self, board: &LaidBoard, pane: (f64, f64), rail: f64) -> Result<(Vec<Node>, f64), Diagnostic> {
+    fn tabs(
+        &self,
+        board: &LaidBoard,
+        pane: (f64, f64),
+        rail: f64,
+    ) -> Result<(Vec<Node>, f64), Diagnostic> {
         // The tabs layout a board arranges, or a tab pane written as one.
-        let (tabs, owner, style) = match (self.slots.boards.get(&board.at), self.slots.panes.get(&board.at)) {
+        let (tabs, owner, style) = match (
+            self.slots.boards.get(&board.at),
+            self.slots.panes.get(&board.at),
+        ) {
             (Some(body), _) => match &body.layout {
                 Layout::Tabs(tabs) => (tabs, &body.id, total_style(body)?),
-                _ => return Err(diag::err_internal(format!("board {} has no tabs", board.at))),
+                _ => {
+                    return Err(diag::err_internal(format!(
+                        "board {} has no tabs",
+                        board.at
+                    )))
+                }
             },
             (None, Some(pane)) => match &pane.tab.body.layout {
                 Layout::Tabs(tabs) => (tabs, &pane.id, pane.total),
                 _ => return Err(diag::err_internal(format!("pane {} has no tabs", board.at))),
             },
-            (None, None) => return Err(diag::err_internal(format!("no board or pane at {}", board.at))),
+            (None, None) => {
+                return Err(diag::err_internal(format!(
+                    "no board or pane at {}",
+                    board.at
+                )))
+            }
         };
         // A hidden tab is not in the strip; with every tab hidden there is no strip and no pane.
-        let kept: Vec<usize> = (0..tabs.len()).filter(|&i| !self.bound.drawn().is_hidden(&board.at.key("tabs").index(i))).collect();
+        let kept: Vec<usize> = (0..tabs.len())
+            .filter(|&i| !self.bound.drawn().is_hidden(&board.at.key("tabs").index(i)))
+            .collect();
         let Some(open) = self.bound.drawn().active_tab(owner) else {
-            return if kept.is_empty() { Ok((Vec::new(), 0.0)) } else { Err(diag::err_internal(format!("no open tab for the board {owner}"))) };
+            return if kept.is_empty() {
+                Ok((Vec::new(), 0.0))
+            } else {
+                Err(diag::err_internal(format!(
+                    "no open tab for the board {owner}"
+                )))
+            };
         };
         let labels: Vec<&String> = tabs.keys().collect();
-        let titles = kept.iter().map(|&i| chrome::plain(labels[i], "a tab label")).collect::<Result<Vec<_>, _>>()?;
+        let titles = kept
+            .iter()
+            .map(|&i| chrome::plain(labels[i], "a tab label"))
+            .collect::<Result<Vec<_>, _>>()?;
         let strip = chrome::tab_strip(style, &titles, self.book)?;
-        let facts = self.slots.styles.tabs.get(&board.at).ok_or_else(|| diag::err_internal(format!("no tabs facts for the board at {}", board.at)))?;
-        let active = kept.iter().position(|&i| i == open).ok_or_else(|| diag::err_internal(format!("the open tab of the board {owner} is hidden")))?;
-        let hrefs = kept.iter().map(|&i| bind::variables::variable_link(self.run, &facts.variable, &facts.slugs[i])).collect::<Result<Vec<_>, _>>()?;
+        let facts = self.slots.styles.tabs.get(&board.at).ok_or_else(|| {
+            diag::err_internal(format!("no tabs facts for the board at {}", board.at))
+        })?;
+        let active = kept.iter().position(|&i| i == open).ok_or_else(|| {
+            diag::err_internal(format!("the open tab of the board {owner} is hidden"))
+        })?;
+        let hrefs = kept
+            .iter()
+            .map(|&i| bind::variables::variable_link(self.run, &facts.variable, &facts.slugs[i]))
+            .collect::<Result<Vec<_>, _>>()?;
         // A tab is keyed by its label; a pane under an import has no path, so its tab carries none.
         let authored = kept
             .iter()
             .map(|&i| board.at.key("tabs").index(i))
-            .map(|pane| if self.slots.styles.pathless(&pane) { Ok(String::new()) } else { self.authored_path(&pane) })
+            .map(|pane| {
+                if self.slots.styles.pathless(&pane) {
+                    Ok(String::new())
+                } else {
+                    self.authored_path(&pane)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        let [LaidItem::Board(placed)] = board.items.as_slice() else { return Err(diag::err_internal("a tabs layout draws its open tab alone".to_string())) };
+        let [LaidItem::Board(placed)] = board.items.as_slice() else {
+            return Err(diag::err_internal(
+                "a tabs layout draws its open tab alone".to_string(),
+            ));
+        };
         let pane_style = self.facts.pane_style(&owner.pane(open))?;
         let (content, content_height) = self.nested(placed, pane_style)?;
         let height = (pane.1 + content_height).max(rail);
         let pane_fill = leaf(pane_style.background.as_ref(), "style.background")?.as_str();
-        let pane_ink = leaf(pane_style.title.font.color.as_ref(), "style.title.font.color")?.as_str();
+        let pane_ink = leaf(
+            pane_style.title.font.color.as_ref(),
+            "style.title.font.color",
+        )?
+        .as_str();
         let fill_canvas = self.slots.canvas_of(&board.at.key("tabs").index(open))?;
         let fill = (pane_fill, pane_ink, fill_canvas.as_deref());
-        let mut nodes = vec![chrome::draw_tab_strip(style, &strip, fill, active, &hrefs, &authored, placed.width, height)?];
+        let mut nodes = vec![chrome::draw_tab_strip(
+            style,
+            &strip,
+            fill,
+            active,
+            &hrefs,
+            &authored,
+            placed.width,
+            height,
+        )?];
         // `render_layout_item`: a tab's notes wrap its pane in a group that paints nothing; an empty note
         // writes none. Production writes them as authored, a template unresolved.
-        let notes = tabs[open].body.notes.as_ref().map(|notes| notes.as_str()).filter(|notes| !notes.is_empty());
+        let notes = tabs[open]
+            .body
+            .notes
+            .as_ref()
+            .map(|notes| notes.as_str())
+            .filter(|notes| !notes.is_empty());
         let content = match notes {
-            Some(notes) => vec![Node::group(Role::Chrome, Attrs::new().set("class", "dbt-layout-item").set("data-layout-notes", notes), content)],
+            Some(notes) => vec![Node::group(
+                Role::Chrome,
+                Attrs::new()
+                    .set("class", "dbt-layout-item")
+                    .set("data-layout-notes", notes),
+                content,
+            )],
             None => content,
         };
-        nodes.extend(translated_flowing(content, px(pane.0), px(pane.1), self.flow(px(pane.1), content_height)));
+        nodes.extend(translated_flowing(
+            content,
+            px(pane.0),
+            px(pane.1),
+            self.flow(px(pane.1), content_height),
+        ));
         Ok((nodes, height))
     }
 
     /// `render_nested_board` for a board without variables, in `style`: its border, its own title and text, then its layout.
-    fn nested(&self, placed: &PlacedBoard, style: &layout::board::assemble::StylePatch) -> Result<(Vec<Node>, f64), Diagnostic> {
+    fn nested(
+        &self,
+        placed: &PlacedBoard,
+        style: &layout::board::assemble::StylePatch,
+    ) -> Result<(Vec<Node>, f64), Diagnostic> {
         // The board is an `<svg>` of its own: its rules are written once there, in document order.
         let outer = self.scope.replace(mdsvg::StyleScope::default());
         let drawn = self.nested_in_scope(placed, style);
@@ -1165,14 +2393,25 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         drawn
     }
 
-    fn nested_in_scope(&self, placed: &PlacedBoard, style: &layout::board::assemble::StylePatch) -> Result<(Vec<Node>, f64), Diagnostic> {
+    fn nested_in_scope(
+        &self,
+        placed: &PlacedBoard,
+        style: &layout::board::assemble::StylePatch,
+    ) -> Result<(Vec<Node>, f64), Diagnostic> {
         let geometry = board_geometry(style)?;
         // `_effective_padding`: the border's width on each side is padding too.
         let stroke = geometry.border_width;
         let (padding, margin) = (geometry.padding, geometry.margin);
-        let (inset_left, inset_top, inset_bottom) = (padding.left + stroke, padding.top + stroke, padding.bottom + stroke);
+        let (inset_left, inset_top, inset_bottom) = (
+            padding.left + stroke,
+            padding.top + stroke,
+            padding.bottom + stroke,
+        );
         let controls = self.slots.controls.get(&placed.item);
-        let words = self.slots.own_words(&placed.item)?.filter(|w| w.title.is_some() || w.text.is_some() || controls.is_some());
+        let words = self
+            .slots
+            .own_words(&placed.item)?
+            .filter(|w| w.title.is_some() || w.text.is_some() || controls.is_some());
         let warned = self.warnings.borrow().len();
         // The board's own title and text above its layout, in this board's frame (`render_nested_board`); drawn first, so
         // its markdown rules are written into the scope before the items'.
@@ -1183,14 +2422,39 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 Some(pane) => crate::slot::layout_has_items(&pane.tab.body.layout),
                 None => crate::slot::authored_items(self.body(&placed.item)?),
             };
-            let frame = HeaderFrame::nested(&geometry, 0.0, has_items, opens, kind, placed.shift, if self.slots.styles.pathless(&placed.item) { HeaderPath::Pathless } else { HeaderPath::Nested(self.authored_path(&placed.item)?) });
+            let frame = HeaderFrame::nested(
+                &geometry,
+                0.0,
+                has_items,
+                opens,
+                kind,
+                placed.shift,
+                if self.slots.styles.pathless(&placed.item) {
+                    HeaderPath::Pathless
+                } else {
+                    HeaderPath::Nested(self.authored_path(&placed.item)?)
+                },
+            );
             let content_width = placed.width - geometry.chrome().0;
-            Some(Header::of(&words, &frame, self.book, controls.unwrap_or(&Controls { list: Vec::new(), reset_enabled: false, language: None }), content_width, self.prose.get(&placed.item), self.pictures, &mut self.scope.borrow_mut())?)
+            Some(Header::of(
+                &words,
+                &frame,
+                self.book,
+                controls.unwrap_or(&Controls {
+                    list: Vec::new(),
+                    reset_enabled: false,
+                    language: None,
+                }),
+                content_width,
+                self.prose.get(&placed.item),
+                self.pictures,
+                &mut self.scope.borrow_mut(),
+            )?)
         } else {
             None
         };
         let background = leaf(style.background.as_ref(), "style.background")?.as_str();
-        // This board's own fill over its parent's is what its text paints on; its items paint on that, or on the parent's canvas when it has no fill.
+        // This board's own fill over its parent's is what its text paints on, and its items too: the layout inside paints no fill of its own.
         let parent_canvas = self.canvas.borrow().clone();
         let own_canvas = contrast::composite_over_canvas(background, parent_canvas.as_deref());
         *self.canvas.borrow_mut() = contrast::items_canvas(background, parent_canvas.as_deref());
@@ -1198,7 +2462,9 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         *self.canvas.borrow_mut() = parent_canvas;
         let (layout, layout_height) = laid_out?;
         let inked: Vec<Diagnostic> = match self.slots.styles.board_inks.get(&placed.item) {
-            Some(ink) => contrast::check_ink_contrast(ink, own_canvas.as_deref())?.into_iter().collect(),
+            Some(ink) => contrast::check_ink_contrast(ink, own_canvas.as_deref())?
+                .into_iter()
+                .collect(),
             None => Vec::new(),
         };
         let ink_warned = inked.len();
@@ -1207,12 +2473,28 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         if let Some(header) = &header {
             // `render_nested_board` draws its own header before its layout, so its warnings come first.
             let at = (warned + ink_warned).min(self.warnings.borrow().len());
-            self.warnings.borrow_mut().splice(at..at, header.warnings.iter().cloned());
+            self.warnings
+                .borrow_mut()
+                .splice(at..at, header.warnings.iter().cloned());
         }
-        if let Some((text, total)) = words.as_ref().and_then(|words| words.text.filter(|text| !text.is_empty()).map(|text| (text, words.total))) {
-            let path = (!self.slots.styles.pathless(&placed.item)).then(|| self.authored_path(&placed.item)).transpose()?;
-            let found = contrast::check_markdown_contrast(text, total, own_canvas.as_deref(), path.as_deref())?;
-            let at = (warned + ink_warned + header.as_ref().map_or(0, |header| header.warnings.len())).min(self.warnings.borrow().len());
+        if let Some((text, total)) = words.as_ref().and_then(|words| {
+            words
+                .text
+                .filter(|text| !text.is_empty())
+                .map(|text| (text, words.total))
+        }) {
+            let path = (!self.slots.styles.pathless(&placed.item))
+                .then(|| self.authored_path(&placed.item))
+                .transpose()?;
+            let found = contrast::check_markdown_contrast(
+                text,
+                total,
+                own_canvas.as_deref(),
+                path.as_deref(),
+            )?;
+            let at =
+                (warned + ink_warned + header.as_ref().map_or(0, |header| header.warnings.len()))
+                    .min(self.warnings.borrow().len());
             self.warnings.borrow_mut().splice(at..at, found);
         }
         let band = header.as_ref().map_or(0.0, Header::band);
@@ -1226,12 +2508,24 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         if !background.is_empty() {
             group.push(Node::new(
                 Role::Chrome,
-                Attrs::new().set("fill", background).set_if(live, "data-dbt-flow-bg", ""),
-                Shape::Rect { x: 0.0, y: 0.0, w: board_width, h: board_height, rx: radius },
+                Attrs::new()
+                    .set("fill", background)
+                    .set_if(live, "data-dbt-flow-bg", ""),
+                Shape::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: board_width,
+                    h: board_height,
+                    rx: radius,
+                },
             ));
         }
         // `border_rect`: a stroke-only rectangle inset by half the stroke, so the border stays inside the box.
-        let color = if stroke > 0.0 { leaf(style.border.color.as_ref(), "style.border.color")?.as_str() } else { "" };
+        let color = if stroke > 0.0 {
+            leaf(style.border.color.as_ref(), "style.border.color")?.as_str()
+        } else {
+            ""
+        };
         if stroke > 0.0 && !color.is_empty() {
             let half = stroke / 2.0;
             let border = &style.border;
@@ -1247,9 +2541,32 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 model_core::Tri::Value(offset) => Some(*offset),
                 _ => None,
             };
-            let (w, h, rx) = ((board_width - stroke).max(0.0), (board_height - stroke).max(0.0), (radius - half).max(0.0));
-            let attrs = layout::board::card::dash_attrs(Attrs::new().set("fill", "none").set("stroke", color).num("stroke-width", stroke), dashes, cap, offset, layout::dash::rect_perimeter(w, h, rx));
-            group.push(Node::new(Role::Chrome, attrs.set_if(live, "data-dbt-flow-bg", ""), Shape::Rect { x: half, y: half, w, h, rx }));
+            let (w, h, rx) = (
+                (board_width - stroke).max(0.0),
+                (board_height - stroke).max(0.0),
+                (radius - half).max(0.0),
+            );
+            let attrs = layout::board::card::dash_attrs(
+                Attrs::new()
+                    .set("fill", "none")
+                    .set("stroke", color)
+                    .num("stroke-width", stroke),
+                dashes,
+                cap,
+                offset,
+                layout::dash::rect_perimeter(w, h, rx),
+            );
+            group.push(Node::new(
+                Role::Chrome,
+                attrs.set_if(live, "data-dbt-flow-bg", ""),
+                Shape::Rect {
+                    x: half,
+                    y: half,
+                    w,
+                    h,
+                    rx,
+                },
+            ));
         }
         if let Some(header) = header {
             group.extend(header.nodes);
@@ -1259,7 +2576,17 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         }
         let total_height = board_height + margin_vertical;
         let children = translated(group, px(margin.left), px(margin.top));
-        let svg = Node::new(Role::Chrome, Attrs::new().set_if(live, "data-dbt-flow-box", ""), Shape::Svg { extent: Extent { width: placed.width, height: total_height }, children });
+        let svg = Node::new(
+            Role::Chrome,
+            Attrs::new().set_if(live, "data-dbt-flow-box", ""),
+            Shape::Svg {
+                extent: Extent {
+                    width: placed.width,
+                    height: total_height,
+                },
+                children,
+            },
+        );
         Ok((vec![svg], total_height))
     }
 }

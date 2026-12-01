@@ -1,3 +1,0 @@
-kind: Fixes
-body: A line or area card whose endpoint rail narrows its subtitle onto a second line is now sized one subtitle line taller, as the rendered card is.
-time: 2026-11-30T01:41:20.129195623Z

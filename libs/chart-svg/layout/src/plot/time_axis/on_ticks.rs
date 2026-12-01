@@ -255,7 +255,7 @@ impl TimeAxis<'_> {
     }
 
     /// The width a text advances, uncut, as painted: ink and positions.
-    fn advance(&self, text: &str) -> Result<f64, Diagnostic> {
+    pub(super) fn advance(&self, text: &str) -> Result<f64, Diagnostic> {
         Ok(self
             .book
             .run(text, &self.labels.font)

@@ -1,22 +1,22 @@
 //! `style/theme/bar.py`: the bar chart family.
 
 use crate::board::{HorizontalCap, VerticalCap};
+use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::PatternStyle;
 use crate::rule::Auto;
 use crate::string_enum;
+use crate::style::axis::AxisXConditional;
 use crate::style::chart_base::{
-    AnnotatedChartStyleMixin, CartesianChartStyle, BarKeyedChartStyleBase,
+    AnnotatedChartStyleMixin, BarKeyedChartStyleBase, CartesianChartStyle,
     QuantitativeAxisChartStyleMixin,
 };
 use crate::style::marks::{
     BarMarkStyle, BarMarkStyleConditional, TextMarkStyle, TextMarkStyleConditional,
 };
-use crate::chart::conditional_formatting::Predicate;
-use crate::style::axis::AxisXConditional;
 use diagnostic::{diag, Diagnostic};
-use model_core::{Authored, Tri};
 use indexmap::IndexMap;
 use model_core::Engine;
+use model_core::{Authored, Tri};
 use model_derive::Model;
 
 string_enum!(
@@ -67,13 +67,35 @@ pub struct BarChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(axis_x, marks,
+    constraint(at_least_one_of(
+        axis_x,
+        marks,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -134,7 +156,10 @@ string_enum!(
 
 /// Size of the floating cap that stands in for a torn bar's end.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(range(band, gt = 0, le = 1)), constraint(range(length, gt = 0)))]
+#[model(
+    constraint(range(band, gt = 0, le = 1)),
+    constraint(range(length, gt = 0))
+)]
 #[allow(clippy::duplicated_attributes)]
 pub struct BarOutliersCapStyle {
     /// Cap band length above the tear, as a share of the plot.
@@ -220,7 +245,10 @@ impl BarChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

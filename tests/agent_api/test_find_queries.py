@@ -24,12 +24,10 @@ from dbt_charts.core.constants.find_queries import (
     MAX_CACHED_VARIANTS,
 )
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
-from dbt_charts.core.execute.plan import plan
+from dbt_charts.core.execute.plan import make_context, plan
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 
-from .._compile import remember
 from .._results import rows_result
-from .._run import Run
 
 _REVENUE = """title: Revenue by region
 notes: Quarterly revenue across regions.
@@ -117,12 +115,7 @@ def put(
         loaded = load_board(Path(f"{board}.yml"), project)
         assert not isinstance(loaded, BoardFailure)
         variables = {"region": region} if region is not None else {}
-        remember(loaded.board, loaded.board_file.content)
-        executor = Run(
-            loaded.board,
-            env=registry,
-        )
-        [planned] = plan(executor.under(variables), [query])
+        [planned] = plan(make_context(loaded.plan(variables), registry), [query])
         key = planned.cache_key
         slug, name = writer or (board, query)
         cache.put(

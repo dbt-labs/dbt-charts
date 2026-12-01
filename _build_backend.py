@@ -210,7 +210,9 @@ def _prepare_metadata(dist_info: str, metadata_directory: str) -> str:
     old_version, new_dist_info = _restamp(dist_info, version)
     source = Path(metadata_directory) / dist_info
     metadata = source / "METADATA"
-    metadata.write_text(_stamp_version(metadata.read_text(), old_version, version))
+    metadata.write_text(
+        _stamp_version(metadata.read_text(encoding="utf-8"), old_version, version)
+    )
     source.rename(source.with_name(new_dist_info))
     return new_dist_info
 
@@ -268,7 +270,7 @@ def _editable_from_prebuilt(
         source = Path(metadata_directory) / dist_info
         (tag,) = [
             line.removeprefix("Tag: ")
-            for line in (source / "WHEEL").read_text().splitlines()
+            for line in (source / "WHEEL").read_text(encoding="utf-8").splitlines()
             if line.startswith("Tag: ")
         ]
         wheel = wheel_directory / f"{dist_info.removesuffix('.dist-info')}-{tag}.whl"
@@ -316,7 +318,9 @@ def _engine_key(config_settings: dict[str, str] | None) -> str:
         for k, v in os.environ.items()
         if k.startswith(("CARGO_", "RUST", "MATURIN_", "PYO3_"))
     }
-    maturin_config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]
+    maturin_config = tomllib.loads(
+        (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )["tool"]
     settings = [
         maturin_config["maturin"],
         config_settings,
@@ -335,7 +339,7 @@ def _check_engine_inputs() -> None:
         os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "libs/chart-svg/python/target")
     )
     (depinfo,) = (target / "release").glob("*_engine.d")
-    first_line = depinfo.read_text().split("\n", 1)[0]
+    first_line = depinfo.read_text(encoding="utf-8").split("\n", 1)[0]
     deps = re.split(r"(?<!\\) ", first_line.split(": ", 1)[1])
     repo = REPO_ROOT.resolve()
     roots = [repo / path for path in ENGINE_INPUTS]

@@ -6,7 +6,6 @@ file-source error whose message is the operation's) is the current renderer's to
 
 from __future__ import annotations
 
-import logging
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -126,10 +125,9 @@ def test_a_failed_query_no_chart_reads_does_not_send_the_board_to_the_current_re
     assert engine_router.routing_counts()["engine"] == drawn + 1
 
 
-def test_a_query_that_failed_unexpectedly_keeps_its_error_card_and_the_board_is_partial(
+def test_a_query_that_failed_unexpectedly_is_its_error_card_the_engine_draws_and_the_board_is_partial(
     local_project: Callable[..., Project],
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = local_project(_SOURCES_DIR)
     result = compile_board(_BOARD, project_sources=project.sources)
@@ -143,11 +141,9 @@ def test_a_query_that_failed_unexpectedly_keeps_its_error_card_and_the_board_is_
 
     monkeypatch.setattr(run_stage, "run_planned", timing_out)
     run = Run(result.board, env=build_exec_env(project))
-    before = engine_router.routing_counts()["fallback"]
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    before = engine_router.routing_counts()["engine"]
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert [e.code for e in rendered.chart_errors] == ["ERR-INTERNAL"]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
-    assert "the query failed unexpectedly: query timeout" in caplog.text
-    assert engine_router.routing_counts()["fallback"] == before + 1
+    assert engine_router.routing_counts()["engine"] == before + 1

@@ -129,14 +129,20 @@ type StylePatch = <crate::style::style::Style as model_core::Leaf>::Patch;
 /// The built-in theme `name`'s style resolved alone, as [`model_core::Resolved::base`] resolves it: built once per process
 /// from package data. `None` for an unknown theme, or one whose style does not resolve (the fold from scratch reports why).
 #[cfg(feature = "cascade")]
-fn built_in_resolved(name: &str) -> Option<&'static model_core::Resolved<crate::style::style::Style>> {
-    static ALL: OnceLock<BTreeMap<&'static str, Option<model_core::Resolved<crate::style::style::Style>>>> = OnceLock::new();
+fn built_in_resolved(
+    name: &str,
+) -> Option<&'static model_core::Resolved<crate::style::style::Style>> {
+    static ALL: OnceLock<
+        BTreeMap<&'static str, Option<model_core::Resolved<crate::style::style::Style>>>,
+    > = OnceLock::new();
     let all = ALL.get_or_init(|| {
         THEME_SOURCES
             .iter()
             .map(|(n, _)| {
                 let resolved = built_in_theme(n).ok().and_then(|theme| match &theme.style {
-                    Tri::Value(style) => model_core::Resolved::base(&crate::cascade::TABLES, (**style).clone()).ok(),
+                    Tri::Value(style) => {
+                        model_core::Resolved::base(&crate::cascade::TABLES, (**style).clone()).ok()
+                    }
                     _ => None,
                 });
                 (*n, resolved)
@@ -183,8 +189,14 @@ pub fn resolve_over_theme(
     #[cfg(debug_assertions)]
     let original = own.clone();
     let (context, own) = over_theme(base, own);
-    if let Some(prebuilt) = built_in_resolved(theme).filter(|prebuilt| prebuilt.applies_incrementally(&own)) {
-        let applied = if model_core::Empty::is_empty(&own) { prebuilt.clone() } else { prebuilt.apply(&own)? };
+    if let Some(prebuilt) =
+        built_in_resolved(theme).filter(|prebuilt| prebuilt.applies_incrementally(&own))
+    {
+        let applied = if model_core::Empty::is_empty(&own) {
+            prebuilt.clone()
+        } else {
+            prebuilt.apply(&own)?
+        };
         #[cfg(debug_assertions)]
         assert!(
             applied == resolve_over_theme_from_scratch(base, original)?,

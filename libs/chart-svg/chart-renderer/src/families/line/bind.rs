@@ -440,3 +440,72 @@ fn unfold_wide(r: &mut LineResolved, payload: &Payload) -> Result<WideFold, Stri
     let labels = display_text::wide_measure_labels(&r.wide_measures, &r.field_labels)?.labels;
     Ok(WideFold { payload: Some(cloned), series, labels })
 }
+
+/// `bind::legend`'s warning fed from this payload's bind, for the line or area chart it renders where a legend names the series: the authored
+/// `legend.values` against the series the legend lists, the law the engine's bind reads (`series_warning` for an unlayered chart,
+/// `layered_warning` for a layered one). Whether a legend names them or the end rail does is the card's width's to settle (`series_on_rail`),
+/// which only this bind sees. The warning carries the `path` and `field` its sink reads.
+pub fn unresolved_legend_values(payload: &Payload, draw_areas: bool) -> Result<Option<Diagnostic>, Diagnostic> {
+    use ::bind::legend::{layered_warning, series_warning, LayerEntry, LayeredBase, SeriesSource};
+    let bound = bind_chart(payload, draw_areas, false)?;
+    let r = &bound.r;
+    let layered = !bound.overlays.is_empty();
+    let on_rail = if layered { r.layered_rail(&bound.overlays) } else { r.series_on_rail(false) };
+    let Some(authored) = r.legend.values.as_deref().filter(|_| r.legend.visible && !on_rail && (layered || r.color.is_some())) else {
+        return Ok(None);
+    };
+    let chart_id = payload.chart_id()?;
+    let wide = !r.wide_measures.is_empty();
+    let (warning, field) = if layered {
+        if wide {
+            return Ok(None);
+        }
+        let labels = &r.field_labels;
+        let mut entries = Vec::with_capacity(bound.overlays.len());
+        for overlay in &bound.overlays {
+            let rows = crate::families::layers::resolve_layer_rows(payload, overlay.query_name(), r.query_name.as_deref(), "line")?;
+            let label = crate::common::axis_title_text(overlay.y(), overlay.label(), labels)?;
+            entries.push(LayerEntry { label, y: overlay.y(), legend: overlay.legend(), own_values: overlay.color().and_then(|field| ::bind::layers::own_values_in(rows, field)) });
+        }
+        let name = crate::common::axis_title_text(&r.y, None, labels)?;
+        let color = r.color.as_deref().map(|field| (field, ::bind::rows::color_domain_of(&bound.payload.rows, field)));
+        let base = LayeredBase { chart_id, color, name: &name, y: &r.y, quantitative_y: true };
+        (layered_warning(&base, Some(authored), &entries, labels)?, Some(r.color.as_deref().unwrap_or(&r.y)))
+    } else {
+        let dimension = r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD);
+        let source = match (wide, r.color.as_deref()) {
+            (true, _) => SeriesSource::Wide { measures: &r.wide_measures, dimension, rows: &r.prefold_rows, field_labels: &r.field_labels },
+            (false, Some(field)) => SeriesSource::Color { field, rows: &bound.payload.rows },
+            (false, None) => return Ok(None),
+        };
+        (series_warning(chart_id, authored, &source)?, if wide { None } else { r.color.as_deref() })
+    };
+    Ok(warning.map(|warning| {
+        let warning = warning.with_sink_param("path", format!("charts.{chart_id}.style.key.legend.values").into());
+        match field {
+            Some(field) => warning.with_sink_param("field", field.into()),
+            None => warning,
+        }
+    }))
+}
+
+/// `bind::plot::missing_periods::detect` fed from this payload's bind, for the line or area chart it renders: the one law the engine's
+/// own bind reads, over the rows this chart draws (after its wide fold, bucket rekey and calendar gap fill). `None` where the chart is not
+/// on a time scale, piles its series, or carries layers, as the engine's bind gates it.
+pub fn missing_periods(payload: &Payload, draw_areas: bool) -> Result<Option<Diagnostic>, Diagnostic> {
+    let bound = bind_chart(payload, draw_areas, false)?;
+    let r = &bound.r;
+    let piled = draw_areas && r.stack.as_deref().is_some_and(|mode| mode != "none");
+    if !bound.x.is_dates || bound.x.is_band || piled || !bound.overlays.is_empty() {
+        return Ok(None);
+    }
+    let wide = !r.wide_measures.is_empty();
+    let y_names: Vec<&str> = if wide { r.wide_measures.iter().map(String::as_str).collect() } else { vec![r.y.as_str()] };
+    // A wide chart's series colors are its measures; its authored dimension is the only color field there is.
+    let color = if wide { r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD) } else { r.color.as_deref() };
+    let panels = r.multiples.iter().flat_map(|multiples| [&multiples.rows, &multiples.columns]).flatten().map(String::as_str);
+    let groups: Vec<&str> = panels.chain(color).collect();
+    let rows: &[serde_json::Map<String, Value>] = if wide { &r.prefold_rows } else { &bound.payload.rows };
+    let series = ::bind::plot::missing_periods::Series { x: r.x.as_str(), groups: &groups, y_fields: &y_names, wide };
+    Ok(::bind::plot::missing_periods::detect(payload.chart_id()?, if draw_areas { "area" } else { "line" }, rows, &series, r.style.line_mark.connect == Some(true)))
+}

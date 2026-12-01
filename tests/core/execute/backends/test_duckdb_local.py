@@ -20,6 +20,15 @@ from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 
+def _require_httpfs() -> None:
+    """A `secrets` config loads DuckDB's `httpfs` extension, which a machine with no route to
+    DuckDB's extension host cannot install (CI installs it before the suite runs)."""
+    try:
+        duckdb.connect().install_extension("httpfs")
+    except duckdb.Error as error:
+        pytest.skip(f"the httpfs extension cannot be installed here: {error}")
+
+
 def _make_query(sql: str, source: str = "db") -> SqlQuery:
     return SqlQuery(sql=sql, source=source)
 
@@ -778,6 +787,7 @@ class TestDuckDBBackendAttachConfig:
     def test_secret_scopes_are_the_only_remote_reach(self, tmp_path: Path) -> None:
         """A secret reaches exactly its authored scope prefixes, with or
         without a data_dir."""
+        _require_httpfs()
         from ...._backend_runner import DuckDBRunner
 
         adapter = DuckDBRunner(
@@ -844,6 +854,8 @@ class TestDuckDBBackendAttachConfig:
         """Authoring attach/extensions/secrets must not let caller SQL read
         arbitrary absolute paths or URLs, and the lockdown cannot be undone
         from SQL on the connection."""
+        if field == "secrets":
+            _require_httpfs()
         from ...._backend_runner import DuckDBRunner
 
         data_dir = tmp_path / "data"
@@ -992,6 +1004,7 @@ class TestDuckDBBackendAttachConfig:
     def test_secrets_created(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
+        _require_httpfs()
         from dbt_charts.core.execute.env import (
             build_exec_env,
             close_env,

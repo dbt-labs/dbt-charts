@@ -1,11 +1,10 @@
-"""WARN-DATE-AS-TEXT: a charted x column that is a date turned into text."""
+"""WARN-DATE-AS-TEXT: the validator's finding for a date turned into text. Which columns a chart uses
+as x is the engine's, pinned in `libs/chart-svg/normalize/tests/it/query_lints.rs`."""
 
 from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.compiler import validate_compiled_queries
 from dbt_charts.core.inspect.query_validator import QueryDiagnostic, validate_query
 
 CODE = "WARN-DATE-AS-TEXT"
@@ -179,93 +178,6 @@ class TestStaysQuiet:
         assert _date_as_text(sql, dialect="snowflake") == []
 
 
-class TestCompileWiring:
-    def test_warns_only_for_the_charted_x(self) -> None:
-        result = compile(
-            """
-source: examples_db
-queries:
-  sent:
-    dialect: duckdb
-    sql: |
-      SELECT strftime(date_trunc('week', sent_at), '%b %-d') AS week,
-             strftime(date_trunc('week', sent_at), '%b %-d') AS label,
-             count(*) AS sent
-      FROM documents GROUP BY 1, 2
-charts:
-  weekly:
-    query: sent
-    type: bar
-    x: week
-    y: sent
-rows:
-  - weekly
-"""
-        )
-        assert result.success
-        validate_compiled_queries(result)
-        hits = [w for w in result.warnings if w.code == CODE]
-        assert len(hits) == 1
-        assert hits[0].message.startswith("Query 'sent': week is a date turned")
-
-
-class TestShorthandWiring:
-    def test_warns_for_the_x_a_shorthand_chart_binds(self) -> None:
-        """A chart naming no channel binds the query's first column as x at
-        render; the lint reads that column at compile from the SQL itself."""
-        result = compile(
-            """
-source: examples_db
-queries:
-  sent:
-    dialect: duckdb
-    sql: |
-      SELECT strftime(date_trunc('week', sent_at), '%b %-d') AS week,
-             strftime(date_trunc('week', sent_at), '%b %-d') AS label,
-             count(*) AS sent
-      FROM documents GROUP BY 1, 2
-charts:
-  weekly:
-    query: sent
-    type: bar
-rows:
-  - weekly
-"""
-        )
-        assert result.success
-        validate_compiled_queries(result)
-        hits = [w for w in result.warnings if w.code == CODE]
-        assert len(hits) == 1
-        assert hits[0].message.startswith("Query 'sent': week is a date turned")
-
-    @pytest.mark.parametrize(
-        ("projections", "hits_expected"),
-        [
-            ("count(*) AS n, strftime(sent_at, '%b %-d') AS week, count(*) AS m", 1),
-            ("strftime(sent_at, '%b %-d') AS week, count(*) AS n, count(*) AS m", 0),
-        ],
-        ids=["x-is-the-second-column", "the-date-is-the-color-column"],
-    )
-    def test_reads_x_from_the_familys_shape_not_the_first_column(
-        self, projections: str, hits_expected: int
-    ) -> None:
-        """A 3-column scatter binds `color`, `x`, `y`: the lint reads the second
-        projection as x, and leaves the first alone."""
-        result = compile(
-            "source: examples_db\n"
-            "queries:\n  sent:\n    dialect: duckdb\n"
-            f"    sql: SELECT {projections} FROM documents GROUP BY 1, 2\n"
-            "charts:\n  weekly:\n    query: sent\n    type: scatter\n"
-            "rows:\n  - weekly\n"
-        )
-        assert result.success
-        validate_compiled_queries(result)
-        hits = [w for w in result.warnings if w.code == CODE]
-        assert len(hits) == hits_expected
-        if hits:
-            assert "week" in hits[0].message
-
-
 class TestEdgeCases:
     @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
     def test_one_argument_to_char_does_not_crash(self, dialect: str) -> None:
@@ -346,42 +258,6 @@ class TestEdgeCases:
         assert "date_trunc(" not in found[0].message
 
 
-class TestLayerQueries:
-    def test_layer_query_x_is_collected(self) -> None:
-        result = compile(
-            """
-source: examples_db
-queries:
-  main:
-    dialect: duckdb
-    sql: SELECT 1 AS week, 2 AS n
-  extra:
-    dialect: duckdb
-    sql: |
-      SELECT strftime(date_trunc('week', sent_at), '%b %-d') AS wk, count(*) AS n
-      FROM documents GROUP BY 1
-charts:
-  c:
-    query: main
-    type: line
-    x: week
-    y: n
-    layers:
-      - type: line
-        query: extra
-        x: wk
-        y: n
-rows:
-  - c
-"""
-        )
-        assert result.success
-        validate_compiled_queries(result)
-        hits = [w for w in result.warnings if w.code == CODE]
-        assert len(hits) == 1
-        assert hits[0].message.startswith("Query 'extra': wk is a date turned")
-
-
 def test_dialect_aliases_resolve() -> None:
     sql = "SELECT to_char(amount, 'YYYY') AS week FROM t"
     assert _date_as_text(sql, dialect="postgres") == []
@@ -404,46 +280,3 @@ class TestDateEvidence:
         sql = "SELECT CAST(date_trunc('decade', d) AS VARCHAR) AS week FROM t"
         found = _date_as_text(sql)
         assert "date_trunc('decade', d) AS week" in found[0].message
-
-
-_LAYER_BOARD = """
-source: examples_db
-queries:
-  main:
-    dialect: duckdb
-    sql: SELECT strftime(sent_at, '%Y-%m-%d') AS wk, 2 AS n FROM documents
-  extra:
-    dialect: duckdb
-    sql: SELECT strftime(sent_at, '%Y-%m-%d') AS wk, 2 AS n FROM documents
-charts:
-  c:
-    query: main
-    type: line
-{chart_x}    y: n
-    layers:
-      - type: line
-{layer_query}        x: wk
-        y: n
-rows:
-  - c
-"""
-
-
-class TestLayerX:
-    def _hit_queries(self, chart_x: str, layer_query: str) -> set[str]:
-        result = compile(_LAYER_BOARD.format(chart_x=chart_x, layer_query=layer_query))
-        assert result.success
-        validate_compiled_queries(result)
-        return {w.message.split("'")[1] for w in result.warnings if w.code == CODE}
-
-    def test_layer_without_query_uses_the_chart_query(self) -> None:
-        assert self._hit_queries("", "") == {"main"}
-
-    def test_layer_own_x_counts_when_chart_has_no_x(self) -> None:
-        assert self._hit_queries("", "        query: extra\n") == {"extra"}
-
-    def test_chart_x_still_counts_with_layer_query(self) -> None:
-        assert self._hit_queries("    x: wk\n", "        query: extra\n") == {
-            "main",
-            "extra",
-        }

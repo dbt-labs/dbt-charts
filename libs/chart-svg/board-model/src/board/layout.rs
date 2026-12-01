@@ -249,7 +249,11 @@ pub fn authored_path(body: &BoardBody, at: &ItemId) -> Result<Vec<String>, Strin
 
 /// [`authored_path`] below a root narrowed to its top-level item `first` (a host's `focus_on_item`): the narrowed
 /// layout holds that item alone, which the path still calls by the position it was authored at.
-pub fn authored_path_in(body: &BoardBody, at: &ItemId, first: Option<usize>) -> Result<Vec<String>, String> {
+pub fn authored_path_in(
+    body: &BoardBody,
+    at: &ItemId,
+    first: Option<usize>,
+) -> Result<Vec<String>, String> {
     let missing = || format!("the position {at} names no layout item");
     let mut out = Vec::new();
     let mut layout = &body.layout;
@@ -273,7 +277,14 @@ pub fn authored_path_in(body: &BoardBody, at: &ItemId, first: Option<usize>) -> 
             }
             _ => None,
         };
-        out.push(if out.len() == 1 && key == "rows" { first.unwrap_or(i) } else { i }.to_string());
+        out.push(
+            if out.len() == 1 && key == "rows" {
+                first.unwrap_or(i)
+            } else {
+                i
+            }
+            .to_string(),
+        );
         match item.ok_or_else(missing)? {
             LayoutItem::Board(nested) => layout = &nested.body.layout,
             LayoutItem::Chart { .. } => {}
@@ -283,7 +294,10 @@ pub fn authored_path_in(body: &BoardBody, at: &ItemId, first: Option<usize>) -> 
 }
 
 /// [`authored_path`] in a parsed root layout, before normalize builds it.
-pub fn authored_path_parsed(root: Option<&LayoutAuthored>, at: &ItemId) -> Result<Vec<String>, String> {
+pub fn authored_path_parsed(
+    root: Option<&LayoutAuthored>,
+    at: &ItemId,
+) -> Result<Vec<String>, String> {
     let missing = || format!("the position {at} names no layout item");
     let mut out = Vec::new();
     let mut layout = root;
@@ -291,10 +305,15 @@ pub fn authored_path_parsed(root: Option<&LayoutAuthored>, at: &ItemId) -> Resul
         out.push(key.to_string());
         let Some(i) = index else { continue };
         let item = match (key, layout) {
-            ("rows", Some(LayoutAuthored::Rows(v))) | ("cols", Some(LayoutAuthored::Cols(v))) => v.get(i),
-            ("items", Some(LayoutAuthored::Grid(g))) => {
-                g.items.iter().flatten().nth(i).and_then(|cell| cell.item.as_ref())
+            ("rows", Some(LayoutAuthored::Rows(v))) | ("cols", Some(LayoutAuthored::Cols(v))) => {
+                v.get(i)
             }
+            ("items", Some(LayoutAuthored::Grid(g))) => g
+                .items
+                .iter()
+                .flatten()
+                .nth(i)
+                .and_then(|cell| cell.item.as_ref()),
             ("tabs", Some(LayoutAuthored::Tabs(t))) => {
                 let (label, tab) = t.get_index(i).ok_or_else(missing)?;
                 out.push(label.clone());
@@ -366,8 +385,13 @@ pub fn drop_empty_prose(body: &mut BoardBody) {
 fn drop_empty_in(layout: &mut Layout) {
     match layout {
         Layout::Rows(items) | Layout::Cols(items) => items.iter_mut().for_each(drop_empty_item),
-        Layout::Grid(g) => g.items.iter_mut().for_each(|cell| drop_empty_item(&mut cell.item)),
-        Layout::Tabs(tabs) => tabs.values_mut().for_each(|tab| drop_empty_prose(&mut tab.body)),
+        Layout::Grid(g) => g
+            .items
+            .iter_mut()
+            .for_each(|cell| drop_empty_item(&mut cell.item)),
+        Layout::Tabs(tabs) => tabs
+            .values_mut()
+            .for_each(|tab| drop_empty_prose(&mut tab.body)),
     }
 }
 

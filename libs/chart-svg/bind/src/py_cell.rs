@@ -40,6 +40,8 @@ pub enum Cell {
     Date(Date),
     Datetime(Stamp),
     Time(Time),
+    /// A `timedelta`, in microseconds: what two dates or two datetimes subtract to.
+    Delta(i128),
     Bytes(Vec<u8>),
     List(Vec<Value>),
     Dict(Vec<(String, Value)>),
@@ -156,9 +158,72 @@ fn number(value: &Value) -> Option<Num> {
     }
 }
 
+/// The `Decimal` whose `str` is `text`.
+pub fn decimal_value(text: &str) -> Value {
+    Value::from_object(Cell::Decimal(Decimal::parse(text).expect("a Decimal result prints as a Decimal reads")))
+}
+
+/// A `timedelta` of `micros` microseconds.
+pub fn delta_value(micros: i128) -> Value {
+    Value::from_object(Cell::Delta(micros))
+}
+
+/// A `bytes` value.
+pub fn bytes_value(bytes: Vec<u8>) -> Value {
+    Value::from_object(Cell::Bytes(bytes))
+}
+
+/// What a cell is to arithmetic: the instant a date or datetime stands for, counted from `0001-01-01`.
+pub enum Instant {
+    /// A `date`, in days.
+    Date(i64),
+    /// A `datetime`, in microseconds, and whether it carries a zone.
+    Datetime { micros: i128, aware: bool },
+}
+
+impl Cell {
+    pub fn instant(&self) -> Option<Instant> {
+        match self {
+            Cell::Date(d) => Some(Instant::Date(d.ordinal())),
+            Cell::Datetime(s) => Some(Instant::Datetime { micros: i128::from(s.date.ordinal()) * MICROS_PER_DAY + s.time.micros_of_day(), aware: s.utc }),
+            _ => None,
+        }
+    }
+
+    pub fn decimal_text_any(&self) -> Option<&str> {
+        match self {
+            Cell::Decimal(d) if !d.non_finite => Some(&d.text),
+            _ => None,
+        }
+    }
+
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Cell::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub fn delta(&self) -> Option<i128> {
+        match self {
+            Cell::Delta(micros) => Some(*micros),
+            _ => None,
+        }
+    }
+
+    pub fn list(&self) -> Option<&[Value]> {
+        match self {
+            Cell::List(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
 pub fn cell(value: &Value) -> Option<&Cell> {
     value.downcast_object_ref::<Cell>()
 }
+
+const MICROS_PER_DAY: i128 = 86_400_000_000;
 
 impl Object for Cell {
     // A list is a sequence and a dict a mapping to every filter and loop that reads one as Python does.
@@ -193,6 +258,14 @@ impl Object for Cell {
             Cell::List(items) => !items.is_empty(),
             Cell::Dict(pairs) => !pairs.is_empty(),
             Cell::Date(_) | Cell::Datetime(_) | Cell::Time(_) => true,
+            Cell::Delta(micros) => *micros != 0,
+        }
+    }
+
+    fn call_method(self: &Arc<Self>, _state: &minijinja::State, method: &str, args: &[Value]) -> Result<Value, minijinja::Error> {
+        match (&**self, method, args) {
+            (Cell::Delta(micros), "total_seconds", []) => Ok(Value::from(*micros as f64 / 1e6)),
+            _ => Err(minijinja::Error::from(minijinja::ErrorKind::UnknownMethod)),
         }
     }
 
@@ -207,6 +280,12 @@ impl Object for Cell {
             Cell::List(items) => match key.as_i64().filter(|_| key.is_integer()) {
                 Some(i) => usize::try_from(if i < 0 { i + items.len() as i64 } else { i }).ok().and_then(|i| items.get(i)).cloned(),
                 None => Self::unanswered(self),
+            },
+            Cell::Delta(micros) => match key.as_str() {
+                Some("days") => Some(Value::from(micros.div_euclid(MICROS_PER_DAY) as i64)),
+                Some("seconds") => Some(Value::from((micros.rem_euclid(MICROS_PER_DAY) / 1_000_000) as i64)),
+                Some("microseconds") => Some(Value::from((micros.rem_euclid(1_000_000)) as i64)),
+                _ => Self::unanswered(self),
             },
             // Python answers a date's `year` or a Decimal's `real`, which a `Cell` cannot: the read is recorded
             // and the evaluation refused, wherever the receiver sits (`days[0].year`, `(a or d).year`).
@@ -241,6 +320,7 @@ impl Cell {
             Cell::Date(_) => "datetime.date",
             Cell::Datetime(_) => "datetime.datetime",
             Cell::Time(_) => "datetime.time",
+            Cell::Delta(_) => "datetime.timedelta",
             Cell::Bytes(_) => "bytes",
             Cell::List(_) => "list",
             Cell::Dict(_) => "dict",
@@ -272,6 +352,7 @@ impl Cell {
             Cell::Decimal(d) => d.text.clone(),
             Cell::Date(d) => d.iso(),
             Cell::Time(t) => t.iso(),
+            Cell::Delta(micros) => delta_str(*micros),
             Cell::Datetime(s) => format!("{} {}{}", s.date.iso(), s.time.iso(), if s.utc { "+00:00" } else { "" }),
             _ => self.py_repr(),
         }
@@ -283,6 +364,7 @@ impl Cell {
             Cell::Decimal(d) => format!("Decimal('{}')", d.text),
             Cell::Date(d) => format!("datetime.date({}, {}, {})", d.year, d.month, d.day),
             Cell::Time(t) => format!("datetime.time({})", t.args()),
+            Cell::Delta(micros) => delta_repr(*micros),
             Cell::Datetime(s) => {
                 let zone = if s.utc { ", tzinfo=datetime.timezone.utc" } else { "" };
                 format!("datetime.datetime({}, {}, {}, {}{zone})", s.date.year, s.date.month, s.date.day, s.time.args())
@@ -311,6 +393,17 @@ impl Cell {
 }
 
 impl Date {
+    /// Days since `0001-01-01` (`date.toordinal() - 1`), by the proleptic Gregorian calendar.
+    fn ordinal(&self) -> i64 {
+        let (y, m, d) = (i64::from(self.year), i64::from(self.month), i64::from(self.day));
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 306
+    }
+
     fn iso(&self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
@@ -324,6 +417,10 @@ impl Date {
 }
 
 impl Time {
+    fn micros_of_day(&self) -> i128 {
+        ((i128::from(self.hour) * 60 + i128::from(self.minute)) * 60 + i128::from(self.second)) * 1_000_000 + i128::from(self.micro)
+    }
+
     fn iso(&self) -> String {
         let micro = if self.micro == 0 { String::new() } else { format!(".{:06}", self.micro) };
         format!("{:02}:{:02}:{:02}{micro}", self.hour, self.minute, self.second)
@@ -366,6 +463,27 @@ impl Stamp {
         let (date, time) = local.split_once('T').ok_or_else(bad)?;
         Ok(Stamp { date: Date::parse(date)?, time: Time::parse(time)?, utc })
     }
+}
+
+/// `str(timedelta)`: `[N day[s], ]H:MM:SS[.ffffff]`, the days floored so the clock part is never negative.
+fn delta_str(micros: i128) -> String {
+    let days = micros.div_euclid(MICROS_PER_DAY);
+    let rest = micros.rem_euclid(MICROS_PER_DAY);
+    let (seconds, micro) = (rest / 1_000_000, rest % 1_000_000);
+    let clock = format!("{}:{:02}:{:02}{}", seconds / 3600, seconds / 60 % 60, seconds % 60, if micro == 0 { String::new() } else { format!(".{micro:06}") });
+    match days {
+        0 => clock,
+        1 | -1 => format!("{days} day, {clock}"),
+        _ => format!("{days} days, {clock}"),
+    }
+}
+
+/// `repr(timedelta)`: the nonzero fields of `(days, seconds, microseconds)`, or `0`.
+fn delta_repr(micros: i128) -> String {
+    let rest = micros.rem_euclid(MICROS_PER_DAY);
+    let fields = [("days", micros.div_euclid(MICROS_PER_DAY)), ("seconds", rest / 1_000_000), ("microseconds", rest % 1_000_000)];
+    let shown: Vec<String> = fields.iter().filter(|(_, n)| *n != 0).map(|(name, n)| format!("{name}={n}")).collect();
+    format!("datetime.timedelta({})", if shown.is_empty() { "0".to_string() } else { shown.join(", ") })
 }
 
 /// `repr(bytes)`: the quote Python picks, and its escapes.
@@ -600,6 +718,7 @@ fn equal_cells(a: &Cell, b: &Cell) -> Result<bool, Failure> {
         (Cell::Date(a), Cell::Date(b)) => a == b,
         (Cell::Datetime(a), Cell::Datetime(b)) => a == b,
         (Cell::Time(a), Cell::Time(b)) => a == b,
+        (Cell::Delta(a), Cell::Delta(b)) => a == b,
         (Cell::Bytes(a), Cell::Bytes(b)) => a == b,
         (Cell::List(a), Cell::List(b)) => {
             if a.len() != b.len() {
@@ -663,6 +782,7 @@ fn ordered(left: &Value, op: &str, right: &Value) -> Result<bool, Failure> {
             (Cell::Datetime(a), Cell::Datetime(b)) if a.utc != b.utc => Err(type_error("can't compare offset-naive and offset-aware datetimes".to_string())),
             (Cell::Datetime(a), Cell::Datetime(b)) => Ok(holds(op, (a.date, a.time).cmp(&(b.date, b.time)))),
             (Cell::Time(a), Cell::Time(b)) => Ok(holds(op, a.cmp(b))),
+            (Cell::Delta(a), Cell::Delta(b)) => Ok(holds(op, a.cmp(b))),
             (Cell::Bytes(a), Cell::Bytes(b)) => Ok(holds(op, a.cmp(b))),
             (Cell::List(a), Cell::List(b)) => {
                 // The first pair that differs decides, by the operator itself; none, the lengths.

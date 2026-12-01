@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.render import engine_router
 
 from .._svg_render import render_board_svg_result
 
@@ -177,7 +178,25 @@ def test_a_thinned_scatter_warns_on_its_point_labels() -> None:
         "    type: scatter\n    x: x\n    y: y\n    style:\n      marks:\n"
         "        point:\n          labels:\n            visible: true"
     )
-    assert "WARN-VALUE-LABELS-THINNED" in _warning_codes(chart, rows)
+    (thinned,) = [
+        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-THINNED"
+    ]
+    assert thinned.path == "charts.c.style.marks.point.labels"
+
+
+def test_a_thinned_scatter_the_engine_draws_warns_on_its_point_labels() -> None:
+    """The twin of the fallback case above on a board the engine draws: the same code and path."""
+    rows = [f"{{x: {i % 3}.5, y: {i % 3}.5, v: {i}.25}}" for i in range(40)]
+    chart = (
+        "    type: scatter\n    x: x\n    y: y\n    style:\n      marks:\n"
+        "        point:\n          labels:\n            visible: true"
+    )
+    before = engine_router.routing_counts()
+    (thinned,) = [
+        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-THINNED"
+    ]
+    assert thinned.path == "charts.c.style.marks.point.labels"
+    assert engine_router.routing_counts()["fallback"] == before["fallback"]
 
 
 def test_an_overlay_legend_over_a_line_warns_and_the_chart_still_renders() -> None:

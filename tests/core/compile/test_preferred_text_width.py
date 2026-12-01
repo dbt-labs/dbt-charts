@@ -31,7 +31,7 @@ charts:
 
 def _width(body: str, *, title: str = "T", style: str = "") -> float:
     result = compile_board(f"title: {title}\n{style}{_KPI}{body}")
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     return board_container_width(result.board, result.board.variable_defaults)
 
 
@@ -92,7 +92,7 @@ def test_a_title_asks_for_the_theme_cap_not_the_board_max() -> None:
 
 def test_a_title_only_board_hugs_its_title() -> None:
     result = compile_board("title: Quarterly pipeline coverage\nrows:\n  - text: ' '\n")
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     _, _, max_width = _chrome()
     assert board_container_width(result.board, {}) < max_width
 
@@ -232,7 +232,7 @@ def test_chart_focus_compiles_text_that_passes_format_by_name() -> None:
         f"title: T\nchart_focus: c1\n{_KPI}rows:\n  - c1\n"
         "  - text: \"{{ [1000, 2000] | map('format', ',.0f') | join(', ') }}\"\n"
     )
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
 
 
 def test_chart_focus_compiles_text_with_format_in_a_fence() -> None:
@@ -240,7 +240,7 @@ def test_chart_focus_compiles_text_with_format_in_a_fence() -> None:
         f"title: T\nchart_focus: c1\n{_KPI}rows:\n  - c1\n"
         "  - text: |\n      ```\n      {{ 3 | format('currency') }}\n      ```\n"
     )
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
 
 
 def _floor(text: str) -> float:

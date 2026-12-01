@@ -1242,7 +1242,7 @@ class TestValidatePathsEmitsStructuralLintWarning:
 
     No super-schema package, no relationship context.  The warning must carry
     a source range stamped into the board file — proving stamp_diagnostics ran
-    on the new lint warnings after validate_compiled_queries.
+    on the lint warnings the engine reports.
     """
 
     def test_cartesian_join_produces_warn_missing_join_predicate(
@@ -1435,7 +1435,7 @@ rows:
 
 
 class TestValidateSyntheticQueryNames:
-    """validate_compiled_queries must skip synthetic registry names (_inline_query_*).
+    """The query lints must skip synthetic registry names (_inline_query_*).
 
     An inline chart query compiles into an ``_inline_query_<chart>`` entry in the
     query registry.  That name has no ``queries.<name>`` YAML node, so a warning
@@ -1488,7 +1488,7 @@ rows:
 
 
 class TestValidateVariableOnlyJinja:
-    """{{ var }}-only Jinja guard: validate_compiled_queries skips the query.
+    """{{ var }}-only Jinja guard: the query lints skip the query.
 
     SQL with {{ authored_var }} has non-empty variable_dependencies, so the
     guard at compiler.py fires and validate_query is never called. The SQL
@@ -1562,7 +1562,7 @@ class TestValidateDialectHandling:
     ) -> None:
         """dbt_profile source (dialect=None) with BQ-syntax SQL must not emit
         WARN-PARSE-ERROR — _sql_parse_warnings already owns that code with the
-        calibrated gate; validate_compiled_queries filters it from its results."""
+        calibrated gate; the query lints filter it from their results."""
         from dbt_charts.agent_api.validate import validate_paths
 
         # dbt_profile → dialect_for_source returns None (real dialect lives in
@@ -1578,7 +1578,7 @@ class TestValidateDialectHandling:
         codes = [w.code for w in result.warnings]
         assert "WARN-PARSE-ERROR" not in codes, (
             f"dbt_profile source must not produce WARN-PARSE-ERROR from "
-            f"validate_compiled_queries; got: {codes}"
+            f"the query lints; got: {codes}"
         )
 
     def test_bigquery_source_dialect_honored(
@@ -1588,7 +1588,7 @@ class TestValidateDialectHandling:
         sqlglot generic parse must succeed with the correct dialect so structural
         lint runs and WARN-MISSING-JOIN-PREDICATE fires for the cartesian join.
 
-        Deleting the dialect= kwarg from validate_query in validate_compiled_queries
+        Dropping the source's dialect from the query lints
         causes this test to fail: sqlglot fails on backtick → ParseError → filtered →
         no structural lint → WARN-MISSING-JOIN-PREDICATE absent."""
         from dbt_charts.agent_api.validate import validate_paths

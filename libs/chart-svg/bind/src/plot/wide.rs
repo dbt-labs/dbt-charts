@@ -32,8 +32,6 @@ pub struct WideSeries {
 pub struct WideFold {
     /// Sorted by key. A measure with no non-null cell still owns its series.
     pub series: Vec<WideSeries>,
-    /// `WARN-WIDE-MEASURE-LABEL-COLLISION`, one per label two derived labels shared.
-    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl WideY<'_> {
@@ -86,7 +84,7 @@ pub fn fold_wide(
         .into_iter()
         .map(|key| WideSeries { display: wide_series_display(&key, &labels.labels), key })
         .collect();
-    Ok(WideFold { series, diagnostics: y.warnings(&labels) })
+    Ok(WideFold { series })
 }
 
 /// Python's `", ".join(map(repr, names))`.
@@ -119,7 +117,6 @@ mod tests {
         let data = json!([{"revenue": 3, "profit": null}, {"revenue": 4, "profit": 1}, {"revenue": true}]);
         let out = fold(&["revenue", "profit"], &[], None, data).unwrap();
         assert_eq!(keys(&out), [("revenue", "Revenue"), ("profit", "Profit")]);
-        assert!(out.diagnostics.is_empty());
     }
 
     #[test]
@@ -132,11 +129,29 @@ mod tests {
     }
 
     #[test]
-    fn a_derived_label_collision_warns_and_an_authored_one_is_refused() {
-        let out = fold(&["all", "fix-linked"], &[("all", "Fix linked")], None, json!([])).unwrap();
-        assert_eq!(keys(&out), [("all", "Fix linked"), ("fix-linked", "fix-linked")]);
-        assert_eq!(out.diagnostics, [diag::warn_wide_measure_label_collision("c", "'all', 'fix-linked'", "Fix linked")]);
-        let refused = fold(&["a", "b"], &[("a", "Same"), ("b", "Same")], None, json!([])).unwrap_err();
-        assert_eq!(refused, diag::err_field_labels_wide_collision("'a', 'b'", "Same").with_sink_param("chart_id", "c".into()));
+    fn an_authored_label_collision_is_refused() {
+        let out = fold(
+            &["all", "fix-linked"],
+            &[("all", "Fix linked")],
+            None,
+            json!([]),
+        )
+        .unwrap();
+        assert_eq!(
+            keys(&out),
+            [("all", "Fix linked"), ("fix-linked", "fix-linked")]
+        );
+        let refused = fold(
+            &["a", "b"],
+            &[("a", "Same"), ("b", "Same")],
+            None,
+            json!([]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            diag::err_field_labels_wide_collision("'a', 'b'", "Same")
+                .with_sink_param("chart_id", "c".into())
+        );
     }
 }

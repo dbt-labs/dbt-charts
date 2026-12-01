@@ -14,14 +14,16 @@ from dbt_charts.agent_api._paths import (
     resolution_error_diagnostic,
     resolve_board_path,
 )
-from dbt_charts.core.compile import compile_file
-from dbt_charts.core.compile.document import DocumentQuery, parse_document
+from dbt_charts.core.compile.document import (
+    DocumentQuery,
+    DocumentVariable,
+    parse_document,
+)
 from dbt_charts.core.compile.engine import (
     engine_compile,
     engine_compile_board,
     refusal_diagnostics,
 )
-from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.models.source import ResolvedSourceConfig
 from dbt_charts.core.compile.normalize.queries import is_file_source_ref
@@ -137,10 +139,10 @@ class LoadedBoard:
     path: PurePosixPath
     # What the engine compiles and plans from.
     board_file: BoardFile
-    board: Board
     # The engine's compile of the board: its document is where the names below come from.
     compiled: _engine.CompiledBoard
     default_source: str | None
+    variables: list[DocumentVariable]
     # Root queries plus every nested board's, by the name the board's document stores each under.
     queries: dict[str, DocumentQuery]
 
@@ -190,15 +192,6 @@ def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
         return BoardFailure(
             display, [_board_unreadable(display)], ERR_BOARD_FILE_UNREADABLE.code
         )
-    compile_result = compile_file(board_file)
-    if not compile_result.success:
-        return BoardFailure(
-            display,
-            [e.message for e in compile_result.errors],
-            compile_result.errors[0].code,
-        )
-    board = compile_result.board
-    assert board is not None  # compile_result.success guarantees this
     try:
         compiled = engine_compile_board(board_file, project)
     except _engine.CompileError as refusal:
@@ -210,9 +203,9 @@ def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
     return LoadedBoard(
         display,
         board_file,
-        board,
         compiled,
         document["default_source"],
+        document["variables"],
         {query["name"]: query for query in document["queries"]},
     )
 
@@ -799,7 +792,6 @@ def _fail(
 
 
 def _run_over_memory_cache(
-    board: Board,
     planned: Planned,
     env: ExecEnv,
     name: str,
@@ -909,7 +901,7 @@ def query_board(
         with board_clock(planned_clock(plan)):
             if needs_upstreams:
                 exec_result = _run_over_memory_cache(
-                    loaded.board, planned, env, key, limit + 1, cache
+                    planned, env, key, limit + 1, cache
                 )
             else:
                 exec_result = run_planned(

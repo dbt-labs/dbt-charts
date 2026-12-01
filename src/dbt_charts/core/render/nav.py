@@ -25,7 +25,7 @@ from dbt_charts.core.render.dir_context import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import Board
+    from dbt_charts.core.compile.document import Document
     from dbt_charts.core.project import ProjectDirectory
 
 logger = logging.getLogger(__name__)
@@ -220,8 +220,6 @@ def render_nav_html(
     Returns "" when there's nothing to show or it fails — the nav is chrome and
     must never break the page it sits above.
     """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
     from dbt_charts.core.render.template_loader import render_template
 
     try:
@@ -238,6 +236,7 @@ def render_nav_html(
         if ctx is None:
             return ""
 
+        from dbt_charts.core.compile.theme_chrome import theme_chrome
         from dbt_charts.core.render.chrome_css import theme_to_css
 
         # A board lists its own folder; a folder's listing lists the folder above
@@ -261,7 +260,6 @@ def render_nav_html(
                 if not s["is_dir"] and s["url"] == current_url
             )
 
-        rstyle = resolve_style(get_theme_style(board_theme))
         return render_template(
             "nav/nav-fragment.html",
             **ctx,
@@ -269,7 +267,7 @@ def render_nav_html(
             content_left=content_left,
             show_download=show_download,
             show_actions=show_actions,
-            theme_css=theme_to_css(rstyle),
+            theme_css=theme_to_css(theme_chrome(board_theme)),
         )
     except (DbtChartsError, ValueError, RuntimeError):
         if logger.isEnabledFor(logging.DEBUG):
@@ -278,9 +276,9 @@ def render_nav_html(
         return ""
 
 
-def nav_content_left(board: Board | None) -> str:
+def nav_content_left(document: Document | None) -> str:
     """Where the nav's left edge lines up with the board's content."""
-    if board is None:
+    if document is None:
         return ""
-    frame = board.resolved_style.frame
-    return f"{float(frame.margin) + float(frame.card_padding):g}"
+    frame = document["frame"]
+    return f"{frame['margin'] + frame['card_padding']:g}"

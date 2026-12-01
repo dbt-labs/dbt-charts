@@ -176,6 +176,37 @@ pub fn partition_rows<'a>(multiples: Option<&'a MultiplesConfig>, decoded: &'a D
     partition(&dataset.rows, Some(&facets))
 }
 
+/// The canonical string of a partition value (`canonical_key`: pydantic's JSON of the value).
+fn canonical(key: &Key) -> String {
+    match key {
+        Key::Null => "null".to_string(),
+        Key::Bool(flag) => flag.to_string(),
+        Key::Int(number) => number.to_string(),
+        Key::Num { text, .. } => text.clone(),
+        Key::Text(text) | Key::Date { text, .. } => Value::String(text.clone()).to_string(),
+    }
+}
+
+/// The partition axes `multiples:` splits `partition` on, the row axis then the column axis (`PartitionAxis`).
+pub fn panel_axes(
+    multiples: Option<&MultiplesConfig>,
+    partition: &Partition,
+) -> Vec<crate::bound::PanelAxis> {
+    let (Some(multiples), Panels::Grid(grid)) = (multiples, &partition.layout) else {
+        return Vec::new();
+    };
+    let (rows, columns) = grid.tracks();
+    [(&multiples.rows, rows), (&multiples.columns, columns)]
+        .into_iter()
+        .filter_map(|(field, track)| {
+            Some(crate::bound::PanelAxis {
+                field: field.clone()?,
+                values: track?.iter().map(canonical).collect(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

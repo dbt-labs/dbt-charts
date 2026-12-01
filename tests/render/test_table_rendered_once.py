@@ -20,6 +20,10 @@ from dbt_charts.core.render import renderer
 
 from .._scripted_env import ScriptedBackend, scripted_env
 
+pytestmark = pytest.mark.legacy_render(
+    reason="the Python sizing probes and paint share a render; the engine route runs no probes"
+)
+
 _EXAMPLES_DB: dict[str, ResolvedSourceConfig] = {
     "examples_db": DuckDBSourceConfig(type="duckdb", path=":memory:")
 }

@@ -3,6 +3,7 @@
 //! their payload structs and deserialize the raw `resolved` JSON themselves.
 
 mod axis_unit;
+pub mod label_site;
 pub mod board;
 pub mod common;
 pub mod conditional;
@@ -807,8 +808,8 @@ fn warn_crushed_layer_series(payload: &Payload, chart_type: &str) {
         }
     }
     let domain = scale["domain"].as_array().and_then(|pair| Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))).map(|(a, b)| (a.min(b), a.max(b)));
-    let shared = ::bind::layer_axis::SharedAxis { authored: domain, pins: (axis["domain_min"].as_f64(), axis["domain_max"].as_f64()), zero_baked: scale["zero"] == true };
-    if let Some(warning) = ::bind::layer_axis::crushed_series(&chart_id, &series, &shared) {
+    let (pins, zero_baked) = ((axis["domain_min"].as_f64(), axis["domain_max"].as_f64()), scale["zero"] == true);
+    if let Some(warning) = ::bind::layer_axis::crushed_series(&chart_id, &series, |extent| ::bind::plot::domain::effective_domain(domain, pins, zero_baked, None, Some(extent))) {
         diagnostic::warn(warning);
     }
 }
@@ -923,16 +924,16 @@ pub fn render_measured(payload: &Payload, fonts: &measure::FontBook) -> Result<R
 /// correction belongs to the render at the slot the box decides, and applying it
 /// here would size the slot off the shrunk height. `natural_height` is the box.
 fn render_probe(payload: &Payload, fonts: &measure::FontBook) -> Result<RenderOutput, Diagnostic> {
-    let (fitted, warnings) = diagnostic::collect(|| render_width_fitted(payload, fonts));
+    let ((fitted, warnings), text_lines) = diagnostic::collect_text_lines(|| diagnostic::collect(|| render_width_fitted(payload, fonts)));
     let (svg, _) = fitted?;
     let natural_height = Some(board::extract_svg_height(&svg)?);
-    Ok(RenderOutput { svg, warnings, natural_height })
+    Ok(RenderOutput { svg, warnings, text_lines, natural_height })
 }
 
 pub fn render_output(payload: &Payload, fonts: &measure::FontBook) -> Result<RenderOutput, Diagnostic> {
-    let (sized, warnings) = diagnostic::collect(|| render_sized(payload, fonts));
+    let ((sized, warnings), text_lines) = diagnostic::collect_text_lines(|| diagnostic::collect(|| render_sized(payload, fonts)));
     let (svg, natural_height) = sized?;
-    Ok(RenderOutput { svg, warnings, natural_height })
+    Ok(RenderOutput { svg, warnings, text_lines, natural_height })
 }
 
 /// `render`, corrected for a support_table attachment's own width overhead
@@ -1074,8 +1075,8 @@ pub fn render_fitted_natural(
     // Production's warning pass renders the spec at the layout width, before any
     // support_table correction, so the warnings are that first render's; its
     // own refusal, if any, is the corrected render's to raise.
-    let (_, warnings) = diagnostic::collect(|| render_sized(rendered, fonts));
-    Ok(RenderOutput { svg, warnings, natural_height: None })
+    let ((_, warnings), text_lines) = diagnostic::collect_text_lines(|| diagnostic::collect(|| render_sized(rendered, fonts)));
+    Ok(RenderOutput { svg, warnings, text_lines, natural_height: None })
 }
 
 /// `render_fitted`, also handing back the payload of the render that produced

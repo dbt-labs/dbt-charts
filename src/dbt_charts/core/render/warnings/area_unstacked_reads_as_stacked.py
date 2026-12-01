@@ -2,7 +2,7 @@
 core/diagnostics/codes_render.py for what this fires on.
 
 Detection rule:
-  chart is a ResolvedAreaChart AND
+  chart is an area chart AND
   its effective stack mode is unstacked (`stack` is None or "none") AND
   it has no overlay layers (an overlay can paint the total the base's outer
   edge only looks like) AND
@@ -60,8 +60,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from dbt_charts.core.compile.models.chart.resolved.area import ResolvedAreaChart
-from dbt_charts.core.compile.models.style.resolved import ResolvedAxisStyle
+from dbt_charts.core.compile.models.chart.normalized import AreaChart
 from dbt_charts.core.compile.resolve.chart._chart_rows import (
     ChartDataset,
     PanelRows,
@@ -77,14 +76,12 @@ from dbt_charts.core.diagnostics import (
     WARN_AREA_UNSTACKED_READS_AS_STACKED,
     Diagnostic,
 )
-from dbt_charts.core.render.chart.emitters._cartesian import (
-    effective_measure_domain,
-)
 from dbt_charts.core.render.warnings.base import (
     ChartSeries,
     WarningContext,
-    chart_series,
+    facts_series,
 )
+from dbt_charts.core.render.warnings.chart_facts import AxisFacts, ChartFacts
 from dbt_charts.core.utils import CellValue, Rows, coerce_numeric_cell
 
 _UNSTACKED = (None, "none")
@@ -108,17 +105,17 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
     CROSS."""
     warnings: list[Diagnostic] = []
 
-    for chart_id, chart in ctx.board_spec.charts.items():
-        if not isinstance(chart, ResolvedAreaChart):
+    for chart_id, facts in ctx.charts.items():
+        if not isinstance(facts.chart, AreaChart):
             continue
-        if chart.stack not in _UNSTACKED:
+        if facts.stack not in _UNSTACKED:
             continue
         # An overlay layer can paint the very total the base series' outer edge
         # only looks like -- judging the base alone would fire on a chart
         # that already resolves the ambiguity. Abstain rather than guess.
-        if chart.layers:
+        if facts.chart.layers:
             continue
-        if chart_id not in ctx.chart_results:
+        if chart_id not in ctx.chart_results or facts.axis_y is None:
             continue
         rows = ctx.chart_results[chart_id]
 
@@ -127,10 +124,10 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
         # pairs to compare, which is UNDECIDABLE (None) for every panel, so
         # `_judged_band_count` returns 0 on its own and the `if not
         # band_count` guard below already stays silent.
-        series = chart_series(chart)
+        series = facts_series(facts)
         if series is None:
             continue
-        band_count = _judged_band_count(chart, rows, series)
+        band_count = _judged_band_count(facts, facts.axis_y, rows, series)
         if not band_count:
             continue
 
@@ -150,29 +147,37 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
                     count=band_count,
                     field=series.authored_field,
                 ),
-                fix=_remedy(chart, rows, series),
+                fix=_remedy(facts, facts.axis_y, rows, series),
             )
         )
 
     return warnings
 
 
-def _panels(chart: ResolvedAreaChart, rows: Rows) -> ChartDataset:
+def _area(facts: ChartFacts) -> AreaChart:
+    """The chart `detect` gated on; the helpers below read its x/y."""
+    chart = facts.chart
+    assert isinstance(chart, AreaChart), f"{facts.id} is a {facts.chart_type}"
+    return chart
+
+
+def _panels(facts: ChartFacts, rows: Rows) -> ChartDataset:
     """The chart's own baked small-multiples split (see module docstring for
     why the crossing check and the remedy both read per panel). ``restamp``
     puts x/color back on each panel's rows when either is itself the facet
     field -- both are stripped by the split otherwise, and ``restamp``
     no-ops when its field isn't a baked axis.
     """
-    dataset: ChartDataset = regroup(chart.panel_axes, rows)
-    if isinstance(chart.x, str):
-        dataset = restamp(dataset, chart.x)
-    if chart.color is not None:
-        dataset = restamp(dataset, chart.color)
+    dataset: ChartDataset = regroup(facts.panel_axes, rows)
+    x_field = _area(facts).x
+    if isinstance(x_field, str):
+        dataset = restamp(dataset, x_field)
+    if facts.series_field is not None:
+        dataset = restamp(dataset, facts.series_field)
     return dataset
 
 
-def _remedy(chart: ResolvedAreaChart, rows: Rows, series: ChartSeries) -> str:
+def _remedy(facts: ChartFacts, axis: AxisFacts, rows: Rows, series: ChartSeries) -> str:
     """The per-occurrence fix line: leads with `style.stack: "zero"` when
     the series plausibly compose a total, `type: line` when one dominates,
     mentioning the other briefly. The registry's own ``fix_template``
@@ -188,11 +193,11 @@ def _remedy(chart: ResolvedAreaChart, rows: Rows, series: ChartSeries) -> str:
     applies.
     """
     panels: list[_SeriesValues] = []
-    for panel in _panels(chart, rows).panels:
-        values, duplicate = _series_values(chart, panel.rows, series)
+    for panel in _panels(facts, rows).panels:
+        values, duplicate = _series_values(facts, panel.rows, series)
         if duplicate:
             continue
-        span = _series_value_span(chart.style.axis_y, values)
+        span = _series_value_span(axis, values)
         if span <= 0:
             continue
         _, judged = _any_pair_crossed(values, span)
@@ -250,7 +255,7 @@ def _hidden_fraction(panels: Iterable[_SeriesValues]) -> float:
 
 
 def _judged_band_count(
-    chart: ResolvedAreaChart, rows: Rows, series: ChartSeries
+    facts: ChartFacts, axis: AxisFacts, rows: Rows, series: ChartSeries
 ) -> int:
     """The widest panel's JUDGED band count when every panel that admitted a
     real comparison found no CROSSED pair, and at least one panel admitted
@@ -272,11 +277,11 @@ def _judged_band_count(
     a false negative on a shared-scale facet, never a false alarm.
     """
     widest = 0
-    for panel in _panels(chart, rows).panels:
-        panel_values, ambiguous = _series_values(chart, panel.rows, series)
+    for panel in _panels(facts, rows).panels:
+        panel_values, ambiguous = _series_values(facts, panel.rows, series)
         if ambiguous:
             continue
-        span = _series_value_span(chart.style.axis_y, panel_values)
+        span = _series_value_span(axis, panel_values)
         if span <= 0:
             continue
         verdict, judged = _any_pair_crossed(panel_values, span)
@@ -287,13 +292,13 @@ def _judged_band_count(
     return widest
 
 
-def _series_value_span(ay: ResolvedAxisStyle, series_values: _SeriesValues) -> float:
+def _series_value_span(ay: AxisFacts, series_values: _SeriesValues) -> float:
     """The panel's y-axis span in data units, the denominator for the
     discernible-gap fraction.
 
     0.0 means unusable, and the caller abstains rather than guessing.
 
-    Reads the domain off the cascaded axis via ``effective_measure_domain``
+    Reads the domain off the baked axis via ``AxisFacts.effective_domain``
     rather than deriving one, which `compile/resolve/chart/AGENTS.md` asks of
     every family for the zero-anchor. Deriving it is wrong in each direction
     the author can reach: an authored ``scale.continuous.domain`` wins
@@ -308,8 +313,7 @@ def _series_value_span(ay: ResolvedAxisStyle, series_values: _SeriesValues) -> f
     ``ERR-AREA-STACKED-LOG-SCALE-NOT-SUPPORTED`` tells the author of a stacked
     log area to use ``stack: none``, landing them here -- and judging it would
     answer ``stack: "zero"``, sending them back into that error."""
-    cont = ay.scale.continuous if ay.scale is not None else None
-    if cont is not None and cont.type == "log":
+    if ay.continuous_scale == "log":
         return 0.0
     values = [
         coerced
@@ -319,9 +323,9 @@ def _series_value_span(ay: ResolvedAxisStyle, series_values: _SeriesValues) -> f
     ]
     if not values:
         return 0.0
-    bounds = effective_measure_domain(ay, (min(values), max(values)))
+    bounds = ay.effective_domain((min(values), max(values)))
     if bounds is None:
-        # Unreachable from this call site: `effective_measure_domain` only
+        # Unreachable from this call site: `effective_domain` only
         # returns None when its `data_extent` argument is None, and the `not
         # values` guard above already ensures the tuple passed here never
         # is. `raise` is only for pyright's narrowing (the return type below
@@ -330,14 +334,14 @@ def _series_value_span(ay: ResolvedAxisStyle, series_values: _SeriesValues) -> f
         # this path IS the board-wide silence it would cause, not a guard
         # against one.
         raise AssertionError(
-            "effective_measure_domain returned None for a non-empty data_extent"
+            "effective_domain returned None for a non-empty data_extent"
         )
     lo, hi = bounds
     return hi - lo
 
 
 def _series_values(
-    chart: ResolvedAreaChart, rows: PanelRows | Rows, series: ChartSeries
+    facts: ChartFacts, rows: PanelRows | Rows, series: ChartSeries
 ) -> tuple[_SeriesValues, bool]:
     """Map each series name to {x_value: measure_value}, non-null x and
     non-null measure values only. The second return value is True when some
@@ -372,6 +376,7 @@ def _series_values(
     category more likely than a continuous one ever was. The caller abstains
     on the whole panel rather than silently picking one value.
     """
+    chart = _area(facts)
     x_field = chart.x
     if not isinstance(x_field, str):
         return {}, False
@@ -379,8 +384,10 @@ def _series_values(
     grouped: _SeriesValues = {}
     duplicate = False
 
-    if chart.wide_measures:
-        for row in unfold_wide_rows(rows, chart.wide_measures, chart.color):
+    if facts.wide_measures:
+        for row in unfold_wide_rows(
+            rows, list(facts.wide_measures), facts.series_field
+        ):
             x = row[x_field]
             if x is None:
                 continue

@@ -212,6 +212,10 @@ pub fn detect(chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], ser
     Some(
         diag::warn_line_joins_missing_periods(chart_id, chart_type, detail, first.y_field.as_str(), first.grain.as_str(), first.first.as_str(), first.last.as_str(), by_series)
             .at_path(ModelPath(vec!["charts".into(), chart_id.into(), "query".into()]))
+            .with_field(series.x)
+            // The host's geometry sinks keep a warning's params alone, so the anchor rides in them too.
+            .with_sink_param("path", format!("charts.{chart_id}.query").into())
+            .with_sink_param("field", series.x.into())
             .with_fix(fix),
     )
 }

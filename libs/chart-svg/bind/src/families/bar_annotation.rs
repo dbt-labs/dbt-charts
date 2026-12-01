@@ -29,6 +29,8 @@ pub struct Plotted<'a> {
     pub x_type: ChannelType,
     /// Where each row sits when the x draws on a continuous time scale rather than a band.
     pub(crate) time_x: Option<&'a [Option<Pos>]>,
+    /// Where each row sits when the x draws on a continuous number scale (`bar/continuous.rs`).
+    pub(crate) number_x: Option<&'a [Option<Pos>]>,
     pub x_field: &'a str,
     pub y_field: &'a str,
     pub y_format: &'a ResolvedFormat,
@@ -60,17 +62,23 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     if plotted.panels.len() > 1 && chart.annotations.iter().any(|annotation| annotation::reads(annotation).computes_on_y || beyond(annotation)) {
         return Err(unsupported(refuse!("a bar with a computed or labeled annotation under `multiples:` is not supported")));
     }
-    if plotted.time_x.is_none() && plotted.x_type == ChannelType::Quantitative {
-        return Err(unsupported(refuse!("a bar with `annotations:` and a number x is not supported")));
+    // A numeric x lands on a category axis as strings, which a number anchor cannot name (`bar/vertical.rs` and `bar/horizontal.rs`,
+    // `refuse_numeric_x_on_bands`): any annotation placing a number on x, an anchor, a range's bound or a trend's samples (the numeric x column).
+    if plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Quantitative && chart.annotations.iter().any(places_a_number_on_x) {
+        return Err(err_annotation_unsupported(plotted.placed.public_id, "numeric-x category-axis bar"));
     }
     // A date x stands on a band whose cells are the rows' own text; an anchor on that x (a rule, a band, a note, a computed one) lands
     // where production's axis places it, and a trend fits over it: the bake follows neither.
-    if plotted.time_x.is_none() && plotted.x_type != ChannelType::Nominal && chart.annotations.iter().any(|annotation| matches!(annotation, board_model::chart::annotation::Annotation::Trend(_)) || annotation::reads(annotation).anchors_x || annotation::reads(annotation).computes_on_x) {
+    if plotted.time_x.is_none() && plotted.x_type == ChannelType::Temporal && chart.annotations.iter().any(|annotation| matches!(annotation, board_model::chart::annotation::Annotation::Trend(_)) || annotation::reads(annotation).anchors_x || annotation::reads(annotation).computes_on_x) {
         return Err(unsupported(refuse!("a bar with a trend or an `x` anchor on a date x is not supported")));
     }
     // A category is the cell's `str()` (`_annotations.py`: `str(cell)`), so a null reads `None` and a boolean `True`, where a
     // band is keyed by its Vega text (`row_str`): the slot is the band the row stands in.
     let point = |row: usize, y: f64| {
+        if let Some(number) = plotted.number_x {
+            let Some(Pos::Num(at)) = number[row] else { return Err(err_internal("every row of a number x has a number")) };
+            return Ok(Point { x: at, cell: py_str(plotted.dataset.rows[row].get(plotted.x_field).unwrap_or(&Value::Null)), y });
+        }
         if let Some(time) = plotted.time_x {
             let instant = match &time[row] { Some(Pos::Time(instant)) => Some(instant), _ => None }.ok_or_else(|| err_internal("every row of a time x has an instant"))?;
             return Ok(Point { x: instant.at, cell: annotation::time_cell(&plotted.xs[row], instant)?, y });
@@ -128,7 +136,8 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
             area: false,
             horizontal: plotted.horizontal,
             points,
-            x: if plotted.time_x.is_some() { XKind::Time } else { XKind::Category(&categories) },
+            x: match (plotted.time_x, plotted.number_x) { (Some(_), _) => XKind::Time, (_, Some(_)) => XKind::Number, _ => XKind::Category(&categories) },
+            y_categories: None,
             family: plotted.placed.style.charts.bar.annotated.annotations.as_ref(),
             scope: plotted.placed.scope,
             canvas: plotted.canvas,
@@ -155,4 +164,22 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
         return Err(err_annotation_unsupported(plotted.placed.public_id, "time-axis bar"));
     }
     Ok(baked)
+}
+
+/// Whether an annotation places a number on x (`Annotation::x_numbers`): a number anchor, a range bound, or a trend, whose samples are the x column.
+fn places_a_number_on_x(annotation: &board_model::chart::annotation::Annotation) -> bool {
+    use board_model::chart::annotation::{Anchor, Annotation, AnchorScalar};
+    let number = |scalar: &AnchorScalar| matches!(scalar, AnchorScalar::Number(_));
+    let bound = |bound: &model_core::Tri<AnchorScalar>| matches!(bound, model_core::Tri::Value(AnchorScalar::Number(_)));
+    let anchored = |anchor: &Option<Anchor>| match anchor {
+        Some(Anchor::Scalar(scalar)) => number(scalar),
+        Some(Anchor::Range(range)) => bound(&range.from) || bound(&range.to),
+        None => false,
+    };
+    match annotation {
+        Annotation::Rule(rule) => anchored(&rule.x),
+        Annotation::Band(band) => anchored(&band.x),
+        Annotation::Note(note) => note.x.as_ref().is_some_and(|anchor| number(&anchor.0)),
+        Annotation::Trend(_) => true,
+    }
 }

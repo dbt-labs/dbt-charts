@@ -5,7 +5,8 @@ Diagnostic (the wire shape for a single warning) lives in
 authoring warnings can construct it without depending on render.
 
 WarningContext carries everything detectors need:
-  - board_spec: the compiled Board (typed — detectors use attribute access).
+  - board_spec: the resolved board the current renderer drew, or None where the
+    engine drew the board.
   - chart_results: chart id → list of row dicts (query output).
   - layer_results: chart id → layer query name → list of row dicts, for
     typed overlay layers that carry their own `query:`. Sparse — only
@@ -13,9 +14,6 @@ WarningContext carries everything detectors need:
   - table_overflows: chart id → the table's slot overflow captured at render.
   - authored_chart_heights: chart id → the nearest ancestor's literal
     authored layout height, in px.
-  - text_truncations: chart id → list of TextTruncation records captured
-    by renderers when any user-visible text is clipped or cut with an
-    ellipsis. Sparse — only charts with truncated text appear.
   - chart_truncations: chart id → TruncationInfo record for a query result
     truncated by execution.max_rows/max_result_bytes. Sparse — only charts
     whose query was actually truncated this render appear.
@@ -23,9 +21,6 @@ WarningContext carries everything detectors need:
 table_overflows is likewise SPARSE: only tables that overflowed their slot
 appear, and only on SVG-family renders (non-SVG formats never rasterize a
 table, so it is empty for them).
-
-static_paginations is likewise SPARSE: only tables a static export paginated
-appear, and only on SVG-family renders (the text format reads its own copy).
 
 table_page_squeezes is likewise SPARSE: only tables whose layout slot fit
 fewer rows than their resolved page size appear, and only on SVG-family
@@ -43,18 +38,6 @@ keep siblings visually aligned, discarding the authored cap. Because the
 value is read off the sizing pass's own output (not re-derived), it already
 reflects a `rows:` wrapper splitting its height across children and a
 percentage-authored height resolved against real available space.
-
-text_truncations is SPARSE: only charts where any user-visible text was cut
-with an ellipsis (or silently clipped) appear. The warning pass re-renders
-all charts (including non-VL families) with the sink open, so table, KPI,
-callout, and spark_bar truncations are captured alongside VL axis titles.
-
-contrast_warnings is a flat list, not chart-keyed like the other captures
-above: a low-contrast pair comes from a board-level text block, which has
-no chart id at all — each ContrastRecord carries its own optional
-chart/path instead of relying on a dict key. Populated the same way as
-text_truncations — see render/contrast_warning.py's
-collect_contrast_warnings().
 """
 
 from __future__ import annotations
@@ -65,6 +48,11 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict
 
 from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
+from dbt_charts.core.compile.models.chart.normalized import (
+    AreaChart,
+    BarChart,
+    LineChart,
+)
 from dbt_charts.core.compile.models.chart.resolved import (
     ResolvedAreaChart,
     ResolvedBarChart,
@@ -72,38 +60,36 @@ from dbt_charts.core.compile.models.chart.resolved import (
     ResolvedLineChart,
 )
 from dbt_charts.core.compile.models.primitives import PieMode
+from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic, RelatedLocation
+from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.registry import WarningCode
 from dbt_charts.core.execute.cache_backend import TruncationInfo
-from dbt_charts.core.render.chart.annotation_nothing_drawn import NothingDrawn
-from dbt_charts.core.render.chart.axis_label_collision import AxisLabelCollision
-from dbt_charts.core.render.chart.endpoint_label_overflow import (
-    EndpointLabelGapOverflow,
-)
+from dbt_charts.core.render.chart.bind_diagnostics import BoundDiagnostic
 from dbt_charts.core.render.chart.geometry_warnings import (
     EngineParams,
     GeometryWarnings,
 )
-from dbt_charts.core.render.chart.pie_total_overflow import PieTotalOverflow
-from dbt_charts.core.render.chart.plot_width_floor_record import (
-    PlotWidthShareWarning,
-)
-from dbt_charts.core.render.chart.series_label_truncation import SeriesLabelTruncation
 from dbt_charts.core.render.chart.table_overflow import (
     TableOverflow,
 )
 from dbt_charts.core.render.chart.table_page_squeeze import TablePageSqueeze
-from dbt_charts.core.render.chart.table_static_pagination import StaticPagination
-from dbt_charts.core.render.chart.text_truncation import TextTruncation
-from dbt_charts.core.render.chart.x_domain_paint_order import XDomainPaintOrder
-from dbt_charts.core.render.contrast_warning import ContrastRecord
-from dbt_charts.core.render.variables_buttons_overflow import ButtonsOverflow
+from dbt_charts.core.render.engine_relay import RelayedWarning
+from dbt_charts.core.render.warnings.chart_facts import ChartFacts
 from dbt_charts.core.utils import Rows
 
 
 class WarningContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    board_spec: ResolvedBoard
+    # The board the current renderer resolved; None where the engine drew the board from the
+    # compiled model, which resolves nothing.
+    board_spec: ResolvedBoard | None
+    # chart id → what a data detector reads of the chart, from the compiled model and the
+    # engine's cascade (`chart_facts.py`); replaces `board_spec.charts` as detectors move off it.
+    charts: dict[str, ChartFacts] = {}
+    # chart id → why the engine has no facts for it (it draws its error card, or the board's styles could
+    # not be laid out); such a chart is in no detector's input, and is named here rather than dropped.
+    charts_failed: dict[str, str] = {}
     # chart id → list of row dicts from the executed query
     chart_results: dict[str, Rows]
     # chart id → layer query name → rows, for typed overlay layers whose own
@@ -111,9 +97,13 @@ class WarningContext(BaseModel):
     # layer is absent, and a layer sharing the base query is served by
     # chart_results (its rows are the same result set).
     layer_results: dict[str, dict[str, Rows]] = {}
+    # The finished diagnostics the engine's bind raised about the board, as it raised them (see
+    # chart/bind_diagnostics.py): `relay_bound` turns each into its detector's Diagnostic.
+    # None is a context built without them: a relay raises there, since an empty list means the engine raised none.
+    bound_diagnostics: list[BoundDiagnostic] | None = None
     # chart id → warning code → the params of each warning the engine raised
-    # about the chart's laid-out geometry (sparse — see chart/geometry_warnings.py).
-    geometry_warnings: GeometryWarnings = {}
+    # about the chart's laid-out geometry (sparse — see chart/geometry_warnings.py). None as above.
+    geometry_warnings: GeometryWarnings | None = None
     # chart id → the table's slot overflow at render time (tables only; sparse —
     # captured from the real SVG render, so empty for non-SVG formats).
     table_overflows: dict[str, TableOverflow] = {}
@@ -126,23 +116,10 @@ class WarningContext(BaseModel):
     # their content demand, where left and decimal alignment paint identically
     # (tables only; sparse).
     table_align_no_visible_effects: dict[str, list[str]] = {}
-    # chart id → how the table paginated in a static export (tables only; sparse
-    # — only a paginated table appears, and only on SVG-family renders).
-    static_paginations: dict[str, StaticPagination] = {}
     # chart id → the page the table's slot cut down at render time (tables
     # only; sparse — only a table whose slot fit fewer rows than its page holds
     # appears, and only on SVG-family renders).
     table_page_squeezes: dict[str, TablePageSqueeze] = {}
-    # chart id → the endpoint-label rail's gap overflow at render time
-    # (right_pane layout only; sparse — captured from the real SVG render's
-    # probe, so only charts whose intended gap didn't fit appear).
-    endpoint_label_gap_overflows: dict[str, EndpointLabelGapOverflow] = {}
-    # chart id → the shared categorical x domain a layer widened that the base
-    # stated no order to absorb, recorded by rendered_x_domain at the point it
-    # declined to place them (sparse — only charts left in paint order appear).
-    x_domain_paint_orders: dict[str, XDomainPaintOrder] = {}
-    # chart id → annotation index → why the engine drew nothing for it (sparse).
-    annotation_nothing_drawn: NothingDrawn = {}
     # chart id → nearest ancestor's literal authored layout height, in px
     # (sparse — see module docstring for why this isn't derived from
     # board_spec.layout's resolved .height).
@@ -154,42 +131,14 @@ class WarningContext(BaseModel):
     # chart id → a pie's mode as the size stage decided it for the same
     # placement as ``layout_charts``; absent for every chart that is not a pie.
     pie_modes: dict[str, PieMode] = {}
-    # chart id → the series labels the endpoint-label rail cap cut, captured at
-    # the single measure site (render/chart/features/endpoint_labels.py). Sparse —
-    # only charts whose rail was actually degraded appear.
-    series_label_truncations: dict[str, list[SeriesLabelTruncation]] = {}
-    # chart id → the x-axis label collision the render captured when every
-    # enabled overlap strategy (skip/tilt) still left labels overlapping.
-    # Sparse — only line/area/scatter charts (see axis_label_collision.py's
-    # module docstring for the bar/heatmap scoping) whose axis genuinely
-    # never fit appear.
-    axis_label_collisions: dict[str, AxisLabelCollision] = {}
-    # chart id → list of text truncations captured at render time across all
-    # surfaces (axis titles included). Sparse — only charts with truncated
-    # text appear.
-    text_truncations: dict[str, list[TextTruncation]] = {}
-    # chart id → the support_table column block's width-share fact at
-    # render time (bar horizontal-category-axis charts only; sparse —
-    # only a chart whose column block already claims most of the
-    # pre-axis-chrome footprint appears).
-    plot_width_share_warnings: dict[str, PlotWidthShareWarning] = {}
     # chart id → the donut whose center total the engine measured wider than
     # the hole it drew. Sparse.
-    pie_total_overflows: dict[str, PieTotalOverflow] = {}
     # chart id → the query-result truncation record (execution.max_rows /
     # max_result_bytes) for that chart's query, from the render ledger.
     # Sparse — only charts whose query was actually truncated appear.
     chart_truncations: dict[str, TruncationInfo] = {}
-    # query name → truncation record for queries that were truncated but whose
-    # query_name does not map to any chart (e.g. upstream queries demand-executed
-    # by a cache-ref composition — only the composed query is charted, not its
-    # upstreams). Sparse — only present when such orphan truncations exist.
-    unattributed_truncations: dict[str, TruncationInfo] = {}
-    # Every low-contrast ink/background pair the render pass captured. Flat,
-    # not chart-keyed — see the module docstring above.
-    contrast_warnings: list[ContrastRecord] = []
-    # Flat, like contrast_warnings: a button row belongs to a board, not a chart.
-    variable_buttons_overflows: list[ButtonsOverflow] = []
+    # Flat: every warning the engine raised for a code no other detector words.
+    engine_relayed: list[RelayedWarning] = []
 
 
 # Labels quoted in full before a message falls back to a count. Enough to
@@ -250,11 +199,105 @@ def chart_series(chart: ResolvedChart) -> ChartSeries | None:
     return ChartSeries("color", color_field)
 
 
+def facts_series(facts: ChartFacts) -> ChartSeries | None:
+    """`chart_series` over a chart's facts: the authored key/field its series come from, or None when
+    its color channel makes none."""
+    color = facts.resolved_channels.get("color")
+    if color is None and facts.series_field is not None and not facts.wide_measures:
+        return ChartSeries("color", facts.series_field)
+    if color is None or color.mode != "series" or not color.data_field:
+        return None
+    chart = facts.chart
+    if facts.wide_measures and isinstance(chart, BarChart | LineChart | AreaChart):
+        if facts.series_field is None:
+            return ChartSeries("y", "y")
+        return ChartSeries("color", facts.series_field)
+    return ChartSeries("color", color.data_field)
+
+
+def resolved_charts(ctx: WarningContext) -> dict[str, ResolvedChart]:
+    """The charts the current renderer resolved; the engine route resolves none, so a
+    detector that reads them reports from its engine warnings there."""
+    return {} if ctx.board_spec is None else ctx.board_spec.charts
+
+
+def _unsupplied(code: WarningCode, field: str) -> DbtChartsError:
+    return DbtChartsError.from_code(
+        ERR_INTERNAL,
+        message=f"{code.code} is the engine's, and this WarningContext was built without `{field}`: an empty context would read as the engine raising nothing",
+    )
+
+
 def engine_warnings(
     ctx: WarningContext, code: WarningCode
 ) -> Iterator[tuple[str, EngineParams]]:
-    """Every ``(chart_id, params)`` the engine raised for ``code`` in this render."""
+    """Every ``(chart_id, params)`` the engine raised for ``code`` in this render.
+
+    Raises:
+        DbtChartsError: ERR-INTERNAL when the context was built without ``geometry_warnings``.
+    """
+    if ctx.geometry_warnings is None:
+        raise _unsupplied(code, "geometry_warnings")
     for chart_id, by_code in ctx.geometry_warnings.items():
         if code.code in by_code:
             for params in by_code[code.code]:
                 yield chart_id, params
+
+
+def relay_geometry(ctx: WarningContext, code: WarningCode) -> list[Diagnostic]:
+    """Every diagnostic the engine raised for ``code`` while laying a chart out, anchored where its params say (`path`, and `field` where
+    the engine names one), worded from them."""
+    relayed: list[Diagnostic] = []
+    for chart_id, params in engine_warnings(ctx, code):
+        if "path" not in params:
+            raise DbtChartsError.from_code(
+                ERR_INTERNAL,
+                message=f"the engine raised {code.code} for chart {chart_id!r} with no path",
+            )
+        relayed.append(
+            Diagnostic.from_code(
+                code,
+                chart=chart_id,
+                path=params["path"],
+                field=params.get("field"),
+                related=(
+                    (
+                        RelatedLocation(
+                            path=params["related_path"],
+                            message=params["related_message"],
+                        ),
+                    )
+                    if "related_path" in params
+                    else ()
+                ),
+                message=code.message_template.format(**params),
+                fix=code.fix_template.format(**params),
+            )
+        )
+    return relayed
+
+
+def relay_bound(ctx: WarningContext, code: WarningCode) -> list[Diagnostic]:
+    """Every diagnostic the engine raised for ``code``, worded from its params.
+
+    Raises:
+        DbtChartsError: ERR-INTERNAL when the context was built without ``bound_diagnostics``.
+    """
+    if ctx.bound_diagnostics is None:
+        raise _unsupplied(code, "bound_diagnostics")
+    return [
+        Diagnostic.from_code(
+            code,
+            chart=found.chart,
+            field=found.field,
+            path=found.path,
+            related=tuple(
+                RelatedLocation(path=related.path, message=related.message)
+                for related in found.related
+            ),
+            message=code.message_template.format(**found.params),
+            fix=code.fix_template.format(**found.params),
+        )
+        for found in ctx.bound_diagnostics
+        if found.code == code.code
+    ]

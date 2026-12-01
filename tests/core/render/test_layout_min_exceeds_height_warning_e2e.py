@@ -10,6 +10,8 @@ render exercises the real value the detector receives).
 
 from __future__ import annotations
 
+import re
+
 from dbt_charts.core.compile import compile
 from dbt_charts.core.render import render
 
@@ -351,6 +353,70 @@ rows:
     )
     codes = {w.code for w in warnings}
     assert _CODE not in codes
+
+
+def test_the_reported_height_is_the_slot_the_board_draws() -> None:
+    """A bar stacked under a donut in an authored row reports the slot the board paints it in: the
+    row's drawn height less the donut drawn above it, as the warning's own `:.0f` prints it."""
+    yaml_source = """
+title: Probe
+charts:
+  wide:
+    title: Accounts
+    query: q
+    type: bar
+    x: cat
+    y: val
+  donut:
+    title: Won vs. Lost
+    query: split
+    type: donut
+    theta: n
+    color: outcome
+  hbar:
+    title: Win Rate by Lead Source
+    query: q
+    type: bar
+    x: cat
+    y: val
+    sort:
+      by: val
+      order: desc
+    style:
+      orientation: horizontal
+queries:
+  q:
+    sql: SELECT * FROM t
+    source: test_source
+  split:
+    columns: [outcome, n]
+    values:
+      - [Won, 40]
+      - [Lost, 45]
+rows:
+  - height: 360
+    cols:
+      - width: "62%"
+        rows: [wide]
+      - rows: [donut, hbar]
+"""
+    result = compile(yaml_source)
+    assert result.success, result.errors
+    executor = _make_executor(result.board, result.query_registry, _rows(7))
+    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    assert isinstance(rendered.output, str)
+    [warning] = [w for w in rendered.warnings if w.code == _CODE]
+
+    def drawn_height(chart_id: str) -> float:
+        found = re.search(
+            rf'data-chart-id="{chart_id}"[^>]*?data-chart-height="([\d.]+)"',
+            rendered.output,
+        )
+        assert found is not None, chart_id
+        return float(found[1])
+
+    slot = drawn_height("wide") - drawn_height("donut")
+    assert f"caps it at {slot:.0f}px" in warning.message, (slot, warning.message)
 
 
 _OWN_CAP_CODE = "WARN-CHART-HEIGHT-BELOW-CATEGORY-FLOOR"

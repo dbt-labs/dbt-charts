@@ -149,7 +149,9 @@ impl Header {
                 }
             };
             let required = !spec.contains_key("default");
-            header.channels.insert(name, ChannelSpec { multiple, required });
+            header
+                .channels
+                .insert(name, ChannelSpec { multiple, required });
         }
         for (name, spec) in section("options")? {
             let Json::Object(spec) = &spec else {
@@ -180,17 +182,21 @@ impl Header {
                     "default",
                 )?;
             }
-            header.options.insert(name, OptionSpec { kind, required, default });
+            header.options.insert(
+                name,
+                OptionSpec {
+                    kind,
+                    required,
+                    default,
+                },
+            );
         }
         Ok(header)
     }
 
     /// The chart's fields against the header, defaults filled: `Err` is the reason of
     /// `ERR-CUSTOM-FIELDS`.
-    pub fn validate(
-        &self,
-        c: &CustomChartAuthored,
-    ) -> Result<(Fields, Fields), String> {
+    pub fn validate(&self, c: &CustomChartAuthored) -> Result<(Fields, Fields), String> {
         let authored: [(&str, &Tri<Columns>); 7] = [
             ("x", &c.x),
             ("y", &c.y),

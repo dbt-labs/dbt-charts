@@ -128,7 +128,6 @@ class TestRenderedSVGContainsNotoEmoji:
             text_style=resolved_without_emoji_family.text,
             base_dir=None,
             error_collector=None,
-            painted_canvas=None,
             plan=full_width_plan(resolved_without_emoji_family, 400.0),
         )
 

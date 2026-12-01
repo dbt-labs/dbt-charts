@@ -1,0 +1,56 @@
+{
+ "a non-wide chart": [],
+ "an authored field label separates them": [],
+ "an exact duplicate y entry": [],
+ "distinct measures": [],
+ "three measures, two colliding": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Author distinct `y:` column names, or rename one of them in the query so they no longer produce the same label.",
+   "message": "Chart 'c' authors y: measures 'churn_pct', 'churn_percent', which all show the label 'Churn (%)'. Each is now shown under its own column name instead.",
+   "path": "charts.c.y"
+  }
+ ],
+ "two bar measures humanize identically": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Author distinct `y:` column names, or rename one of them in the query so they no longer produce the same label.",
+   "message": "Chart 'c' authors y: measures 'churn_pct', 'churn_percent', which all show the label 'Churn (%)'. Each is now shown under its own column name instead.",
+   "path": "charts.c.y"
+  }
+ ],
+ "two heatmap measures": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Author distinct `y:` column names, or rename one of them in the query so they no longer produce the same label.",
+   "message": "Chart 'c' authors y: measures 'churn_pct', 'churn_percent', which all show the label 'Churn (%)'. Each is now shown under its own column name instead.",
+   "path": "charts.c.y"
+  }
+ ],
+ "two line measures": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Author distinct `y:` column names, or rename one of them in the query so they no longer produce the same label.",
+   "message": "Chart 'c' authors y: measures 'churn_pct', 'churn_percent', which all show the label 'Churn (%)'. Each is now shown under its own column name instead.",
+   "path": "charts.c.y"
+  }
+ ],
+ "two scatter measures": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Author distinct `y:` column names, or rename one of them in the query so they no longer produce the same label.",
+   "message": "Chart 'c' authors y: measures 'churn_pct', 'churn_percent', which all show the label 'Churn (%)'. Each is now shown under its own column name instead.",
+   "path": "charts.c.y"
+  }
+ ]
+}

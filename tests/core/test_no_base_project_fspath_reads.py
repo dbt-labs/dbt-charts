@@ -85,20 +85,20 @@ ALLOWED: dict[tuple[str, int], str] = {
     # and app.state.project are FilesystemProject throughout server.py — no
     # runtime isinstance narrow needed, only the FilesystemProject import
     # (under TYPE_CHECKING) and explicit local annotations below.
-    ("core/serve/server.py", 239): (
+    ("core/serve/server.py", 242): (
         "_all_board_roots_mtime(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1216): (
+    ("core/serve/server.py", 1189): (
         "create_server: core_project inferred FilesystemProject from the parameter"
     ),
-    ("core/serve/server.py", 1258): (
+    ("core/serve/server.py", 1231): (
         "create_server: core_project inferred FilesystemProject from the parameter; "
         "the live-reload watch is opened over the project root"
     ),
-    ("core/serve/server.py", 1292): (
+    ("core/serve/server.py", 1265): (
         "_reload_on_change: project explicitly typed FilesystemProject"
     ),
-    ("core/serve/server.py", 1420): (
+    ("core/serve/server.py", 1393): (
         "profile_table: inspect_project explicitly typed FilesystemProject"
     ),
     (
@@ -133,13 +133,13 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/_paths.py", 661): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
-    ("agent_api/project_session.py", 315): (
+    ("agent_api/project_session.py", 314): (
         'ProjectSession.charts_dir: cast("FilesystemProject", self.project)-narrowed'
     ),
     ("agent_api/serve.py", 90): (
         "prepare_serve(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1354): (
+    ("core/serve/server.py", 1327): (
         "health: create_server's FilesystemProject parameter, closed over"
     ),
     ("agent_api/serve.py", 496): (

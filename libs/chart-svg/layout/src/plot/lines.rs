@@ -25,7 +25,7 @@ use d3rs::scale::Band;
 use d3rs::vega_symbol::VegaSymbol;
 use diagnostic::{diag, refuse, Diagnostic};
 
-use crate::plot::facet;
+use crate::facet::budget::facet_panel_width;
 use crate::plot::annotation::axis_map::band_edge;
 use crate::step_band::{band_step_edges, band_step_runs, Cell};
 use measure::shaped::FontBook;
@@ -152,6 +152,18 @@ impl Metrics {
         Ok(Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point })
     }
 
+    /// The marks of a line where nothing measures density (`resolve_px_per_point` is 0): the stroke is the authored one or the
+    /// fallback, no point is baked beyond an authored size, and the edge pad keeps the size the stroke would give (`bake_edge_size`).
+    fn undensed(authored: Option<f64>, authored_point: Option<f64>) -> Self {
+        let stroke = authored.unwrap_or(STROKE_FALLBACK_WIDTH);
+        let size = (POINT_DIAMETER_RATIO * stroke).powi(2);
+        let (point, edge) = match authored_point {
+            Some(point) => ((point > 0.0).then_some(point), if point > 0.0 { point } else { size }),
+            None => (None, size),
+        };
+        Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point }
+    }
+
     /// The metrics of the one line or area layer of `plot` in a chart `width` px wide, by its densest
     /// series. An area draws a point only at an authored size (production's recipe bakes none), and the edge pad keeps
     /// the size an automatic point would take.
@@ -172,12 +184,13 @@ impl Metrics {
         let layer = plot.layers().first().ok_or_else(|| diag::err_internal("line metrics of a plot with no layer"))?;
         let width = match plot.panels() {
             bound::Panels::Single => width,
-            bound::Panels::Grid(grid) => facet::budgeted_width(width, grid, 0.0, false)?,
+            bound::Panels::Grid(grid) => facet_panel_width(width, grid.cols().map_or(1, <[bind::bound::Key]>::len), grid.mirror(), 0.0),
         };
         let drawn = plot.layers().get(index).ok_or_else(|| diag::err_internal("line metrics of a layer the plot lacks"))?;
         let (style, area) = edge_of(&drawn.mark)?;
         let densest = layer.panels.iter().map(|datums| densest_series(plot, datums)).max().unwrap_or(0);
-        let metrics = Self::of(width, densest, style.width, style.point_size)?;
+        // A facet whose budget leaves no panel width has no density to measure; a lone line with no plot width is refused by `of`.
+        let metrics = if plot.panels() != &bound::Panels::Single && width <= 0.0 && densest > 0 { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
         // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`).
         let metrics = match &style.labels {
             Some(labels) if labels.anchored_only.is_some() && metrics.stroke > 0.0 => {
@@ -1026,6 +1039,10 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 .zip(&all_runs)
                 .map(|(&index, runs)| {
                     let drawn = &plot.series()[index];
+                    let prefer_x = match (&maps, plot.overlay_x(&drawn.display)) {
+                        (Some(maps), Some(x)) => annotation::overlay_x_at(maps, x)?,
+                        _ => None,
+                    };
                     let (r, g, b, _) = drawn.ink;
                     let ink = dbt_charts_color::rgb01_to_hex(r, g, b);
                     Ok(match area {
@@ -1033,8 +1050,9 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                             text: drawn.display.clone(),
                             ink: crate::plot::series_names::band_ink(&ink, &paints[index].clone().into_color(), area.opacity, canvas).map_err(diag::err_internal)?,
                             geometry: crate::plot::series_names::Geometry::Band(crate::plot::series_names::band_of(std::slice::from_ref(&bands[index]))),
+                            prefer_x,
                         },
-                        None => crate::plot::in_plot_names::Named { text: drawn.display.clone(), ink, geometry: crate::plot::series_names::Geometry::Line(runs.clone()) },
+                        None => crate::plot::in_plot_names::Named { text: drawn.display.clone(), ink, geometry: crate::plot::series_names::Geometry::Line(runs.clone()), prefer_x },
                     })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
@@ -1043,7 +1061,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 None => Vec::new(),
             };
             let face = (font.font.family.as_ref().to_string(), font.font.size, bind::table::css_weight(&font.font.weight), if font.font.style == board_model::style::font::FontSlant::Normal { "normal" } else { "italic" });
-            Some(crate::plot::in_plot_names::Names::of(series, face, annotations, (size.width, size.height), canvas, !matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter | d3rs::shape::Curve::Basis), plot.keyed(), book)?)
+            Some(crate::plot::in_plot_names::Names::of(series, face, annotations, (size.width, size.height), canvas, !matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter | d3rs::shape::Curve::Basis), plot.keyed(), (plot.direct_placement() == bound::DirectPlacement::Overlay).then_some(chart_id), book)?)
         }
         None => None,
     };
@@ -1104,21 +1122,21 @@ fn cut_spans<'a, P, S: segments::Agree + Default + PartialEq + Clone>(
 
 /// The scales a line plot's annotations read on a plot of `size`; none when the plot has no annotation.
 fn annotation_maps<'a>(plot: &'a bound::Plane, panel: usize, metrics: Metrics, size: Size, reach: annotation::Reach, (book, chart_id, canvas, scope): (&'a FontBook, &'a str, &'a str, &'a str)) -> Result<Option<annotation::Maps<'a>>, Diagnostic> {
-    if plot.annotations(panel).is_empty() {
+    if plot.annotations(panel).is_empty() && !(plot.names_in_plot().is_some() && plot.has_overlay_x()) {
         return Ok(None);
     }
     let (layer, _) = panel_of(plot, panel)?;
     let y = &linear(&plot.y()[plot.y_scale(layer, panel)], "y")?.domain;
     let x = match &plot.x().kind {
-        ScaleKind::Time(time) => annotation::XMap::Time { time, extent: day_extent(time, false) },
-        ScaleKind::Linear(axis) => annotation::XMap::Linear { extent: crate::plot::value_axis::direction(&axis.domain) },
+        ScaleKind::Time(time) => annotation::XMap::Time { time, extent: day_extent(time, false), grained: true },
+        ScaleKind::Linear(axis) => annotation::XMap::Linear { extent: crate::plot::value_axis::direction(&axis.domain), scale: axis.domain.scale },
         ScaleKind::Point { domain, .. } => {
             let positions = (0..domain.keys().len()).map(|slot| x_at(plot.x(), &Pos::Band(slot), metrics.pad, metrics.pad, size.width)).collect::<Result<_, _>>()?;
             annotation::XMap::Points { domain: domain.text(), positions }
         }
         _ => return Err(diag::err_internal("annotations on a line whose x is neither a time, a number nor a text scale")),
     };
-    Ok(Some(annotation::Maps { x, pad: metrics.pad, y, layers: Vec::new(), tear: LineTear::on(plot, layer.y_scale), point: metrics.point, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then(|| annotation::Reserved { top: plot.support().is_none(), right: true }), reach }))
+    Ok(Some(annotation::Maps { x, pad: metrics.pad, y: annotation::YMap::Value(y), layers: Vec::new(), tear: LineTear::on(plot, layer.y_scale), point: metrics.point, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then(|| annotation::Reserved { top: plot.support().is_none(), right: true }), reach }))
 }
 
 /// How far the plot's annotation text reaches past each edge of a plot of `size`: the room a fit-shape chart grows its margin by.
@@ -1200,9 +1218,9 @@ fn stroke_attrs(color: &str, width: f64, cap: &str, join: &str) -> Attrs {
     Attrs::new().set("fill", "none").set("stroke", color).num("stroke-width", width).set("stroke-linecap", cap).set("stroke-linejoin", join)
 }
 
-/// `attrs` with the datum's hover text as its description.
+/// `attrs` with the datum's hover text as its description; a mark with no hover carries none.
 fn described(hover: &str, attrs: Attrs) -> Result<Attrs, Diagnostic> {
-    Ok(attrs.extend(aria_attrs(Some(hover), ItemRole::Point).map_err(diag::err_internal)?))
+    Ok(attrs.extend(aria_attrs((!hover.is_empty()).then_some(hover), ItemRole::Point).map_err(diag::err_internal)?))
 }
 
 /// An invisible hover target at each drawn datum, in its own color. A target whose datum draws no point describes it to the
@@ -1210,7 +1228,7 @@ fn described(hover: &str, attrs: Attrs) -> Result<Attrs, Diagnostic> {
 /// none still has its announcing group, and one with some its hidden group.
 fn hover_targets<'a>(at: impl Iterator<Item = (String, &'a str, Option<&'a str>, (f64, f64), Option<&'a bound::Href>, bool)>, has_points: bool, open: LinkOpen) -> Result<Vec<Node>, Diagnostic> {
     let (mut announcing, mut hidden) = (Vec::new(), Vec::new());
-    for (hover, color, ink, (x, y), href, announce) in at {
+    for (hover, color, ink, (x, y), href, announce) in at.filter(|target| !target.0.is_empty()) {
         let base = Attrs::new().set("fill", color).quick_some("data-dbt-ink", ink).set("opacity", "0");
         let attrs = if announce { described(&hover, base)? } else { base };
         let target = linked(href, open, Node::circle(Role::Chrome, (0.0, 0.0), VegaSymbol::radius(HOVER_TARGET_SIZE), attrs).translate(x, y));
@@ -1246,7 +1264,11 @@ pub fn layer_label_captions(plot: &bound::Plane, (layer, panel): (usize, usize),
         Mark::Dots(_) => super::points::dot_captions(plot, (layer, panel), size, layer_pad_of(plot, metrics)?, book),
         _ => {
             let at = layer_line_at(plot, (marks, panel), metrics, size)?;
-            crate::plot::layer_labels::captions(labels, (panel, datums), |place| Ok((at(&datums[place])?, caption_color(plot, datums[place].series)?)), book)
+            let plateau = match &marks.mark {
+                Mark::Lines(LineStyle { band_step: Some(_), .. }) => Some(band_of(plot, panel, size.width)?.0),
+                _ => None,
+            };
+            crate::plot::layer_labels::captions(labels, (panel, datums), |site| Ok((at(&datums[site.datum])?, caption_color(plot, datums[site.datum].series)?)), plateau.as_ref(), plot.orient() == bound::Orient::Horizontal, book)
         }
     }
 }
@@ -1352,8 +1374,11 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
         for datum in datums.iter().filter(|datum| datum.series == series) {
             let placed = at(datum)?;
             let x = if horizontal { placed.1 } else { placed.0 };
+            // A year below 100 is Vega's NaN position: its symbol stands at 0, but a path has no point there to join.
             if datum.defined {
-                order.push((x, 2 * points.len() + 1, Some(points.len())));
+                if !matches!(&datum.x, Pos::Time(instant) if instant.nan) {
+                    order.push((x, 2 * points.len() + 1, Some(points.len())));
+                }
                 points.push((datum, placed));
             } else {
                 order.push((x, 2 * points.len(), None));
@@ -1457,8 +1482,8 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             nodes.push(connected_group("area", "layer_1_marks", vec![linked(run_hrefs.first().copied().flatten(), style.link_open, Node::path(Role::Mark { layer, series: None, datum: None }, d, fill))]));
         }
         // Each run is a mark of its own, as Vega breaks a line at a gap.
-        // A series with no value at all keeps its one mark, a path with no data.
-        let bare = points.is_empty();
+        // A series with no point to join keeps its one mark, a path with no data.
+        let bare = runs.iter().all(Vec::is_empty);
         for (run, href) in runs.iter().zip(&run_hrefs).filter(|(run, _)| bare || !run.is_empty()) {
             let first = points.get(run.first().copied().unwrap_or_default()).map(|(datum, _)| *datum);
             let run: Vec<(f64, f64)> = run.iter().map(|&i| points[i].1).collect();
@@ -1502,7 +1527,7 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             if let Some(size) = point {
                 let radius = VegaSymbol::radius(size);
                 let ring = style.ring.as_deref().map(|interior| (interior, width));
-                let drawn = hovers.iter().map(|(hover, color, at, href)| Ok(linked(*href, style.link_open, layer_point(layer, ring, *at, radius, style.point_color.as_deref().unwrap_or(color), Some(hover.as_str())).map_err(diag::err_internal)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
+                let drawn = hovers.iter().map(|(hover, color, at, href)| Ok(linked(*href, style.link_open, layer_point(layer, ring, *at, radius, style.point_color.as_deref().unwrap_or(color), (!hover.is_empty()).then_some(hover.as_str())).map_err(diag::err_internal)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
                 nodes.push(mark_group("symbol", "layer_2_marks", drawn).map_err(diag::err_internal)?);
             }
             nodes.extend(hover_targets(hovers.into_iter().map(|(hover, color, at, href)| (hover, color, None, at, href, point.is_none())), point.is_some(), style.link_open)?);
@@ -1538,9 +1563,9 @@ fn layer_line_at<'a>(plot: &'a bound::Plane, (marks, panel): (&'a bound::MarkLay
     let y = &linear(&plot.y()[scale], "y")?.domain;
     let torn = LineTear::on(plot, scale);
     let horizontal = plot.orient() == Orient::Horizontal;
-    // A line layer on a scale of its own that the plot clip cuts keeps its marks where the scale puts them (`own_floor` of `paint_layer_marks`).
-    // A layer cut at a pair of its own (a normalized stack's) keeps its true vertices too.
-    let unclamped = matches!(&marks.mark, Mark::Lines(style) | Mark::Areas(bind::bound::AreaStyle { edge: style, .. }) if style.cut.is_some() || scale >= plot.layer_scales_from());
+    // A layer over a line or area base is unclamped, as production's line layout draws it (`layer_clip`).
+    let over_lines = matches!(plot.layers().first().map(|base| &base.mark), Some(Mark::Lines(_) | Mark::Areas(_)));
+    let unclamped = matches!(&marks.mark, Mark::Lines(style) | Mark::Areas(bind::bound::AreaStyle { edge: style, .. }) if over_lines || style.cut.is_some() || scale >= plot.layer_scales_from());
     let clamp = move |value: f64, extent: f64| if unclamped { value } else { value.clamp(0.0, extent) };
     let band = matches!(plot.x().kind, ScaleKind::Band(_)).then(|| band_of(plot, panel, if horizontal { size.height } else { size.width }).map(|(band, _)| band)).transpose()?;
     Ok(move |datum: &Datum| {

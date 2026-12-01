@@ -13,9 +13,9 @@ text: |
 
   - **Linear** (default) — small values are unreadable against the largest one.
   - **Log** (`axis_y.scale.type: log`) — every order of magnitude gets equal
-    visual space; Vega-Lite computes the log-decade ticks natively. A target
+    visual space; the engine places the ticks at log decades. A target
     tick count (`axis_y.ticks.count`) is rejected on a log axis — a fixed
-    count is meaningless when Vega-Lite owns log-decade placement.
+    count is meaningless when the engine owns log-decade placement.
 
 queries:
   world_population:

@@ -92,7 +92,7 @@ impl LegendView {
     }
 
     /// Whether the entry of `series` is at full ink: shown, or held by the variable (or nothing is).
-    fn holds(&self, series: &str) -> bool {
+    pub(crate) fn holds(&self, series: &str) -> bool {
         match &self.source {
             Source::Param(variable) | Source::Variable(variable) => variable.holds(series),
         }

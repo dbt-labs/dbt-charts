@@ -72,19 +72,19 @@ impl Variable {
         Variable { param: param.to_string(), multiple: true, cleared: Value::Null, domain: present.clone(), held, present }
     }
 
-    /// How many series the legend lists.
-    pub fn series_count(&self) -> usize {
-        self.domain.len()
-    }
-
     /// Whether the variable takes several series at once.
     pub fn is_multiple(&self) -> bool {
         self.multiple
     }
 
-    /// Whether the series its options name are exactly the series the rows hold, in the rows' order, and the value it holds (if any) is one of them.
-    pub fn seats_exactly_the_rows(&self) -> bool {
-        self.domain == self.present && self.held.as_ref().is_none_or(|held| held.iter().all(|name| self.domain.contains(name)))
+    /// Whether every series the rows hold is one of the variable's options, and the value it holds (if any) is one of them.
+    pub fn seats_the_rows(&self) -> bool {
+        self.present.iter().all(|name| self.domain.contains(name)) && self.held.as_ref().is_none_or(|held| held.iter().all(|name| self.domain.contains(name)))
+    }
+
+    /// How many of the series the legend lists are held by no row.
+    pub fn absent_count(&self) -> usize {
+        self.domain.iter().filter(|name| !self.present.contains(name)).count()
     }
 
     /// The series a linked legend lists whole, in legend order.

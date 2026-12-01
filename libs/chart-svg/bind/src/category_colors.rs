@@ -512,19 +512,42 @@ pub fn unseen_pin_warnings(board: &Board, styles: &ChartStyles, scales: &[Catego
             })
             .collect();
         warnings.push(
-            diag::warn_category_color_pin_unseen(scale.field.as_str(), values.join(", "), backticked_list(&drawn))
-                .with_sink_param("path", json!(format!("style.charts.category_colors.{}", scale.field))),
+            diag::warn_category_color_pin_unseen(
+                scale.field.as_str(),
+                values.join(", "),
+                backticked_list(&drawn),
+            )
+            .at_path(diagnostic::ModelPath(
+                ["style", "charts", "category_colors", scale.field.as_str()]
+                    .map(String::from)
+                    .to_vec(),
+            ))
+            .with_field(scale.field.as_str()),
         );
     }
     Ok(warnings)
 }
 
 /// `backticked_list`: the values backticked and comma-joined, the first ten and a count of the rest.
-fn backticked_list(values: &[String]) -> String {
+pub(crate) fn backticked_list(values: &[String]) -> String {
     const MAX_LISTED_VALUES: usize = 10;
     let shown = values.iter().take(MAX_LISTED_VALUES).map(|value| format!("`{value}`")).collect::<Vec<_>>().join(", ");
     match values.len().saturating_sub(MAX_LISTED_VALUES) {
         0 => shown,
         rest => format!("{shown} and {rest} more"),
+    }
+}
+
+#[cfg(test)]
+mod pin_warning_tests {
+    use super::backticked_list;
+
+    #[test]
+    fn the_drawn_values_are_capped_at_ten_and_counted() {
+        let values: Vec<String> = (0..13).map(|i| format!("v{i:02}")).collect();
+        let listed = backticked_list(&values);
+        assert!(listed.ends_with("`v09` and 3 more"), "{listed}");
+        assert!(!listed.contains("`v10`"), "{listed}");
+        assert_eq!(backticked_list(&values[..10]), listed.split(" and ").next().unwrap());
     }
 }

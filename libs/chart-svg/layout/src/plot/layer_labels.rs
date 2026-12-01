@@ -3,7 +3,8 @@
 //! each caption joins the plot's fit. Every layered family places its datums and calls this: the captions, their ink and
 //! their nodes are one law.
 
-use bind::bound::{Datum, Href, LabelInk, LayerLabels};
+use bind::bound::{Datum, Href, LabelInk, LayerLabels, Pos};
+use d3rs::scale::Band;
 use board_model::primitives::LinkOpen;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -32,16 +33,34 @@ pub struct Caption {
     pub href: Option<Href>,
 }
 
+/// The x of a caption on a step line's plateau band, `center` the band's center: a caption with a band `edge` (the fraction of the band's
+/// width from its left side) stands at that edge of its band. Only a vertical plot's bands run along x, so a horizontal one keeps `center`
+/// (chart-renderer's `layer_label_marks` reads the same law through this function).
+pub fn edged_x(center: f64, bandwidth: f64, edge: Option<f64>, horizontal: bool) -> f64 {
+    match edge {
+        Some(edge) if !horizontal => center + bandwidth * (edge - 0.5),
+        _ => center,
+    }
+}
+
 /// The captions of panel `panel` of `labels` over its `datums`, in datum order: `datum_at` answers a panel datum's pixel and the ink its marks
-/// paint (what a `series` caption takes).
-pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), datum_at: impl Fn(usize) -> Result<((f64, f64), String), Diagnostic>, book: &FontBook) -> Result<Vec<Caption>, Diagnostic> {
-    let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), None).map_err(diag::err_internal)?;
+/// paint (what a `series` caption takes). On a step line's `plateau` bands, a `left` or `right` caption anchors at its band's edge,
+/// and falls back to `top` on the first or last band, which has no room on that side (`CaptionSpot::of`).
+pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), datum_at: impl Fn(&bind::bound::LayerLabelSite) -> Result<((f64, f64), String), Diagnostic>, plateau: Option<&Band>, horizontal: bool, book: &FontBook) -> Result<Vec<Caption>, Diagnostic> {
     labels
         .sites
         .iter()
         .filter(|site| site.panel == panel)
         .map(|site| {
-            let (anchor, series_ink) = datum_at(site.datum)?;
+            let (mut anchor, series_ink) = datum_at(site)?;
+            let flags = match (plateau, &datums[site.datum].x) {
+                (Some(band), Pos::Band(slot)) => Some((*slot == 0, slot + 1 == band.n)),
+                _ => None,
+            };
+            let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), flags).map_err(diag::err_internal)?;
+            if let Some(band) = plateau {
+                anchor.0 = edged_x(anchor.0, band.bandwidth, spot.edge, horizontal);
+            }
             let color = match &labels.ink {
                 LabelInk::Neutral => labels.neutral.clone(),
                 LabelInk::Series => series_ink,

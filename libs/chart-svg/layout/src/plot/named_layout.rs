@@ -12,7 +12,7 @@ use crate::family::{Constraints, Layout};
 use crate::tier::WidthTier;
 use crate::plot::legend::key_row_width;
 use board_model::style::legend::LegendEdge;
-use diagnostic::{codes, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
 
 /// Layouts a keyed chart may take: no key, the key the first asked for, and that key moved to the side.
 const KEY_PASSES: usize = 3;
@@ -22,7 +22,8 @@ const KEY_PASSES: usize = 3;
 /// inside its plot so far.
 pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<Option<Layout<Decisions>>, Diagnostic> {
     let Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) = &card.chart.family else { return Ok(None) };
-    if plane.direct_placement() != DirectPlacement::Auto || !matches!(plane.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_)) | Some(Mark::Areas(bound::AreaStyle { stacked: true, .. }))) {
+    let placement = plane.direct_placement();
+    if placement == DirectPlacement::End || !matches!(plane.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_)) | Some(Mark::Areas(bound::AreaStyle { stacked: true, .. }))) {
         return Ok(None);
     }
     // Production names inside the plot only where several series stand (`is_multi`); a lone series keeps its rail. A value axis of any
@@ -36,6 +37,7 @@ pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook
     let attempt = match plane.overlay_attempt().filter(|_| tier != WidthTier::Tiny) {
         None => return Ok(None),
         Some(Err(error)) if error.code == codes::ERR_ENGINE_REFUSED.id => return Err(error.clone()),
+        Some(Err(error)) if placement == DirectPlacement::Overlay => return Err(error.clone()),
         Some(Err(_)) => return Ok(None),
         Some(Ok(attempt)) => attempt,
     };
@@ -63,7 +65,7 @@ pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook
         // A refusal of the keyed layout surfaces as the attempt's own do; any other error discards the attempt, as production's does.
         let (laid, unnamed) = match laid_with(keyed.as_ref().unwrap_or(attempt)) {
             Ok(laid) => laid,
-            Err(error) if error.code == codes::ERR_ENGINE_REFUSED.id => return Err(error),
+            Err(error) if error.code == codes::ERR_ENGINE_REFUSED.id || placement == DirectPlacement::Overlay => return Err(error),
             Err(_) => return Ok(None),
         };
         if unnamed.len() == key.len() {
@@ -77,5 +79,9 @@ pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook
         let fits = key_row_width(&top.naming().authored.style.base, &key, book)? <= row;
         keyed = Some(if fits { top } else { attempt.clone().with_key(&key, LegendEdge::Right) });
     }
-    Ok(None)
+    // `overlay` keeps the plot whatever the key settled on; `auto` falls back to the rail.
+    match placement {
+        DirectPlacement::Overlay => Err(diag::err_internal(format!("line: the series {key:?} left unnamed by the plot did not settle in a key"))),
+        _ => Ok(None),
+    }
 }

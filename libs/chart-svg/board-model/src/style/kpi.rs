@@ -9,14 +9,14 @@
 use crate::chart::conditional_formatting::Predicate;
 use crate::chart::kpi::KpiBackground;
 use crate::facet::{Color, FontFamily, FontWeightValue};
+use crate::primitives::LineLimit;
 use crate::primitives::{BorderStyle, FormatSpec, SpacingValues, Tone};
 use crate::rule::Auto;
 use crate::string_enum;
-use crate::primitives::LineLimit;
 use crate::style::board::PaddingStyle;
 use crate::style::font::{FontSlant, LetterCase, SingleLineFontStyle, TextDecoration};
-use indexmap::IndexMap;
 use diagnostic::{diag, Diagnostic};
+use indexmap::IndexMap;
 use model_core::{Authored, Engine, Tri};
 use model_derive::Model;
 
@@ -282,13 +282,37 @@ pub struct KpiSupportStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(background, value, label, support,
+    constraint(at_least_one_of(
+        background,
+        value,
+        label,
+        support,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]

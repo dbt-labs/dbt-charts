@@ -10,7 +10,10 @@ from typing import Any
 
 from pydantic_core import to_jsonable_python
 
-from dbt_charts.core.compile.errors import TemplateOutputTooLargeError
+from dbt_charts.core.compile.errors import (
+    CompilationError,
+    TemplateOutputTooLargeError,
+)
 from dbt_charts.core.compile.models.primitives import ResolvedFormat
 from dbt_charts.core.compile.models.style.theme import SliceLabelsStyle
 from dbt_charts.core.compile.models.style.theme.category_colors import (
@@ -26,7 +29,10 @@ from dbt_charts.core.compile.template.output_budget import (
     TemplateOutputBudgetExceeded,
     render_with_budget,
 )
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.diagnostics.codes_compile import (
+    ERR_PIE_SLICE_AFFIX_BRACE,
+    ERR_PIE_SLICE_FORMAT_QUOTES,
+)
 from dbt_charts.core.text.format_d3 import d3_format
 from dbt_charts.core.utils import CellValue
 
@@ -39,10 +45,8 @@ ChartRows = list[ChartRow]
 def _jinja_string_literal(text: str, chart_id: str) -> str:
     quote = '"' if "'" in text else "'"
     if quote in text:
-        raise ChartDataError(
-            f"Pie chart {chart_id!r}: the slice format spec {text!r} contains "
-            "both quote characters, so the default slice label cannot embed it.",
-            chart_id=chart_id,
+        raise CompilationError.from_code(
+            ERR_PIE_SLICE_FORMAT_QUOTES, chart_id=chart_id, text=text
         )
     return f"{quote}{text.replace(chr(92), chr(92) * 2)}{quote}"
 
@@ -60,11 +64,8 @@ def default_slice_label_template(
     """
     for affix in (value_format.prefix, value_format.suffix):
         if "{" in affix:
-            raise ChartDataError(
-                f"Pie chart {chart_id!r}: the slice format affix {affix!r} "
-                "contains '{', which the default slice label would read as "
-                "template syntax. Drop the brace or author `labels.template`.",
-                chart_id=chart_id,
+            raise CompilationError.from_code(
+                ERR_PIE_SLICE_AFFIX_BRACE, chart_id=chart_id, text=affix
             )
     spec_literal = _jinja_string_literal(value_format.spec, chart_id)
     value_line = (

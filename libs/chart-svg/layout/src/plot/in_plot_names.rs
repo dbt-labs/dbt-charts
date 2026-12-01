@@ -35,6 +35,8 @@ pub struct Names {
     through_points: bool,
     /// The series a key names already, which the plot never names.
     unnamed: Vec<String>,
+    /// `key.direct.position: overlay`: the names of chart `forced` stand in the plot whatever the fit, a name with no clear spot drawn where it overlaps least.
+    forced: Option<String>,
 }
 
 /// Why the names do not stand inside the plot: `auto` then keeps the rail, whatever the reason.
@@ -52,12 +54,14 @@ pub struct Named {
     pub text: String,
     pub ink: String,
     pub geometry: Geometry,
+    /// The x the name prefers inside the plot (`key.direct.overlay_x`).
+    pub prefer_x: Option<f64>,
 }
 
 impl Names {
     /// The names of `series`, measured in `family` at `size` and `weight`, over a plot of `plot` pixels.
     #[allow(clippy::too_many_arguments)]
-    pub fn of(series: Vec<Named>, (family, size, weight, slant): (String, f64, String, &'static str), annotations: Vec<Obstacle>, plot: (f64, f64), canvas: &str, through_points: bool, keyed: &[String], book: &FontBook) -> Result<Self, Diagnostic> {
+    pub fn of(series: Vec<Named>, (family, size, weight, slant): (String, f64, String, &'static str), annotations: Vec<Obstacle>, plot: (f64, f64), canvas: &str, through_points: bool, keyed: &[String], forced: Option<&str>, book: &FontBook) -> Result<Self, Diagnostic> {
         let xs = |geometry: &Geometry| -> Vec<f64> {
             match geometry {
                 Geometry::Line(runs) => runs.iter().flatten().map(|p| p.0).collect(),
@@ -76,10 +80,10 @@ impl Names {
             }
             let measure = |text: &str| book.painted(text, &family, size, &weight);
             let edges = named.text.char_indices().map(|(at, _)| at).chain([named.text.len()]).map(|at| measure(&named.text[..at])).collect::<Result<Vec<f64>, String>>().map_err(|error| diag::err_internal(error))?;
-            names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: None });
+            names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x });
             labels.push(Label { text: named.text, ink: named.ink });
         }
-        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), ordered, through_points, unnamed })
+        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string) })
     }
 
     /// The names as nodes, placed against `plot`'s nodes and the y axis' `ticks`; an error where one finds no clear spot.
@@ -97,7 +101,7 @@ impl Names {
             let mut field = Field { plot: self.plot, obstacles: field_obstacles.clone(), paths: Vec::new() };
             place_series_names(&self.names, &mut field, follow && self.through_points)
         };
-        let outcomes = follow_where_clear(place, true);
+        let outcomes = follow_where_clear(place, self.forced.is_none());
         let (mut nodes, mut colliding) = (Vec::new(), Vec::new());
         let above = crate::text_ink::baseline_rise(self.size, "alphabetic");
         for (k, (label, outcome)) in self.labels.iter().zip(outcomes).enumerate() {
@@ -141,7 +145,9 @@ impl Names {
             });
         }
         // Under `auto` a name with no clear spot turns the chart back to its rail (`named_layout`): the plot is not drawn.
-        if !colliding.is_empty() {
+        if let Some(chart_id) = &self.forced {
+            crate::plot::series_names::warn_collisions(chart_id, &colliding);
+        } else if !colliding.is_empty() {
             return Err(Unfit::NoClearSpot);
         }
         Ok((nodes, self.unnamed))

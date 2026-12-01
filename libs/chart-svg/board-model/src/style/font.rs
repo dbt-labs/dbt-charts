@@ -169,7 +169,9 @@ pub mod hook {
             return None;
         }
         let mut out = String::with_capacity(family.len() + emoji.len() + 4);
-        let (primary, rest) = family.split_once(',').map_or((family, None), |(primary, rest)| (primary, Some(rest)));
+        let (primary, rest) = family
+            .split_once(',')
+            .map_or((family, None), |(primary, rest)| (primary, Some(rest)));
         out.push_str(primary);
         out.push_str(", '");
         out.push_str(emoji);

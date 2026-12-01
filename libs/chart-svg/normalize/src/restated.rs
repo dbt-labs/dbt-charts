@@ -327,6 +327,7 @@ impl Walk<'_> {
             self.out.push(
                 diag::warn_restated_style(at, restated_text(&value), FAMILY_SOURCE)
                     .with_sink_param("why", "board style".into())
+                    .with_sink_param("chart_id", public.as_str().into())
                     .at_path(model_path),
             );
         }
@@ -359,6 +360,7 @@ impl Walk<'_> {
                         "the header derived from the column name",
                     )
                     .with_sink_param("why", "derived header".into())
+                    .with_sink_param("chart_id", public.as_str().into())
                     .at_path(model_path),
                 );
             }
@@ -383,6 +385,7 @@ impl Walk<'_> {
                 self.out.push(
                     diag::warn_restated_format(at, format, source)
                         .with_sink_param("why", "query format".into())
+                    .with_sink_param("chart_id", public.as_str().into())
                         .at_path(model_path),
                 );
             }
@@ -398,6 +401,7 @@ impl Walk<'_> {
                 self.out.push(
                     diag::warn_restated_format(at, format, source)
                         .with_sink_param("why", "query format".into())
+                    .with_sink_param("chart_id", public.as_str().into())
                         .at_path(model_path),
                 );
             }

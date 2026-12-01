@@ -32,16 +32,13 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-import sqlglot
 import yaml
 from pydantic import BaseModel, ValidationError as PydanticValidationError
-from sqlglot import exp
-from sqlglot.errors import SqlglotError
 
 from dbt_charts.core.compile.authoring.paths import join_path
 from dbt_charts.core.compile.config import (
@@ -66,13 +63,6 @@ from dbt_charts.core.compile.models.cache import (
     INHERIT_CACHE,
     CachePatch,
     merge_cache_layers,
-)
-from dbt_charts.core.compile.models.chart.normalized import (
-    AreaChart,
-    BarChart,
-    LineChart,
-    ScatterChart,
-    _CartesianChartFields,
 )
 from dbt_charts.core.compile.models.config import ProjectCacheConfig
 from dbt_charts.core.compile.models.factories import AUTHORED_INPUT
@@ -102,10 +92,6 @@ from dbt_charts.core.compile.normalize.dispatch import (
 )
 from dbt_charts.core.compile.normalize.layout import Placements, prefixed
 from dbt_charts.core.compile.normalize.variables import VariableReferenceErrors
-from dbt_charts.core.compile.parse.meta import (
-    MetaLintConfig,
-    resolve_meta_lint,
-)
 from dbt_charts.core.compile.parse.parser import (
     UNNAMED_YAML_SOURCE,
     load_yaml_mapping,
@@ -116,24 +102,17 @@ from dbt_charts.core.compile.parse.parser import (
     yaml_syntax_error,
 )
 from dbt_charts.core.compile.parse.source_map import (
-    LiteralBlock,
     build_source_index,
     stamp_diagnostics,
 )
 from dbt_charts.core.compile.parse.yaml_error_formatter import (
     format_validation_errors_structured,
 )
-from dbt_charts.core.compile.resolve.chart.positional import (
-    POSITIONAL_CHANNELS,
-    is_unbound,
-)
 from dbt_charts.core.compile.restated import schema_default_restated, tree_restated
-from dbt_charts.core.compile.sql_guard import dialect_for_source
 from dbt_charts.core.compile.template.custom_template import available_template_names
 from dbt_charts.core.compile.template.jinja import (
     check_dialect_composition,
     detect_query_dependencies,
-    extract_sql_variable_dependencies,
     text_query_references,
 )
 from dbt_charts.core.compile.validate.authoring_warnings import (
@@ -174,16 +153,13 @@ from dbt_charts.core.diagnostics.codes_compile import (
     WARN_SCHEMA_MIGRATED,
 )
 from dbt_charts.core.diagnostics.codes_query import WARN_PARSE_ERROR
-from dbt_charts.core.diagnostics.diagnostic import SourceRange
 from dbt_charts.core.diagnostics.execution import ExecutionError
-from dbt_charts.core.diagnostics.from_query_diagnostic import from_query_diagnostic
 from dbt_charts.core.utils import YAML_LOADER
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from dbt_charts.core.compile.migrations import MigrationNotice
-    from dbt_charts.core.inspect.query_validator import QueryDiagnostic
     from dbt_charts.core.project import BoardFile, ProjectDirectory, ProjectPath
 
 
@@ -207,36 +183,13 @@ class CompileResult:
         board: Compiled board (None if errors occurred)
         errors: Compile errors as ``Diagnostic`` objects (union-aware collapse applied)
         warnings: Non-fatal warnings as ``Diagnostic`` objects with stable
-            ``WARN-*`` codes. Each emitter (orphan-chart check,
-            validate_compiled_queries) uses a ``WarningCode`` constant from
-            ``dbt_charts.core.diagnostics``.
+            ``WARN-*`` codes. Each emitter (orphan-chart check, ...) uses a
+            ``WarningCode`` constant from ``dbt_charts.core.diagnostics``.
         suppressed_warnings: ``Diagnostic`` entries that matched a
-            suppression layer (query-level ``ignore:`` or meta.yml lint
-            config). Kept separate so consumers can surface "would have
+            suppression layer. Kept separate so consumers can surface "would have
             warned" without re-running validation.
-        diagnostics: Structured query diagnostics from validate_compiled_queries.
-            Includes all severity levels; ``warnings`` only includes warning+error.
-            Infrastructure for structured consumers (UI, AI agents).
         query_registry: All normalized queries (for executor)
         sources: Source configurations (for resolving named source references)
-        source_map: Dotted-path -> SourceRange built once from the authored
-            YAML text (empty when no file identity was available to compile —
-            see ``compile_authored_board``'s ``file`` argument). Render-side
-            diagnostics (chart-render errors, render warnings, query
-            diagnostics) reuse this same map via ``stamp_diagnostics`` instead
-            of each doing its own position resolution.
-        container_paths: Dotted paths addressing a mapping/sequence rather
-            than a scalar, built alongside ``source_map``. Lets the stamping
-            pass collapse a container's whole-body range to its key line, so a
-            diagnostic about a chart marks the line naming it instead of every
-            line inside. Carried on the result for the same reason as
-            ``sql_blocks``: render-side stamping reuses it without recompiling.
-        sql_blocks: Dotted-path -> LiteralBlock for every literal (``|``)
-            block scalar, built alongside ``source_map``. Render-side
-            diagnostics pass this to ``stamp_diagnostics`` too, so a query
-            error carrying sqlglot's SQL-local position
-            (``UnparseableSqlError``) narrows from the whole ``sql:`` block
-            down to the offending token.
 
     Example:
         >>> result = compile(yaml_content)
@@ -251,12 +204,7 @@ class CompileResult:
     errors: list[Diagnostic] = field(default_factory=list)
     warnings: list[Diagnostic] = field(default_factory=list)
     suppressed_warnings: list[Diagnostic] = field(default_factory=list)
-    diagnostics: list[QueryDiagnostic] = field(default_factory=list)
     query_registry: dict[str, AnyQuery] = field(default_factory=dict)
-    meta_lint: MetaLintConfig | None = None
-    source_map: dict[str, SourceRange] = field(default_factory=dict)
-    sql_blocks: dict[str, LiteralBlock] = field(default_factory=dict)
-    container_paths: frozenset[str] = frozenset()
     # The source a query authored without one inherits: board/meta `source:`,
     # a host default, or the project's implicit dbt source.
     default_source: str | None = None
@@ -274,17 +222,13 @@ def _stamp_compile_result(
     diagnostic's ``.range`` from it, mutating ``result`` in place.
 
     Without a file identity there is nowhere for a ``SourceRange`` to point
-    (``SourceRange.file`` is required, never a sentinel), so ``source_map``
-    stays empty and every diagnostic keeps ``range=None`` — the same
-    "unresolved" outcome as any other path the map doesn't cover, not a
-    special case.
+    (``SourceRange.file`` is required, never a sentinel), so every
+    diagnostic keeps ``range=None`` — the same "unresolved" outcome as any
+    other path the map doesn't cover, not a special case.
     """
     if file is None:
         return result
     source_map, sql_blocks, containers = build_source_index(yaml_content, file)
-    result.source_map = source_map
-    result.sql_blocks = sql_blocks
-    result.container_paths = containers
     stamp_diagnostics(result.errors, source_map, sql_blocks, containers)
     stamp_diagnostics(result.warnings, source_map, sql_blocks, containers)
     stamp_diagnostics(result.suppressed_warnings, source_map, sql_blocks, containers)
@@ -742,7 +686,6 @@ def compile(
                 base_dir=base_dir,
                 project_sources=project_sources,
                 project_cache=project_cache,
-                meta_lint=options.get("meta_lint"),
                 host_default_source=host_default_source,
                 file=file,
             )
@@ -863,7 +806,6 @@ def _compile_with_text(
     base_dir: ProjectDirectory | None,
     project_sources: ProjectSourcesConfig | None,
     project_cache: ProjectCacheConfig | None,
-    meta_lint: MetaLintConfig | None,
     host_default_source: str | None = None,
     file: str | None = None,
     merge_warnings: Sequence[Diagnostic] = (),
@@ -894,7 +836,6 @@ def _compile_with_text(
         file=file,
     )
     result.warnings = authoring_warnings + [*merge_warnings, *result.warnings]
-    result.meta_lint = meta_lint
     # Layout dimensions are calculated later in the render pipeline
     # (after query execution) so table heights can use actual row counts.
     return _stamp_compile_result(result, yaml_content, file)
@@ -951,173 +892,6 @@ def _sql_parse_warnings(
             )
         )
     return warnings
-
-
-def _collect_suppressed_codes(
-    result: CompileResult,
-    meta_lint: MetaLintConfig | None = None,
-) -> dict[str, set[str]]:
-    """Build per-query suppression sets from query ignore + meta.yml lint config.
-
-    Returns a dict mapping query_name → set of suppressed diagnostic codes.
-    """
-    per_query: dict[str, set[str]] = {}
-    for name, query in result.query_registry.items():
-        codes: set[str] = set()
-        if query.ignore:
-            codes.update(query.ignore)
-        per_query[name] = codes
-
-    if meta_lint is not None:
-        global_ignore = set(meta_lint.ignore)
-        per_query_meta = meta_lint.ignore_queries
-        for name in per_query:
-            per_query[name] |= global_ignore
-            if name in per_query_meta:
-                per_query[name].update(per_query_meta[name])
-
-    return per_query
-
-
-def _bound_x_projection(
-    chart_type: str,
-    query: AnyQuery,
-    sources: dict[str, Any],  # type-state: explicit_any — raw source YAML
-) -> str | None:
-    """The output column a cartesian chart naming no channel binds as x at
-    render: the family's positional shape for the query's projection count.
-    None when the query is not SQL, does not parse, or has a count the family
-    does not bind."""
-    if not is_sql_query(query):
-        return None
-    dialect = query.dialect or dialect_for_source(query.source, sources)
-    try:
-        parsed = sqlglot.parse_one(query.sql, read=dialect)
-    except SqlglotError:
-        return None
-    if not isinstance(parsed, exp.Select):
-        return None
-    order = POSITIONAL_CHANNELS[chart_type].get(len(parsed.expressions))
-    if order is None:
-        return None
-    return parsed.expressions[order.index("x")].alias_or_name or None
-
-
-def _x_columns_by_query(
-    board: Board, query_registry: Mapping[str, AnyQuery]
-) -> dict[str, frozenset[str]]:
-    """Columns each query supplies as the x of a placed chart or layer."""
-    by_query: dict[str, set[str]] = {name: set() for name in query_registry}
-    for chart in board.placed_charts():
-        if not isinstance(chart, _CartesianChartFields):
-            continue
-        base_x = chart.x
-        if chart.query_name is not None:
-            if (
-                base_x is None
-                and is_unbound(chart)
-                and chart.query_name in query_registry
-            ):
-                base_x = _bound_x_projection(
-                    chart.type, query_registry[chart.query_name], board.sources
-                )
-            if base_x is not None:
-                by_query.setdefault(chart.query_name, set()).add(base_x)
-        if isinstance(chart, BarChart | LineChart | AreaChart | ScatterChart):
-            for layer in chart.layers:
-                query_name = layer.query or chart.query_name
-                x = layer.x or chart.x
-                if query_name is not None and x is not None:
-                    by_query.setdefault(query_name, set()).add(x)
-    return {name: frozenset(cols) for name, cols in by_query.items()}
-
-
-def validate_compiled_queries(result: CompileResult) -> None:
-    """Run query validation on all SQL queries in a compile result (mutates in place).
-
-    Calls ``validate_query`` for each authored SQL query, appends structured
-    ``QueryDiagnostic`` objects to ``result.diagnostics``, and emits
-    ``Diagnostic`` entries onto ``result.warnings`` for findings at
-    warning severity or above. Each warning carries a stable ``WARN-*``
-    code from ``dbt_charts.core.diagnostics`` (see
-    ``from_query_diagnostic`` for the mapping).
-
-    Stamps all warnings and suppressed_warnings in place after linting, so
-    callers do not need to call ``stamp_diagnostics`` separately for lint
-    findings (idempotent; no-op when ``result.source_map`` is empty).
-
-    Honors diagnostic suppressions from:
-    - SQL-inline ``-- dct:ignore`` comments (handled by validate_query)
-    - Per-query ``ignore`` field
-    - meta.yml ``lint`` config
-
-    Args:
-        result: CompileResult to enrich.
-    """
-    if not result.success or result.board is None or not result.query_registry:
-        return
-
-    # tach-ignore(pre-existing compile->inspect coupling — accepted debt)
-    from dbt_charts.core.inspect.query_validator import validate_query
-
-    sources = result.board.sources
-    suppressed = _collect_suppressed_codes(result, result.meta_lint)
-    x_columns = _x_columns_by_query(result.board, result.query_registry)
-
-    for name, query in result.query_registry.items():
-        if name.startswith("_"):
-            # Synthetic names (_inline_query_*, _var_options_*) have no
-            # queries.<name> YAML node, so warnings would cite an identifier
-            # the author never typed. from_query_diagnostic also sets no
-            # query= field for these entries (plumbing limit, not physics).
-            continue
-        if not is_sql_query(query):
-            continue
-        # Skip queries whose raw SQL contains unrendered Jinja — sqlglot
-        # receives the template, not the rendered form:
-        #   parse_error         — parse cost short-circuit; WARN-PARSE-ERROR is
-        #                         filtered below regardless, so output is unchanged
-        #   variable_dependencies — {{ authored_var }} not yet substituted
-        #                           (dbt builtins such as {{ ref() }} are stripped
-        #                            by _DBT_BUILTIN_CALLS; they reach validate_query
-        #                            but WARN-PARSE-ERROR is filtered below)
-        if query.parse_error is not None or extract_sql_variable_dependencies(
-            query.sql, query.setup_sql
-        ):
-            continue
-        query_suppress = suppressed.get(name, set())
-        dialect = query.dialect or dialect_for_source(query.source, sources)
-        diags, suppressed_diags = validate_query(
-            query.sql,
-            dialect=dialect,
-            x_columns=x_columns[name],
-            suppress=query_suppress,
-            return_suppressed=True,
-        )
-        # _sql_parse_warnings owns WARN-PARSE-ERROR with the calibrated dialect
-        # gate (only fires when the source dialect is known and the position is
-        # specific). Filtering here prevents false positives when dialect=None
-        # (dbt_profile / csv / json / parquet sources) causes a parse
-        # failure on SQL that is valid in the actual warehouse dialect.
-        # WARN-PARSE-ERROR is in _UNSUPPRESSIBLE_CODES so it never appears in
-        # suppressed_diags — only the diags filter is reachable.
-        diags = [d for d in diags if d.code != WARN_PARSE_ERROR.code]
-        for d in diags:
-            result.diagnostics.append(d)
-            if d.severity in ("error", "warning"):
-                result.warnings.append(from_query_diagnostic(name, d))
-        for d in suppressed_diags:
-            result.suppressed_warnings.append(from_query_diagnostic(name, d))
-
-    stamp_diagnostics(
-        result.warnings, result.source_map, result.sql_blocks, result.container_paths
-    )
-    stamp_diagnostics(
-        result.suppressed_warnings,
-        result.source_map,
-        result.sql_blocks,
-        result.container_paths,
-    )
 
 
 def compile_file(
@@ -1239,9 +1013,7 @@ def _compile_file(
 
     # Parse the board text to a mapping. Meta + extends patches are merged under
     # the board via the resolution engine (merge_patches semantics: lists replace,
-    # nested structures merge recursively). Lint is extracted separately from the
-    # meta chain so it still reaches result.meta_lint.
-    meta_lint: MetaLintConfig | None = None
+    # nested structures merge recursively).
     merge_warnings: list[Diagnostic] = []
     lower: list[BaseModel] = []
     try:
@@ -1254,9 +1026,6 @@ def _compile_file(
             from dbt_charts.core.compile.models.board.patch import (
                 BOARD_PATCH_ADAPTER,
             )
-
-            # --- Lint extraction (dict-level walk of meta files) ---
-            meta_lint = resolve_meta_lint(board_path, project.directory("."))
 
             # --- Content merge via the resolution engine ---
             # The full board validates as a BoardPatch (the all-optional overlay of
@@ -1351,7 +1120,6 @@ def _compile_file(
         if declared_sources
         else project.sources,
         project_cache=project.cache,
-        meta_lint=meta_lint,
         file=relpath,
         merge_warnings=merge_warnings,
         below=lower[0] if lower else None,

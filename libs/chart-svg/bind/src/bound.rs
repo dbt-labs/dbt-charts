@@ -210,6 +210,13 @@ impl Board {
     pub fn fail(&mut self, at: &ItemId, failure: Failure) -> Result<(), Invalid> {
         let chart = self.charts.get_mut(at).ok_or_else(|| Invalid::DrawnUnbound(at.clone()))?;
         let title = if crate::checks::raised_at_render(&failure.diagnostic) { chart.title.take() } else { None };
+        // A table the draw fails (a freeze past its columns) keeps what it bound: production hugged its slot before the error.
+        let mut failure = failure;
+        if let (Ok(Family::Table(table)), None) = (&chart.family, &failure.table) {
+            if failure.diagnostic.code != diagnostic::codes::ERR_ENGINE_REFUSED.id && !crate::checks::raised_at_table_resolve(&failure.diagnostic) {
+                failure.table = Some(Box::new(table.clone()));
+            }
+        }
         *chart = Chart { title, subtitle: None, frame: None, family: Err(failure) };
         Ok(())
     }
@@ -396,6 +403,8 @@ pub struct Heatmap {
     pub strip_ends: Option<[String; 2]>,
     /// The calendar grain of a date x: its bands are ISO dates in date order, which layout's label ladder reads.
     pub x_grain: Option<TimeUnit>,
+    /// The month a fiscal year opens in over a date x (`axis_x.fiscal_year_start_month`), which its year row follows; `None` for a calendar year.
+    pub x_fiscal: Option<Month>,
     /// The calendar grain of a date y: its bands are ISO dates in query order.
     pub y_grain: Option<TimeUnit>,
     /// An authored `labels.format` that is a time format (validated at bind), which prints every label of a date x
@@ -710,6 +719,15 @@ pub struct CategoryExcess {
 pub struct Dominant {
     pub field: String,
     pub share: f64,
+}
+
+impl Dominant {
+    /// `WARN-PIE-DOMINANT-SEGMENT`, anchored on the chart's `type` and naming the theta column.
+    pub fn warning(&self, chart_id: &str) -> diagnostic::Diagnostic {
+        diagnostic::diag::warn_pie_dominant_segment(chart_id, self.field.as_str(), self.share)
+            .at_path(diagnostic::ModelPath(["charts", chart_id, "type"].map(String::from).to_vec()))
+            .with_field(self.field.as_str())
+    }
 }
 
 /// A pie's table, or why it cannot be drawn. A pie drawn with no table never reads it, so the
@@ -1466,6 +1484,9 @@ pub struct Failure {
     /// The chart the error belongs to.
     pub chart: ChartId,
     pub diagnostic: Diagnostic,
+    /// A table whose error only the draw raises: production hugs its slot to the table's natural width before the card, so the
+    /// bound table (without the failing cell, link or color) rides with the failure (`slot::table_hug`).
+    pub table: Option<Box<Table>>,
 }
 
 /// The bar orientation law's verdict (RL §1d); every other family is vertical.
@@ -1475,13 +1496,91 @@ pub enum Orient {
     Horizontal,
 }
 
+/// The x axis a cartesian chart draws, as its bind decided it (`resolve_filled_x`'s verdict over the rows the gap fill
+/// leaves): the scale type, the calendar grain after the gap fill, and whether the fill ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XVerdict {
+    /// `temporal`, `quantitative`, `ordinal` or `nominal`.
+    pub vl_type: &'static str,
+    pub time_unit: Option<&'static str>,
+    pub gap_filled: bool,
+    /// The gap fill returned its own rows: the scaffold when `gap_filled`, else the same rows sorted and with their x cells
+    /// canonicalized (a continuous time scale under `fill: null`).
+    pub rows_rewritten: bool,
+}
+
+/// A bar's measure axis as resolve bakes it where that differs from the plane's own pins.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum YBaked {
+    #[default]
+    Plane,
+    /// A normalized stack: the unit domain stands as authored, and nothing else is baked.
+    Normalized,
+    /// A bar torn at an outlier: the break tops the axis (a stack's, its flush top), `domain_min` is the plan's, the authored
+    /// domain is the author's own, and the floor rung reads zero.
+    Torn {
+        break_value: f64,
+        domain_min: Option<f64>,
+        authored: Option<(f64, f64)>,
+        stacked: bool,
+    },
+}
+
+/// A measure axis's pins as the bind baked them: everything `effective_measure_domain` reads of the axis, but the data extent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct YAxis {
+    /// `linear`, `log`, `pow`, `sqrt` or `symlog`.
+    pub continuous_scale: &'static str,
+    /// The authored numeric `scale.continuous.domain`, in authored order.
+    pub authored_domain: Option<(f64, f64)>,
+    pub domain_min: Option<f64>,
+    pub domain_max: Option<f64>,
+    /// A zero stack's top flush with its tallest total: a bar's `stacked_domain_max`, which resolve keeps beside `axis_y.domain_max`.
+    pub stacked_domain_max: Option<f64>,
+    pub zero_anchored: bool,
+    /// The `domainMin` a zero-anchored axis pins (`zero_anchor_pinned_floor`): the baked ladder's lowest rung, none for an authored `scale.values`.
+    pub pinned_floor: Option<f64>,
+}
+
+/// What a host reads of a chart's bind beside its picture, per chart (`Report::chart_facts`): the facts a warning
+/// detector judges the chart by that only the bind decides.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Export {
+    /// The first panel's measure axis as the ladder baked it; `None` for a chart whose measure axis is no value scale.
+    pub y_axis: Option<YAxis>,
+    /// The smart-zero law abstained on the axis's values (`zero::abstains`): resolve then bakes no `zero` flag, though the verdict still anchors.
+    pub y_zero_unbaked: bool,
+    /// The zero verdict the measure axis was built with; a stack's domain carries its own `Anchored` instead. `None` for a bar, whose domain's is the verdict.
+    pub y_zero: Option<Zero>,
+    /// Where resolve bakes a bar's measure axis other than the bound plane draws it.
+    pub y_axis_baked: YBaked,
+    /// The baked `marks.line.connect`; `None` for a family with no line mark.
+    pub line_mark_connect: Option<bool>,
+    /// The chart piles several series (an area with a stack mode and a `color:` or a list `y:`): a missing row draws as zero.
+    pub stacks_series: bool,
+    /// The plane draws its categories down the y axis (a horizontal bar): its x scale is the measure.
+    pub horizontal: bool,
+    /// The small-multiples partition axes the rows split on (`PartitionAxis`): the facet field and the canonical form of each value its
+    /// rows hold, in panel order; empty without `multiples:`.
+    pub panel_axes: Vec<PanelAxis>,
+}
+
+/// One small-multiples partition axis: a facet field and the canonical strings of its distinct values, in panel order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelAxis {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
 /// The six cartesian families' shared frame: scales, panels, the one series list and the
 /// mark layers drawn over them.
 #[derive(Debug, Clone)]
 pub struct Plane {
+    export: Export,
     orient: Orient,
     x: Scale,
     panel_x: Vec<Scale>,
+    cell_axes: bool,
     y: Vec<Scale>,
     panels: Panels,
     series: Vec<Series>,
@@ -1507,6 +1606,8 @@ pub struct Plane {
     direct: DirectPlacement,
     attempt: Option<Box<Result<Plane, Diagnostic>>>,
     names_in_plot: Option<board_model::style::marks::SeriesLabelFontStyle>,
+    /// `key.direct.overlay_x`: the x each named series prefers its name at inside the plot, by series name.
+    overlay_x: Vec<(String, AnnotationAnchor)>,
     /// The series a key lists beside the plot (`with_key`): the plot names none of them.
     keyed: Vec<String>,
     /// The stroke styles of the theme's line palette (`palettes.line_category`), in slot order, when the plane draws its lines in them;
@@ -1572,8 +1673,8 @@ pub struct PlaneView {
 pub struct PlanePattern {
     pub resolved: ResolvedPattern,
     pub canvas: String,
-    /// A single-series bar's pattern, by band: where each category's bar stands on the scale. Empty where a `color:` splits the series; `None` for a band with no bar.
-    pub bands: Vec<Option<PatternAt>>,
+    /// A single-series bar's pattern, by dataset row: where the row's bar stands on the scale, the same for every row of one x. Empty where a `color:` splits the series; `None` for a row that draws no bar.
+    pub rows: Vec<Option<PatternAt>>,
 }
 
 /// Where a single-series bar's pattern stands on its scale.
@@ -1593,6 +1694,9 @@ pub struct PlaneParts {
     /// Each panel's own band scale where the panels narrow their position axis to the categories they hold, in panel
     /// order; empty where every panel reads `x`.
     pub panel_x: Vec<Scale>,
+    /// Each panel draws its own category axis in its cell although its band may hold every category: production narrows over the
+    /// rows it draws, and a row with no number keeps its category in its panel's band.
+    pub cell_axes: bool,
     /// `y[0]` is the shared measure scale; more only for pinned layer axes.
     pub y: Vec<Scale>,
     pub panels: Panels,
@@ -1655,6 +1759,7 @@ impl Plane {
             orient,
             x,
             panel_x,
+            cell_axes,
             y,
             panels,
             series,
@@ -1743,8 +1848,8 @@ impl Plane {
         }
         // A scale no datum feeds has no value to place: the plot is its empty axes alone.
         let unfed = matches!(&x.kind, ScaleKind::Point { domain, .. } if domain.keys().is_empty());
-        // A bar a held legend view leaves no row keeps its axes, as production draws them.
-        let bars = layers.iter().any(|layer| matches!(layer.mark, Mark::Bars));
+        // A bar or a scatter a held legend view leaves no row keeps its axes, as production draws them.
+        let bars = layers.iter().any(|layer| matches!(layer.mark, Mark::Bars | Mark::Points { .. }));
         if !unfed && !bars && layers.iter().all(|layer| layer.panels.iter().all(Vec::is_empty)) {
             return Err(Invalid::EmptyPlot);
         }
@@ -1806,6 +1911,7 @@ impl Plane {
             orient,
             x,
             panel_x,
+            cell_axes,
             y,
             panels,
             series,
@@ -1827,13 +1933,107 @@ impl Plane {
             view,
             tiny: None,
             wide: None,
+            export: Export::default(),
             direct: DirectPlacement::End,
             attempt: None,
             names_in_plot: None,
+            overlay_x: Vec::new(),
             keyed: Vec::new(),
             line_palette: Vec::new(),
             frame: None,
         })
+    }
+
+    /// The plane carrying what its bind decided for the host ([`Export`]).
+    pub fn with_export(self, export: Export) -> Self {
+        Plane {
+            export: Export {
+                horizontal: self.orient == Orient::Horizontal,
+                ..export
+            },
+            ..self
+        }
+    }
+
+    /// What the bind decided for the host.
+    pub fn export(&self) -> &Export {
+        &self.export
+    }
+
+    /// The first panel's measure axis ([`YAxis`]); a value scale only. A bar never bakes `zero` (resolve decides it there), so only an authored `zero: true` reads anchored on one.
+    pub fn y_axis(&self) -> Option<YAxis> {
+        let ScaleKind::Linear(axis) = &self.y.first()?.kind else {
+            return None;
+        };
+        let domain = &axis.domain;
+        let authored = domain.authored.as_ref().map(|authored| {
+            let (lo, hi) = (authored.extent.lo(), authored.extent.hi());
+            if authored.reversed {
+                (hi, lo)
+            } else {
+                (lo, hi)
+            }
+        });
+        let pinned_floor = match &domain.ladder {
+            Ladder::Fixed(ladder) => ladder.rungs().first().map(|rung| rung.value),
+            _ => None,
+        };
+        let pinned_floor = if self.panels_own_scales() {
+            None
+        } else {
+            pinned_floor
+        };
+        let verdict = self.export.y_zero.unwrap_or(domain.zero);
+        let mut y = YAxis {
+            continuous_scale: domain.scale.name(),
+            authored_domain: authored,
+            domain_min: domain
+                .min
+                .filter(|pin| pin.reason == PinReason::Headroom)
+                .map(|pin| pin.value),
+            domain_max: domain
+                .max
+                .filter(|pin| pin.reason != PinReason::FlushTop)
+                .map(|pin| pin.value),
+            stacked_domain_max: domain
+                .max
+                .filter(|pin| pin.reason == PinReason::FlushTop)
+                .map(|pin| pin.value),
+            zero_anchored: matches!(verdict, Zero::Pinned(true))
+                || (verdict == Zero::Anchored
+                    && self.mark_style.bars.is_none()
+                    && !self.export.y_zero_unbaked),
+            pinned_floor,
+        };
+        match self.export.y_axis_baked {
+            YBaked::Plane => {}
+            YBaked::Normalized => {
+                y = YAxis {
+                    authored_domain: Some((0.0, 1.0)),
+                    domain_min: None,
+                    domain_max: None,
+                    stacked_domain_max: None,
+                    pinned_floor: None,
+                    ..y
+                }
+            }
+            YBaked::Torn {
+                break_value,
+                domain_min,
+                authored,
+                stacked,
+            } => {
+                y = YAxis {
+                    authored_domain: authored,
+                    domain_min,
+                    domain_max: (!stacked).then_some(break_value),
+                    stacked_domain_max: stacked.then_some(break_value),
+                    pinned_floor: Some(0.0),
+                    ..y
+                }
+            }
+        }
+        Some(y)
     }
 
     /// The plane drawn as a range frame.
@@ -1902,6 +2102,21 @@ impl Plane {
         self.direct
     }
 
+    /// The plane with each series' preferred x for its name inside the plot (`key.direct.overlay_x`).
+    pub fn with_overlay_x(self, overlay_x: Vec<(String, AnnotationAnchor)>) -> Self {
+        Plane { overlay_x, ..self }
+    }
+
+    /// Whether the chart sets any series' preferred x for its name (`key.direct.overlay_x`).
+    pub fn has_overlay_x(&self) -> bool {
+        !self.overlay_x.is_empty()
+    }
+
+    /// The x a series prefers its name at inside the plot, where the chart sets one.
+    pub fn overlay_x(&self, series: &str) -> Option<&AnnotationAnchor> {
+        self.overlay_x.iter().find(|(name, _)| name == series).map(|(_, anchor)| anchor)
+    }
+
     pub fn overlay_attempt(&self) -> Option<&Result<Plane, Diagnostic>> {
         self.attempt.as_deref()
     }
@@ -1944,6 +2159,7 @@ impl Plane {
             orient: self.orient,
             x: self.x,
             panel_x: self.panel_x,
+            cell_axes: self.cell_axes,
             y: self.y,
             panels: self.panels,
             series: self.series,
@@ -2002,14 +2218,22 @@ impl Plane {
         for layer in &mut plane.layers {
             for (panel, datums) in layer.panels.iter_mut().enumerate() {
                 let ScaleKind::Band(own) = &self.panel_x[panel].kind else { continue };
-                for datum in datums {
+                for datum in datums.iter_mut() {
                     if let Pos::Band(at) = &mut datum.x {
                         *at = shared.keys().iter().position(|key| *key == own.keys()[*at]).expect("a panel's category is the chart's");
                     }
                 }
+                // One series on the shared band paints category by category in the band's order, whichever order the panel's rows came in.
+                if datums.iter().all(|datum| datum.series == 0) {
+                    datums.sort_by_key(|datum| match datum.x {
+                        Pos::Band(at) => at,
+                        _ => usize::MAX,
+                    });
+                }
             }
         }
         plane.panel_x.clear();
+        plane.cell_axes = false;
         plane
     }
 
@@ -2038,7 +2262,7 @@ impl Plane {
             for (panel, datums) in layer.panels.iter_mut().enumerate() {
                 let ScaleKind::Point { domain: own, .. } = &self.y[panel].kind else { continue };
                 for datum in datums {
-                    datum.y1 = shared.keys().iter().position(|key| *key == own.keys()[datum.y1 as usize]).expect("a panel's category is the chart's") as f64;
+                    datum.y1 = shared.text().iter().position(|text| *text == own.text()[datum.y1 as usize]).expect("a panel's category is the chart's") as f64;
                 }
             }
             layer.y_scale = 0;
@@ -2055,7 +2279,7 @@ impl Plane {
     /// Whether some panel reads a band narrower than the chart's ([`Plane::x_scale`]), with a position axis of its own in its cell;
     /// panels that only reorder the chart's categories share the one footer axis.
     pub fn panels_narrow_x(&self) -> bool {
-        self.panel_x.iter().any(|scale| matches!((&scale.kind, &self.x.kind), (ScaleKind::Band(own), ScaleKind::Band(shared)) if own.keys().len() != shared.keys().len()))
+        self.cell_axes || self.panel_x.iter().any(|scale| matches!((&scale.kind, &self.x.kind), (ScaleKind::Band(own), ScaleKind::Band(shared)) if own.keys().len() != shared.keys().len()))
     }
 
     pub fn y(&self) -> &[Scale] {
@@ -2092,6 +2316,12 @@ impl Plane {
 
     pub fn series(&self) -> &[Series] {
         &self.series
+    }
+
+    /// The series the rows hold: [`Self::series`] less the options a linked legend lists that no row holds, which stand last.
+    pub fn plotted_series(&self) -> &[Series] {
+        let absent = self.legends.first().and_then(|legend| legend.toggle.as_ref()).and_then(|toggle| toggle.declared.as_ref()).map_or(0, crate::legend_view::Variable::absent_count);
+        &self.series[..self.series.len() - absent]
     }
 
     pub fn layers(&self) -> &[MarkLayer] {
@@ -2221,6 +2451,9 @@ pub struct LayerLabels {
 pub struct LayerLabelSite {
     pub panel: usize,
     pub datum: usize,
+    /// Where the caption stands across when its x is not its datum's: a scatter layer's captions stand on the base's own x field
+    /// whatever x the layer's marks sit at.
+    pub x: Option<Pos>,
     pub text: String,
     pub aria: Option<String>,
 }
@@ -2316,14 +2549,15 @@ pub struct ShapeScale {
     /// The board's root font family (Vega's `config.font`), the shape legend's face.
     pub font: String,
     /// The description of the point mark each fired rule's layer carries, in the rules' order (y zero, y unity, x zero, x unity).
+    /// `None` is a point production leaves undescribed (a wide fold's).
     /// Empty when no rule fires; otherwise `domain`'s first category is `undefined`, theirs.
-    pub rule_hovers: Vec<String>,
+    pub rule_hovers: Vec<Option<String>>,
 }
 
 impl ShapeScale {
     /// Puts Vega's `undefined` category ahead of the domain, which shifts every symbol one place, and splits the
     /// scale from the color legend: the rule layer's own shape legend registers ahead of the others.
-    pub fn add_rule_layer(&mut self, hovers: Vec<String>) {
+    pub fn add_rule_layer(&mut self, hovers: Vec<Option<String>>) {
         self.domain.insert(0, "undefined".to_string());
         self.by_row.values_mut().for_each(|category| *category += 1);
         self.on_color = false;
@@ -2428,7 +2662,7 @@ impl Href {
 }
 
 /// A datum's position on the x scale.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Pos {
     /// Index into a band or point scale's domain.
     Band(usize),
@@ -2665,6 +2899,8 @@ pub struct LayerGradient {
     /// The bar is the base's own, painted by an authored `style.color.gradient`: it stands on the side the cascade decides, where a
     /// bar's numeric color without one rides the top row.
     pub authored: bool,
+    /// How the query declares the color column prints, which the color bar's labels wear.
+    pub format: Option<crate::formats::ResolvedFormat>,
 }
 
 /// A legend whose entries are buttons: a click sets the board param `param` to the series it names,
@@ -2833,6 +3069,8 @@ pub struct Face {
     pub size: f64,
     pub weight: FontWeightValue,
     pub color: String,
+    /// Production writes `font-style: italic` on the text; a decoration is never written.
+    pub italic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2900,6 +3138,9 @@ pub struct BarStyle {
     /// Each column's width in sub-steps (`1 + overlap`, floored) where a band holds one column per
     /// series; `None` where a band holds one bar (one series, or a color with one value per category).
     pub column_steps: Option<f64>,
+    /// A bar layer over grouped bars on a bucketed time scale: production's offset scale leaves it no column, so it stands at its
+    /// column's center, no wide (a production quirk, mirrored).
+    pub collapsed: bool,
     /// The series, by index, that take a grouped band's columns once a legend view hides some, in series order
     /// (`shown_among`); `None` where every series has its own.
     pub columns_among: Option<Vec<usize>>,
@@ -3434,6 +3675,9 @@ pub struct BinStyle {
     pub border: String,
     /// How a linked bin's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
+    /// Every segment is unpainted (a one-color scale or null colors alone): production raises `ERR-CHART-PAINTED-NO-MARKS`
+    /// at the card's width, which layout holds.
+    pub paints_nothing: bool,
 }
 
 /// A point mark's walked leaves, as production draws them.
@@ -3532,6 +3776,8 @@ pub struct BandDomain {
     label_format: Option<String>,
     /// The texts are date labels of the keys, which are the ISO dates a caption lists (a horizontal bar's dates).
     keyed_dates: bool,
+    /// The texts are numbers a quantitative channel stands on a band, which a caption speaks in SI form.
+    numbers: bool,
 }
 
 impl BandDomain {
@@ -3542,7 +3788,7 @@ impl BandDomain {
         if let Some(key) = duplicate(&keys) {
             return Err(Invalid::BandDuplicate(key));
         }
-        Ok(Self { keys, text, grain: None, fiscal_start: None, label_inks: Vec::new(), label_format: None, keyed_dates: false })
+        Ok(Self { keys, text, grain: None, fiscal_start: None, label_inks: Vec::new(), label_format: None, keyed_dates: false, numbers: false })
     }
 
     /// A dated band domain: one band per calendar bucket of `grain` in date order, `buckets` the ISO
@@ -3552,11 +3798,20 @@ impl BandDomain {
         Ok(Self { grain: Some(grain), fiscal_start, ..Self::new(keys, buckets)? })
     }
 
+    /// This dated domain whose bands speak `text`, one per band: the dates the rows carry, which production's calendar ladder
+    /// labels (a week's bucket starts on a Monday its rows' dates never name), in place of the buckets' starts.
+    pub fn speaking(self, text: Vec<String>) -> Result<Self, Invalid> {
+        if text.len() != self.keys.len() {
+            return Err(Invalid::BandLength { keys: self.keys.len(), text: text.len() });
+        }
+        Ok(Self { text, ..self })
+    }
+
     /// This domain narrowed to `keys`, which it holds: the same calendar grain, fiscal start and label format over the
     /// bands a panel's own rows hold.
     pub fn narrowed(&self, keys: Vec<Key>) -> Result<Self, Invalid> {
         let text = keys.iter().map(|key| self.text[self.keys.iter().position(|shared| shared == key).expect("a narrowed band is one of the domain's")].clone()).collect();
-        Ok(Self { grain: self.grain, fiscal_start: self.fiscal_start, label_format: self.label_format.clone(), keyed_dates: self.keyed_dates, ..Self::new(keys, text)? })
+        Ok(Self { grain: self.grain, fiscal_start: self.fiscal_start, label_format: self.label_format.clone(), keyed_dates: self.keyed_dates, numbers: self.numbers, ..Self::new(keys, text)? })
     }
 
     /// This domain whose texts are date labels of its keys.
@@ -3585,6 +3840,16 @@ impl BandDomain {
     /// The authored time format a dated band's labels print through, if any.
     pub fn label_format(&self) -> Option<&str> {
         self.label_format.as_deref()
+    }
+
+    /// This domain whose texts are numbers a quantitative channel stands on a band.
+    pub fn with_numbers(self) -> Self {
+        Self { numbers: true, ..self }
+    }
+
+    /// Whether the texts are numbers a quantitative channel stands on a band.
+    pub fn numbers(&self) -> bool {
+        self.numbers
     }
 
     /// This domain whose band labels take `inks`, one per band in domain order.
@@ -3712,6 +3977,9 @@ pub struct GutterEstimate {
     /// The base of a log axis: production sizes a log axis's gutter by this estimate too, over the powers of the base
     /// across the raw extent (`_log_tick_candidates`) rather than the zero-extended linear ladder.
     pub log_base: Option<f64>,
+    /// Production bakes the gutter as the labels' own `labelPadding`, so they anchor on its near edge (a histogram's count axis
+    /// whose authored `labels.align` names its own side over an authored domain).
+    pub measured: bool,
 }
 
 impl ValueAxis {
@@ -3719,6 +3987,11 @@ impl ValueAxis {
     /// past the padding where every other family ends it at the gutter.
     pub fn holds_no_value(&self) -> bool {
         self.domain.bounds.reason == BoundsReason::Empty
+    }
+
+    /// Whether no value feeds this independent panel's axis, which Vega draws over an infinite domain with no tick.
+    pub fn is_unfed(&self) -> bool {
+        self.domain.bounds.reason == BoundsReason::Unfed
     }
 
     /// The `format` Vega's axis carries for this axis's `labels.format` (`slot_format`,
@@ -3854,6 +4127,9 @@ pub enum BoundsReason {
     /// An independent panel that holds no value: Vega's zero-span domain widened one unit each way
     /// (`plot::domain::empty_panel`).
     Empty,
+    /// An independent scatter panel no value feeds: Vega leaves its scale at `[Infinity, -Infinity]`, which ticks nothing. `extent`
+    /// holds the zero-span stand-in, since an [`Extent`] is finite.
+    Unfed,
 }
 
 /// An authored `scale.domain`. `extent` is sorted; `reversed` keeps the author's direction.
@@ -4306,6 +4582,11 @@ impl Grid {
             return Err(Invalid::GridPanels);
         }
         Ok(Self { rows, cols, cells, x, y, mirror, view })
+    }
+
+    /// The row axis's values, then the column axis's, each `None` when that axis is not faceted.
+    pub fn tracks(&self) -> (Option<&[Key]>, Option<&[Key]>) {
+        (self.rows.as_deref(), self.cols.as_deref())
     }
 
     /// The grid with its panels' measure scales shared or their own.

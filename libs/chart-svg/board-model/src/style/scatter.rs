@@ -1,17 +1,18 @@
 //! `style/theme/scatter.py`: the scatter chart family.
 
-use crate::style::chart_base::{
-    AnnotatedChartStyleMixin, CartesianChartStyle, QuantitativeAxisChartStyleMixin,
-    LegendKeyedChartStyleBase,
-};
 use crate::chart::conditional_formatting::Predicate;
-use crate::style::axis::AxisXConditional;
-use crate::style::bar::misplaced_defaults;
-use crate::style::marks::{
-    PointMarkStyle, RingedPointMarkStyle, RingedPointMarkStyleConditional, TextMarkStyle, TextMarkStyleConditional,
-};
 use crate::primitives::SizeScaleStyle;
 use crate::string_enum;
+use crate::style::axis::AxisXConditional;
+use crate::style::bar::misplaced_defaults;
+use crate::style::chart_base::{
+    AnnotatedChartStyleMixin, CartesianChartStyle, LegendKeyedChartStyleBase,
+    QuantitativeAxisChartStyleMixin,
+};
+use crate::style::marks::{
+    PointMarkStyle, RingedPointMarkStyle, RingedPointMarkStyleConditional, TextMarkStyle,
+    TextMarkStyleConditional,
+};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Tri, TypeExpr};
@@ -70,13 +71,35 @@ pub struct ScatterChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(axis_x, marks,
+    constraint(at_least_one_of(
+        axis_x,
+        marks,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -133,7 +156,10 @@ impl ScatterChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

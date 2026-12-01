@@ -627,6 +627,21 @@ fn chart_slots(chart: &ChartAuthored) -> Vec<Found> {
     }
 }
 
+/// Every format name a board resolves (`known_format_names`): the engine's names but the grain ones,
+/// the board's aliases, and a grain name once redefined. Sorted.
+pub fn known_names(root: &Resolved<Style>) -> Vec<String> {
+    let aliases = aliases_of(root);
+    let mut names = engine_names(|n| !is_grain(n));
+    names.extend(aliases.keys().cloned());
+    names.extend(
+        GRAIN_NAMES
+            .iter()
+            .filter(|n| grain_is_redefined(n, &aliases))
+            .map(|n| n.to_string()),
+    );
+    names.into_iter().collect()
+}
+
 fn aliases_of(scope: &Resolved<Style>) -> Aliases {
     scope
         .total

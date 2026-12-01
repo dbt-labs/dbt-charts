@@ -20,7 +20,7 @@ use board_model::style::axis::YAxisPosition;
 use diagnostic::{diag, py_str_repr, Diagnostic};
 use model_core::{Engine, Tri};
 
-use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Title, ValueAxis, ValueDomain, ValueScale, Zero};
+use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Title, ValueDomain, ValueScale, Zero};
 use crate::plot::domain::effective_domain;
 use crate::derived::Placed;
 use crate::families::cartesian::{self, Prelude};
@@ -59,6 +59,43 @@ pub fn clips(own: &Own<'_>) -> bool {
     leaves(own) && own.layer.base().axis_y.as_ref().and_then(|axis| axis.scale.as_ref()).is_some_and(|scale| scale.clip)
 }
 
+/// A domain end as its author wrote it: a whole number prints without a fraction, as Python prints an authored int.
+fn authored_end(value: f64) -> serde_json::Value {
+    if value.fract() == 0.0 && value.abs() < 1e15 { serde_json::Value::from(value as i64) } else { serde_json::Value::from(value) }
+}
+
+/// `WARN-LAYER-DATA-OUTSIDE-DOMAIN` for the series `column` whose values span `data` over the pinned y pair `domain`: anchored on the layer's own
+/// `axis_y.scale.domain` when `layer` is its index, else on the chart's `style.axis_y.scale.continuous.domain`.
+pub fn cut_warning(chart_id: &str, column: &str, data: (f64, f64), domain: (f64, f64), layer: Option<usize>) -> Diagnostic {
+    let (lo, hi) = (domain.0.min(domain.1), domain.0.max(domain.1));
+    let path = match layer {
+        Some(at) => ["charts", chart_id, "layers", &at.to_string(), "axis_y", "scale", "domain"].map(String::from).to_vec(),
+        None => ["charts", chart_id, "style", "axis_y", "scale", "continuous", "domain"].map(String::from).to_vec(),
+    };
+    diag::warn_layer_data_outside_domain(chart_id, column, data.0, data.1, authored_end(lo), authored_end(hi)).at_path(diagnostic::ModelPath(path)).with_field(column)
+}
+
+/// One warning per chart, column and domain: the findings of one chart that share them (a panel or color group each) fold into one that spans
+/// all their values, in the order the first was found.
+pub fn merge_cuts(found: &mut Vec<Diagnostic>) {
+    let code = diagnostic::codes::WARN_LAYER_DATA_OUTSIDE_DOMAIN.id;
+    let key = |d: &Diagnostic| ["chart_id", "layer_col", "lo", "hi"].map(|name| d.params.get(name).cloned());
+    let mut merged: Vec<Diagnostic> = Vec::new();
+    for next in std::mem::take(found) {
+        let same = if next.code == code { merged.iter().position(|seen| seen.code == code && key(seen) == key(&next)) } else { None };
+        let Some(at) = same else {
+            merged.push(next);
+            continue;
+        };
+        let bound = |d: &Diagnostic, name: &str| d.params.get(name).and_then(serde_json::Value::as_f64);
+        if let (Some(a_min), Some(b_min), Some(a_max), Some(b_max)) = (bound(&merged[at], "data_min"), bound(&next, "data_min"), bound(&merged[at], "data_max"), bound(&next, "data_max")) {
+            merged[at].params.insert("data_min", serde_json::Value::from(a_min.min(b_min)));
+            merged[at].params.insert("data_max", serde_json::Value::from(a_max.max(b_max)));
+        }
+    }
+    *found = merged;
+}
+
 /// `layer_data_outside_domain.py`: one warning per layer whose clipped own domain hides some of its values, anchored on that domain.
 pub fn outside_domain_warnings(chart_id: &str, layers: &[Own<'_>]) -> Vec<Diagnostic> {
     layers
@@ -66,13 +103,56 @@ pub fn outside_domain_warnings(chart_id: &str, layers: &[Own<'_>]) -> Vec<Diagno
         .enumerate()
         .filter(|(_, own)| clips(own))
         .filter_map(|(at, own)| {
-            let (lo, hi) = domain_of(own)?;
+            let domain = domain_of(own)?;
             let y = own.layer.base().y.as_deref()?;
-            let (data_min, data_max) = own.values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), value| (a.min(*value), b.max(*value)));
-            let path = diagnostic::ModelPath(["charts", chart_id, "layers", &at.to_string(), "axis_y", "scale", "domain"].map(String::from).to_vec());
-            Some(diag::warn_layer_data_outside_domain(chart_id, y, data_min, data_max, lo, hi).at_path(path).with_field(y))
+            let data = own.values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), value| (a.min(*value), b.max(*value)));
+            Some(cut_warning(chart_id, y, data, domain, Some(at)))
         })
         .collect()
+}
+
+/// The same law over a chart the engine did not draw, read from its rows: the base series against its authored y pair `base_domain`, and,
+/// where a layer pins a side, each layer that clips at its own pair. A layer reads its own query's rows, else the chart's.
+pub fn refused_cuts(chart_id: &str, chart: &board_model::chart::Chart, base_domain: Option<(f64, f64)>, run: &crate::run::RunResult, id: &board_model::ids::ChartId) -> Result<Vec<Diagnostic>, Diagnostic> {
+    use board_model::chart::{Chart, Columns};
+    use crate::rows::coerce_numeric_cell;
+    let (fields, layers, base_scale) = match chart {
+        Chart::Line(c) => (&c.cartesian, &c.layers, true),
+        Chart::Area(c) => (&c.cartesian, &c.layers, true),
+        Chart::Scatter(c) => (&c.cartesian, &c.layers, true),
+        Chart::Bar(c) => (&c.cartesian, &c.layers, false),
+        _ => return Ok(Vec::new()),
+    };
+    let Some(query) = crate::query_id(chart)? else { return Ok(Vec::new()) };
+    let base = run.dataset(query, id)?;
+    let rows = base.rows.as_slice();
+    let spans = |rows: &[serde_json::Map<String, serde_json::Value>], column: &str| {
+        let values: Vec<f64> = rows.iter().filter_map(|row| coerce_numeric_cell(row.get(column))).collect();
+        (!values.is_empty()).then(|| values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), value| (a.min(*value), b.max(*value))))
+    };
+    let mut found = Vec::new();
+    if let (true, Some(domain), Some(Columns::One(y))) = (base_scale, base_domain, &fields.y) {
+        let (lo, hi) = (domain.0.min(domain.1), domain.0.max(domain.1));
+        if let Some(data) = spans(rows, y.as_str()).filter(|data| data.0 < lo || data.1 > hi) {
+            found.push(cut_warning(chart_id, y.as_str(), data, domain, None));
+        }
+    }
+    let drawn = layers::drawn_layers(layers);
+    if !pins_a_side(&drawn) {
+        return Ok(found);
+    }
+    for (at, layer) in drawn.iter().enumerate() {
+        let own = layer.base();
+        let (Some(y), Some(scale)) = (own.y.as_deref(), own.axis_y.as_ref().and_then(|axis| axis.scale.as_ref())) else { continue };
+        let Some(pair) = scale.domain.as_ref().filter(|_| scale.clip) else { continue };
+        let domain = (pair.min.get(), pair.max.get());
+        let (lo, hi) = (domain.0.min(domain.1), domain.0.max(domain.1));
+        let layer_rows = crate::layers::layer_dataset(id, *layer, base, run)?.rows.as_slice();
+        if let Some(data) = spans(layer_rows, y).filter(|data| data.0 < lo || data.1 > hi) {
+            found.push(cut_warning(chart_id, y, data, domain, Some(at)));
+        }
+    }
+    Ok(found)
 }
 
 /// A series whose drawn band is under this share of the shared axis is crushed (`layered_chart_shared_y_axis_scale_mismatch.py`).
@@ -86,23 +166,15 @@ pub struct YSeries {
     pub hi: f64,
 }
 
-/// What fixes the shared y axis the series are compared on (`effective_measure_domain`): the authored domain, else the baked edges
-/// (each falling back to the series' own extent), and whether resolve baked `scale.continuous.zero: true`.
-pub struct SharedAxis {
-    pub authored: Option<(f64, f64)>,
-    pub pins: (Option<f64>, Option<f64>),
-    pub zero_baked: bool,
-}
-
 /// The series' place on the shared axis: the one whose drawn band (zero to its values, clipped to the axis) is the smallest share of
-/// the axis, when it is under [`CRUSHED_REACH`] (`layered_chart_shared_y_axis_scale_mismatch.py`'s rule). The comparison axis always
+/// the axis `domain` gives the series' joint extent, when it is under [`CRUSHED_REACH`] (`layered_chart_shared_y_axis_scale_mismatch.py`'s rule). The comparison axis always
 /// includes zero: a series is crushed by its magnitude against the other, never by how close it sits to a zoomed axis's floor.
-pub fn crushed_series(chart_id: &str, series: &[YSeries], axis: &SharedAxis) -> Option<Diagnostic> {
+pub fn crushed_series(chart_id: &str, series: &[YSeries], domain: impl Fn((f64, f64)) -> Option<(f64, f64)>) -> Option<Diagnostic> {
     if series.len() < 2 {
         return None;
     }
     let data = series.iter().fold(None, |data: Option<(f64, f64)>, s| Some(data.map_or((s.lo, s.hi), |(a, b)| (a.min(s.lo), b.max(s.hi)))));
-    let (shown_lo, shown_hi) = effective_domain(axis.authored, axis.pins, axis.zero_baked, None, data)?;
+    let (shown_lo, shown_hi) = domain(data?)?;
     let (floor, ceiling) = (shown_lo.min(0.0), shown_hi.max(0.0));
     let span = ceiling - floor;
     if span == 0.0 {
@@ -129,6 +201,10 @@ pub fn crushed_series(chart_id: &str, series: &[YSeries], axis: &SharedAxis) -> 
         diag::warn_layered_chart_shared_y_axis_scale_mismatch(chart_id, widest.2.col.as_str(), crushed.2.col.as_str(), crushed.0)
             .with_sink_param("path_a", widest.1.clone().into())
             .with_sink_param("path_b", crushed.1.clone().into())
+            // The geometry sinks keep a warning's params alone, so the anchors ride in them too (`relay_geometry`).
+            .with_sink_param("path", widest.1.clone().into())
+            .with_sink_param("related_path", crushed.1.clone().into())
+            .with_sink_param("related_message", label.clone().into())
             .at_path(diagnostic::ModelPath(widest.2.path.clone()))
             .relating_path(diagnostic::ModelPath(crushed.2.path.clone()), label),
     )
@@ -161,8 +237,8 @@ pub fn shared_scale_mismatch(chart_id: &str, base: Option<(&Dataset, &str)>, lay
             series.push(YSeries { path, col: col.to_string(), lo, hi });
         }
     }
-    let axis = SharedAxis { authored: domain.authored.map(|authored| (authored.extent.lo(), authored.extent.hi())), pins: (domain.min.map(|pin| pin.value), domain.max.map(|pin| pin.value)), zero_baked: domain.zero == Zero::Pinned(true) };
-    crushed_series(chart_id, &series, &axis)
+    let (authored, pins, zero_baked) = (domain.authored.map(|authored| (authored.extent.lo(), authored.extent.hi())), (domain.min.map(|pin| pin.value), domain.max.map(|pin| pin.value)), domain.zero == Zero::Pinned(true));
+    crushed_series(chart_id, &series, |extent| effective_domain(authored, pins, zero_baked, None, Some(extent)))
 }
 
 /// A cell Python's `numeric_column_values` reads as a number: a finite number, or a numeric string.
@@ -190,9 +266,8 @@ pub fn outside_domain_of_rows(chart_id: &board_model::ids::ChartId, public_id: &
         let rows = &layers::layer_dataset(chart_id, *layer, base, run)?.rows;
         let values: Vec<f64> = rows.iter().filter_map(|row| numeric_cell(row.get(y)?)).collect();
         if values.iter().any(|value| !(lo..=hi).contains(value)) {
-            let (data_min, data_max) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), value| (a.min(*value), b.max(*value)));
-            let path = diagnostic::ModelPath(["charts", public_id, "layers", &at.to_string(), "axis_y", "scale", "domain"].map(String::from).to_vec());
-            warnings.push(diag::warn_layer_data_outside_domain(public_id, y, data_min, data_max, lo, hi).at_path(path).with_field(y));
+            let data = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), value| (a.min(*value), b.max(*value)));
+            warnings.push(cut_warning(public_id, y, data, (lo, hi), Some(at)));
         }
     }
     Ok(warnings)
@@ -241,13 +316,15 @@ fn sides(layers: &[Own<'_>]) -> (Vec<Edge>, Edge) {
 /// with a hidden title suppressed it on the base. The base pops its label padding where the re-pin moves it, which leaves Vega's own
 /// default of 2. `canvas` is the ink canvas an axis color's text and grid are made readable against.
 #[allow(clippy::too_many_arguments)]
-pub fn own_axes(p: &Prelude<'_>, family: &str, base: &ValueAxis, (styles, base_title): (&mut AxisStyles, &mut Option<String>), placed: &Placed<'_>, canvas: &str, layers: &[Own<'_>]) -> Result<Vec<(Scale, AxisStyle)>, Diagnostic> {
+pub fn own_axes(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), (styles, base_title): (&mut AxisStyles, &mut Option<String>), placed: &Placed<'_>, canvas: &str, layers: &[Own<'_>], nominal_base: bool) -> Result<Vec<(Scale, AxisStyle)>, Diagnostic> {
     let (sides, base_side) = sides(layers);
+    // A category axis stays beside the layers' own scales: Vega pins it to the same edge.
+    let base_side = if nominal_base { sides[0] } else { base_side };
     let base_style = &mut styles.y[0];
     let hidden = base_style.title.is_none() && !p.y_title.is_empty();
     // The theme's own axis as if it showed its grid and title: a layer's `grid.visible: true` over a hidden grid draws in its lines,
     // and a restored title in its font family.
-    let shown = p.y_ladder.shown_parts(placed.scope, family, false)?;
+    let shown = p.y_ladder.shown_parts(placed.scope, family)?;
     let theme_title = shown.title.ok_or_else(|| diag::err_internal("a shown axis has a title"))?;
     let title = theme_title.clone();
     if hidden && !p.y_labeled {
@@ -262,11 +339,12 @@ pub fn own_axes(p: &Prelude<'_>, family: &str, base: &ValueAxis, (styles, base_t
         base_style.moved = base_style.side == Edge::Left;
     }
     base_style.side = base_side;
-    layers.iter().zip(&sides).map(|(own, side)| own_axis(p, family, base, &template, &title, shown.grid.as_ref(), placed, canvas, own, *side)).collect()
+    layers.iter().zip(&sides).enumerate().map(|(index, (own, side))| own_axis(p, family, base, &template, &title, shown.grid.as_ref(), placed, canvas, (own, index), *side)).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn own_axis(p: &Prelude<'_>, family: &str, base: &ValueAxis, template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, own: &Own<'_>, side: Edge) -> Result<(Scale, AxisStyle), Diagnostic> {
+fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge) -> Result<(Scale, AxisStyle), Diagnostic> {
+    let (base_format, base_composed) = base;
     let authored = own.layer.base().axis_y.as_ref();
     let extent = own.values.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
     let own_count = authored.and_then(|axis| axis.ticks.as_ref()).and_then(|ticks| ticks.count);
@@ -292,6 +370,10 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: &ValueAxis, template: &AxisStyl
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
     let (format, composed, texts) = match own_format(p, own.layer, own.declared, &[])? {
         Some(format) => {
+            // The resolved format, an alias's affix and sign included, is what production's validation reads.
+            if !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor) {
+                return Err(diag::err_format_sign_before_anchored_prefix(format!("charts.{}.layers[{index}].axis_y.labels.format", placed.public_id)));
+            }
             // No house tick label trims a layer's own format (`affix_tick_label`): every rung prints through it, a house SI ladder
             // at its shared tier with the zero rung wearing the affix too (`ladderless_tick_label`).
             let locale = crate::formats::locale::active_number_locale();
@@ -303,18 +385,18 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: &ValueAxis, template: &AxisStyl
             (format, true, texts)
         }
         None => {
-            let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, false, &base.format, true, Some(side))?;
+            let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, base_format, true, Some(side))?;
             // A base that prints through a ruler or tick label leaves the layer its format's spec alone (`base_bare`); any other prints
             // the rungs through the base's format with no ruler (`format_y_label` over the layer's own, absent, tick label).
-            let texts = if base.composed {
-                ticks.iter().map(|tick| crate::formats::locale::d3_format(&base.format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()?
+            let texts = if base_composed {
+                ticks.iter().map(|tick| crate::formats::locale::d3_format(&base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()?
             } else {
-                cartesian::layer_rung_text(&base.format, &labeling, &ticks)?
+                cartesian::layer_rung_text(base_format, &labeling, &ticks)?
             };
-            (base.format.clone(), base.composed, texts)
+            (base_format.clone(), base_composed, texts)
         }
     };
-    let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, false, &format, true, Some(side))?;
+    let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, &format, true, Some(side))?;
     let name = authored.and_then(|axis| axis.title.as_ref()).map_or(own.name, |title| title.as_str());
     let scale = layers::own_scale((bounds, authored_domain), &ticks, texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
     let mut style = template.clone();
@@ -378,4 +460,38 @@ fn paint(style: &mut AxisStyle, color: &Engine<board_model::facet::Color, Auto>,
         title.face.color = text;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    fn data(warning: &Diagnostic) -> (f64, f64) {
+        (warning.params["data_min"].as_f64().unwrap(), warning.params["data_max"].as_f64().unwrap())
+    }
+
+    #[test]
+    fn a_pinned_pair_prints_as_authored_and_anchors_on_the_chart_or_its_layer() {
+        let chart = cut_warning("c", "temp", (167.0, 280.0), (290.0, 230.0), None);
+        assert_eq!(chart.path.as_ref().unwrap().to_string(), "charts.c.style.axis_y.scale.continuous.domain");
+        assert_eq!((&chart.params["lo"], &chart.params["hi"]), (&serde_json::json!(230), &serde_json::json!(290)), "an authored whole number stays an int");
+        let fractional = cut_warning("c", "temp", (1.0, 9.0), (0.5, 8.0), Some(1));
+        assert_eq!(fractional.path.as_ref().unwrap().to_string(), "charts.c.layers.1.axis_y.scale.domain");
+        assert_eq!((&fractional.params["lo"], &fractional.params["hi"]), (&serde_json::json!(0.5), &serde_json::json!(8)));
+    }
+
+    #[test]
+    fn findings_of_one_chart_column_and_domain_fold_into_one_over_the_whole_range() {
+        let mut found = vec![
+            cut_warning("c", "trend", (3.0, 9.5), (0.0, 8.0), None),
+            cut_warning("c", "other", (1.0, 2.0), (0.0, 1.0), None),
+            cut_warning("c", "trend", (1.0, 8.5), (0.0, 8.0), None),
+            cut_warning("c", "trend", (1.0, 8.5), (0.0, 9.0), None),
+        ];
+        merge_cuts(&mut found);
+        assert_eq!(found.len(), 3);
+        assert_eq!(data(&found[0]), (1.0, 9.5));
+        assert_eq!(found[1].params["layer_col"], "other");
+        assert_eq!(data(&found[2]), (1.0, 8.5), "another domain is another finding");
+    }
 }

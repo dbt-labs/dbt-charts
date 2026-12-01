@@ -1,15 +1,18 @@
 //! `style/theme/area.py`: the area chart family.
 
+use crate::chart::conditional_formatting::Predicate;
 use crate::primitives::{PatternStyle, StrokeStyle};
-use crate::style::bar::{StackMode, SeriesOrder};
+use crate::style::axis::AxisXConditional;
+use crate::style::bar::misplaced_defaults;
+use crate::style::bar::{SeriesOrder, StackMode};
 use crate::style::chart_base::{
     AnnotatedChartStyleMixin, CartesianChartStyle, LineAreaKeyedChartStyleBase,
     QuantitativeAxisChartStyleMixin,
 };
-use crate::chart::conditional_formatting::Predicate;
-use crate::style::axis::AxisXConditional;
-use crate::style::bar::misplaced_defaults;
-use crate::style::marks::{AreaLineStyleConditional, AreaMarkStyle, AreaMarkStyleConditional, PointLabelsStyle, PointMarkStyle, PointMarkStyleConditional};
+use crate::style::marks::{
+    AreaLineStyleConditional, AreaMarkStyle, AreaMarkStyleConditional, PointLabelsStyle,
+    PointMarkStyle, PointMarkStyleConditional,
+};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Tri};
@@ -70,13 +73,35 @@ pub struct AreaChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(axis_x, marks,
+    constraint(at_least_one_of(
+        axis_x,
+        marks,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -133,7 +158,10 @@ impl AreaChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

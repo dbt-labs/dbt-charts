@@ -246,7 +246,9 @@ impl SupportTableSpec {
 
     /// Whether a `per_series:` entry prints one row per series, in that series' ink (`support_table_names_series`).
     pub fn names_series(&self) -> bool {
-        self.entries().iter().any(|entry| matches!(entry, SupportTableEntry::PerSeries(p) if p.by_measure != Some(true)))
+        self.entries().iter().any(
+            |entry| matches!(entry, SupportTableEntry::PerSeries(p) if p.by_measure != Some(true)),
+        )
     }
 
     /// Data-free validation of the entry list: no row appears twice
@@ -271,7 +273,10 @@ impl SupportTableSpec {
                         continue;
                     };
                     let what = format!("{{percent: {column}}}");
-                    ((column, Some("percent".to_string()), false), duplicate(&what))
+                    (
+                        (column, Some("percent".to_string()), false),
+                        duplicate(&what),
+                    )
                 }
                 SupportTableEntry::Aggregate(e) => {
                     let (Some(agg), Some(source)) = (e.aggregate, e.source.clone()) else {

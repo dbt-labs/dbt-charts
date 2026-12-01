@@ -9,15 +9,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use board_model::board::{items, Board, BoardBody, Layout, LayoutItem, NestedBoard, SingleRowBoolProbe, Visible};
-use board_model::chart::{AreaChart, BarChart, Chart, Columns, LineChart};
+use board_model::board::{
+    items, Board, BoardBody, Layout, LayoutItem, NestedBoard, SingleRowBoolProbe, Visible,
+};
+use board_model::chart::{
+    AreaChart, BarChart, Chart, Columns, HeatmapChart, LineChart, ScatterChart,
+};
 use board_model::ids::{BoardId, ChartId, ItemId, QueryId};
 use board_model::query::Query;
 use board_model::variable_value::{Atom, VariableValue};
 use board_model::style::style::Style;
 use diagnostic::{codes, diag, Diagnostic};
-use model_core::Resolved;
 use indexmap::IndexMap;
+use model_core::{Engine, Resolved};
 
 use crate::callout::bind_callout;
 use crate::category_colors::CategoryColorScale;
@@ -29,6 +33,7 @@ use crate::pie::bind_pie;
 use crate::table::bind_table_chart;
 use crate::bound::{self, DrawnSet, Failure, Family};
 use crate::run::RunResult;
+use crate::value_labels::{LabelMarks, MarkLabels};
 
 /// The styles normalize resolved for each placement of a chart, keyed by position as
 /// [`bound::Board::charts`] and the engine's slots are.
@@ -163,6 +168,926 @@ fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(Draw
     Ok((DrawnSet::new(state.hidden, state.active_tab, state.details_open), state.condition_bytes))
 }
 
+/// What the engine's cascade decides about one chart, with no data: the one record the host reads per chart
+/// (`ChartFacts` on the Python side). A fact a lane needs is a field here, filled in [`facts_in`] through [`ChartFacts::field`]:
+/// a field that cannot be derived stays at its default and is named in `unavailable` with the reason, so one refused field
+/// never drops the record and a reader never takes a default for a fact.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ChartFacts {
+    /// The palette the chart's `color:` series paint from (`_effective_palette`: the chart's own
+    /// `color.categorical.palette`, else its scope's); empty for a family that takes no category colors.
+    pub palette: Vec<String>,
+    /// How each encoded channel binds (today `color` only): `mode` is `series` or `gradient`, `data_field` the column the
+    /// series read (a wide chart's folded label field), and a gradient's authored scale as its spelled style.
+    pub resolved_channels: IndexMap<String, ChannelFacts>,
+    /// The measures of a wide `y: [a, b]` on a family that folds it.
+    pub wide_measures: Vec<String>,
+    /// The x axis's authored `time_unit`, `type`, `scale.continuous.type` and tick visibility as the cascade walks them (a
+    /// cartesian family with an x axis); `ticks_visible` is none where the ticks are `auto`.
+    pub axis_x: Option<AxisXFacts>,
+    /// The bar orientation the chart's style and layers decide (`vertical`, `horizontal`); none where it reads the rows.
+    pub orientation: Option<&'static str>,
+    /// Whether the chart's key is visible, and the entries its author listed in `key.legend.values`; none for a
+    /// family with no cartesian legend.
+    pub legend_visible: Option<bool>,
+    pub legend_values: Option<Vec<String>>,
+    /// The stack mode the chart's style bakes (`none`, `zero`, `normalize`, `center`); `None` for a family with no stack.
+    pub stack: Option<&'static str>,
+    /// Each field above that could not be derived, by name, with why. Such a field holds its default.
+    pub unavailable: IndexMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct AxisXFacts {
+    pub time_unit: Option<&'static str>,
+    pub r#type: Option<&'static str>,
+    pub continuous_scale: Option<&'static str>,
+    pub ticks_visible: Option<bool>,
+}
+
+impl ChartFacts {
+    /// Sets one field from its derivation; a derivation that fails leaves the field's default and names it unavailable.
+    fn field<T>(
+        &mut self,
+        name: &str,
+        value: Result<T, Diagnostic>,
+        set: impl FnOnce(&mut Self, T),
+    ) {
+        match value {
+            Ok(value) => set(self, value),
+            Err(reason) => {
+                self.unavailable
+                    .insert(name.to_string(), reason.to_string());
+            }
+        }
+    }
+}
+
+/// Every chart's facts by public chart id, and the charts that have none because they draw their error card (their own
+/// style fails to lay over its scope), each with the reason: a detector reads a chart in `charts`, never a missing one.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct FactsReport {
+    pub charts: IndexMap<String, ChartFacts>,
+    pub failed: IndexMap<String, String>,
+}
+
+/// A scale bound to a data field (`ScaleBindingFacts` on the Python side): where it is authored (none for a channel),
+/// the column it colors and the d3 spec that column prints with.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ScaleBinding {
+    pub path: Option<String>,
+    pub field: String,
+    pub scale: GradientScale,
+    pub format: Option<String>,
+}
+
+/// One bound channel, with no rows: what `resolved_channels[channel]` holds on the Python side.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ChannelFacts {
+    pub mode: &'static str,
+    pub data_field: String,
+}
+
+/// A gradient channel's authored scale, as `color_scale::ScaleTarget` reads it: the palette (a scheme name, colors or stops),
+/// the bounds, the diverging pivot (a number or `"auto"`) and arm mode.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GradientScale {
+    pub palette: serde_json::Value,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub nice: Option<bool>,
+    pub hinge: Option<serde_json::Value>,
+    pub arm_mode: String,
+}
+
+impl GradientScale {
+    fn of(config: &board_model::primitives::ScaleTargetConfig) -> Self {
+        Self::from_target(crate::color_scale::ScaleTarget::of(config))
+    }
+
+    fn from_target(target: crate::color_scale::ScaleTarget) -> Self {
+        use board_model::primitives::ScalePalette;
+        let palette = match &target.palette {
+            ScalePalette::Name(name) => serde_json::json!(name.as_str()),
+            ScalePalette::Colors(colors) => {
+                serde_json::json!(colors.iter().map(|c| c.as_str()).collect::<Vec<_>>())
+            }
+            ScalePalette::Stops(stops) => serde_json::json!(stops),
+        };
+        GradientScale {
+            palette,
+            min: target.min,
+            max: target.max,
+            nice: target.nice,
+            hinge: target.hinge,
+            arm_mode: target.arm_mode,
+        }
+    }
+}
+
+/// The facts of every chart by public chart id, each read off the chart's first placement, which is how a
+/// Python board keys a chart.
+pub fn chart_facts(board: &Board, styles: &ChartStyles) -> Result<FactsReport, Diagnostic> {
+    let mut report = FactsReport::default();
+    facts_in(board, styles, &board.body, &ItemId::root(), &mut report)?;
+    Ok(report)
+}
+
+fn facts_in(
+    board: &Board,
+    styles: &ChartStyles,
+    body: &BoardBody,
+    at: &ItemId,
+    report: &mut FactsReport,
+) -> Result<(), Diagnostic> {
+    for placement in items(body, at) {
+        match placement.item {
+            LayoutItem::Chart { id, .. } => {
+                let public = styles.public_id(id)?;
+                if report.charts.contains_key(public) || report.failed.contains_key(public) {
+                    continue;
+                }
+                let chart = chart_named(board, id)?;
+                // A chart whose own style fails to lay over its scope draws its error card: it has no facts, and says why.
+                let placed = match placement_of(board, styles, &placement.id, chart) {
+                    Ok(placed) => placed,
+                    Err(reason) => {
+                        report.failed.insert(public.to_string(), reason.to_string());
+                        continue;
+                    }
+                };
+                let mut facts = ChartFacts::default();
+                facts.field("palette", family_palette(&placed), |f, palette| {
+                    f.palette = palette.unwrap_or_default()
+                });
+                let (color, wide_measures) = crate::channels::color_facts(chart, placed.own);
+                facts.wide_measures = wide_measures;
+                facts.resolved_channels = color
+                    .map(|(data_field, scale)| {
+                        (
+                            "color".to_string(),
+                            ChannelFacts {
+                                mode: if scale.is_some() {
+                                    "gradient"
+                                } else {
+                                    "series"
+                                },
+                                data_field,
+                            },
+                        )
+                    })
+                    .into_iter()
+                    .collect();
+                let stack = match chart {
+                    Chart::Bar(_) | Chart::Histogram(_) | Chart::Funnel(_) => {
+                        Ok(Some(placed.style.charts.bar.stack.as_str()))
+                    }
+                    Chart::Area(_) => Ok(Some(placed.style.charts.area.stack.as_str())),
+                    _ => Ok(None),
+                };
+                facts.field("stack", stack, |f, stack| f.stack = stack);
+                facts.field("axis_x", axis_x_facts(&placed, chart), |f, axis| {
+                    f.axis_x = axis
+                });
+                facts.field("orientation", orientation_facts(&placed, chart), |f, o| {
+                    f.orientation = o
+                });
+                let legend = match chart {
+                    Chart::Bar(_)
+                    | Chart::Funnel(_)
+                    | Chart::Line(_)
+                    | Chart::Area(_)
+                    | Chart::Scatter(_)
+                    | Chart::Heatmap(_) => placed
+                        .derive()
+                        .map(|derived| Some((derived.key_visible, derived.legend.base.values))),
+                    Chart::Geoshape(_) => placed
+                        .key_visible()
+                        .and_then(|visible| Ok(Some((visible, placed.legend()?.base.values)))),
+                    _ => Ok(None),
+                };
+                facts.field("legend", legend, |f, legend| {
+                    (f.legend_visible, f.legend_values) = match legend {
+                        Some((visible, values)) => (Some(visible), values),
+                        None => (None, None),
+                    };
+                });
+                report.charts.insert(public.to_string(), facts);
+            }
+            LayoutItem::Board(nested) => {
+                facts_in(board, styles, &nested.body, &placement.id, report)?
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `too_many_color_categories.py` and `series_labels_repeat_word.py` for a chart the engine refuses to draw, whose bind therefore decided
+/// no palette: the chart's own palette as `effective_palette` reads it, over the series its fields name.
+fn refused_color_categories(
+    placed: &Placed<'_>,
+    chart: &Chart,
+    dataset: &column_types::Dataset,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    use crate::checks::{too_many_color_categories, Series};
+    let (Some(palette), Some(fields)) = (family_palette(placed)?, crate::checks::cartesian(chart))
+    else {
+        return Ok(Vec::new());
+    };
+    let color = fields
+        .color
+        .as_ref()
+        .map(board_model::chart::ColorColumn::as_str);
+    let measures: Option<Vec<String>> = match &fields.y {
+        Some(Columns::Many(ys)) => Some(ys.iter().map(|y| y.as_str().to_string()).collect()),
+        _ => None,
+    };
+    let series = match &measures {
+        Some(measures) => Some(Series::Wide {
+            measures,
+            dimension: color,
+        }),
+        None => color.map(Series::Field),
+    };
+    Ok(too_many_color_categories(
+        placed.public_id,
+        series,
+        dataset,
+        palette.len(),
+    )
+    .into_iter()
+    .chain(crate::checks::series_labels_repeat_word(placed.public_id, fields, series, dataset))
+    .collect())
+}
+
+/// `legend_values_unresolved.py` for a chart the engine refuses to draw, whose bind therefore built no legend: the plain `color:` column's
+/// distinct values (sorted), a wide chart's series (its measure labels, or each crossed with its `color:` dimension's values), or a
+/// choropleth's text cells, against the authored `legend.values`. A layered chart is the family bind's alone.
+fn refused_legend_values(placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset, run: &crate::run::RunResult, id: &ChartId) -> Result<Option<Diagnostic>, Diagnostic> {
+    use crate::column_kind::{field_kind, ColumnKind};
+    if let Chart::Geoshape(geoshape) | Chart::Map(geoshape) = chart {
+        return crate::geoshape::refused_legend_values(placed, geoshape, dataset);
+    }
+    let (Some(fields), Chart::Bar(_) | Chart::Scatter(_) | Chart::Heatmap(_) | Chart::Line(_) | Chart::Area(_)) = (crate::checks::cartesian(chart), chart) else {
+        return Ok(None);
+    };
+    let layers = match chart {
+        Chart::Bar(c) => &c.layers,
+        Chart::Scatter(c) => &c.layers,
+        Chart::Line(c) => &c.layers,
+        Chart::Area(c) => &c.layers,
+        _ => &[][..],
+    };
+    // A line or area names its series on the end rail or in a legend as the card's width decides, which only chart-renderer's bind of the
+    // payload sees (`line::bind::unresolved_legend_values`): it speaks for those, layered or not.
+    if crate::owner::speaker(codes::WARN_LEGEND_VALUES_UNRESOLVED.id, family(chart), true) == crate::owner::Speaker::ChartRenderer {
+        return Ok(None);
+    }
+    let derived = placed.derive()?;
+    let Some(authored) = derived.legend.base.values.as_deref().filter(|_| derived.key_visible) else {
+        return Ok(None);
+    };
+    if !layers.is_empty() {
+        return refused_layered_legend_values(placed, chart, fields, authored, dataset, run, id);
+    }
+    let source = match &fields.y {
+        Some(Columns::Many(measures)) => {
+            let measures: Vec<String> = measures.iter().map(|y| y.as_str().to_string()).collect();
+            let field_labels = fields.labels.field_labels.clone().into_iter().collect();
+            return crate::legend::series_warning(placed.public_id, authored, &crate::legend::SeriesSource::Wide { measures: &measures, dimension: fields.color.as_ref().map(board_model::chart::ColorColumn::as_str), rows: dataset.rows.as_slice(), field_labels: &field_labels });
+        }
+        _ => {
+            let Some(color) = fields.color.as_ref().map(board_model::chart::ColorColumn::as_str) else { return Ok(None) };
+            let categorical = matches!(field_kind(&dataset.schema, &dataset.rows, color).ok(), Some(ColumnKind::Text { .. } | ColumnKind::Other));
+            if !categorical {
+                return Ok(None);
+            }
+            crate::legend::SeriesSource::Color { field: color, rows: dataset.rows.as_slice() }
+        }
+    };
+    crate::legend::series_warning(placed.public_id, authored, &source)
+}
+
+/// A refused layered chart's warning, from the one law the drawn binds read (`legend::layered_warning`): each layer's name and own color
+/// values as the layer's own rows give them (`layers::color_ask`), the base's color values or its name, and the quantitative-y gate.
+fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &board_model::chart::CartesianChartFields, authored: &[String], dataset: &column_types::Dataset, run: &crate::run::RunResult, id: &ChartId) -> Result<Option<Diagnostic>, Diagnostic> {
+    use crate::layers;
+    let (Some(Columns::One(y)), cartesian_layers) = (&fields.y, match chart {
+        Chart::Bar(c) => &c.layers,
+        Chart::Scatter(c) => &c.layers,
+        Chart::Line(c) => &c.layers,
+        Chart::Area(c) => &c.layers,
+        _ => return Ok(None),
+    }) else {
+        return Ok(None);
+    };
+    let y_field = y.as_str();
+    let labels: std::collections::HashMap<String, String> = fields.labels.field_labels.clone().into_iter().collect();
+    let mut entries = Vec::new();
+    for layer in layers::drawn_layers(cartesian_layers) {
+        let base = layer.base();
+        let Some(layer_y) = base.y.as_deref() else { continue };
+        let color = layers::color_ask(layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str))?;
+        let label = placed.layer_label(id, base.label.as_deref(), run)?;
+        entries.push(crate::legend::LayerEntry { label: layers::layer_name(label.as_deref(), layer_y, &labels)?, y: layer_y, legend: base.key, own_values: layers::own_values(&color) });
+    }
+    // A scatter's y is the one data-typed y of the layered families: over a text axis production builds no shared scale.
+    let quantitative_y = !matches!(chart, Chart::Scatter(_)) || crate::temporal::infer_vega_type(&dataset.schema, &dataset.rows, y_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative;
+    let color = fields.color.as_ref().map(board_model::chart::ColorColumn::as_str).map(|field| (field, crate::rows::color_domain_of(&dataset.rows, field)));
+    let base = crate::legend::LayeredBase { chart_id: placed.public_id, color, name: &crate::families::cartesian::layered_y_name(fields, y_field)?, y: y_field, quantitative_y };
+    crate::legend::layered_warning(&base, Some(authored), &entries, &labels)
+}
+
+/// `direct_overlay_x_unseen.py`: one `WARN-DIRECT-OVERLAY-X-UNSEEN` per line or area chart whose `key.direct.overlay_x` names a series the chart does not draw (a
+/// `color` value, or a column of a wide `y` list), listing the series it does.
+fn unseen_overlay_x(
+    placed: &Placed<'_>,
+    chart: &Chart,
+    rows: &[serde_json::Map<String, serde_json::Value>],
+    public: &str,
+) -> Option<Diagnostic> {
+    let names = placed.overlay_x_names();
+    if names.is_empty() {
+        return None;
+    }
+    let (color, wide) = crate::channels::color_facts(chart, placed.own);
+    let drawn: Vec<String> = match color {
+        Some((field, _)) if wide.is_empty() => {
+            let mut seen: Vec<String> = rows
+                .iter()
+                .filter(|row| row.get(&field).is_some_and(|value| !value.is_null()))
+                .map(|row| crate::rows::row_str(row, &field))
+                .collect();
+            seen.sort();
+            seen.dedup();
+            seen
+        }
+        _ => wide,
+    };
+    let unseen: Vec<String> = names
+        .into_iter()
+        .filter(|name| !drawn.contains(name))
+        .collect();
+    (!unseen.is_empty()).then(|| {
+        diag::warn_direct_overlay_x_unseen(
+            public,
+            crate::category_colors::backticked_list(&unseen),
+            crate::category_colors::backticked_list(&drawn),
+        )
+    })
+}
+
+/// The continuous color scales a chart binds to a data field (`gradient_hinge_mismatch.scale_bindings`): its color channel, a geoshape's gradient, a
+/// table column's. A histogram's own gradient is checked where it is bound.
+fn scale_bindings(
+    board: &Board,
+    styles: &ChartStyles,
+    at: &ItemId,
+    chart: &Chart,
+    public: &str,
+) -> Result<Vec<ScaleBinding>, Diagnostic> {
+    if matches!(chart, Chart::Histogram(_)) {
+        return Ok(Vec::new());
+    }
+    let placed = placement_of(board, styles, at, chart)?;
+    let channel = crate::channels::color_facts(chart, placed.own)
+        .0
+        .and_then(|(field, scale)| {
+            Some(ScaleBinding {
+                path: None,
+                field,
+                scale: GradientScale::of(&scale?),
+                format: None,
+            })
+        });
+    Ok(channel
+        .into_iter()
+        .chain(geoshape_scale(chart, &placed, public))
+        .chain(table_scales(board, &placed, public)?)
+        .collect())
+}
+
+fn at_path(warning: Diagnostic, path: Option<String>) -> Diagnostic {
+    match path {
+        Some(path) => warning.at_path(diagnostic::ModelPath(
+            path.split('.').map(String::from).collect(),
+        )),
+        None => warning,
+    }
+}
+
+/// `gradient_hinge_mismatch.py`: one `WARN-GRADIENT-HINGE-MISMATCH` per bound scale whose hinge does not fit its palette or its data. The domain is the
+/// scale's authored bounds where set, else the rows'.
+fn hinge_mismatches(
+    bindings: &[ScaleBinding],
+    rows: &[serde_json::Map<String, serde_json::Value>],
+    public: &str,
+) -> Vec<Diagnostic> {
+    use board_model::primitives::ScalePalette;
+    bindings
+        .iter()
+        .filter_map(|binding| {
+            let scale = &binding.scale;
+            let palette =
+                match scale.palette.as_str().and_then(|name| {
+                    board_model::facet::SchemeName::try_from(name.to_string()).ok()
+                }) {
+                    Some(name) => ScalePalette::Name(name),
+                    None => ScalePalette::Colors(Vec::new()),
+                };
+            let values: Vec<f64> = rows
+                .iter()
+                .filter_map(|row| crate::rows::row_num(row, &binding.field))
+                .collect();
+            let lo = scale
+                .min
+                .or_else(|| values.iter().copied().reduce(f64::min));
+            let hi = scale
+                .max
+                .or_else(|| values.iter().copied().reduce(f64::max));
+            let problem = crate::color_scale::hinge_problem(
+                &palette,
+                scale.hinge.as_ref(),
+                (lo, hi),
+                binding.format.as_deref(),
+            )?;
+            Some(at_path(
+                diag::warn_gradient_hinge_mismatch(public, binding.field.as_str(), problem)
+                    .with_field(binding.field.as_str()),
+                binding.path.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// A bar or area chart's measure-axis label format as the bind resolves it for the axis (`axis_format` over a `y_ladder` built from
+/// the chart's own tiers), with no rows: a value axis types its measure quantitative whatever the data. The query's declared format
+/// for the measure column is the ladder's column rung, under the chart's own tiers, as `AxisLadder::new` takes it. Only the y ladder
+/// is built, so an x axis leaf a family refuses leaves the measure's format readable.
+fn y_format_spec(
+    board: &Board,
+    chart: &Chart,
+    placed: &Placed<'_>,
+    wide_measures: &[String],
+) -> Result<Option<String>, Diagnostic> {
+    use crate::column_kind::ChannelType;
+    use crate::families::cartesian::axis_format;
+    use crate::formats::Formats;
+    use crate::style::axis::{AxisLadder, AxisName};
+    let fields = match chart {
+        Chart::Bar(bar) => &bar.cartesian,
+        Chart::Area(area) => &area.cartesian,
+        _ => return Ok(None),
+    };
+    let style = placed
+        .body()?
+        .style
+        .as_deref()
+        .ok_or_else(|| diag::err_internal("a normalized board carries its total style"))?;
+    let tiers = crate::style::Tiers::of(placed.chart, placed.own, &style.charts)?;
+    let aliases = crate::formats::aliases(&style.formats);
+    let formats = Formats::new(Some(&aliases));
+    // A wide chart's measures take a declared format only when every one of them declares the same (`declared_format`).
+    let measures: Vec<&str> = match &fields.y {
+        Some(Columns::One(y)) if wide_measures.is_empty() => vec![y.as_str()],
+        _ if !wide_measures.is_empty() => wide_measures.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let query = crate::hoisted(fields.shared.base.query.as_ref())?;
+    let declared = match (query, measures.first()) {
+        (Some(query), Some(first)) => match (
+            crate::kpi::declared_column_format(board, Some(query), &[*first], formats, false)?,
+            declared_query(board, query),
+        ) {
+            (Some(_), Some(declared)) => {
+                let names = crate::kpi::declared_column_formats(
+                    query.name().as_str(),
+                    declared,
+                    &measures,
+                )?;
+                let shared = measures
+                    .iter()
+                    .map(|measure| names.get(measure).map(|name| name.as_str()))
+                    .collect::<Option<std::collections::BTreeSet<_>>>();
+                shared
+                    .filter(|shared| shared.len() == 1)
+                    .and_then(|shared| {
+                        names
+                            .get(first)
+                            .filter(|name| shared.contains(name.as_str()))
+                            .map(|name| board_model::primitives::FormatSpec::Name((*name).clone()))
+                    })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let ladder = AxisLadder::new(
+        AxisName::Y,
+        ChannelType::Quantitative,
+        &tiers,
+        declared.map(std::borrow::Cow::Owned),
+        false,
+    )?;
+    let format = axis_format(&ladder, formats)?;
+    Ok((!format.spec.is_empty()).then_some(format.spec))
+}
+
+/// `normalize_percent_format_reads_raw_value.py`: a normalized stack pins its own axis format, so the percent format the author wrote
+/// reaches only the hover rows and the value labels, which read the raw value. Names the first stack group, a (panel, x) pair in panel
+/// then first-appearance order, whose raw values do not already sum to about 1 (a zero total is not judged). One law for every route: the
+/// drawn bind and the refused chart are both read through the placed chart and its rows, and the format is the one `y_format_spec` gives the facts.
+fn normalize_percent_format(board: &Board, placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
+    use board_model::style::bar::StackMode;
+    // How far a group's total may sit from 1 and still read as a share (rounded shares accumulate their error per segment), and what is zero.
+    const SUMS_TO_ONE_TOLERANCE: f64 = 0.05;
+    const ZERO_EPSILON: f64 = 1e-9;
+    /// A stack group's x as Python's dict keys it: an int, a float and a bool that are equal are one key.
+    #[derive(Clone, PartialEq)]
+    enum XKey {
+        Number(f64),
+        Other(String),
+    }
+    let (fields, stack) = match chart {
+        Chart::Bar(bar) => (&bar.cartesian, placed.style.charts.bar.stack),
+        Chart::Area(area) => (&area.cartesian, placed.style.charts.area.stack),
+        _ => return Ok(None),
+    };
+    let (Some(x), Some(y)) = (fields.x.as_ref(), fields.y.as_ref()) else { return Ok(None) };
+    if stack != StackMode::Normalize {
+        return Ok(None);
+    }
+    let (_, wide) = crate::channels::color_facts(chart, placed.own);
+    let Some(spec) = y_format_spec(board, chart, placed, &wide)?.filter(|spec| spec.contains('%')) else { return Ok(None) };
+    // A wide chart stacks its own measures, and its fold drops a row whose `color:` dimension is null.
+    let (measures, field): (Vec<&str>, String) = match (&wide[..], y) {
+        ([], Columns::One(y)) => (vec![y.as_str()], y.as_str().to_string()),
+        ([], Columns::Many(_)) => return Ok(None),
+        (wide, _) => (wide.iter().map(String::as_str).collect(), wide.join(", ")),
+    };
+    let dimension = fields.color.as_ref().map(board_model::chart::ColorColumn::as_str).filter(|_| !wide.is_empty());
+    // `partition`: one panel per combination of the facet fields' values present, each axis's values in first-appearance order.
+    let facets: Vec<&str> = fields.multiples.iter().flat_map(|multiples| [multiples.rows.as_deref(), multiples.columns.as_deref()]).flatten().collect();
+    let mut seen: Vec<Vec<String>> = vec![Vec::new(); facets.len()];
+    let mut panels: std::collections::BTreeMap<Vec<usize>, Vec<(XKey, f64)>> = std::collections::BTreeMap::new();
+    for row in &dataset.rows {
+        if dimension.is_some_and(|dimension| row.get(dimension).is_none_or(serde_json::Value::is_null)) {
+            continue;
+        }
+        let panel: Vec<usize> = facets
+            .iter()
+            .zip(&mut seen)
+            .map(|(facet, order)| {
+                let canon = crate::multiples::canonical_key(row.get(*facet).unwrap_or(&serde_json::Value::Null));
+                order.iter().position(|held| *held == canon).unwrap_or_else(|| {
+                    order.push(canon);
+                    order.len() - 1
+                })
+            })
+            .collect();
+        let key = match row.get(x.as_str()) {
+            None | Some(serde_json::Value::Null) => continue,
+            Some(serde_json::Value::Bool(flag)) => XKey::Number(f64::from(u8::from(*flag))),
+            Some(serde_json::Value::Number(number)) => match number.as_f64() {
+                Some(number) => XKey::Number(number),
+                None => continue,
+            },
+            Some(other) => XKey::Other(other.to_string()),
+        };
+        let sums = panels.entry(panel).or_default();
+        for measure in &measures {
+            let Some(value) = crate::rows::coerce_numeric_cell(row.get(*measure)) else { continue };
+            match sums.iter_mut().find(|(held, _)| *held == key) {
+                Some((_, sum)) => *sum += value,
+                None => sums.push((key.clone(), value)),
+            }
+        }
+    }
+    let total = panels.values().flatten().map(|(_, sum)| *sum).find(|sum| sum.abs() > ZERO_EPSILON && (sum - 1.0).abs() > SUMS_TO_ONE_TOLERANCE);
+    Ok(total.map(|total| {
+        diag::warn_normalize_percent_format_reads_raw_value(placed.public_id, spec, field.clone(), d3rs::py_float::format_g(total))
+            .at_path(diagnostic::ModelPath(["charts", placed.public_id, "style", "axis_y", "labels", "format"].map(String::from).to_vec()))
+            .with_field(field)
+    }))
+}
+
+/// `local_time_label_expr_on_bucketed_axis.py` over a chart the engine did not bind: the one law (`plot::time::local_time_label_expr`) that the bar and
+/// line binds raise for a chart they draw, read over the chart's rows as those binds read them. A refused or unreadable x (mixed labeled-temporal
+/// formats, a column too sparse in dates) is not this warning's to name.
+fn local_time_label_expr(placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
+    use crate::column_kind::{field_channel, Role};
+    use crate::style::axis::{AxisLadder, AxisName};
+    let (fields, literal_step, bar) = match chart {
+        Chart::Bar(bar) => (&bar.cartesian, false, Some(bar)),
+        Chart::Line(line) => (&line.cartesian, line.style.marks.line.curve == board_model::primitives::Curve::Step, None),
+        Chart::Area(area) => (&area.cartesian, matches!(area.style.marks.area.curve, Engine::Value(board_model::primitives::Curve::Step)), None),
+        _ => return Ok(None),
+    };
+    let Some(x_field) = fields.x.as_ref().map(|x| x.as_str()) else { return Ok(None) };
+    let tiers = crate::style::Tiers::of(chart, placed.own, &crate::families::cartesian::total_style(placed)?.charts)?;
+    let Ok(x_type) = field_channel(&dataset.schema, &dataset.rows, x_field, Role::Dimension) else { return Ok(None) };
+    let ladder = AxisLadder::new(AxisName::X, x_type, &tiers, None, false)?;
+    let (_, wide) = crate::channels::color_facts(chart, placed.own);
+    let horizontal = bar.is_some_and(|bar| crate::families::bar::orientation(bar, (x_field, ladder.time_unit_set()), &dataset.schema, &dataset.rows).is_ok_and(|orient| orient == bound::Orient::Horizontal));
+    let band_step = bar.is_none() && literal_step && wide.is_empty();
+    Ok(crate::plot::time::local_time_label_expr(placed.public_id, fields, x_field, if bar.is_some() { "bar" } else { family(chart) }, &ladder, dataset, (horizontal, band_step)).unwrap_or(None))
+}
+
+/// The y pair the chart's own style pins, read as the bind reads it for a chart it draws: the ladder of tiers over its y axis.
+fn refused_y_domain(placed: &Placed<'_>, chart: &Chart) -> Result<Option<(f64, f64)>, Diagnostic> {
+    use crate::column_kind::ChannelType;
+    use crate::style::axis::{AxisLadder, AxisName};
+    let tiers = crate::style::Tiers::of(chart, placed.own, &crate::families::cartesian::total_style(placed)?.charts)?;
+    Ok(AxisLadder::new(AxisName::Y, ChannelType::Quantitative, &tiers, None, false)?.domain())
+}
+
+/// `layered_chart_shared_y_axis_scale_mismatch.py` for a chart the engine did not draw, over the data's own extent: the one law (`layer_axis::crushed_series`)
+/// the family binds read over the axis they draw, fed from the rows (`plot::layered_scale::detect`, which chart-renderer's payload feeds too).
+fn layered_y_scale(public: &str, id: &ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<Diagnostic>, Diagnostic> {
+    use crate::plot::layered_scale::{detect, Base, Layer};
+    let (fields, layers) = match chart {
+        Chart::Bar(c) => (&c.cartesian, &c.layers),
+        Chart::Line(c) => (&c.cartesian, &c.layers),
+        Chart::Area(c) => (&c.cartesian, &c.layers),
+        Chart::Scatter(c) => (&c.cartesian, &c.layers),
+        _ => return Ok(None),
+    };
+    let Some(query) = crate::query_id(chart)? else { return Ok(None) };
+    if layers.is_empty() {
+        return Ok(None);
+    }
+    let base = Base { y: match &fields.y { Some(Columns::One(y)) => Some(y.as_str()), _ => None }, query: Some(query), rows: run.dataset(query, id)?.rows.as_slice() };
+    let layers = crate::layers::drawn_layers(layers)
+        .into_iter()
+        .map(|layer| {
+            let own = layer.base();
+            let query = match &own.query {
+                None => query,
+                Some(board_model::chart::LayerQuery::Hoisted(own)) => own,
+                Some(board_model::chart::LayerQuery::Name(name)) => return Err(diag::err_internal(format!("normalize hoists layer query {name}"))),
+            };
+            Ok(Layer { y: own.y.as_deref(), query: Some(query), pinned: own.axis_y.as_ref().is_some_and(|axis| axis.position.is_some()) })
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    // A chart that failed before it drew has no axis to read: production's detector then judged the data's own extent.
+    let undrawn = |extent| Some(extent);
+    Ok(detect(public, &base, &layers, |own| run.datasets.get(own).map(|dataset| dataset.rows.as_slice()), Some(&undrawn)))
+}
+
+/// The value labels each of a cartesian chart's own marks and layers paint.
+fn label_marks(
+    placed: &Placed<'_>,
+    chart: &Chart,
+) -> Result<(Option<LabelMarks>, Vec<LabelMarks>), Diagnostic> {
+    use board_model::chart::layer::CartesianLayer as Layer;
+    use board_model::style::marks::{labels_drawn, MarkLabelsBase};
+    let of = |base: &MarkLabelsBase| MarkLabels {
+        drawn: labels_drawn(&base.visible),
+        field: base.field.clone(),
+    };
+    let line_or_point = |line: &MarkLabelsBase, point: &MarkLabelsBase| LabelMarks::LineOrPoint {
+        line: of(line),
+        point: of(point),
+    };
+    let charts = &placed.style.charts;
+    let (labels, layers) = match chart {
+        Chart::Bar(c) => (LabelMarks::Bar(of(&charts.bar.marks.bar.labels.labels.base)), &c.layers),
+        Chart::Histogram(_) | Chart::Funnel(_) => {
+            return Ok((
+                Some(LabelMarks::Bar(of(&charts.bar.marks.bar.labels.labels.base))),
+                Vec::new(),
+            ))
+        }
+        Chart::Line(c) => (
+            line_or_point(
+                &charts.line.marks.line.labels.base,
+                &charts.line.marks.point.labels.base,
+            ),
+            &c.layers,
+        ),
+        Chart::Area(c) => (LabelMarks::Line(of(&charts.area.marks.line.labels.base)), &c.layers),
+        Chart::Scatter(c) => (
+            LabelMarks::Point(of(&charts.scatter.marks.point.point.labels.base)),
+            &c.layers,
+        ),
+        Chart::PointMap(_) | Chart::BubbleMap(_) => return Ok((Some(LabelMarks::Named), Vec::new())),
+        _ => return Ok((None, Vec::new())),
+    };
+    let layers = layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::Bar(l) => Ok(LabelMarks::Bar(of(
+                &families::bar::layer_bar_marks_labeled(placed, l)?
+                    .labels
+                    .labels
+                    .base,
+            ))),
+            Layer::Line(l) => families::line::layer_line_marks(placed, l)
+                .map(|m| line_or_point(&m.line.labels.base, &m.point.labels.base)),
+            Layer::Area(l) => families::bar::layer_area_marks(placed, l)
+                .map(|m| LabelMarks::Line(of(&m.line.labels.base))),
+            Layer::Scatter(l) => placed
+                .layer_marks(
+                    l.style.as_ref(),
+                    |upper, own| {
+                        upper.charts.scatter.marks.point.point = own.marks.point.clone();
+                        upper.charts.scatter.marks.text = own.marks.text.clone();
+                    },
+                    |style| &style.charts.scatter.marks,
+                )
+                .map(|m| LabelMarks::Point(of(&m.point.point.labels.base))),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((Some(labels), layers))
+}
+
+/// `value_labels_crowd_width.py`'s anchor, for the value labels of the chart `id` placed at `at` (or of its authored layer `layer`): the
+/// `style.marks.<mark>.labels` they were switched on under, and the column they print (the label style's own `field`, else the measure the
+/// chart or layer names; none for a wide chart, whose `y` is the folded column no author wrote).
+pub fn value_labels_site(
+    board: &Board,
+    styles: &ChartStyles,
+    at: &ItemId,
+    id: &ChartId,
+    layer: Option<usize>,
+) -> Result<(diagnostic::ModelPath, Option<String>), Diagnostic> {
+    use board_model::chart::layer::CartesianLayer as Layer;
+    let chart = chart_named(board, id)?;
+    let placed = placement_of(board, styles, at, chart)?;
+    let (labels, layers) = label_marks(&placed, chart)?;
+    let no_labels = || diag::err_internal(format!("the chart {id:?} paints no value labels"));
+    let (marks, measure) = match layer {
+        None => {
+            let measure = match crate::checks::cartesian(chart).and_then(|c| c.y.as_ref()) {
+                Some(Columns::One(y)) => Some(y.as_str().to_string()),
+                _ => None,
+            };
+            (labels.ok_or_else(no_labels)?, measure)
+        }
+        Some(n) => {
+            let authored = match chart {
+                Chart::Bar(c) => c.layers.get(n),
+                Chart::Line(c) => c.layers.get(n),
+                Chart::Area(c) => c.layers.get(n),
+                Chart::Scatter(c) => c.layers.get(n),
+                _ => None,
+            }
+            .ok_or_else(no_labels)?;
+            let y = match authored {
+                Layer::Bar(l) => &l.base.y,
+                Layer::Line(l) => &l.base.y,
+                Layer::Area(l) => &l.base.y,
+                Layer::Scatter(l) => &l.base.y,
+            };
+            (layers.into_iter().nth(n).ok_or_else(no_labels)?, y.clone())
+        }
+    };
+    Ok(crate::value_labels::labels_site(placed.public_id, layer, &marks, measure.as_deref()))
+}
+
+fn placement_of<'a>(
+    board: &'a Board,
+    styles: &'a ChartStyles,
+    at: &ItemId,
+    chart: &'a Chart,
+) -> Result<Placed<'a>, Diagnostic> {
+    placement(board, styles, at, chart)
+}
+
+/// A choropleth's gradient bound to the column that shades it (`gradient_hinge_mismatch.scale_bindings`): the `value:`
+/// column, else `color:`, with the cascade's `style.color.gradient`; none without a `lookup:` to join on.
+fn geoshape_scale(chart: &Chart, placed: &Placed<'_>, public: &str) -> Option<ScaleBinding> {
+    let Chart::Geoshape(chart) = chart else {
+        return None;
+    };
+    let geo = &chart.geo;
+    geo.lookup.as_ref()?;
+    let field = geo
+        .value
+        .as_ref()
+        .map(|value| value.as_str())
+        .or_else(|| geo.color.as_ref().map(|color| color.as_str()))?;
+    let gradient = placed.style.charts.geoshape.geo.color.gradient.as_ref()?;
+    Some(ScaleBinding {
+        path: Some(format!("charts.{public}.style.color.gradient")),
+        field: field.to_string(),
+        scale: GradientScale::of(gradient),
+        format: None,
+    })
+}
+
+/// A table's column scales bound to the column that carries them, the `background` then the `color` of each, in the
+/// order production walks them: the merged column entries the table binds (`bind_table`), with the spec each prints
+/// through, a predefined name read as its d3 spec; the format is the column's own, else its query's declared one,
+/// else the column defaults'.
+fn table_scales(
+    board: &Board,
+    placed: &Placed<'_>,
+    public: &str,
+) -> Result<Vec<ScaleBinding>, Diagnostic> {
+    use board_model::primitives::{ColumnPalette, ScalePalette};
+    let Chart::Table(chart) = placed.chart else {
+        return Ok(Vec::new());
+    };
+    let columns: IndexMap<String, board_model::style::table::TableColumnConfig> = placed
+        .own
+        .charts
+        .table
+        .columns
+        .iter()
+        .map(|(name, patch)| {
+            board_model::style::table::TableColumnConfig::try_from(patch.clone())
+                .map(|column| (name.clone(), column))
+                .map_err(|unset| diag::err_internal(unset.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    let model = crate::hoisted(chart.shared.base.query.as_ref())?
+        .and_then(|query| declared_query(board, query).map(|model| (query.name().as_str(), model)));
+    let defaults = placed
+        .style
+        .charts
+        .table
+        .column_defaults
+        .format
+        .as_ref()
+        .and_then(|format| crate::kpi::authored_format(format).spec);
+    let mut found = Vec::new();
+    for (name, column) in &columns {
+        let Some(scale) = &column.scale else { continue };
+        let declared = match model {
+            Some((query, model)) => {
+                crate::kpi::declared_column_formats(query, model, &[name.as_str()])?
+                    .get(name.as_str())
+                    .map(|format| format.as_str().to_string())
+            }
+            None => None,
+        };
+        let own = column
+            .format
+            .as_ref()
+            .and_then(|format| crate::kpi::authored_format(format).spec);
+        let spec = own.or(declared).or(defaults.clone());
+        let format = spec.map(|spec| {
+            d3rs::predefined_formats::PREDEFINED_SPECS
+                .iter()
+                .find(|predefined| predefined.name == spec)
+                .map_or(spec, |predefined| predefined.d3.to_string())
+        });
+        for (slot, target) in [("background", &scale.background), ("color", &scale.color)] {
+            let Some(target) = target else { continue };
+            let palette = match &target.palette {
+                ColumnPalette::Name(name) => ScalePalette::Name(name.clone()),
+                ColumnPalette::Colors(colors) => ScalePalette::Colors(colors.clone()),
+            };
+            let target = crate::color_scale::ScaleTarget::read(palette, &target.rest);
+            found.push(ScaleBinding {
+                path: Some(format!("charts.{public}.style.columns.{name}.scale.{slot}")),
+                field: name.clone(),
+                scale: GradientScale::from_target(target),
+                format: format.clone(),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The chart's effective palette where its family takes category colors, else `None`.
+fn family_palette(placed: &Placed<'_>) -> Result<Option<Vec<String>>, Diagnostic> {
+    use crate::effective_palette as effective;
+    let own = &placed.own.charts;
+    let style = placed.style;
+    let palette = match placed.chart {
+        Chart::Bar(_) | Chart::Histogram(_) | Chart::Funnel(_) => effective(
+            &own.bar.cartesian.painted.color.categorical,
+            |own| own.palette.as_ref(),
+            style,
+        )?,
+        Chart::Scatter(_) => effective(
+            &own.scatter.cartesian.painted.color.categorical,
+            |own| own.palette.as_ref(),
+            style,
+        )?,
+        Chart::Heatmap(_) => effective(
+            &own.heatmap.cartesian.painted.color.categorical,
+            |own| own.palette.as_ref(),
+            style,
+        )?,
+        Chart::Line(_) => effective(
+            &own.line.cartesian.painted.color.categorical,
+            |own| own.palette.as_ref(),
+            style,
+        )?,
+        Chart::Area(_) => effective(
+            &own.area.cartesian.painted.color.categorical,
+            |own| own.palette.as_ref(),
+            style,
+        )?,
+        Chart::Pie(_) | Chart::Donut(_) => crate::pie::palette(&style.charts.pie, style)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(palette))
+}
+
 /// Whether production had resolved the chart before it failed: it failed at render, or its query failed.
 fn resolved_before_failing(bound: &bound::Chart, run: &RunResult, id: &ChartId) -> bool {
     bound.family.as_ref().err().is_some_and(|failure| crate::checks::raised_at_render(&failure.diagnostic)) || run.chart_errors.contains_key(id)
@@ -186,40 +1111,115 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     // `tree_restated` walks the layout's items.
     let mut warned = BTreeSet::new();
     let mut resolved_warned = BTreeSet::new();
+    let mut drawn_ids = BTreeSet::new();
     let mut palette_warned = BTreeSet::new();
     let mut held_legends = IndexMap::new();
     let placed = drawn.charts(board);
     for (at, id) in placed {
+        drawn_ids.insert(id.clone());
         // A chart the engine refuses to draw is that chart's failure, as production's error card
         // is: the rest of the board still binds.
         let (mut bound, engine_refused) = match bind_chart(board, styles, &at, id, run, &scales) {
             Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id => (refused(styles, id, refusal)?, true),
+            // A text its chart reads that production fails to fill fails that chart alone.
+            Err(failure) if raised_filling_text(&failure) => (refused(styles, id, failure)?, false),
             bound => (bound?, false),
         };
         let mut found = Vec::new();
-        if bound.family.is_ok() {
+        // A chart the engine refuses to draw is still the chart the author wrote: the checks read it, not the draw.
+        let raised = match &bound.family {
+            Err(failure) if crate::checks::raised_after_detectors(&failure.diagnostic) => Some(failure.diagnostic.code),
+            _ => None,
+        };
+        if bound.family.is_ok() || engine_refused || raised.is_some() {
             let chart = chart_named(board, id)?;
             let dataset = crate::query_id(chart)?.map(|query| run.dataset(query, id)).transpose()?;
-            found.extend(crate::checks::of(styles.public_id(id)?, chart, dataset));
-        } else {
+            // A chart naming a column its result lacks is production's resolve error, raised before any detector ran.
+            let unresolved = engine_refused && dataset.is_some_and(|dataset| crate::checks::names_missing_column(chart, dataset));
+            // The error production raises on this chart after its data detectors ran, whether the bind raised it or refused the chart for it:
+            // `checks::keeps` says which detectors still speak beside it.
+            let after_error = raised.or_else(|| if engine_refused { dataset.and_then(|dataset| crate::checks::refused_error(chart, dataset)) } else { None });
+            let keep = |detector: crate::checks::Detector| !unresolved && after_error.is_none_or(|code| crate::checks::keeps(code, detector));
+            use crate::checks::Detector::{Data, LayeredScale, LegendValues, Rows, Spec};
+            if keep(Spec) {
+                found.extend(crate::checks::spec(styles.public_id(id)?, chart));
+            }
+            // The rows' own warnings of a chart that did not draw; the bar and area binds raise the percent one for a chart they draw.
+            if let (true, Some(dataset)) = (bound.family.is_err() && keep(Rows), dataset) {
+                found.extend(normalize_percent_format(board, &placement_of(board, styles, &at, chart)?, chart, dataset)?);
+            }
+            if keep(Data) {
+                found.extend(crate::checks::data(styles.public_id(id)?, chart, dataset));
+            }
+            if let (true, Some(dataset)) = ((engine_refused || after_error.is_some()) && keep(LegendValues), dataset) {
+                found.extend(refused_legend_values(&placement_of(board, styles, &at, chart)?, chart, dataset, run, id)?);
+            }
+            if engine_refused && !unresolved && matches!(chart, Chart::Line(_) | Chart::Area(_) | Chart::Scatter(_) | Chart::Bar(_)) {
+                let placed = placement_of(board, styles, &at, chart)?;
+                found.extend(crate::layer_axis::refused_cuts(styles.public_id(id)?, chart, refused_y_domain(&placed, chart)?, run, id)?);
+            }
+            if bound.family.is_err() && after_error.is_some() && keep(LayeredScale) {
+                found.extend(layered_y_scale(styles.public_id(id)?, id, chart, run)?);
+            }
+            if let (true, Some(dataset)) = (engine_refused && keep(Data), dataset) {
+                found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                found.extend(crate::checks::too_many_x_categories_by_column(styles.public_id(id)?, chart, dataset));
+            }
+            if keep(Data) {
+                found.extend(unseen_overlay_x(
+                    &placement_of(board, styles, &at, chart)?,
+                    chart,
+                    dataset.map_or(&[], |dataset| &dataset.rows),
+                    styles.public_id(id)?,
+                ));
+                if let Some(dataset) = dataset {
+                    if bound.family.is_err() {
+                        found.extend(crate::checks::pie_dominant_segment(styles.public_id(id)?, chart, &dataset.rows));
+                        // The line and area binds raise it for a chart they draw.
+                        found.extend(crate::checks::temporal_single_point(styles.public_id(id)?, chart, dataset));
+                    }
+                    // The bar and line binds raise it for a chart they draw.
+                    if bound.family.is_err() {
+                        found.extend(local_time_label_expr(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                    }
+                }
+                let bindings = scale_bindings(board, styles, &at, chart, styles.public_id(id)?)?;
+                found.extend(hinge_mismatches(
+                    &bindings,
+                    dataset.map_or(&[], |dataset| &dataset.rows),
+                    styles.public_id(id)?,
+                ));
+                // The bar family's own check raised it for a chart it bound; a refused one never reached it.
+                // An error raised after the data detectors ran leaves the chart the series warnings its rows earn.
+                if let (true, Some(dataset)) = (bound.family.is_err() && !engine_refused && after_error.is_some(), dataset) {
+                    found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                }
+                if let (true, Chart::Bar(bar), Some(dataset)) = (engine_refused, chart, dataset) {
+                    found.extend(families::bar::category_ticks(
+                        &placement_of(board, styles, &at, chart)?,
+                        bar,
+                        dataset,
+                    )?);
+                }
+            }
+        }
+        if bound.family.is_err() {
             // A chart production had resolved (it failed at render, or its query failed) still has the detectors that read only the
-            // resolved chart; one that failed to resolve never enters the board spec they walk.
-            if resolved_before_failing(&bound, run, id) {
+            // resolved chart; one that failed to resolve never enters the board spec they walk. A chart the checks above already read
+            // (one the engine refused, or an error raised after the detectors) has them in `found`.
+            if resolved_before_failing(&bound, run, id) && !engine_refused && raised.is_none() {
                 let chart = chart_named(board, id)?;
                 found.extend(crate::checks::centered_no_baseline(styles.public_id(id)?, chart));
-                // A horizontal bar's own-axis layer states its pins below, with the rows it ran over.
-                if !matches!(&bound.family, Err(failure) if failure.diagnostic.code == codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id) {
-                    found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
-                }
+                found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
             }
             // A failed chart draws its authored title above the card (`_render_stage_title`), the
             // one the engine refuses to draw included. A title it cannot draw is that chart's
             // refusal as well, unless the chart is already refused: that refusal stands.
             // A layer's own axis on a horizontal bar is the chart's error, yet production's detectors read the authored layers and the rows
-            // the chart ran over, so they still warn of what the pins say.
+            // the chart ran over, so they still warn of what the pins say: the dual axis through the data detectors above, the data past a
+            // domain here.
             if matches!(&bound.family, Err(failure) if failure.diagnostic.code == codes::ERR_LAYER_AXIS_POSITION_ORIENTATION.id) {
                 let chart = chart_named(board, id)?;
-                found.extend(crate::checks::dual_axis_competing_scales(styles.public_id(id)?, chart));
                 if let (Chart::Bar(bar), Some(query)) = (chart, crate::query_id(chart)?) {
                     found.extend(crate::layer_axis::outside_domain_of_rows(id, styles.public_id(id)?, &crate::layers::drawn_layers(&bar.layers), run.dataset(query, id)?, run)?);
                 }
@@ -233,76 +1233,115 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
         }
         // Production says a query returned no rows only for a chart that reads one
         // (`query_returned_zero_rows.py` walks `chart_results`, which a chart with no query never enters).
-        let reads_query = crate::query_id(chart_named(board, id)?)?.is_some();
         match &bound.family {
-            Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) => found.extend_from_slice(plot.diagnostics()),
+            Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) => {
+                // A rail-off plane that errors above the tiny width is the chart's error there, with no warning beside it; the tiny
+                // card that draws it raises its own.
+                if !plot.wide_error().is_some_and(crate::mirror::is_render_error) {
+                    found.extend_from_slice(plot.diagnostics());
+                }
+            }
             Ok(Family::Heatmap(heatmap)) => found.extend_from_slice(&heatmap.diagnostics),
-            Ok(Family::Table(table)) if reads_query && table.empty.is_some() => found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?)),
-            Ok(Family::Pie(pie)) if reads_query && pie.empty.is_some() => found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?)),
             Ok(Family::Pie(pie)) => {
                 if let Some(excess) = &pie.excess_categories {
-                    found.push(diag::warn_too_many_color_categories(styles.public_id(id)?, excess.field.as_str(), excess.count, excess.max_categories));
+                    found.push(crate::checks::excess_warning(styles.public_id(id)?, "color", excess.field.as_str(), excess.count, excess.max_categories));
                 }
                 if let Some(dominant) = &pie.dominant {
-                    found.push(diag::warn_pie_dominant_segment(styles.public_id(id)?, dominant.field.as_str(), dominant.share));
+                    found.push(dominant.warning(styles.public_id(id)?));
                 }
             }
             Ok(Family::Cartesian(bound::Cartesian::NoData { .. })) => {
                 // Production says so of an empty result, not of rows that hold no value, and a wide chart's label collision
                 // is known from its `y:` alone (`wide_measure_label_collision.detect`).
-                let no_rows = crate::query_id(chart_named(board, id)?)?.map(|query| run.dataset(query, id)).transpose()?.is_some_and(|dataset| dataset.rows.is_empty());
-                if reads_query && no_rows {
-                    found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?));
-                }
-                if let Chart::Line(LineChart { cartesian, .. }) | Chart::Area(AreaChart { cartesian, .. }) | Chart::Bar(BarChart { cartesian, .. }) = chart_named(board, id)? {
+                if let Chart::Line(LineChart { cartesian, .. })
+                | Chart::Area(AreaChart { cartesian, .. })
+                | Chart::Bar(BarChart { cartesian, .. }) = chart_named(board, id)?
+                {
                     if let Some(Columns::Many(measures)) = &cartesian.y {
-                        let measures: Vec<String> = measures.iter().map(|measure| measure.as_str().to_string()).collect();
-                        let field_labels = cartesian.labels.field_labels.clone().into_iter().collect();
-                        let wide = crate::plot::wide::WideY { chart: styles.public_id(id)?, measures: &measures, field_labels: &field_labels, dimension: None };
-                        found.extend(wide.warnings(&wide.check()?));
+                        let measures: Vec<String> = measures
+                            .iter()
+                            .map(|measure| measure.as_str().to_string())
+                            .collect();
+                        let field_labels =
+                            cartesian.labels.field_labels.clone().into_iter().collect();
+                        let wide = crate::plot::wide::WideY {
+                            chart: styles.public_id(id)?,
+                            measures: &measures,
+                            field_labels: &field_labels,
+                            dimension: None,
+                        };
+                        wide.check()?;
                     }
                 }
             }
-            Ok(Family::SparkBar(spark)) if reads_query && spark.rows.is_empty() && spark.more == 0 => found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?)),
             // A map over no rows draws its base map and still says its query returned none.
             Ok(Family::Geoshape(geoshape)) => {
-                found.extend(geoshape.choropleth.as_ref().and_then(|choropleth| choropleth.unresolved.clone()));
-                let no_rows = crate::query_id(chart_named(board, id)?)?.map(|query| run.dataset(query, id)).transpose()?.is_some_and(|dataset| dataset.rows.is_empty());
-                if no_rows {
-                    found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?));
-                }
+                found.extend(
+                    geoshape
+                        .choropleth
+                        .as_ref()
+                        .and_then(|choropleth| choropleth.unresolved.clone()),
+                );
             }
             // A map over no rows draws what it can and still says its query returned none.
             Ok(Family::PointMap(point_map)) => {
                 found.extend(point_map.diagnostics.iter().cloned());
                 if let Some(excess) = &point_map.excess_categories {
-                    found.push(diag::warn_too_many_color_categories(styles.public_id(id)?, excess.field.as_str(), excess.count, excess.max_categories));
-                }
-                let no_rows = crate::query_id(chart_named(board, id)?)?.map(|query| run.dataset(query, id)).transpose()?.is_some_and(|dataset| dataset.rows.is_empty());
-                if no_rows {
-                    found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?));
+                    found.push(crate::checks::excess_warning(styles.public_id(id)?, "color", excess.field.as_str(), excess.count, excess.max_categories));
                 }
             }
             Ok(Family::Kpi(kpi)) => {
                 // A KPI over no rows draws its empty state and still says its query returned none.
-                let no_rows = crate::query_id(chart_named(board, id)?)?.map(|query| run.dataset(query, id)).transpose()?.is_some_and(|dataset| dataset.rows.is_empty());
-                if no_rows {
-                    found.push(diag::warn_query_returned_zero_rows(styles.public_id(id)?));
-                }
                 if let Some((field, problem)) = &kpi.hinge_mismatch {
                     found.push(diag::warn_gradient_hinge_mismatch(styles.public_id(id)?, field.as_str(), problem.as_str()));
                 }
             }
             _ => {}
         }
-        // An error raised after the data detectors ran leaves the chart its data warnings.
-        let detected = bound.family.as_ref().map_or_else(|failure| crate::checks::raised_after_detectors(&failure.diagnostic), |_| true);
-        // The last of production's data detectors, so it follows every other warning of the chart.
-        if let (Chart::Line(LineChart { cartesian, .. }) | Chart::Area(AreaChart { cartesian, .. }) | Chart::Bar(BarChart { cartesian, .. }), Some(query)) = (chart_named(board, id)?, crate::query_id(chart_named(board, id)?)?) {
-            if detected {
-                found.extend(crate::checks::y_encoding_mostly_null(styles.public_id(id)?, cartesian, &run.dataset(query, id)?.rows));
+        // `query_returned_zero_rows.py`: a result with no rows, whatever the chart then draws. A cut result that kept none is the
+        // truncation's to say.
+        if let Some(query) = crate::query_id(chart_named(board, id)?)? {
+            if run
+                .datasets
+                .get(query)
+                .is_some_and(|dataset| dataset.rows.is_empty())
+                && !run.truncations.contains_key(query)
+            {
+                found.push(crate::checks::zero_rows_warning(styles.public_id(id)?));
             }
         }
+        // Production runs its detectors in registry order: this one follows the zero-rows and unstacked-area warnings and precedes the null-y one.
+        found.extend(crate::checks::wide_measure_label_collisions(
+            styles.public_id(id)?,
+            chart_named(board, id)?,
+        ));
+        // An error raised after the data detectors ran leaves the chart its data warnings.
+        let detected = engine_refused
+            || bound.family.as_ref().map_or_else(
+                |failure| crate::checks::raised_after_detectors(&failure.diagnostic),
+                |_| true,
+            );
+        // The last of production's data detectors, so it follows every other warning of the chart.
+        if let (
+            Chart::Line(LineChart { cartesian, .. })
+            | Chart::Area(AreaChart { cartesian, .. })
+            | Chart::Bar(BarChart { cartesian, .. })
+            | Chart::Scatter(ScatterChart { cartesian, .. })
+            | Chart::Heatmap(HeatmapChart { cartesian, .. }),
+            Some(query),
+        ) = (
+            chart_named(board, id)?,
+            crate::query_id(chart_named(board, id)?)?,
+        ) {
+            if detected && !run.chart_errors.contains_key(id) {
+                found.extend(crate::checks::y_encoding_mostly_null(
+                    styles.public_id(id)?,
+                    cartesian,
+                    &run.dataset(query, id)?.rows,
+                ));
+            }
+        }
+        crate::layer_axis::merge_cuts(&mut found);
         let (restated, data): (Vec<_>, Vec<_>) = found.into_iter().partition(|d| [codes::WARN_RESTATED_INFERRED.id, codes::WARN_RESTATED_FORMAT.id].contains(&d.code));
         diagnostics.extend(restated);
         // The detectors that read only the resolved chart run whatever the chart's render did.
@@ -330,6 +1369,37 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             held_legends.insert(at.clone(), legend);
         }
         charts.insert(at, bound);
+    }
+    // A chart in no drawn place (an inactive tab, a collapsed section) keeps the warnings about its data: the query ran whatever
+    // the page shows.
+    for id in styles.public_ids.keys() {
+        let chart = chart_named(board, id)?;
+        if drawn_ids.contains(id) {
+            continue;
+        }
+        let Some(query) = crate::query_id(chart)? else {
+            continue;
+        };
+        let (public, dataset) = (styles.public_id(id)?, run.datasets.get(query));
+        let Some(dataset) = dataset else {
+            continue;
+        };
+        if dataset.rows.is_empty() && !run.truncations.contains_key(query) {
+            diagnostics.push(crate::checks::zero_rows_warning(public));
+        }
+        if let Chart::Line(LineChart { cartesian, .. })
+        | Chart::Area(AreaChart { cartesian, .. })
+        | Chart::Bar(BarChart { cartesian, .. })
+        | Chart::Scatter(ScatterChart { cartesian, .. })
+        | Chart::Heatmap(HeatmapChart { cartesian, .. }) = chart
+        {
+            diagnostics.extend(crate::checks::y_encoding_mostly_null(
+                public,
+                cartesian,
+                &dataset.rows,
+            ));
+        }
+        diagnostics.extend(crate::checks::temporal_single_point(public, chart, dataset));
     }
     diagnostics.extend(truncation_warnings(board, styles, run)?);
     diagnostics.extend(crate::category_colors::unseen_pin_warnings(board, styles, &scales)?);
@@ -365,6 +1435,17 @@ pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartI
 }
 
 /// A chart the engine refuses to draw is that chart's failure, as production's error card is.
+/// Whether `error` is what filling a chart's text raises in production (`resolve_jinja_template`): a coded text or jinja error, or an
+/// exception it does not catch, which the host's executor stamps `ERR-INTERNAL`.
+fn raised_filling_text(error: &Diagnostic) -> bool {
+    // The exceptions `py_arith` and `py_decimal` raise, by the class `type(e).__name__` words: `ZeroDivisionError`, `OverflowError`, and
+    // `decimal`'s `DivisionByZero`, `InvalidOperation` and `Overflow`.
+    const UNCAUGHT: [&str; 5] = ["ZeroDivisionError: ", "OverflowError: ", "DivisionByZero: ", "InvalidOperation: ", "Overflow: "];
+    let uncaught = error.code == codes::ERR_INTERNAL.id
+        && error.params.get("message").and_then(|message| message.as_str()).is_some_and(|message| UNCAUGHT.iter().any(|name| message.starts_with(name)));
+    error.code.starts_with("ERR-TEXT-") || error.code == codes::ERR_JINJA_ERROR.id || uncaught
+}
+
 fn refused(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result<bound::Chart, Diagnostic> {
     Ok(bound::Chart { title: None, subtitle: None, frame: None, family: Err(refusal_failure(styles, id, refusal)?) })
 }
@@ -372,7 +1453,7 @@ fn refused(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result<bo
 /// The failure of the chart `id` the engine refused: the refusal, named by the chart and its authored path.
 pub fn refusal_failure(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result<Failure, Diagnostic> {
     let diagnostic = naming(styles, id, refusal)?.with_sink_param("source_path", serde_json::json!(format!("charts.{id}")));
-    Ok(Failure { chart: id.clone(), diagnostic })
+    Ok(Failure { chart: id.clone(), diagnostic, table: None })
 }
 
 /// The refusal of the chart `id`, naming it by its public id as production's error names the chart.
@@ -475,11 +1556,16 @@ pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult)
     if let Some(name) = info.variables.iter().find(|name| !run.variables.contains_key(*name)) {
         return Err(diag::err_unknown_variable(surface, expression, name.as_str()));
     }
-    let text = crate::display_text::render_text_in(&source, &run.variables, &run.builtins, &IndexMap::new(), &IndexMap::new())?;
+    let text = crate::display_text::render_text_in(&source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
     let held = match text.trim().to_lowercase().as_str() {
         "true" | "1" | "yes" => true,
         "false" | "0" | "no" => false,
-        _ => return Err(diag::err_internal(format!("ValueError: Cannot coerce {} to bool; expected true/false/1/0/yes/no", diagnostic::py_str_repr(&text)))),
+        _ => {
+            return Err(Diagnostic::raised_by_resolve(format!(
+                "ValueError: Cannot coerce {} to bool; expected true/false/1/0/yes/no",
+                diagnostic::py_str_repr(&text)
+            )))
+        }
     };
     Ok((held, text.len()))
 }
@@ -509,7 +1595,7 @@ pub(crate) fn probe_drawn(probe: &SingleRowBoolProbe, surface: &str, styles: &Ch
         .get(name)
         .ok_or_else(|| diag::err_internal(format!("the plan reads the query {name}, which the board does not hold")))?;
     let dataset = run.datasets.get(query).ok_or_else(|| diag::err_engine_needs_data(query.to_string()))?;
-    let failed = |message: String| diag::err_internal(format!("ValueError: {surface} query '{name}' {message}"));
+    let failed = |message: String| Diagnostic::raised_by_resolve(format!("ValueError: {surface} query '{name}' {message}"));
     let row = match dataset.rows.as_slice() {
         [row] => row,
         [] => return Err(failed("returned no rows; expected exactly 1".to_string())),
@@ -523,9 +1609,13 @@ pub(crate) fn probe_drawn(probe: &SingleRowBoolProbe, surface: &str, styles: &Ch
         serde_json::Value::String(text) => match text.trim().to_lowercase().as_str() {
             "true" | "1" | "yes" => Ok(true),
             "false" | "0" | "no" => Ok(false),
-            _ => Err(diag::err_internal(format!("ValueError: Cannot coerce '{text}' to bool; expected true/false/1/0/yes/no"))),
+            _ => Err(Diagnostic::raised_by_resolve(format!(
+                "ValueError: Cannot coerce '{text}' to bool; expected true/false/1/0/yes/no"
+            ))),
         },
-        other => Err(diag::err_internal(format!("ValueError: Cannot coerce {other} to bool; expected true/false/1/0/yes/no"))),
+        other => Err(Diagnostic::raised_by_resolve(format!(
+            "ValueError: Cannot coerce {other} to bool; expected true/false/1/0/yes/no"
+        ))),
     }
 }
 
@@ -695,7 +1785,7 @@ fn bind_chart_in_week(
 ) -> Result<bound::Chart, Diagnostic> {
     let chart = chart_named(board, id)?;
     if let Some(error) = run.chart_errors.get(id) {
-        let family = Err(Failure { chart: id.clone(), diagnostic: error.clone() });
+        let family = Err(Failure { chart: id.clone(), diagnostic: error.clone(), table: None });
         return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
     }
     if crate::positional::cartesian(chart).is_some() {
@@ -711,17 +1801,21 @@ fn bind_chart_in_week(
             }
             Err(diagnostic) if diagnostic.code == codes::ERR_ENGINE_NEEDS_DATA.id => return Err(diagnostic),
             Err(diagnostic) => {
-                let family = Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", serde_json::json!(public)) });
+                let family = Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", serde_json::json!(public)), table: None });
                 return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
             }
         }
+    }
+    if let Some(diagnostic) = crate::checks::tooltip_missing_column(styles, chart, run, id)? {
+        let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
+        return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
     }
     if let Chart::Scatter(scatter) = chart {
         let public = styles.public_id(id)?;
         let query = crate::query_id(chart)?.ok_or_else(|| diag::err_internal("a scatter reaches bind with its query"))?;
         let dataset = run.dataset(query, id)?;
         if let Some(diagnostic) = crate::checks::scatter_invalid(public, scatter, &dataset.schema, &dataset.rows)? {
-            let family = Err(Failure { chart: id.clone(), diagnostic });
+            let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
             return Ok(bound::Chart { title: None, subtitle: None, frame: None, family });
         }
     }
@@ -754,7 +1848,7 @@ fn bind_chart_in_week(
         Chart::Scatter(scatter) => {
             let placed = placement(board, styles, at, chart)?;
             crate::legend::validated_placement(&placed)?;
-            families::scatter::bind(id, scatter, board, run, &placed, scales)
+            families::scatter::bind(id, scatter, board, run, &placed, scales, true)
         }
         Chart::Pie(pie) | Chart::Donut(pie) => {
             let placed = placement(board, styles, at, chart)?;
@@ -800,19 +1894,19 @@ fn bind_chart_in_week(
         // (`color_scale::gradient_ladder`), or a full bar overlap or a positive one off two series
         // (`families::bar::column_steps`) is that chart's error card, as in production.
         Err(error)
-            if [&codes::ERR_CHART_CELL_TYPE_MISMATCH, &codes::ERR_HEATMAP_COLOR_NO_VALUES, &codes::ERR_BAR_OVERLAP_FULL_NON_UNIQUE_COLOR, &codes::ERR_BAR_OVERLAP_SERIES_COUNT, &codes::ERR_CUSTOM_FIELDS]
+            if [&codes::ERR_CHART_CELL_TYPE_MISMATCH, &codes::ERR_HEATMAP_COLOR_NO_VALUES, &codes::ERR_BAR_OVERLAP_FULL_NON_UNIQUE_COLOR, &codes::ERR_BAR_OVERLAP_SERIES_COUNT, &codes::ERR_CUSTOM_FIELDS, &codes::ERR_PERCENT_RANGE]
                 .iter()
                 .any(|code| error.code == code.id)
                 || crate::layer_checks::is_resolve_error(&error) =>
         {
-            let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())) });
+            let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())), table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         // Two rows of one plotted key (`checks::duplicate_rows`) or an x axis production cannot build
         // (`x_errors::check`) is the chart's error card at its authored path.
         Err(error) if crate::checks::raised_at_render(&error) => {
             let diagnostic = error.with_sink_param("chart_id", serde_json::json!(id.as_str())).with_sink_param("source_path", serde_json::json!(format!("charts.{id}")));
-            let family = Err(Failure { chart: id.clone(), diagnostic });
+            let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         // An axis scale its chart cannot draw, or an affixed label format on a text axis (`_bake_axis`), is production's
@@ -821,7 +1915,7 @@ fn bind_chart_in_week(
             // Production's affix error is stamped with its chart.
             let affix = error.code == codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED.id;
             let diagnostic = if affix { error.with_sink_param("chart_id", serde_json::json!(id.as_str())) } else { error };
-            let family = Err(Failure { chart: id.clone(), diagnostic });
+            let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         other => other,
@@ -871,7 +1965,7 @@ fn placing<'a>(body: &'a BoardBody, here: &ItemId, at: &ItemId, chain: &mut Vec<
     found
 }
 
-pub(crate) fn family(chart: &Chart) -> &'static str {
+pub fn family(chart: &Chart) -> &'static str {
     match chart {
         Chart::Scatter(_) => "scatter",
         Chart::Bar(_) => "bar",
@@ -897,6 +1991,64 @@ pub(crate) fn family(chart: &Chart) -> &'static str {
 /// The query `id` names in `Board.queries`: held under its printed id when it comes from another file, else under its name.
 pub fn declared_query<'a>(board: &'a Board, id: &QueryId) -> Option<&'a Query> {
     board.body.queries.get(&id.to_string()).or_else(|| board.body.queries.get(id.name().as_str()))
+}
+
+fn axis_x_facts(placed: &Placed<'_>, chart: &Chart) -> Result<Option<AxisXFacts>, Diagnostic> {
+    use crate::column_kind::ChannelType;
+    use crate::style::axis::{AxisLadder, AxisName, TicksShown};
+    let channel = match chart {
+        Chart::Bar(_) | Chart::Histogram(_) | Chart::Funnel(_) => ChannelType::Nominal,
+        Chart::Line(_) | Chart::Area(_) => ChannelType::Temporal,
+        Chart::Scatter(_) => ChannelType::Quantitative,
+        _ => return Ok(None),
+    };
+    let tiers = crate::style::Tiers::of(
+        chart,
+        placed.own,
+        &crate::families::cartesian::total_style(placed)?.charts,
+    )?;
+    let ladder = AxisLadder::new(AxisName::X, channel, &tiers, None, false)?;
+    Ok(Some(AxisXFacts {
+        time_unit: ladder.time_unit(),
+        r#type: ladder.x_type(),
+        continuous_scale: ladder.continuous_scale(),
+        ticks_visible: ladder.ticks_shown().and_then(|shown| match shown {
+            TicksShown::Yes => Some(true),
+            TicksShown::No => Some(false),
+            TicksShown::Auto => None,
+        }),
+    }))
+}
+
+fn orientation_facts(
+    placed: &Placed<'_>,
+    chart: &Chart,
+) -> Result<Option<&'static str>, Diagnostic> {
+    use board_model::style::bar::Orientation;
+    let Chart::Bar(bar) = chart else {
+        return Ok(None);
+    };
+    match &bar.style.orientation {
+        Some(Engine::Value(Orientation::Vertical)) => return Ok(Some("vertical")),
+        Some(Engine::Value(Orientation::Horizontal)) => return Ok(Some("horizontal")),
+        Some(Engine::Rule(_)) | None => {}
+    }
+    let tiers = crate::style::Tiers::of(
+        chart,
+        placed.own,
+        &crate::families::cartesian::total_style(placed)?.charts,
+    )?;
+    let ladder = crate::style::axis::AxisLadder::new(
+        crate::style::axis::AxisName::X,
+        crate::column_kind::ChannelType::Nominal,
+        &tiers,
+        None,
+        false,
+    )?;
+    if !bar.layers.is_empty() || ladder.time_unit_set() {
+        return Ok(Some("vertical"));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

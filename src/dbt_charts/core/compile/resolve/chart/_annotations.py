@@ -529,9 +529,8 @@ def resolve_direct_overlay_x(
     chart: AnnotationChart,
     dataset: ChartDataset,
     rendered_at: datetime,
-) -> tuple[tuple[ResolvedDirectOverlayX, ...], tuple[str, ...]]:
-    """Each drawn series' preferred x for its name, and the keys of `overlay_x` that
-    name no drawn series. A series is a `color` value, or a column of a wide
+) -> tuple[ResolvedDirectOverlayX, ...]:
+    """Each drawn series' preferred x for its name. A series is a `color` value, or a column of a wide
     `y` list; `max()` reads that series' own points."""
     drawn = (
         _series_domain(chart, dataset)
@@ -568,7 +567,7 @@ def resolve_direct_overlay_x(
                 reason=str(exc),
             ) from exc
         resolved.append(ResolvedDirectOverlayX(series=series, x=x))
-    return tuple(resolved), tuple(name for name in overlay_x if name not in drawn)
+    return tuple(resolved)
 
 
 def _resolve_one(

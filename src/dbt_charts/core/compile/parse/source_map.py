@@ -8,10 +8,8 @@ nothing could fill one).
 
 Compile owns the authored buffer, so the map builder lives here. The
 stamping pass (``stamp_diagnostics``) is deliberately separate and takes an
-already-built map as a plain argument — it does no parsing and cannot raise,
-so callers above compile (e.g. the render/compile result-assembly seam in
-``board.py``) can stamp render-side diagnostics against a compile-built
-map without re-running any compile behavior.
+already-built map as a plain argument — it does no parsing and cannot raise.
+Render-side diagnostics are located by the engine (``CompiledBoard.locate``).
 """
 
 from __future__ import annotations

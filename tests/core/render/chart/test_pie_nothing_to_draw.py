@@ -18,7 +18,6 @@ from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 from dbt_charts.core.render.warnings import (
     legend_position_width_fallback,
-    legend_values_unresolved,
     pie_sized_mode_misses_guard,
 )
 from dbt_charts.core.render.warnings.base import WarningContext
@@ -65,10 +64,11 @@ def test_the_pie_detectors_read_a_pie_with_nothing_to_draw(rows: Rows) -> None:
         chart_results={resolved.id: rows},
         layout_charts={resolved.id: resolved},
         pie_modes={resolved.id: "direct"},
+        geometry_warnings={},
+        bound_diagnostics=[],
     )
     for detector in (
         legend_position_width_fallback,
-        legend_values_unresolved,
         pie_sized_mode_misses_guard,
     ):
         assert detector.detect(ctx) == []

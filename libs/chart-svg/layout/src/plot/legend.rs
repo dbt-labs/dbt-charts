@@ -61,7 +61,7 @@ use crate::legend_view::{legend_clear, ClearBox, Inset, LegendView};
 use crate::selected::Recede;
 use bind::bound::{AuthoredLegend, GradientKey, Dash, Face, Legend, LineStyle, Mark, MarkLayer, Orient, Panels, Plane, Series, SeriesKey, Shape, Sharing, Toggle, Unfilled};
 use board_model::rule::Auto;
-use board_model::style::font::{FontSlant, FontStyle, TextDecoration};
+use board_model::style::font::{FontSlant, FontStyle};
 use board_model::facet::FontWeightValue;
 use board_model::style::legend::{LegendAlign, LegendDirection, LegendEdge, LegendStyleBase};
 use d3rs::vega_symbol::{Extents, VegaSymbol};
@@ -202,7 +202,16 @@ fn glyphs_of(plot: &Plane, legend: &Legend) -> Result<Vec<Option<Glyph>>, Diagno
                 Ok(Some(if mixed { Glyph::Circle(faded.unwrap_or(1.0)) } else { Glyph::Disc }))
             } else if matches!(layers.first(), Some(MarkLayer { mark: Mark::Points { .. }, .. })) && layers.iter().skip(1).any(|layer| matches!(layer.mark, Mark::BarLayer(_)) && layer.panels.iter().flatten().any(|datum| datum.series == entry.series)) {
                 // A bar layer over the points names its series by the bars' own square, unstroked beside no line or area layer.
-                Ok(Some(if mixed { Glyph::Square } else { Glyph::FilledSquare }))
+                let border = layers.iter().skip(1).find_map(|layer| match &layer.mark {
+                    Mark::BarLayer(bars) if layer.panels.iter().flatten().any(|datum| datum.series == entry.series) => Some(bars.bars.outline.as_ref().map_or("none", |(color, _)| color.as_str())),
+                    _ => None,
+                });
+                Ok(Some(match border {
+                    // A category y's colorless legend strokes each bar layer's square in the bars' own border (`LegendSymbol::Square`).
+                    Some(border) if !mixed && matches!(plot.y()[0].kind, bind::bound::ScaleKind::Point { .. }) => Glyph::Bordered(border.to_string()),
+                    _ if mixed => Glyph::Square,
+                    _ => Glyph::FilledSquare,
+                }))
             } else if paints(|mark| matches!(mark, Mark::Bars | Mark::BarLayer(_) | Mark::Dots(_))) {
                 Ok(mixed.then_some(Glyph::Square))
             } else if let Some(opacity) = layers.iter().skip(1).find_map(|layer| match &layer.mark {
@@ -626,6 +635,8 @@ pub struct SideLegend {
 #[derive(Debug, Clone, PartialEq)]
 enum Glyph {
     Square,
+    /// A bar layer's square stroked in the bars' own border color.
+    Bordered(String),
     /// A bar layer's square beside no stroke: filled, with no stroke of its own (`LegendSymbol::FilledSquare`).
     FilledSquare,
     Line,
@@ -703,7 +714,7 @@ impl Authored {
             _ => None,
         };
         let own = match glyph {
-            Some(Glyph::Square | Glyph::FilledSquare) => Some((VegaSymbol::Square, 1.0)),
+            Some(Glyph::Square | Glyph::Bordered(_) | Glyph::FilledSquare) => Some((VegaSymbol::Square, 1.0)),
             Some(Glyph::Circle(opacity)) => Some((VegaSymbol::Circle, *opacity)),
             Some(Glyph::Disc) | None if swatch.ring.is_some() => None,
             Some(Glyph::Disc) | None if swatch.rect => Some((VegaSymbol::Square, 1.0)),
@@ -725,7 +736,7 @@ impl Glyph {
     fn reach(&self, size: f64) -> Reach {
         let scale = size / SQUARE;
         match self {
-            Glyph::Square | Glyph::Circle(_) | Glyph::Disc => Reach::stroked(size),
+            Glyph::Square | Glyph::Bordered(_) | Glyph::Circle(_) | Glyph::Disc => Reach::stroked(size),
             Glyph::FilledSquare => Reach::filled(size),
             Glyph::ShortStroke => Reach::short_line(size),
             Glyph::Line => Reach::line(size),
@@ -836,10 +847,7 @@ fn entry_views(view: &LegendView, toggle: &Toggle) -> (Vec<Option<Press>>, Vec<O
 }
 
 pub(super) fn ink(font: &FontStyle) -> Result<Ink, Diagnostic> {
-    if font.style != FontSlant::Normal || font.decoration != TextDecoration::None {
-        return Err(Diagnostic::refused("a side legend with a font style or decoration is not supported"));
-    }
-    let face = Face { family: font.family.as_ref().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_ref().to_string() };
+    let face = Face { family: font.family.as_ref().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_ref().to_string(), italic: font.style == FontSlant::Italic };
     Ink::of(&face)
 }
 
@@ -1045,6 +1053,13 @@ fn left_reserve(plot: &Plane, base: &LegendStyleBase, book: &FontBook) -> Result
     Ok(if fit.dimension.is_empty() { LEGEND_MIN_RESERVE_PX } else { LEGEND_MIN_RESERVE_PX.max(widest + LEGEND_DIMENSION_AXIS_RESERVE_CHROME_PX) })
 }
 
+/// The columns a top strip would wrap the plot's legend into on a card `width` wide (`legend_wrap_columns`); `None` for one row.
+pub fn top_wrap_columns(plot: &Plane, authored: &AuthoredLegend, width: f64, book: &FontBook) -> Result<Option<usize>, Diagnostic> {
+    let base = &authored.style.base;
+    let labels: Vec<&str> = plot.legends().first().map_or_else(Vec::new, |legend| legend.entries.iter().map(|entry| entry.label.as_str()).collect());
+    wrap_columns(base, &labels, width - left_reserve(plot, base, book)?, book)
+}
+
 /// Whether a top strip names the plot's series: one row fits the card, a faceted chart's one legend over the panels, or a
 /// wrapped strip still leaves the plot the share of its card's height the floor asks (`legend_wrap_fits_height_budget`).
 fn top_strip_stands(plot: &Plane, authored: &AuthoredLegend, card_width: f64, env: &Env) -> Result<bool, Diagnostic> {
@@ -1223,7 +1238,7 @@ pub fn covers_marks(chart_id: &str, plot: &[Node], origin: (f64, f64), size: (f6
 
 /// A card of the tiny width tier folds its legend into the compact top strip (`_series_label_layout_for_width`: `tiny_top_legend`),
 /// whatever the mark but a histogram, whose resolver never reads the width tier.
-fn folds_tiny(plot: &Plane, card_width: f64) -> bool {
+pub(crate) fn folds_tiny(plot: &Plane, card_width: f64) -> bool {
     WidthTier::of(card_width) == WidthTier::Tiny && !plot.layers().iter().any(|layer| layer.mark == Mark::Bins)
 }
 
@@ -1587,9 +1602,9 @@ impl SideLegend {
             vertical: self.vertical,
             numeric_beside,
         };
-        let weight = (self.labels.weight as i64).to_string();
-        let font = (self.labels.family(), self.labels.size, weight.as_str(), "normal");
-        let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
+        let weight = self.labels.written.as_str();
+        let font = (self.labels.family(), self.labels.size, weight, self.labels.slant());
+        let axis = measure::fonts::css_weight_axis(weight).map_err(diag::err_internal)?;
         let family = measure::stand_in_family(self.labels.family());
         legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.painted_advance(text, family, size, axis)).map_err(diag::err_internal)
     }
@@ -1668,6 +1683,10 @@ impl SideLegend {
                 let symbol = match self.glyphs.get(idx).and_then(Option::as_ref) {
                     Some(Glyph::FilledSquare) => {
                         let attrs = Attrs::new().set("fill", fill.as_str()).num("stroke-width", STROKE);
+                        Node::rect(Role::Legend, (x + c - self.size / 2.0, y + c - self.size / 2.0, self.size, self.size), attrs)
+                    }
+                    Some(Glyph::Bordered(border)) => {
+                        let attrs = Attrs::new().set("fill", fill.as_str()).set("stroke", border.as_str()).num("stroke-width", STROKE);
                         Node::rect(Role::Legend, (x + c - self.size / 2.0, y + c - self.size / 2.0, self.size, self.size), attrs)
                     }
                     Some(Glyph::Square) => {
@@ -1862,16 +1881,22 @@ pub struct ShapeLegend {
 /// Whether the plot's points are painted by a color channel rather than one mark color: it has a legend of series, and
 /// that is not just a color-less base named beside its layers.
 fn color_channel(plot: &Plane) -> bool {
-    let layered = plot.series().iter().any(|series| matches!(series.key, SeriesKey::Layer(_)));
-    let split = plot.series().iter().any(|series| matches!(series.key, SeriesKey::Value(_)));
+    let layered = plot.layers().len() > 1;
+    let split = base_split(plot);
     plot.gradient().is_some() || (!plot.legends().is_empty() && (split || !layered))
+}
+
+/// Whether the base mark's own points split into color series: a layer's `color:` splits only its own marks, and the legend's
+/// symbols stay in the base's one fill.
+fn base_split(plot: &Plane) -> bool {
+    plot.layers().first().is_some_and(|base| base.panels.iter().flatten().any(|datum| matches!(plot.series()[datum.series].key, SeriesKey::Value(_))))
 }
 
 /// The series that paints a color-less plot's points: its one series, or the base ahead of its layers' own.
 fn mark_series(plot: &Plane) -> Result<&Series, Diagnostic> {
     match plot.series() {
         [series] => Ok(series),
-        [base, rest @ ..] if rest.iter().all(|series| matches!(series.key, SeriesKey::Layer(_))) => Ok(base),
+        [base, ..] if plot.layers().len() > 1 && matches!(base.key, SeriesKey::Measure(_)) => Ok(base),
         _ => Err(diag::err_internal("a legend with no color channel beside several series")),
     }
 }
@@ -1907,7 +1932,7 @@ impl ShapeLegend {
                 ShapeFill::Mark(dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2))
             }
         };
-        let face = |size: f64| Ink::of(&Face { family: scale.font.clone(), size, weight: FontWeightValue::Number(400.0), color: SHAPE_INK.to_string() });
+        let face = |size: f64| Ink::of(&Face { family: scale.font.clone(), size, weight: FontWeightValue::Number(400.0), color: SHAPE_INK.to_string(), italic: false });
         let (title_ink, labels_ink) = (face(SHAPE_TITLE_SIZE)?, face(SHAPE_LABEL_SIZE)?);
         let advance = |text: &str, ink: &Ink| book.run(text, &ink.font()).map(|run| run.advance).map_err(diag::err_internal);
         let entries: Vec<(VegaSymbol, String)> = scale.domain.iter().enumerate().map(|(index, label)| (scale.symbol(index), label.clone())).collect();
@@ -2181,6 +2206,8 @@ enum Drawn<'a> {
     LegendEdge(&'a SideLegend),
     Size(&'a SizeLegend),
     Shape(&'a ShapeLegend),
+    /// Every legend of the plot as one block, stacked as a layered plot stacks them (`Legends::nodes`).
+    Stack(&'a Legends),
 }
 
 impl LegendPart<'_> {
@@ -2201,6 +2228,7 @@ impl LegendPart<'_> {
             Drawn::LegendEdge(side) => side.clone().with_line_slots(slots, canvas).paint(at, canvas),
             Drawn::Size(size) => size.nodes(at, canvas),
             Drawn::Shape(shape) => shape.nodes(at, canvas),
+            Drawn::Stack(all) => Legends { shape: None, ..(*all).clone() }.with_line_slots(slots, canvas).nodes(at, canvas),
         }
     }
 
@@ -2210,6 +2238,7 @@ impl LegendPart<'_> {
             Drawn::LegendEdge(side) => side.paint(at, canvas),
             Drawn::Size(size) => size.nodes(at, canvas),
             Drawn::Shape(shape) => shape.nodes(at, canvas),
+            Drawn::Stack(all) => Legends { shape: None, ..(*all).clone() }.nodes(at, canvas),
         }
     }
 }
@@ -2271,6 +2300,12 @@ pub fn symbol_limit(authored: &AuthoredLegend) -> Option<usize> {
 }
 
 impl Legends {
+    /// Each layer's color bar laid out beside a panel of `unit`, which a facet's strip measures it against.
+    pub fn layers_beside(mut self, unit: Size, book: &FontBook) -> Result<Self, Diagnostic> {
+        self.layers = self.layers.into_iter().map(|layer| layer.laid_beside(unit, book).and_then(|layer| layer.drawn_beside(unit, book))).collect::<Result<_, _>>()?;
+        Ok(self)
+    }
+
     /// The legends with their line-palette entries drawing the style of each series' slot, `slots` by series.
     pub fn with_line_slots(mut self, slots: &[Vec<usize>], canvas: &str) -> Self {
         self.side = self.side.map(|side| side.with_line_slots(slots, canvas));
@@ -2307,7 +2342,7 @@ impl Legends {
         let folded = (folds_tiny(plot, card.width) && !decided(authored, false).overlay).then_some(LegendEdge::Top);
         let size = SizeLegend::of(plot, authored, book, side.as_ref().map(SideLegend::side).or(folded))?;
         // A hidden key leaves a number color no gradient, but its `Value`-keyed series still paint the points: the shape legend beside it is the hidden-color case.
-        let colored = color_channel(plot) || (hidden(authored) && plot.series().iter().any(|series| matches!(series.key, SeriesKey::Value(_))));
+        let colored = color_channel(plot) || (hidden(authored) && base_split(plot));
         let shape = ShapeLegend::of(plot, authored, book, colored)?;
         // A tiny card folds a number-colored line's legend into the compact top strip as it folds every other (`tiny_top_legend`).
         let top = forced_top(plot, card.width) || (folds_tiny(plot, card.width) && plot.magnitude_colored() && !plot.layer_gradients().is_empty());
@@ -2352,7 +2387,7 @@ impl Legends {
             .map(|(index, gradient)| {
                 let title = Some(gradient.title.as_str()).filter(|_| !hides_title(&authored.style.base, edge, vertical));
                 if let Some(scale) = &gradient.bar {
-                    let key = GradientKey { scale: scale.clone(), ends: None, title: title.map(str::to_string), base: authored.style.base.clone(), plain: true, placement, format: None };
+                    let key = GradientKey { scale: scale.clone(), ends: None, title: title.map(str::to_string), base: authored.style.base.clone(), plain: true, placement, format: gradient.format.clone() };
                     return Ok(LayerLegend::Bar(Gradient { key, id: format!("{id_stem}-{}", first + index), laid: None, drawn: None }));
                 }
                 let flow = entry_flow(&authored.style.base, vertical, || Ok(None))?;
@@ -2636,7 +2671,12 @@ impl Legends {
     pub fn parts(&self) -> Vec<LegendPart<'_>> {
         let side = self.side.iter().map(|side| LegendPart { side: side.side(), size: side.size(), drawn: Drawn::LegendEdge(side) });
         let size = self.size.iter().zip(self.edge).map(|(size, edge)| LegendPart { side: edge, size: (size.width, size.height), drawn: Drawn::Size(size) });
+        // A layer's number legend joins the side and size legends in one block, as production stacks them onto its one legend.
         let shape = self.shape.iter().map(|shape| LegendPart { side: LegendEdge::Right, size: (shape.width, shape.height), drawn: Drawn::Shape(shape) });
+        if let (false, Some(edge)) = (self.layers.is_empty(), self.edge) {
+            let stack = LegendPart { side: edge, size: self.stack_size(), drawn: Drawn::Stack(self) };
+            return std::iter::once(stack).chain(shape).collect();
+        }
         side.chain(size).chain(shape).collect()
     }
 
@@ -2814,7 +2854,7 @@ mod tests {
     }
 
     fn legend(side: LegendEdge, width: f64) -> SideLegend {
-        let ink = Ink::of(&Face { family: "x".into(), size: 11.0, weight: board_model::facet::FontWeightValue::Number(400.0), color: "#000".into() }).unwrap();
+        let ink = Ink::of(&Face { family: "x".into(), size: 11.0, weight: board_model::facet::FontWeightValue::Number(400.0), color: "#000".into(), italic: false }).unwrap();
         let theme = board_model::fixtures::resolved_style("clarity").unwrap();
         SideLegend { size: SQUARE, halo: 0.0, pad: 0.0, backdrop: Backdrop::of(&theme.charts.key.legend.base, false), side, labels: ink, title: None, entries: vec![], clicks: vec![], recedes: vec![], links: vec![], stamps_series: false, vertical: false, view: None, grid: grid(11.0, 6.0, (COLUMN_PADDING, SQUARE), &[], 1, None), width, band: 0.0, stroke: None, order: Vec::new(), note: None, hidden: Vec::new(), swatch: Swatch::DISC, glyphs: Vec::new(), line_styles: Vec::new(), line_canvas: String::new(), ahead_of_plot: false, wrapped: None, full: Vec::new(), placement: Placement { edge: side, align: LegendAlign::Start, overlay: false }, corners: vec![(side, LegendAlign::Start)] }
     }

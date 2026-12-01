@@ -30,6 +30,7 @@ from dbt_charts.core.compile.resolve.style.board import resolve_style_and_contex
 from dbt_charts.core.compile.resolve.style.palette import UnknownColorError
 from dbt_charts.core.diagnostics import WARN_LOW_TEXT_CONTRAST
 from dbt_charts.core.execute.env import ExecEnv
+from dbt_charts.core.render import engine_router
 
 from .._scripted_env import ScriptedBackend, scripted_env
 from ._svg_render import render_board_svg_result
@@ -346,14 +347,16 @@ def test_a_layer_axis_text_in_the_ink_is_the_ink_byte_for_byte() -> None:
     assert NAVY in fills, fills
 
 
-def test_series_header_inks_in_the_ink_are_the_ink_byte_for_byte() -> None:
+@pytest.mark.parametrize("base", ["bar", "line"])
+def test_series_header_inks_in_the_ink_are_the_ink_byte_for_byte(base: str) -> None:
+    before = engine_router.routing_counts()
     svg = _weak_ink_svg(
         {
             "charts": {
                 "color": {"categorical": {"palette": [NAVY, NAVY]}},
             }
         },
-        "    type: bar\n    query: q\n    x: q\n    y: plan\n"
+        f"    type: {base}\n    query: q\n    x: q\n    y: plan\n"
         "    layers:\n      - type: line\n        y: actual\n"
         "    style:\n      legend:\n        visible: false\n"
         "    support_table:\n      - source: plan\n      - source: actual\n",
@@ -362,6 +365,7 @@ def test_series_header_inks_in_the_ink_are_the_ink_byte_for_byte() -> None:
         r'<text [^>]*fill="(#[0-9a-fA-F]{6})"[^>]*>(?:Plan|Actual)<', svg
     )
     assert headers == [NAVY, NAVY]
+    assert engine_router.routing_counts()["engine"] == before["engine"] + 1
 
 
 def test_a_pattern_motif_in_the_ink_is_the_ink_below_the_motif_floor() -> None:

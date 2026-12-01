@@ -11,10 +11,10 @@ parameter through — a caller that forgot to opt in is exactly how a prior
 variables-plumbing gap shipped (two production call sites silently painted
 page 1 regardless of the real page). The scope is opened at each render
 pass's own entry point, mirroring ``interactive_controls`` in
-``controls.py``: ``render_board_svg`` (``boards.py``) opens it around its own
-layout walk, so every caller of ``render_board_svg`` gets it there; the
-sizing pass never calls ``render_board_svg``, so ``renderer.py`` opens a
-separate scope around ``build_resolved_board``.
+``controls.py``: ``legacy_board_svg`` (``boards.py``) opens it around its own
+layout walk, so every caller of ``legacy_board_svg`` gets it there; the
+sizing pass never calls ``legacy_board_svg``, so ``renderer.py`` opens a
+separate scope around ``resolve_prepared_board``.
 """
 
 from __future__ import annotations

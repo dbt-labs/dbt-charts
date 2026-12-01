@@ -402,7 +402,7 @@ mod tests {
     }
 
     fn face(family: &str, size: f64, color: &str) -> Ink {
-        Ink::of(&Face { family: family.into(), size, weight: FontWeightValue::Number(400.0), color: color.into() }).unwrap()
+        Ink::of(&Face { family: family.into(), size, weight: FontWeightValue::Number(400.0), color: color.into(), italic: false }).unwrap()
     }
 
     fn base() -> LegendStyleBase {

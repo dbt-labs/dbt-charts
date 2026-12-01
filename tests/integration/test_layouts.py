@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile, compile_file
 from dbt_charts.core.compile.config import (
@@ -336,6 +338,9 @@ rows:
         assert isinstance(svg_output, str)
         assert "<svg" in svg_output
 
+    @pytest.mark.legacy_render(
+        "reads the widths the Python sizing pass writes onto the compiled layout"
+    )
     def test_reference_example_top_level_cols_remain_visible(
         self, local_project: Callable[..., FilesystemProject]
     ):

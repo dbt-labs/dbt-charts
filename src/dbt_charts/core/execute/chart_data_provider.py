@@ -1,6 +1,6 @@
 """The data seam the post-resolve render path depends on.
 
-``render_board_svg`` and everything below it need only three things from the
+``engine_board_svg``, ``legacy_board_svg`` and everything below them need only three things from the
 execution layer: fetch a query's rows and their declared types, ask when the cache entries backing them
 were written, and ask when this render happened. ``QueryResults`` provides them.
 
@@ -24,10 +24,15 @@ the resolve path, where the value can be baked into ``Resolved*``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
-from dbt_charts.core.execute.cache_backend import CacheRows, ResultRows
+from dbt_charts.core.execute.cache_backend import (
+    CacheRows,
+    ResultRows,
+    TruncationInfo,
+)
 
 if TYPE_CHECKING:
     from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
@@ -101,6 +106,13 @@ class ResolveDataProvider(ChartDataProvider, Protocol):
 
     @property
     def link_schema(self) -> LinkSchema: ...
+
+    def key_of(self, query_name: str) -> str:
+        """The plan key a query name stands for."""
+        ...
+
+    @property
+    def truncations(self) -> Mapping[str, TruncationInfo]: ...
 
     def base_column_formats(self, source: str | None) -> RawTableFormats: ...
 

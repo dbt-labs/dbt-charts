@@ -716,7 +716,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
     let own: Vec<_> = placed.iter().map(|label| swaps(label, false)).collect();
     let follow = own.iter().any(|swap| swap.as_ref().is_some_and(|&(.., across)| across));
     let follows: Vec<_> = placed.iter().zip(&own).map(|(label, own)| own.is_none().then(|| swaps(label, true).filter(|_| follow)).flatten()).collect();
-    for (Placed { site, spot, side, ink, blank, extent, ends, inner_segment }, swap) in placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))) {
+    for (Placed { site, spot, side, ink, blank, extent: _, ends, inner_segment }, swap) in placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))) {
         let authored = site.patch.and_then(|patch| patch.label_color.as_deref()).or(labels.color.as_deref());
         let painted = LabelFace { family: &family, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
         let mut over_bar = inside_bar(position) && !matches!(side, Some(LabelSide::Out(_)));

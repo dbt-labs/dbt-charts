@@ -1,36 +1,25 @@
-"""Detector: WARN_KPI_ALIGN_OVERFLOW — fires when a KPI authored
-``align: center``/``right`` but its value run was wider than the card, so the
-renderer kept the run left-aligned instead of shifting it off the viewport.
+"""Detector: WARN_KPI_ALIGN_OVERFLOW — fires when an authored `style.align` could not apply because a text run overflowed the card.
 
-Detection rule: ``WarningContext.text_truncations`` contains records with
-``surface == "kpi_align_overflow"``. One ``Diagnostic`` fires per chart.
+The engine measures it where it lays the card out and raises one warning per
+chart; this detector words it.
 """
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics import (
-    WARN_KPI_ALIGN_OVERFLOW,
-    Diagnostic,
-)
-from dbt_charts.core.render.warnings.base import WarningContext
+from dbt_charts.core.diagnostics import WARN_KPI_ALIGN_OVERFLOW, Diagnostic
+from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
 
 def detect(ctx: WarningContext) -> list[Diagnostic]:
     """Return one Diagnostic per chart whose authored align could not apply."""
-    warnings: list[Diagnostic] = []
-    for chart_id, truncations in ctx.text_truncations.items():
-        if not any(t.surface == "kpi_align_overflow" for t in truncations):
-            continue
-        warnings.append(
-            Diagnostic.from_code(
-                WARN_KPI_ALIGN_OVERFLOW,
-                chart=chart_id,
-                field=None,
-                path=f"charts.{chart_id}.style.align",
-                message=WARN_KPI_ALIGN_OVERFLOW.message_template.format(
-                    chart_id=chart_id,
-                ),
-                fix=WARN_KPI_ALIGN_OVERFLOW.fix_template,
-            )
+    return [
+        Diagnostic.from_code(
+            WARN_KPI_ALIGN_OVERFLOW,
+            chart=chart_id,
+            field=None,
+            path=f"charts.{chart_id}.style.align",
+            message=WARN_KPI_ALIGN_OVERFLOW.message_template.format(**params),
+            fix=WARN_KPI_ALIGN_OVERFLOW.fix_template,
         )
-    return warnings
+        for chart_id, params in engine_warnings(ctx, WARN_KPI_ALIGN_OVERFLOW)
+    ]

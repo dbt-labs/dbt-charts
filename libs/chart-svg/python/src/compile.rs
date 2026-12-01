@@ -7,9 +7,12 @@ use crate::sql::PySqlAnalysis;
 use board_model::board::HtmlPolicy;
 use board_model::cache::{CacheLayer, CacheTtl};
 use board_model::sql_analysis::{Refused, SqlAnalysis};
+use diagnostic::ModelPath;
+use normalize::locate::SqlPosition;
 use normalize::{HostInputs, ProjectFiles, ReadError, SourceRegistry, SourceZone};
 use project::ProjectPath;
 use pyo3::exceptions::PyValueError;
+use pyo3::types::PyDict;
 use pyo3::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -74,6 +77,12 @@ impl CompiledBoard {
         json_to_py(py, &self.0.structure.wire_diagnostics())
     }
 
+    /// The query lints the board's suppressions held back, in the wire shape of
+    /// [`Self::diagnostics`].
+    fn suppressed_diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_to_py(py, &self.0.structure.wire_suppressed())
+    }
+
     /// The findings only `dct validate` reports (a chart naming part of its channel set, an
     /// unknown color token), in the same wire shape as [`Self::diagnostics`]. Compile accepts
     /// the board; each is an error.
@@ -81,17 +90,57 @@ impl CompiledBoard {
         json_to_py(py, &self.0.structure.wire_validate_only())
     }
 
+    /// Where a finding the host raised after compile sits in the board file: the wire range
+    /// (`file`, `start_line`, `end_line`, `columns`), or `None` when `path` resolves nowhere
+    /// or the board has no project location. `path` is in Python's grammar (a chart's `type:` tag
+    /// at `charts.<id>.<type>` is dropped), a malformed one is a `ValueError`. `query` is the query
+    /// a failure names, which a path naming only its chart yields to. `fields` may carry
+    /// `source_needle` and the SQL position (`sql_line`, `sql_start_col`, `sql_end_col`,
+    /// `sql_line_text`) that narrow a literal block scalar.
+    fn locate<'py>(
+        &self,
+        py: Python<'py>,
+        path: &str,
+        query: Option<&str>,
+        fields: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let path = ModelPath::parse(path)
+            .ok_or_else(|| PyValueError::new_err(format!("Invalid path: {path:?}")))?;
+        if path.0.is_empty() {
+            return Ok(None);
+        }
+        let field = |name: &str| fields.get_item(name);
+        let needle: Option<String> = field("source_needle")?.map(|v| v.extract()).transpose()?;
+        let number = |name: &str| -> PyResult<Option<usize>> { field(name)?.map(|v| v.extract()).transpose() };
+        let line_text: Option<String> = field("sql_line_text")?.map(|v| v.extract()).transpose()?;
+        let sql = match (number("sql_line")?, number("sql_start_col")?, number("sql_end_col")?, &line_text) {
+            (Some(line), Some(start_col), Some(end_col), Some(line_text)) => {
+                Some(SqlPosition { line, start_col, end_col, line_text })
+            }
+            _ => None,
+        };
+        let range = normalize::locate::locate_external(&self.0.structure.source, &path, query, needle.as_deref(), sql.as_ref());
+        range.map(|range| json_to_py(py, &range)).transpose()
+    }
+
     /// What validate's host checks read (queries, column refs, unbound charts, links, suppressed
     /// warnings), as versioned JSON text.
     fn host_facts_json(&self, py: Python<'_>) -> PyResult<String> {
-        let facts = self.0.structure.host_facts().map_err(|d| crate::coded_error(py, &d))?;
+        let facts = self.0.host_facts().map_err(|d| crate::coded_error(py, &d))?;
         Ok(serde_json::to_string(&facts).expect("host facts are plain data"))
+    }
+
+    /// What the board's cascade decides about each chart, `{public chart id: {fact: value}}` as JSON text,
+    /// with no data. One record per chart; a fact a lane needs is a field of `bind::board::ChartFacts`.
+    fn chart_facts_json(&self, py: Python<'_>) -> PyResult<String> {
+        let facts = engine::host::chart_facts(&self.0).map_err(|d| crate::coded_error(py, &d))?;
+        Ok(serde_json::to_string(&facts).expect("chart facts are plain data"))
     }
 
     /// The board document as versioned JSON text: what `describe`, `get_board` and the
     /// playground's compile read (see `normalize::document`).
     fn document_json(&self, py: Python<'_>) -> PyResult<String> {
-        let document = self.0.structure.document().map_err(|d| crate::coded_error(py, &d))?;
+        let document = self.0.document().map_err(|d| crate::coded_error(py, &d))?;
         Ok(serde_json::to_string(&document).expect("the document is plain data"))
     }
 

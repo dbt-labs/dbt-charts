@@ -23,6 +23,10 @@ from dbt_charts.core.render.renderer import render
 
 from ..._run import Run
 
+pytestmark = pytest.mark.legacy_render(
+    reason="asserts the layout the Python sizing pass writes onto the board"
+)
+
 _TALL_TEXT = json.dumps("# Tall card\n\n" + "line\n\n" * 18)
 _MID_TEXT = json.dumps("# Mid card\n\n" + "line\n\n" * 12)
 _CANVAS = re.compile(

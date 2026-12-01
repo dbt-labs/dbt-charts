@@ -278,6 +278,9 @@ def test_one_chart_in_two_rows_gets_each_rows_own_band() -> None:
     assert narrow_gap(svg, last=True) == narrow_gap(second_row_only, last=True)
 
 
+@pytest.mark.legacy_render(
+    reason="spies on the Python sizing pass's title band, which the engine route does not run"
+)
 def test_hidden_cell_does_not_join_the_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -325,6 +328,9 @@ def _unbanded(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.mark.legacy_render(
+    reason="spies on the Python sizing pass's title band, which the engine route does not run"
+)
 def test_hidden_leading_item_in_a_wrapper_does_not_set_the_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

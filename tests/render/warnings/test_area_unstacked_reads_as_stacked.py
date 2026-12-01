@@ -44,9 +44,11 @@ from dbt_charts.core.render.warnings import (
     WarningContext,
     area_unstacked_reads_as_stacked as detector,
 )
-from dbt_charts.core.render.warnings.base import chart_series
+from dbt_charts.core.render.warnings.base import facts_series
+from dbt_charts.core.render.warnings.chart_facts import ChartFacts
 
 from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ...core._chart_facts import drawn_facts_of
 
 
 def _nested_rows(n_series: int, n_x: int = 4) -> list[dict[str, Any]]:
@@ -69,11 +71,16 @@ def _crossing_rows(n_series: int) -> list[dict[str, Any]]:
     ]
 
 
+def _facts(chart: Chart, resolved: Any, rows: list[dict[str, Any]]) -> ChartFacts:
+    """The engine's facts for `resolved`, holding the chart as authored, as the engine exports it."""
+    return drawn_facts_of(resolved, resolved, rows).model_copy(update={"chart": chart})
+
+
 def _ctx(chart: Chart, rows: list[dict[str, Any]]) -> WarningContext:
     resolved = make_test_resolved_chart(chart, rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
-        board_spec=board,
+        board_spec=make_test_resolved_board(charts={}),
+        charts={resolved.id: _facts(chart, resolved, rows)},
         chart_results={resolved.id: rows},
     )
 
@@ -354,10 +361,12 @@ def _measured_threshold() -> float:
     ]
     resolved = make_test_resolved_chart(_area(y="val", color="series"), rows)
     assert isinstance(resolved, ResolvedAreaChart)
-    series = chart_series(resolved)
+    facts = _facts(_area(y="val", color="series"), resolved, rows)
+    series = facts_series(facts)
     assert series is not None
-    values, _ = detector._series_values(resolved, rows, series)
-    span = detector._series_value_span(resolved.style.axis_y, values)
+    assert facts.axis_y is not None
+    values, _ = detector._series_values(facts, rows, series)
+    span = detector._series_value_span(facts.axis_y, values)
     return detector._MIN_DISCERNIBLE_FRACTION * span
 
 
@@ -796,9 +805,9 @@ def test_silent_when_the_chart_has_no_results() -> None:
     """A chart whose query did not run must not fire on an empty count."""
     chart = _area(y="val", color="series")
     resolved = make_test_resolved_chart(chart, _nested_rows(2))
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     ctx = WarningContext(
-        board_spec=board,
+        board_spec=make_test_resolved_board(charts={}),
+        charts={resolved.id: _facts(chart, resolved, _nested_rows(2))},
         chart_results={},
     )
     assert detector.detect(ctx) == []

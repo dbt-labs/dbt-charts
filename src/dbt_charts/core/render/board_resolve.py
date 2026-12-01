@@ -11,7 +11,8 @@ static resolvers (build_resolved_board_static, build_resolved_nested_board_stati
 
 from __future__ import annotations
 
-from types import EllipsisType
+from collections.abc import Mapping
+from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING
 
 from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
@@ -32,7 +33,7 @@ from dbt_charts.core.execute.chart_resolution import resolve_chart_with_runtime_
 from dbt_charts.core.render.board_variables import board_data_provider
 from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
 from dbt_charts.core.render.conditions import item_is_drawn
-from dbt_charts.core.render.engine_cell import note_derived_formats
+from dbt_charts.core.render.engine_cell import note_derived_formats, note_format_errors
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.prose import plan_board_prose
 from dbt_charts.core.render.variables_resolve import linked_variable_options
@@ -292,6 +293,64 @@ def build_resolved_board_static(board: Board) -> ResolvedBoard:
 # ---------------------------------------------------------------------------
 
 
+# No query has derived formats: a caller outside a render, which reads no dbt lineage.
+_NO_DERIVED_FORMATS: Mapping[str, dict[str, str]] = MappingProxyType({})
+
+
+def prepare_board(
+    board: Board,
+    results: ResolveDataProvider,
+    variables: VariableValues,
+    default_view: DefaultView | None = None,
+    derived_formats: Mapping[str, dict[str, str]] = _NO_DERIVED_FORMATS,
+) -> Board:
+    """The compiled board with the data-bound pieces every drawing path reads.
+
+    Cheap and sizing-free: bound channels, the board-wide category-color plan and
+    the derived column formats (``dbt_column_formats``, by plan key). The engine draws
+    from this; the resolved board is built from it only when the engine refuses.
+    """
+    from dbt_charts.core.execute.category_colors import (
+        plan_board_category_colors,
+        with_category_colors,
+    )
+    from dbt_charts.core.execute.chart_resolution import with_bound_channels
+    from dbt_charts.core.execute.column_formats import with_derived_formats
+
+    with (
+        regional_scope(
+            board.regional.format_locale,
+            board.regional.time_locale,
+            board.regional.week_start,
+            board.regional.zone,
+            language=board.regional.resolved_language,
+        ),
+        board_clock(board.clock(results.rendered_at)),
+    ):
+        board = with_bound_channels(board, results, variables)
+        # Board-wide category colors, before anything resolves: a value's swatch is
+        # decided once for the whole board, so every chart must see the same plan.
+        board = with_category_colors(
+            board,
+            plan_board_category_colors(
+                board,
+                results,
+                variables,
+                {
+                    name: linked["options"]
+                    for name, linked in linked_variable_options(
+                        board, results, variables
+                    ).items()
+                },
+                default_view,
+            ),
+        )
+        board = with_derived_formats(board, derived_formats, results)
+        note_derived_formats(derived_formats)
+        note_format_errors(results.column_format_errors)
+        return board
+
+
 def build_resolved_board(
     board: Board,
     results: ResolveDataProvider,
@@ -302,6 +361,29 @@ def build_resolved_board(
     authored_slot_heights: dict[str, float] | EllipsisType = ...,
     hug_board: Board | EllipsisType = ...,
     default_view: DefaultView | None = None,
+    derived_formats: Mapping[str, dict[str, str]] = _NO_DERIVED_FORMATS,
+) -> tuple[ResolvedBoard, RenderCache]:
+    """`prepare_board`, then `resolve_prepared_board`."""
+    return resolve_prepared_board(
+        prepare_board(board, results, variables, default_view, derived_formats),
+        results,
+        variables,
+        render_first,
+        resolve_errors=resolve_errors,
+        authored_slot_heights=authored_slot_heights,
+        hug_board=hug_board,
+    )
+
+
+def resolve_prepared_board(
+    board: Board,
+    results: ResolveDataProvider,
+    variables: VariableValues,
+    render_first: bool = True,
+    *,
+    resolve_errors: dict[str, ChartResolveFailure] | EllipsisType = ...,
+    authored_slot_heights: dict[str, float] | EllipsisType = ...,
+    hug_board: Board | EllipsisType = ...,
 ) -> tuple[ResolvedBoard, RenderCache]:
     with (
         regional_scope(
@@ -322,7 +404,6 @@ def build_resolved_board(
             resolve_errors=resolve_errors,
             authored_slot_heights=authored_slot_heights,
             hug_board=hug_board,
-            default_view=default_view,
         )
 
 
@@ -335,7 +416,6 @@ def _build_resolved_board(
     resolve_errors: dict[str, ChartResolveFailure] | EllipsisType,
     authored_slot_heights: dict[str, float] | EllipsisType,
     hug_board: Board | EllipsisType,
-    default_view: DefaultView | None,
 ) -> tuple[ResolvedBoard, RenderCache]:
     """Build a data-resolved ResolvedBoard using the chart resolver.
 
@@ -364,9 +444,6 @@ def _build_resolved_board(
             an authored ancestor. See
             ``layout_sizing._snapshot_authored_slot_heights``.
         hug_board: See ``calculate_data_aware_layout``.
-        default_view: The board under its variables' defaults, which ranks the
-            category colors (see ``plan_board_category_colors``); None ranks
-            from ``results``.
 
     Returns:
         (ResolvedBoard with data-resolved ResolvedChart members,
@@ -374,34 +451,7 @@ def _build_resolved_board(
          Vega charts rendered during sizing)
     """
     from dbt_charts.core.compile.sizing import board_container_width, get_board_gap
-    from dbt_charts.core.execute.category_colors import (
-        plan_board_category_colors,
-        with_category_colors,
-    )
-    from dbt_charts.core.execute.chart_resolution import with_bound_channels
-    from dbt_charts.core.execute.column_formats import dbt_column_formats
     from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
-
-    board = with_bound_channels(board, results, variables)
-    # Board-wide category colors, before anything resolves: a value's swatch is
-    # decided once for the whole board, so every chart must see the same plan.
-    board = with_category_colors(
-        board,
-        plan_board_category_colors(
-            board,
-            results,
-            variables,
-            {
-                name: linked["options"]
-                for name, linked in linked_variable_options(
-                    board, results, variables
-                ).items()
-            },
-            default_view,
-        ),
-    )
-    board, derived_formats = dbt_column_formats(board, results, variables)
-    note_derived_formats(derived_formats)
 
     # Each layout placement is resolved at its own final width. One authored
     # chart may appear in several slots whose finalized presentation differs.

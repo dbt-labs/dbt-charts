@@ -62,6 +62,9 @@ def test_one_warning_per_column() -> None:
 
 def test_nothing_recorded_yields_nothing() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}), chart_results={}
+        board_spec=make_test_resolved_board(charts={}),
+        chart_results={},
+        geometry_warnings={},
+        bound_diagnostics=[],
     )
     assert table_content_taller_than_wide.detect(ctx) == []

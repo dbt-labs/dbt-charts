@@ -253,7 +253,7 @@ fn series_ink(id: &str, plane: &Plane, symbols: Option<&[ScatterSeriesSymbol]>, 
     }
     let per_series = (0..plane.series().len()).map(symbol_of).collect::<Result<Vec<_>, Diagnostic>>()?;
     let font = &base.label.element.font;
-    let face = Face { family: font.family.as_str().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_str().to_string() };
+    let face = Face { family: font.family.as_str().to_string(), size: font.size, weight: font.weight.clone(), color: font.color.as_str().to_string(), italic: font.style == board_model::style::font::FontSlant::Italic };
     let entries = legend.entries.iter().map(|entry| (entry.series, entry.label.clone())).collect();
     Ok((per_series, Some(FrameKey { entries, face })))
 }

@@ -96,10 +96,14 @@ pub struct FooterDividerStyle {
 // `requires` takes one field.
 #[allow(clippy::duplicated_attributes)]
 #[model(constraint(
-    requires("font.size", when(is_in("font.extends", null)),
+    requires(
+        "font.size",
+        when(is_in("font.extends", null)),
         message = "style.footer.font.size is required (float)"
     ),
-    requires("font.color", when(is_in("font.extends", null)),
+    requires(
+        "font.color",
+        when(is_in("font.extends", null)),
         message = "style.footer.font.color is required (color string)"
     ),
     value_in(brand_weight, 500, 600),
@@ -130,10 +134,14 @@ pub struct FooterStyle {
 // `requires` takes one field.
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(requires("font.size", when(is_in("font.extends", null)),
+    constraint(requires(
+        "font.size",
+        when(is_in("font.extends", null)),
         message = "style.timestamp.font.size is required (float)"
     )),
-    constraint(requires("font.color", when(is_in("font.extends", null)),
+    constraint(requires(
+        "font.color",
+        when(is_in("font.extends", null)),
         message = "style.timestamp.font.color is required (color string)"
     ))
 )]

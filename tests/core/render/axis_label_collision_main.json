@@ -1,0 +1,17 @@
+{
+ "a bar over 80 segments": [],
+ "a line over 80 segments": [],
+ "a scatter over 10 segments": [],
+ "a scatter over 30 segments": [],
+ "a scatter over 80 segments": [
+  {
+   "chart": "c",
+   "field": "segment",
+   "fields": {},
+   "fix": "Widen the chart, reduce the number of x categories (roll up to a coarser time grain, filter the data), or shorten the labels.",
+   "message": "Chart 'c': x field 'segment' has 80 tick labels that overlap even after skipping and tilting labels \u2014 they will render on top of each other.",
+   "path": "charts.c.x"
+  }
+ ],
+ "a scatter over 80 segments on a wide board": []
+}

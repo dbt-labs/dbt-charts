@@ -220,6 +220,8 @@ pub struct Plotted<'a> {
     pub horizontal: bool,
     pub points: &'a [Point],
     pub x: XKind<'a>,
+    /// A text y's categories, each point's `y` being its slot; `None` for a number y.
+    pub y_categories: Option<YCategories<'a>>,
     /// The chart's own and its family's `annotations` style, over the board's.
     pub family: Option<&'a Patch<AnnotationsStyle>>,
     pub scope: &'a Resolved<Style>,
@@ -233,6 +235,14 @@ pub struct Plotted<'a> {
     /// The chart's x axis format, which it prints an x number in; a chart whose x is never a number has none.
     pub x_format: Option<&'a ResolvedFormat>,
     pub formats: Formats<'a>,
+}
+
+/// A text y's categories: every one the column holds, which an anchor names, and this panel's own in slot order (a panel that narrows
+/// to its own categories stands on fewer).
+#[derive(Clone, Copy)]
+pub struct YCategories<'a> {
+    pub known: &'a [String],
+    pub slots: &'a [String],
 }
 
 /// One y column a chart plots: its name and where it is authored (`y`, `layers[i].y`), which the errors list.
@@ -338,10 +348,16 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
         }
         // An annotation with an empty scope draws nothing there and says so, once, with its reasons joined (`resolve_annotations`' gap).
         if !empty.is_empty() {
-            gaps.push(diag::warn_annotation_nothing_drawn(first.chart_id, index, empty.join("; ")));
+            gaps.push(nothing_drawn(first.chart_id, index, empty.join("; ")));
         }
     }
     Ok((baked, gaps))
+}
+
+/// `WARN-ANNOTATION-NOTHING-DRAWN` for annotation `index` of `chart_id`: the one finding the bake, the layout and chart-renderer's payload
+/// feed all raise. Its `path` is the chart, which the host anchors a relayed copy on.
+pub fn nothing_drawn(chart_id: &str, index: usize, reason: impl Into<String>) -> Diagnostic {
+    diag::warn_annotation_nothing_drawn(chart_id, index, reason.into()).with_sink_param("path", serde_json::Value::String(format!("charts.{chart_id}")))
 }
 
 /// `_describe`: where a scope computes, for a gap's reason.
@@ -628,8 +644,10 @@ impl<'a> One<'a> {
     /// `_trend` over the date x of a line: the fit of the scope's points sampled across the points' span, or the authored
     /// range's, with the interval band at the same samples.
     fn fit(&self, trend: &TrendAnnotation, span: &Option<AnnotationAnchor>) -> Result<AnnotationTrend, Reason> {
-        if self.category(Axis::X) {
-            return Err(Reason::from("a trend on a category x; fits need a number or date x".to_string()));
+        for (axis, name) in [(Axis::X, "x"), (Axis::Y, "y")] {
+            if self.category(axis) {
+                return Err(Reason::from(diagnostic::annotation_reason::trend_on_a_category(name)));
+            }
         }
         let (xs, ys): (Vec<f64>, Vec<f64>) = self.points.iter().map(|point| (point.x, point.y)).unzip();
         let mut distinct = xs.clone();
@@ -741,6 +759,10 @@ impl<'a> One<'a> {
             }
             placed.push(at);
             let y = AnnotationScalar::Number(point.y);
+            let y_anchor = match self.plotted.y_categories {
+                Some(categories) => AnnotationAnchor::Category { value: categories.slots[point.y as usize].clone() },
+                None => AnnotationAnchor::Value { value: y.clone() },
+            };
             // `_cell_anchor`: the row's own x, a category's slot, a date's ISO text or a number.
             let x = match self.plotted.x {
                 XKind::Time => AnnotationAnchor::Value { value: AnnotationScalar::Date(point.cell.clone()) },
@@ -748,33 +770,39 @@ impl<'a> One<'a> {
                 XKind::Category(_) => AnnotationAnchor::Category { value: point.cell.clone() },
             };
             let value = if axis == Axis::X { single_value(&Some(x.clone()), &None) } else { Some(y.clone()) };
-            placements.push(Placement { x: Some(x), y: Some(AnnotationAnchor::Value { value: y }), trend: None, value, on_y: axis == Axis::Y });
+            placements.push(Placement { x: Some(x), y: Some(y_anchor), trend: None, value, on_y: axis == Axis::Y });
         }
         Ok(placements)
     }
 
-    /// `_is_category`: only a text x is one.
+    /// `_is_category`: a text x or a text y.
     fn category(&self, axis: Axis) -> bool {
-        axis == Axis::X && matches!(self.plotted.x, XKind::Category(_))
+        match axis {
+            Axis::X => matches!(self.plotted.x, XKind::Category(_)),
+            Axis::Y => self.plotted.y_categories.is_some(),
+        }
     }
 
-    /// `_AnchorResolver.category`: a slot named by one of the column's own categories.
-    fn category_anchor(&self, scalar: &AnchorScalar) -> Result<AnnotationAnchor, Reason> {
-        let XKind::Category(categories) = self.plotted.x else { return Err(internal("a category anchor reads a text x")) };
+    /// `_AnchorResolver.category`: a slot named by one of the `axis` column's own categories.
+    fn category_anchor(&self, axis: Axis, scalar: &AnchorScalar) -> Result<AnnotationAnchor, Reason> {
+        let (categories, name) = match (axis, self.plotted.x, self.plotted.y_categories) {
+            (Axis::X, XKind::Category(categories), _) => (categories, "x"),
+            (Axis::Y, _, Some(categories)) => (categories.known, "y"),
+            _ => return Err(internal("a category anchor reads a text x")),
+        };
         match scalar {
-            AnchorScalar::Text(text) if text.contains("{{") || text.contains("{%") => literal_value(Axis::X, scalar, XKind::Time).map(|_| unreachable!("a template is rejected")),
+            AnchorScalar::Text(text) if text.contains("{{") || text.contains("{%") => literal_value(axis, scalar, XKind::Time).map(|_| unreachable!("a template is rejected")),
             AnchorScalar::Text(text) if categories.contains(text) => Ok(AnnotationAnchor::Category { value: text.clone() }),
-            AnchorScalar::Aggregate(_) | AnchorScalar::Clock(_) => Err(Reason::from(format!("{} on a category x", computed_name(scalar)?))),
-            other => Err(Reason::from(format!(
-                "{} is not a category of the x column; categories: {}",
-                match other {
+            AnchorScalar::Aggregate(_) | AnchorScalar::Clock(_) => Err(Reason::from(diagnostic::annotation_reason::computed_on_a_category(&computed_name(scalar)?, name))),
+            other => {
+                let shown = match other {
                     AnchorScalar::Number(number) => float_or_int(*number),
                     AnchorScalar::Text(text) => py_str_repr(text),
                     AnchorScalar::Date(text) => date_repr(text)?,
                     AnchorScalar::Aggregate(_) | AnchorScalar::Clock(_) => unreachable!("computed anchors are named above"),
-                },
-                categories.join(", ")
-            ))),
+                };
+                Err(Reason::from(diagnostic::annotation_reason::not_a_category(name, &shown, categories)))
+            }
         }
     }
 
@@ -783,7 +811,7 @@ impl<'a> One<'a> {
         Ok(match anchor {
             None => None,
             Some(Anchor::Range(range)) => Some(self.range(axis, bound_of(&range.from), bound_of(&range.to))?),
-            Some(Anchor::Scalar(scalar)) if self.category(axis) => Some(self.category_anchor(scalar)?),
+            Some(Anchor::Scalar(scalar)) if self.category(axis) => Some(self.category_anchor(axis, scalar)?),
             Some(Anchor::Scalar(scalar)) => Some(AnnotationAnchor::Value { value: self.value(axis, scalar)? }),
         })
     }
@@ -794,7 +822,7 @@ impl<'a> One<'a> {
             None => Ok(None),
             Some(Anchor::Range(range)) => Ok(Some(self.range(axis, bound_of(&range.from), bound_of(&range.to))?)),
             Some(Anchor::Scalar(period @ AnchorScalar::Clock(clock))) if clock.r#fn == Some(ClockFn::Current) => Ok(Some(self.range(axis, Some(period), Some(period))?)),
-            Some(Anchor::Scalar(scalar)) if self.category(axis) => Ok(Some(self.category_anchor(scalar)?)),
+            Some(Anchor::Scalar(scalar)) if self.category(axis) => Ok(Some(self.category_anchor(axis, scalar)?)),
             Some(Anchor::Scalar(_)) => Err(Reason::from(format!(
                 "a band on {} takes a range (from, to){}",
                 axis.name(),

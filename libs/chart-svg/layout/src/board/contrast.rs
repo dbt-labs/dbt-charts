@@ -73,7 +73,11 @@ fn check_text_contrast(element: &str, key: &str, ink: &str, background: &str, (s
     }
     let warning = diag::warn_low_text_contrast(element, ink_hex, background, ratio, floor, if large { "large" } else { "normal" }, key);
     let fix = format!("Set {key} to a color with more contrast against {background}.");
-    Ok(Some(warning.with_fix(fix).with_sink_param("path", path.map_or(Value::Null, Value::from))))
+    let warning = warning.with_fix(fix);
+    Ok(Some(match path {
+        Some(path) => warning.at_path(diagnostic::ModelPath(path.split('.').map(String::from).collect())),
+        None => warning,
+    }))
 }
 
 /// `check_ink_contrast`: the warning for a scope's `style.roles.ink` on the canvas it draws in. The ink has no one font

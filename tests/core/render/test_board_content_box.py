@@ -236,7 +236,7 @@ class TestBoardStackingArithmeticInvariants:
     def test_root_adding_text_after_title_is_shorter_than_text_standalone(
         self, local_project: Callable[..., Project]
     ):
-        """0-gap invariant on the root render path (render_board_svg).
+        """0-gap invariant on the root render path (`engine_board_svg`).
 
         On the root path, standalone text adds text_h + gap (gap_before_layout is
         introduced). Adding text after title adds only text_h (gap_before_layout was

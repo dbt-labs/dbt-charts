@@ -44,7 +44,7 @@ def _board(columns_yaml: str, rows: list[dict[str, Any]]) -> str:
 
 def _warnings(yaml_text: str) -> list[str]:
     result = compile_board(yaml_text)
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     executor = Run(
         result.board,
         env=build_exec_env(FilesystemProject(Path.cwd())),

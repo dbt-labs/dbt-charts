@@ -981,10 +981,6 @@ pub(crate) fn line_layer_marks(
             }
         }
     }
-    if let Some((lo, hi)) = cut_pair.filter(|_| outside.contains(&true)) {
-        let (data_min, data_max) = valued.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-        diagnostic::warn(diagnostic::diag::warn_layer_data_outside_domain(crowd.chart_id, l.y.as_str(), data_min, data_max, lo, hi));
-    }
     let line_color = l.line_mark.stroke.color.as_deref().unwrap_or(series_color);
     let join = l.line_mark.stroke.join.as_deref().unwrap_or("miter");
     let curve = match curve_named(l.curve_name(), "layer")? {
@@ -1286,9 +1282,9 @@ fn layer_label_marks<'a>(
 ) -> Vec<LayerLabelMark> {
     captions
         .map(|((&(px, py), (caption, aria)), href)| {
-            let x = match (caption.spot.edge, step_band) {
-                (Some(frac), Some(sb)) if !horizontal => px - sb.bandwidth / 2.0 + sb.bandwidth * frac,
-                _ => px,
+            let x = match step_band {
+                Some(sb) => ::layout::plot::layer_labels::edged_x(px, sb.bandwidth, caption.spot.edge, horizontal),
+                None => px,
             };
             LayerLabelMark { x, y: py, caption, aria, href }
         })

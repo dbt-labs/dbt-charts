@@ -1,8 +1,8 @@
 //! `style/theme/layout.py`: layout containers (rows, cols, grid, tabs, details).
 
 use crate::primitives::BorderStyle;
-use crate::style::font::FontStyle;
 use crate::string_enum;
+use crate::style::font::FontStyle;
 use model_derive::Model;
 
 string_enum!(

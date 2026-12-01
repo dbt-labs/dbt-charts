@@ -1,16 +1,16 @@
 //! `style/theme/point_map.py`: the point map chart family.
 
-use crate::style::chart_base::GeoChartStyle;
 use crate::chart::conditional_formatting::Predicate;
-use crate::style::bar::misplaced_defaults;
-use crate::style::marks::{RingedPointMarkStyle, RingedPointMarkStyleConditional};
+use crate::primitives::PatternStyle;
 use crate::primitives::SizeScaleStyle;
+use crate::string_enum;
+use crate::style::bar::misplaced_defaults;
+use crate::style::chart_base::GeoChartStyle;
+use crate::style::marks::{RingedPointMarkStyle, RingedPointMarkStyleConditional};
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use model_core::{Authored, Tri};
 use model_derive::Model;
-use crate::primitives::PatternStyle;
-use crate::string_enum;
 
 string_enum!(
     /// How a point map draws its size key.
@@ -37,10 +37,30 @@ pub struct PointMapChartMarksStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     ))
 )]
@@ -84,7 +104,10 @@ impl PointMapChartStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()

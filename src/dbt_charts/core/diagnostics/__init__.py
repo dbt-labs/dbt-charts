@@ -233,7 +233,6 @@ from dbt_charts.core.diagnostics.codes_render import (
     WARN_SERIES_LABEL_TRUNCATED,
     WARN_SERIES_LABELS_REPEAT_WORD,
     WARN_SPARK_LABEL_TRUNCATED,
-    WARN_STATIC_PAGINATION_CAPPED,
     WARN_SUPPORT_TABLE_CELL_OVERFLOW,
     WARN_TABLE_ALIGN_NO_VISIBLE_EFFECT,
     WARN_TABLE_COLUMNS_OVERFLOW,
@@ -273,7 +272,6 @@ from dbt_charts.core.diagnostics.diagnostic import (
     build_diagnostic,
     display_message,
 )
-from dbt_charts.core.diagnostics.from_query_diagnostic import from_query_diagnostic
 from dbt_charts.core.diagnostics.registry import (
     REGISTRY,
     DiagnosticCode,
@@ -524,7 +522,6 @@ __all__ = [
     "WARN_SCATTER_STACKED_IN_COLUMNS",
     "WARN_SERIES_LABEL_TRUNCATED",
     "WARN_SERIES_LABELS_REPEAT_WORD",
-    "WARN_STATIC_PAGINATION_CAPPED",
     "WARN_TABLE_ALIGN_NO_VISIBLE_EFFECT",
     "WARN_TABLE_COLUMNS_OVERFLOW",
     "WARN_TABLE_CONTENT_TALLER_THAN_WIDE",
@@ -545,5 +542,4 @@ __all__ = [
     "ERR_INVALID_DEFAULT_THEME",
     "ERR_STARTUP_FAILED",
     # Query diagnostic adapter
-    "from_query_diagnostic",
 ]

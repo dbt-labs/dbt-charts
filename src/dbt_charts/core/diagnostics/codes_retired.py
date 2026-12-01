@@ -17,6 +17,9 @@ RETIRED_WARNING_CODES: frozenset[str] = frozenset(
         "WARN-PIE-TOO-MANY-SEGMENTS",
         "WARN-REDUNDANT-AUTHORED-DEFAULT",
         "WARN-REDUNDANT-AUTHORED-LABEL",
+        # A static export never drops its cap note (the pager shows the true page count), so it could not fire; the text
+        # format's page counts are the engine's finished line now.
+        "WARN-STATIC-PAGINATION-CAPPED",
         "WARN-TABLE-CRAMPED",
     }
 )

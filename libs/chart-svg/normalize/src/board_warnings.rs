@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 type NestedBoard = <board_model::board::layout::NestedBoard as model_core::Leaf>::Whole;
 
-fn text_of<T: AsRef<str>>(slot: &Tri<T>) -> Option<&str> {
+pub(crate) fn text_of<T: AsRef<str>>(slot: &Tri<T>) -> Option<&str> {
     match slot {
         Tri::Value(t) => Some(t.as_ref()).filter(|t| !t.is_empty()),
         _ => None,
@@ -72,7 +72,7 @@ fn dotted(path: &str) -> ModelPath {
 pub(crate) fn authored(root: Option<&LayoutAuthored>, at: &ItemId) -> Result<ModelPath, Diagnostic> {
     let mut segments =
         board_model::board::layout::authored_path_parsed(root, at).map_err(diag::err_internal)?;
-    if let Some(i) = segments
+    while let Some(i) = segments
         .windows(4)
         .position(|w| matches!(w, [grid, items, _, item] if grid == "grid" && items == "items" && item == "item"))
     {
@@ -235,7 +235,7 @@ pub fn fragmenting_body(body: &BoardBodyAuthored) -> bool {
 
 /// The items a layout places with the position each has in the board index, as
 /// [`crate::index::LayoutFacts`] numbers them.
-fn placed<'a>(layout: &'a LayoutAuthored, at: &ItemId) -> Vec<(ItemId, &'a LayoutItemAuthored)> {
+pub(crate) fn placed<'a>(layout: &'a LayoutAuthored, at: &ItemId) -> Vec<(ItemId, &'a LayoutItemAuthored)> {
     match layout {
         LayoutAuthored::Rows(items) => items
             .iter()
@@ -370,7 +370,9 @@ impl Leaves {
     fn models<'a>(&'a self, scope: &'static str) -> impl Iterator<Item = (&'a str, &'a Value)> {
         self.0.iter().filter_map(move |(p, v)| {
             let name = p.strip_prefix(scope)?;
-            (!name.contains('.') && v.is_object()).then_some((name, v))
+            // A chart written in place is keyed by its position (`@rows[0].rows[1]`), so only a
+            // query's name rules a dotted key out as one of its fields; callers resolve a chart's.
+            (v.is_object() && (scope == "charts." || !name.contains('.'))).then_some((name, v))
         })
     }
 }
@@ -409,6 +411,7 @@ const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-PIE-TOO-MANY-SEGMENTS",
     "WARN-REDUNDANT-AUTHORED-DEFAULT",
     "WARN-REDUNDANT-AUTHORED-LABEL",
+    "WARN-STATIC-PAGINATION-CAPPED",
     "WARN-TABLE-CRAMPED",
 ];
 
@@ -425,12 +428,14 @@ pub fn retired_ignore_codes(
                 "charts." => public_name(public, name)?,
                 _ => name,
             };
-            Some((format!("{scope}{name}.{key}"), model.get(key)?))
+            // Only a chart's own list is one its `warnings_ignore` can silence.
+            let chart = (scope == "charts.").then(|| name.to_string());
+            Some((format!("{scope}{name}.{key}"), model.get(key)?, chart))
         })
     };
     named("charts.", "warnings_ignore")
         .chain(named("queries.", "ignore"))
-        .flat_map(|(source, codes)| {
+        .flat_map(|(source, codes, chart)| {
             let codes: BTreeSet<&str> = codes
                 .as_array()
                 .into_iter()
@@ -441,7 +446,12 @@ pub fn retired_ignore_codes(
                 .iter()
                 .filter(|c| codes.contains(*c))
                 .map(|code| {
-                    diag::warn_retired_ignore_code(source.clone(), *code).at_path(dotted(&source))
+                    let found = diag::warn_retired_ignore_code(source.clone(), *code);
+                    match &chart {
+                        Some(id) => found.with_sink_param("chart_id", id.as_str().into()),
+                        None => found,
+                    }
+                    .at_path(dotted(&source))
                 })
                 .collect::<Vec<_>>()
         })
@@ -450,7 +460,7 @@ pub fn retired_ignore_codes(
 
 /// The id a user sees for the chart the merged root holds under `key`: its name, or for a chart
 /// written in place the id hoisting slugged from its title.
-fn public_name<'a>(public: &'a BTreeMap<ChartId, String>, key: &'a str) -> Option<&'a str> {
+pub(crate) fn public_name<'a>(public: &'a BTreeMap<ChartId, String>, key: &'a str) -> Option<&'a str> {
     public
         .iter()
         .find(|(id, _)| id.as_str() == key)

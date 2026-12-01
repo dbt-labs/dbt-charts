@@ -11,6 +11,7 @@
     clippy::indexing_slicing
 )]
 
+mod authoring_warnings;
 mod board_files;
 mod board_warnings;
 mod canvas;

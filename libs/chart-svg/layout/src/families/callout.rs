@@ -274,14 +274,14 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
         Some(text) => {
             let renderer = markdown_renderer(book, style, &style.title, link)?;
             let block = markdown_block(&renderer, text, content_width, &mut scope.borrow_mut())?;
-            Some(capped(block, &style.title.face, MAX_TITLE_LINES, card.id, "title", text, &mut diagnostics))
+            Some(capped(block, &style.title.face, MAX_TITLE_LINES, card.id, "title", card.callout.title.as_deref().unwrap_or(text), &mut diagnostics))
         }
         None => None,
     };
     let message_text = resolved_text(&card.callout.message, card.images, card.id)?;
     let renderer = markdown_renderer(book, style, &style.message, link)?;
     let block = markdown_block(&renderer, &message_text, content_width, &mut scope.borrow_mut())?;
-    let message = capped(block, &style.message.face, MAX_MESSAGE_LINES, card.id, "message", &message_text, &mut diagnostics);
+    let message = capped(block, &style.message.face, MAX_MESSAGE_LINES, card.id, "message", &card.callout.message, &mut diagnostics);
     let natural_height = content_height(pad, title.as_ref().map(|(_, height)| *height), style.section_gap, message.1).max(MIN_HEIGHT);
     Ok(Plan { width: w, content_width, title, message, natural_height, title_text, message_text, diagnostics })
 }

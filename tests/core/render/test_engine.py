@@ -11,7 +11,6 @@ import datetime
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections import Counter
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -45,26 +44,7 @@ from dbt_charts.core.constants.layout import SUPPORT_TABLE_COLUMN_BLOCK_SHARE_WA
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.render.board_variables import variable_options
-from dbt_charts.core.render.chart.annotation_nothing_drawn import (
-    collect_annotation_nothing_drawn,
-)
-from dbt_charts.core.render.chart.axis_label_collision import (
-    AxisLabelCollision,
-    collect_axis_label_collisions,
-)
-from dbt_charts.core.render.chart.endpoint_label_overflow import (
-    EndpointLabelGapOverflow,
-    collect_endpoint_label_gap_overflows,
-)
 from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-from dbt_charts.core.render.chart.plot_width_floor_record import (
-    PlotWidthShareWarning,
-    collect_plot_width_share_warnings,
-)
-from dbt_charts.core.render.chart.series_label_truncation import (
-    SeriesLabelTruncation,
-    collect_series_label_truncations,
-)
 from dbt_charts.core.render.chart.table_overflow import (
     TableOverflow,
     collect_table_overflows,
@@ -73,18 +53,7 @@ from dbt_charts.core.render.chart.table_page_squeeze import (
     TablePageSqueeze,
     collect_table_page_squeezes,
 )
-from dbt_charts.core.render.chart.table_static_pagination import (
-    StaticPagination,
-    collect_static_paginations,
-)
-from dbt_charts.core.render.chart.text_truncation import (
-    TextTruncation,
-    collect_text_truncations,
-)
-from dbt_charts.core.render.chart.x_domain_paint_order import (
-    XDomainPaintOrder,
-    collect_x_domain_paint_orders,
-)
+from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
 from dbt_charts.core.render.engine import (
     build_chart_layout,
     build_chart_payload,
@@ -110,20 +79,18 @@ def _resolved(chart_def: dict[str, Any], data: list[dict[str, Any]]) -> Resolved
 
 @dataclass
 class Sinks:
-    truncations: dict[str, list[TextTruncation]]
     overflows: dict[str, TableOverflow]
     squeezes: dict[str, TablePageSqueeze]
-    paginations: dict[str, StaticPagination]
+    text_lines: dict[str, list[str]]
 
 
 @contextmanager
 def _sinks() -> Generator[Sinks]:
     with ExitStack() as stack:
         yield Sinks(
-            stack.enter_context(collect_text_truncations()),
             stack.enter_context(collect_table_overflows()),
             stack.enter_context(collect_table_page_squeezes()),
-            stack.enter_context(collect_static_paginations()),
+            stack.enter_context(collect_table_text_lines()),
         )
 
 
@@ -675,81 +642,71 @@ def test_engine_refusal_raises_instead_of_falling_back() -> None:
     }
 
 
-def test_kpi_label_truncation_lands_in_the_text_sink() -> None:
+def test_kpi_label_truncation_lands_in_the_geometry_sink() -> None:
     label = "A Very Long KPI Label That Cannot Possibly Fit"
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native({**_KPI, "label": label}, _REVENUE, width=120.0)
-    assert sinks.truncations["c1"] == [
-        TextTruncation(surface="kpi_label", authored_field="label", authored_text=label)
+    assert found["c1"]["WARN-KPI-LABEL-TRUNCATED"] == [
+        {"chart_id": "c1", "authored_text": label}
     ]
 
 
-def test_kpi_inline_fallback_lands_in_the_text_sink() -> None:
+def test_kpi_inline_fallback_lands_in_the_geometry_sink() -> None:
     chart = {
         **_KPI,
         "label": "Revenue this quarter",
         "style": {"variant": "inline"},
     }
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(chart, _REVENUE, width=120.0)
-    assert (
-        TextTruncation(
-            surface="kpi_inline_fallback",
-            authored_field="style.variant",
-            authored_text="inline",
-        )
-        in sinks.truncations["c1"]
-    )
-
-
-def test_kpi_align_overflow_lands_in_the_text_sink() -> None:
-    chart = {**_KPI, "style": {"align": "right"}}
-    rows = [{"revenue": 123_456_789_012_345}]
-    with _sinks() as sinks:
-        _native(chart, rows, width=40.0)
-    assert [(t.surface, t.authored_field) for t in sinks.truncations["c1"]] == [
-        ("kpi_align_overflow", "style.align")
+    assert found["c1"]["WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED"] == [
+        {"chart_id": "c1", "authored_text": "inline"}
     ]
 
 
-def test_kpi_support_truncation_lands_in_the_text_sink() -> None:
+def test_kpi_align_overflow_lands_in_the_geometry_sink() -> None:
+    chart = {**_KPI, "style": {"align": "right"}}
+    rows = [{"revenue": 123_456_789_012_345}]
+    with collect_geometry_warnings() as found:
+        _native(chart, rows, width=40.0)
+    assert found["c1"]["WARN-KPI-ALIGN-OVERFLOW"] == [{"chart_id": "c1"}]
+
+
+def test_kpi_support_truncation_lands_in_the_geometry_sink() -> None:
     chart = {
         **_KPI,
         "support": {"value": "revenue", "label": "an explainer far too long to fit"},
     }
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(chart, _REVENUE, width=120.0)
-    assert (
-        TextTruncation(
-            surface="kpi_support",
-            authored_field="support.label",
-            authored_text="an explainer far too long to fit",
-        )
-        in sinks.truncations["c1"]
-    )
+    assert found["c1"]["WARN-KPI-SUPPORT-TRUNCATED"] == [
+        {"chart_id": "c1", "authored_text": "an explainer far too long to fit"}
+    ]
 
 
-def test_spark_label_truncation_records_one_entry_per_label() -> None:
+def test_spark_label_truncation_lands_in_the_geometry_sink_with_its_count() -> None:
     rows = [
         {"category": "A label long enough to be cut off", "revenue": 100},
         {"category": "Another label long enough to be cut", "revenue": 50},
     ]
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(
             {"type": "spark_bar", "query": "q", "x": "revenue", "y": "category"},
             rows,
             width=160.0,
         )
-    assert [(t.surface, t.authored_field) for t in sinks.truncations["c1"]] == [
-        ("spark_label", "y")
-    ] * 2
+    assert found["c1"]["WARN-SPARK-LABEL-TRUNCATED"] == [
+        {"chart_id": "c1", "truncation_count": 2}
+    ]
 
 
 # These tables probe the squeeze a slot imposes, which only `fit` applies.
 _FIT = {"column_layout": {"overflow": "fit"}}
 
 
-def test_table_text_truncation_records_the_engine_count_per_column() -> None:
+def test_table_text_truncation_lands_in_the_geometry_sink_with_the_engine_count_per_column() -> (
+    None
+):
     table = {
         "type": "table",
         "query": "q",
@@ -767,7 +724,7 @@ def test_table_text_truncation_records_the_engine_count_per_column() -> None:
         is_placeholder=False,
     )
     result = rows_result([_WIDE_ROW])
-    _, raw, _ = _engine.render_chart(
+    _, raw, *_ = _engine.render_chart(
         result.engine_rows,
         {chart.query_name: result.engine_rows},
         json.dumps(layout),
@@ -778,20 +735,20 @@ def test_table_text_truncation_records_the_engine_count_per_column() -> None:
         if w["code"] == "WARN-TABLE-TEXT-TRUNCATED"
     }
     assert counts
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(table, [_WIDE_ROW], width=200.0, height=0.0)
-    assert Counter(
-        t.authored_field for t in sinks.truncations["c1"] if t.surface == "table_cell"
-    ) == Counter(counts)
+    assert {
+        p["authored_field"]: p["truncation_count"]
+        for p in found["c1"]["WARN-TABLE-TEXT-TRUNCATED"]
+    } == counts
 
 
-def test_callout_truncation_lands_in_the_text_sink() -> None:
+def test_callout_truncation_lands_in_the_geometry_sink() -> None:
     callout = {"type": "callout", "message": "word " * 200}
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(callout, [], width=120.0, height=40.0)
-    assert [(t.surface, t.authored_field) for t in sinks.truncations["c1"]] == [
-        ("callout_text", "message")
-    ]
+    [params] = found["c1"]["WARN-CALLOUT-TEXT-TRUNCATED"]
+    assert params["authored_field"] == "message"
 
 
 def test_callout_truncation_reports_the_text_as_authored_not_as_resolved() -> None:
@@ -800,7 +757,7 @@ def test_callout_truncation_reports_the_text_as_authored_not_as_resolved() -> No
         {"type": "callout", "message": "![m](shot.svg) " + "word " * 200}, []
     ).model_copy(update={"base_dir": "charts"})
     project = InMemoryProject(Path("/proj"), {"charts/shot.svg": svg})
-    with image_scope(project), _sinks() as sinks:
+    with image_scope(project), collect_geometry_warnings() as found:
         render_native(
             callout,
             rows_result([]),
@@ -809,28 +766,28 @@ def test_callout_truncation_reports_the_text_as_authored_not_as_resolved() -> No
             padding=None,
             board_style=_BOARD_RS,
         )
-    [truncation] = sinks.truncations["c1"]
-    assert truncation.authored_text == callout.message
+    [params] = found["c1"]["WARN-CALLOUT-TEXT-TRUNCATED"]
+    assert params["authored_text"] == callout.message
 
 
 _WIDE_ROW = {f"column_number_{i}": "A fairly long cell value" for i in range(10)}
 _SQUEEZE_ROWS = [{"service": f"svc_{i}", "cost": i * 100} for i in range(1, 5)]
 
 
-def test_table_page_squeeze_lands_in_its_sink() -> None:
+def test_table_page_squeeze_lands_in_the_geometry_sink() -> None:
     table = {
         "type": "table",
         "query": "q",
         "style": {"pagination": {"enabled": True, "mode": "pages"}},
     }
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(table, _SQUEEZE_ROWS, width=600.0, height=100.0)
-    assert sinks.squeezes == {
-        "c1": TablePageSqueeze(drawn_rows=1, page_rows=4, total_rows=4)
-    }
+    assert found["c1"]["WARN-TABLE-PAGE-SQUEEZED"] == [
+        {"chart_id": "c1", "drawn_rows": 1, "page_rows": 4, "total_rows": 4}
+    ]
 
 
-def test_table_columns_overflow_lands_in_its_sink() -> None:
+def test_table_columns_overflow_lands_in_the_geometry_sink() -> None:
     table = {
         "type": "table",
         "query": "q",
@@ -840,11 +797,11 @@ def test_table_columns_overflow_lands_in_its_sink() -> None:
         },
     }
     row = {"org_id": "act_2zGAXPCi8w3MckVTMpVT3OSQ3Ni", "table_name": "weekly"}
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(table, [row], width=400.0, height=0.0)
-    overflow = sinks.overflows["c1"]
-    assert overflow.available_width == 400.0
-    assert overflow.required_width > 400.0
+    [overflow] = found["c1"]["WARN-TABLE-COLUMNS-OVERFLOW"]
+    assert overflow["available_width"] == 400.0
+    assert overflow["needed_width"] > 400.0
 
 
 def test_table_overflow_names_the_header_word_that_forced_it() -> None:
@@ -856,12 +813,13 @@ def test_table_overflow_names_the_header_word_that_forced_it() -> None:
         }
         for i in range(4)
     ]
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native(table, rows, width=130.0, height=0.0)
-    cause = sinks.overflows["c1"].cause
+    [overflow] = found["c1"]["WARN-TABLE-COLUMNS-OVERFLOW"]
+    cause = overflow["cause"]
     assert cause is not None
-    assert cause.column == "Incomprehensibilities"
-    assert cause.header_word == "Incomprehensibilities"
+    assert cause["column"] == "Incomprehensibilities"
+    assert cause["header_word"] == "Incomprehensibilities"
 
 
 def test_table_header_extra_wrap_lands_in_the_geometry_sink() -> None:
@@ -890,20 +848,16 @@ _CAPPED_ROWS = [{"name": f"row_{i}"} for i in range(125)]
 
 
 @pytest.mark.parametrize("height", [190.0, 0.0])
-def test_static_pagination_is_recorded_with_no_cap_note_in_any_slot(
+def test_static_pagination_line_is_recorded_with_no_cap_note_in_any_slot(
     height: float,
 ) -> None:
     with _sinks() as sinks:
         svg, _ = _native(_CAPPED_TABLE, _CAPPED_ROWS, width=400.0, height=height)
     assert "Showing pages" not in svg
-    assert sinks.paginations == {
-        "c1": StaticPagination(
-            page_rows=5,
-            total_rows=125,
-            rendered_pages=20,
-            total_pages=25,
-            cap_note_dropped=False,
-        )
+    assert sinks.text_lines == {
+        "c1": [
+            "125 rows, 5 a page, 25 pages; the static file carries the first 20 pages"
+        ]
     }
 
 
@@ -911,17 +865,17 @@ _MONTHS = [{"month": m, "revenue": i * 10} for i, m in enumerate(["Jan", "Feb"],
 
 
 @pytest.mark.parametrize("chart_type", ["bar", "line", "area", "scatter", "heatmap"])
-def test_cartesian_chart_title_truncation_lands_in_the_text_sink(
+def test_cartesian_chart_title_truncation_lands_in_the_geometry_sink(
     chart_type: str,
 ) -> None:
     title = "Quarterly Revenue Growth " * 12
     chart = {"type": chart_type, "query": "q", "x": "month", "y": "revenue"}
     if chart_type == "heatmap":
         chart["color"] = "revenue"
-    with _sinks() as sinks:
+    with collect_geometry_warnings() as found:
         _native({**chart, "title": title}, _MONTHS, width=600.0, height=320.0)
-    assert [(t.surface, t.authored_field) for t in sinks.truncations["c1"]] == [
-        ("chart_title", "title")
+    assert [p["authored_field"] for p in found["c1"]["WARN-CHART-TITLE-TRUNCATED"]] == [
+        "title"
     ]
 
 
@@ -933,13 +887,66 @@ def test_no_open_sink_is_a_noop() -> None:
     )
 
 
-def test_an_unmapped_engine_warning_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    def emit(*_args: Any) -> tuple[str, list[dict[str, Any]], float | None]:
-        return "<svg/>", [{"code": "WARN-NOT-MAPPED", "params": {}}], None
+def test_a_relayed_engine_warning_keeps_the_path_and_field_it_was_anchored_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dbt_charts.core.render.engine_relay import collect_relayed_warnings
+
+    def emit(
+        *_args: Any,
+    ) -> tuple[str, list[dict[str, Any]], float | None, list[str]]:
+        return (
+            "<svg/>",
+            [
+                {
+                    "code": "WARN-RESTATED-INFERRED",
+                    "params": {"value": "1", "source": "s", "why": "w"},
+                    "path": ["charts", "c1", "y"],
+                    "field": "revenue",
+                }
+            ],
+            None,
+            [],
+        )
 
     monkeypatch.setattr(_engine, "render_chart", emit)
-    with pytest.raises(ValueError, match="WARN-NOT-MAPPED"):
+    with collect_relayed_warnings() as relayed:
         _native(_KPI, _REVENUE)
+    assert [(r.path, r.field) for r in relayed] == [("charts.c1.y", "revenue")]
+
+
+def test_an_engine_warning_with_no_sink_is_relayed_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dbt_charts.core.render.engine_relay import (
+        RelayedWarning,
+        collect_relayed_warnings,
+    )
+
+    params = {"path": "x", "value": "1", "source": "s", "why": "w"}
+
+    def emit(
+        *_args: Any,
+    ) -> tuple[str, list[dict[str, Any]], float | None, list[str]]:
+        return (
+            "<svg/>",
+            [{"code": "WARN-RESTATED-INFERRED", "params": params}],
+            None,
+            [],
+        )
+
+    monkeypatch.setattr(_engine, "render_chart", emit)
+    with collect_relayed_warnings() as relayed:
+        _native(_KPI, _REVENUE)
+    assert relayed == [
+        RelayedWarning(
+            code="WARN-RESTATED-INFERRED",
+            chart="c1",
+            params=params,
+            path=None,
+            field=None,
+        )
+    ]
 
 
 _CARTESIAN_WARNINGS: list[tuple[str, dict[str, Any]]] = [
@@ -996,44 +1003,6 @@ _CARTESIAN_WARNINGS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("code", "expected"),
-    [
-        (
-            "WARN-ENDPOINT-LABEL-GAP-OVERFLOW",
-            EndpointLabelGapOverflow(
-                series_count=3, gap_px=18.2, cause="gap_did_not_fit"
-            ),
-        ),
-        (
-            "WARN-ENDPOINT-LABEL-RAIL-TIED",
-            EndpointLabelGapOverflow(series_count=3, gap_px=18.2, cause="no_slope"),
-        ),
-        (
-            "WARN-ENDPOINT-LABEL-RAIL-OVERFLOW",
-            EndpointLabelGapOverflow(
-                series_count=3,
-                gap_px=18.2,
-                cause="rail_overflow",
-                dropped_series=("B",),
-            ),
-        ),
-    ],
-)
-def test_each_endpoint_rail_warning_records_its_own_cause(
-    monkeypatch: pytest.MonkeyPatch, code: str, expected: EndpointLabelGapOverflow
-) -> None:
-    params = dict(dict(_CARTESIAN_WARNINGS)[code])
-
-    def emit(*_args: Any) -> tuple[str, list[dict[str, Any]], float | None]:
-        return "<svg/>", [{"code": code, "params": params}], None
-
-    monkeypatch.setattr(_engine, "render_chart", emit)
-    with collect_endpoint_label_gap_overflows() as rails:
-        _native(_KPI, _REVENUE)
-    assert rails == {"c1": expected}
-
-
 def test_cartesian_engine_warnings_land_in_their_sinks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1041,38 +1010,42 @@ def test_cartesian_engine_warnings_land_in_their_sinks(
         {"code": code, "params": params} for code, params in _CARTESIAN_WARNINGS
     ]
 
-    def emit(*_args: Any) -> tuple[str, list[dict[str, Any]], float | None]:
-        return "<svg/>", warnings, None
+    def emit(
+        *_args: Any,
+    ) -> tuple[str, list[dict[str, Any]], float | None, list[str]]:
+        return "<svg/>", warnings, None, []
 
     monkeypatch.setattr(_engine, "render_chart", emit)
     with ExitStack() as stack:
-        truncations = stack.enter_context(collect_text_truncations())
-        series = stack.enter_context(collect_series_label_truncations())
-        rails = stack.enter_context(collect_endpoint_label_gap_overflows())
-        collisions = stack.enter_context(collect_axis_label_collisions())
-        paint_orders = stack.enter_context(collect_x_domain_paint_orders())
-        plot_widths = stack.enter_context(collect_plot_width_share_warnings())
+        geometry = stack.enter_context(collect_geometry_warnings())
         _native(_KPI, _REVENUE)
+    assert geometry["c1"]["WARN-CHART-TITLE-TRUNCATED"] == [
+        {"chart_id": "c1", "authored_field": "title", "authored_text": "T"}
+    ]
+    assert geometry["c1"]["WARN-AXIS-TITLE-TRUNCATED"] == [
+        {"chart_id": "c1", "authored_field": "x_label", "authored_text": "X"}
+    ]
+    assert geometry["c1"]["WARN-AXIS-LABEL-COLLISION"] == [
+        {"chart_id": "c1", "field": "x", "label_count": 80}
+    ]
     assert [
-        (t.surface, t.authored_field, t.authored_text) for t in truncations["c1"]
+        (code, [(w["chart_id"]) for w in found])
+        for code, found in geometry["c1"].items()
     ] == [
-        ("chart_title", "title", "T"),
-        ("axis_title", "x_label", "X"),
-        ("support_table_cell_overflow", "support_table", "82px needed, 47px per band"),
+        ("WARN-CHART-TITLE-TRUNCATED", ["c1"]),
+        ("WARN-AXIS-TITLE-TRUNCATED", ["c1"]),
+        ("WARN-SUPPORT-TABLE-CELL-OVERFLOW", ["c1"]),
+        ("WARN-SERIES-LABEL-TRUNCATED", ["c1"]),
+        ("WARN-ENDPOINT-LABEL-GAP-OVERFLOW", ["c1"]),
+        ("WARN-ENDPOINT-LABEL-RAIL-TIED", ["c1"]),
+        ("WARN-ENDPOINT-LABEL-RAIL-OVERFLOW", ["c1"]),
+        ("WARN-AXIS-LABEL-COLLISION", ["c1"]),
+        ("WARN-LAYER-X-DOMAIN-PAINT-ORDER", ["c1"]),
+        ("WARN-PLOT-WIDTH-BELOW-MINIMUM", ["c1"]),
     ]
-    assert series["c1"] == [
-        SeriesLabelTruncation(authored_field="color", series_name="A", fate="truncated")
+    assert geometry["c1"]["WARN-LAYER-X-DOMAIN-PAINT-ORDER"] == [
+        {"chart_id": "c1", "x_field": "m", "layer_only": ["Feb", "Apr"]}
     ]
-    assert rails["c1"] == EndpointLabelGapOverflow(
-        series_count=3, gap_px=18.2, cause="rail_overflow", dropped_series=("B",)
-    )
-    assert collisions["c1"] == AxisLabelCollision(field="x", label_count=80)
-    assert paint_orders["c1"] == XDomainPaintOrder(
-        x_field="m", layer_only=("Feb", "Apr")
-    )
-    assert plot_widths["c1"] == PlotWidthShareWarning(
-        column_block_width_px=300.0, plot_width_px=200.0, card_width_px=500.0
-    )
 
 
 @pytest.mark.parametrize("cell", [Decimal("NaN"), Decimal("-Infinity"), float("nan")])
@@ -1864,36 +1837,6 @@ def test_rule_text_above_a_rail_chart_reserves_top_margin() -> None:
     assert plot_top + float(text[1]) - float(text[2]) >= 0
 
 
-def test_an_annotation_the_engine_draws_nothing_for_is_recorded() -> None:
-    rows = [{"month": f"2024-{m:02d}-01", "revenue": float(m)} for m in range(1, 7)]
-    chart_def = {
-        "type": "line",
-        "query": "q",
-        "x": "month",
-        "y": "revenue",
-        "style": {"axis_y": {"scale": {"continuous": {"type": "log"}}}},
-        "annotations": [{"type": "rule", "y": 1000}],
-    }
-    flat = normalize_chart("c1", chart_def, {"q": ValuesQuery(rows=rows)}, sources={})
-    chart = resolve(
-        flat,
-        rows,
-        chart_style_context=_BOARD_CTX,
-        rendered_at=datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC),
-    )
-    with collect_annotation_nothing_drawn() as drawn_nothing:
-        render_native(
-            chart,
-            rows_result(rows),
-            width=480.0,
-            height=300.0,
-            padding=None,
-            board_style=_BOARD_RS,
-        )
-    assert list(drawn_nothing) == ["c1"]
-    assert list(drawn_nothing["c1"]) == [0]
-
-
 _REGIONS: list[dict[str, Any]] = [
     {"region": r, "revenue": float(v)}
     for r, v in (("East", 10), ("West", 14), ("North", 8))
@@ -2012,23 +1955,18 @@ def test_the_engine_renders_a_bundled_geo_chart_through_the_python_payload(
     assert svg.lstrip().startswith("<svg")
 
 
-def test_a_warning_the_detectors_report_is_dropped_not_unmapped() -> None:
+def test_a_warning_the_detectors_report_is_dropped_not_relayed() -> None:
     from dbt_charts.core.render.engine import record_engine_warnings
+    from dbt_charts.core.render.engine_relay import collect_relayed_warnings
 
-    record_engine_warnings(
-        "c",
-        300.0,
-        [{"code": "WARN-REDUNDANT-ENCODING", "params": {"chart_id": "c"}}],
-        None,
-        record_warnings=True,
-        measuring=False,
-    )
-    with pytest.raises(ValueError, match="unmapped warning WARN-NOT-A-CODE"):
+    with collect_relayed_warnings() as relayed:
         record_engine_warnings(
             "c",
             300.0,
-            [{"code": "WARN-NOT-A-CODE", "params": {"chart_id": "c"}}],
+            [{"code": "WARN-REDUNDANT-ENCODING", "params": {"chart_id": "c"}}],
             None,
             record_warnings=True,
             measuring=False,
+            fallback=True,
         )
+    assert relayed == []

@@ -1,262 +1,383 @@
-"""End-to-end: LOCAL_TIME_LABEL_EXPR_ON_BUCKETED_AXIS surfaces from render()
-for a chart whose authored ``axis_x.labels.expr`` calls ``timeFormat()`` on a
-bucketed (UTC-midnight) temporal x-axis.
-
-Proves the full seam -- compile() -> render() -> RenderResult.warnings --
-not a hand-built WarningContext. This is also the regression pin for the
-underlying mechanism: Vega-Lite's bucketed ``timeUnit`` transform produces
-UTC-midnight ``Date`` values, but ``timeFormat`` (unlike ``utcFormat``) is a
-local-time accessor -- it reads them in whatever zone the rendering process
-is in. dbt charts does not rewrite the authored expression -- rewriting
-arbitrary authored code is exactly the hidden-mutation the render layer's
-no-magic policy forbids -- so the warning is the whole fix for the authoring
-mistake. It is not a fix for host-dependent drift: that half is now handled
-one layer down, by every composition root pinning the render process to
-TZ=UTC before it renders (``dbt_charts._render_tz.pin_vl_convert_tz_utc``),
-so this test (which renders inside the pinned pytest session) can no longer
-observe the old "reads a tick one bucket early on a negative-offset machine"
-symptom directly -- see
-``test_authored_label_expr_local_time_pins_current_behavior.py`` for that,
-proved against raw, unpinned vl-convert instead.
-"""
+"""End-to-end: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS on both routes. Each case's warning, or silence, is the Python
+detector's recorded output (local_time_label_expr_on_bucketed_axis_main.json): its path, field, message and fix."""
 
 from __future__ import annotations
 
+import datetime as dt
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import render
+from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.render import engine_router, render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
 
 _CODE = "WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS"
+_Case = tuple[dict[str, Any], list[dict[str, Any]]]
+
+_TIME_FORMAT = "timeFormat(datum.value, '%b %Y')"
+_TO_DATE_FORMAT = "timeFormat(toDate(datum.value), '%b %Y')"
+
+
+def _chart(
+    type_: str,
+    expr: str | None,
+    time_unit: str | None = "yearmonth",
+    *,
+    style: dict[str, Any] | None = None,
+    x: str = "month",
+    y: Any = "val",
+    **chart: Any,
+) -> dict[str, Any]:
+    axis_x: dict[str, Any] = {}
+    if time_unit:
+        axis_x["time_unit"] = time_unit
+    if expr is not None:
+        axis_x["labels"] = {"expr": expr}
+    return {
+        "type": type_,
+        "x": x,
+        "y": y,
+        "style": {"axis_x": axis_x, **(style or {})},
+        **chart,
+    }
+
+
+def _months(start: dt.date, count: int, step: int = 1) -> list[str]:
+    return [
+        dt.date(
+            start.year + (start.month - 1 + n * step) // 12,
+            (start.month - 1 + n * step) % 12 + 1,
+            1,
+        ).isoformat()
+        for n in range(count)
+    ]
+
 
 _ROWS = [
     {"month": "2024-04-15 00:00:00", "val": 10},
     {"month": "2024-05-15 00:00:00", "val": 20},
     {"month": "2024-06-15 00:00:00", "val": 30},
 ]
-
-
-_QUARTERLY_ROWS = [
+_QUARTERLY = [
     {"month": "2024-02-15 00:00:00", "val": 10},
     {"month": "2024-05-15 00:00:00", "val": 20},
     {"month": "2024-08-15 00:00:00", "val": 30},
 ]
-
-
 _COLOR_ROWS = [
-    {"month": "2024-04-15 00:00:00", "seg": "a", "val": 10},
-    {"month": "2024-05-15 00:00:00", "seg": "a", "val": 20},
-    {"month": "2024-06-15 00:00:00", "seg": "a", "val": 30},
-    {"month": "2024-04-15 00:00:00", "seg": "b", "val": 15},
-    {"month": "2024-05-15 00:00:00", "seg": "b", "val": 25},
-    {"month": "2024-06-15 00:00:00", "seg": "b", "val": 35},
+    {"month": month, "seg": seg, "val": val}
+    for seg, base in (("a", 10), ("b", 15))
+    for month, val in zip(
+        ("2024-04-15 00:00:00", "2024-05-15 00:00:00", "2024-06-15 00:00:00"),
+        (base, base + 10, base + 20),
+        strict=True,
+    )
 ]
+_DATE_OBJECTS = [
+    {"month": dt.date(2024, m, 1), "val": v} for m, v in ((4, 10), (5, 20), (6, 30))
+]
+_WIDE_DATE_OBJECTS = [
+    {"month": dt.date(2024, m, 1), "val_a": a, "val_b": b}
+    for m, a, b in ((4, 10, 20), (5, 30, 40), (6, 50, 60))
+]
+_WIDE_STRINGS = [
+    {"month": f"2024-0{m}-15 00:00:00", "val_a": a, "val_b": b}
+    for m, a, b in ((4, 10, 20), (5, 30, 40), (6, 50, 60))
+]
+_YEARS = [{"year": y, "val": v} for y, v in ((2020, 10), (2021, 20), (2022, 30))]
+_SPARSE_DAYS = [
+    {"day": (dt.date(2023, 1, 1) + dt.timedelta(days=45 * i)).isoformat(), "val": i}
+    for i in range(10)
+]
+_DENSE = [
+    {"month": month, "val": i}
+    for i, month in enumerate(_months(dt.date(2019, 1, 1), 65))
+]
+_DENSE_WIDE = [
+    {"month": month, "val_a": i, "val_b": i * 2}
+    for i, month in enumerate(_months(dt.date(2019, 1, 1), 65))
+]
+_SPARSE_MONTHS = [
+    {"month": month, "val": i}
+    for i, month in enumerate(_months(dt.date(2019, 1, 1), 38, step=2))
+]
+_FACET = {"multiples": {"rows": "region"}}
+
+_CASES: dict[str, _Case] = {
+    "area timeFormat on a yearmonth axis": (_chart("area", _TIME_FORMAT), _ROWS),
+    "area timeFormat on a yearquarter axis": (
+        _chart("area", "timeFormat(datum.value, 'Q%q %Y')", "yearquarter"),
+        _QUARTERLY,
+    ),
+    "silent: area utcFormat": (
+        _chart("area", "utcFormat(toDate(datum.value), '%b %Y')"),
+        _ROWS,
+    ),
+    "silent: area on an unbucketed axis": (_chart("area", _TIME_FORMAT, "none"), _ROWS),
+    "line with a color series": (
+        _chart("line", _TIME_FORMAT, color="seg"),
+        _COLOR_ROWS,
+    ),
+    "silent: monthofyear time part": (
+        _chart("area", "timeFormat(datum.value, '%b')", "monthofyear"),
+        _ROWS,
+    ),
+    "bar timeFormat toDate": (_chart("bar", _TO_DATE_FORMAT), _ROWS),
+    "area grain detected from the data": (_chart("area", _TIME_FORMAT, None), _ROWS),
+    "silent: area with no authored expr": (_chart("area", None), _ROWS),
+    "silent: ordinal bar timeFormat without toDate": (
+        _chart("bar", _TIME_FORMAT),
+        _ROWS,
+    ),
+    "horizontal bar with toDate": (
+        _chart("bar", _TO_DATE_FORMAT, style={"orientation": "horizontal"}),
+        _ROWS,
+    ),
+    "silent: horizontal bar without toDate": (
+        _chart("bar", _TIME_FORMAT, style={"orientation": "horizontal"}),
+        _ROWS,
+    ),
+    "line year accessor": (_chart("line", "'FY' + year(datum.value)"), _ROWS),
+    "silent: single-quoted literal naming month(": (
+        _chart("line", "datum.index + ' month(s) in'"),
+        _ROWS,
+    ),
+    "silent: double-quoted literal naming month(": (
+        _chart("line", 'datum.index + " month(s) in"'),
+        _ROWS,
+    ),
+    "silent: scatter": (_chart("scatter", _TIME_FORMAT), _ROWS),
+    "line month accessor": (_chart("line", "'M' + month(datum.value)"), _ROWS),
+    "bar over the bucket budget on a fine grain": (
+        _chart("bar", "'M' + month(datum.value)", None, x="day"),
+        _SPARSE_DAYS,
+    ),
+    "line date accessor": (_chart("line", "'D' + date(datum.value)"), _ROWS),
+    "line quarter accessor": (
+        _chart("line", "'Q' + (quarter(datum.value) + 1)", "yearquarter"),
+        _QUARTERLY,
+    ),
+    "line day accessor": (_chart("line", "day(datum.value)"), _ROWS),
+    "silent: utcmonth": (_chart("line", "utcmonth(datum.value)"), _ROWS),
+    "silent: utcyear": (_chart("line", "utcyear(datum.value)"), _ROWS),
+    "silent: utcdate": (_chart("line", "utcdate(datum.value)"), _ROWS),
+    "silent: utcquarter": (_chart("line", "utcquarter(datum.value)"), _ROWS),
+    "bar python date objects with toDate": (
+        _chart("bar", _TO_DATE_FORMAT),
+        _DATE_OBJECTS,
+    ),
+    "silent: horizontal bar over the density threshold without toDate": (
+        _chart("bar", _TIME_FORMAT, style={"orientation": "horizontal"}),
+        _DENSE,
+    ),
+    "silent: non-date x with toDate": (
+        _chart("bar", _TO_DATE_FORMAT),
+        [
+            {"month": m, "val": v}
+            for m, v in (("alpha", 10), ("beta", 20), ("gamma", 30))
+        ],
+    ),
+    "line integer year x detected": (
+        _chart("line", "'FY' + year(datum.value)", None, x="year"),
+        _YEARS,
+    ),
+    "bar integer year x authored year with toDate": (
+        _chart("bar", "timeFormat(toDate(datum.value), '%Y')", "year", x="year"),
+        _YEARS,
+    ),
+    "sparse bar after the gap fill crosses the density threshold": (
+        _chart("bar", _TIME_FORMAT),
+        _SPARSE_MONTHS,
+    ),
+    "wide bar python date objects with toDate": (
+        _chart("bar", _TO_DATE_FORMAT, y=["val_a", "val_b"]),
+        _WIDE_DATE_OBJECTS,
+    ),
+    "wide bar datetime strings with toDate": (
+        _chart("bar", _TO_DATE_FORMAT, y=["val_a", "val_b"]),
+        _WIDE_STRINGS,
+    ),
+    "wide vertical bar over the density threshold": (
+        _chart("bar", _TIME_FORMAT, y=["val_a", "val_b"]),
+        _DENSE_WIDE,
+    ),
+    "silent: step line timeFormat": (
+        _chart("line", _TIME_FORMAT, style={"marks": {"line": {"curve": "step"}}}),
+        _ROWS,
+    ),
+    "step line month accessor": (
+        _chart(
+            "line",
+            "'M' + month(datum.value)",
+            style={"marks": {"line": {"curve": "step"}}},
+        ),
+        _ROWS,
+    ),
+    "wide step line year accessor": (
+        _chart(
+            "line",
+            "year(datum.value)",
+            y=["val_a", "val_b"],
+            style={"marks": {"line": {"curve": "step"}}},
+        ),
+        _WIDE_STRINGS,
+    ),
+    "silent: step area timeFormat": (
+        _chart("area", _TIME_FORMAT, style={"marks": {"area": {"curve": "step"}}}),
+        _ROWS,
+    ),
+    "wide step area year accessor": (
+        _chart(
+            "area",
+            "year(datum.value)",
+            y=["val_a", "val_b"],
+            style={"marks": {"area": {"curve": "step"}}},
+        ),
+        _WIDE_STRINGS,
+    ),
+    "silent: histogram": (
+        {
+            "type": "histogram",
+            "x": "year",
+            "style": {
+                "axis_x": {
+                    "time_unit": "year",
+                    "labels": {"expr": "timeFormat(toDate(datum.value), '%Y')"},
+                }
+            },
+        },
+        _YEARS,
+    ),
+    "silent: heatmap": (
+        {
+            "type": "heatmap",
+            "x": "month",
+            "y": "cat",
+            "color": "val",
+            "style": {
+                "axis_x": {
+                    "time_unit": "yearmonth",
+                    "labels": {"expr": _TO_DATE_FORMAT},
+                }
+            },
+        },
+        [{"month": f"2024-0{m}-01", "cat": "A", "val": m * 10} for m in (4, 5, 6)],
+    ),
+    "silent: an impossible calendar day": (
+        _chart("line", "year(datum.value)", None, x="x"),
+        [{"x": "2024-01-01", "val": 10}, {"x": "2024-02-30", "val": 20}],
+    ),
+    "silent: faceted panels ordinal while pooled looks temporal": (
+        _chart("bar", _TIME_FORMAT, None, **_FACET),
+        [
+            {"month": f"{year}-{m:02d}-01", "region": region, "val": 5}
+            for region, year in (("A", 2000), ("B", 2020))
+            for m in range(1, 7)
+        ],
+    ),
+    "silent: faceted dense daily panels on a fine grain": (
+        _chart("bar", _TIME_FORMAT, None, x="day", **_FACET),
+        [
+            {
+                "day": (start + dt.timedelta(days=i)).isoformat(),
+                "region": region,
+                "val": 5,
+            }
+            for region, start in (
+                ("A", dt.date(2000, 1, 1)),
+                ("B", dt.date(2020, 1, 1)),
+            )
+            for i in range(60)
+        ],
+    ),
+    "silent: faceted interleaved rows with a labeled x": (
+        _chart("bar", _TIME_FORMAT, None, **_FACET),
+        [
+            {"month": f"{month} {year}", "region": region, "val": 5}
+            for month in ("Jan", "Feb", "Mar", "Apr", "May", "Jun")
+            for region, year in (("A", 2000), ("B", 2020))
+        ],
+    ),
+    "faceted line on a bucketed month": (
+        _chart("line", "'M' + month(datum.value)", **_FACET),
+        [
+            {"month": month, "region": region, "val": 5}
+            for region in ("A", "B")
+            for month in ("2024-04-15", "2024-05-15", "2024-06-15")
+        ],
+    ),
+    "bar with a line layer": (
+        _chart("bar", _TO_DATE_FORMAT, layers=[{"type": "line", "y": "val"}]),
+        _ROWS,
+    ),
+    "line with a line layer": (
+        _chart(
+            "line", "'M' + month(datum.value)", layers=[{"type": "line", "y": "val"}]
+        ),
+        _ROWS,
+    ),
+}
+
+_ORACLE = json.loads(
+    (
+        Path(__file__).parent / "local_time_label_expr_on_bucketed_axis_main.json"
+    ).read_text()
+)
+
+# Boards the engine refuses: AUTO sends them to chart-renderer, so they pin the refused path.
+_REFUSED: set[str] = {
+    "silent: an impossible calendar day",
+    "wide step area year accessor",
+    "wide step line year accessor",
+}
 
 
-def _make_executor(
-    board: object, query_registry: object, rows: list[dict[str, object]] | None = None
-) -> Run:
-    mock_registry = scripted_env(ScriptedBackend(rows if rows is not None else _ROWS))
-    return Run(board, env=mock_registry)
-
-
-def _board_yaml(*, time_unit: str | None, expr: str) -> str:
-    axis_x = f"time_unit: {time_unit}\n        " if time_unit else ""
-    return f"""
-title: Probe
-charts:
-  area1:
-    query: q
-    type: area
-    x: month
-    y: val
-    style:
-      axis_x:
-        {axis_x}labels:
-          expr: "{expr}"
-queries:
-  q:
-    sql: SELECT * FROM t
-    source: test_source
-rows:
-  - area1
-"""
-
-
-def _render(
-    yaml_source: str, rows: list[dict[str, object]] | None = None
-) -> list[object]:
-    result = compile(yaml_source)
+def _warnings(
+    case: str, mode: engine_router.EngineMode
+) -> tuple[list[Diagnostic], bool]:
+    fields, rows = _CASES[case]
+    board = {
+        "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
+        "charts": {"c": {"query": "q", **fields}},
+        "rows": ["c"],
+    }
+    engine_router.set_engine_mode(mode)
+    result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
-    executor = _make_executor(result.board, result.query_registry, rows)
-    render_result = render(result.board, executor.ctx, executor.ledger, format="svg")
-    return list(render_result.warnings)
+    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
+    before = engine_router.routing_counts()["fallback"]
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    refused = engine_router.routing_counts()["fallback"] > before
+    return [w for w in rendered.warnings if w.code == _CODE], refused
 
 
-def test_fires_for_timeformat_on_yearmonth_bucketed_axis() -> None:
-    yaml_source = _board_yaml(
-        time_unit="yearmonth", expr="timeFormat(datum.value, '%b %Y')"
-    )
-    warnings = _render(yaml_source)
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-    w = next(w for w in warnings if w.code == _CODE)
-    assert w.chart == "area1"
-    assert w.fix
-    assert w.path == "charts.area1.style.axis_x.labels.expr"
+@pytest.fixture(autouse=True)
+def _auto_mode() -> Iterator[None]:
+    yield
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
 
 
-def test_fires_for_timeformat_on_yearquarter_bucketed_axis() -> None:
-    """A second grain -- the boundary arithmetic differs from yearmonth.
-
-    Quarter-grained rows: ``_ROWS`` is monthly, and three months inside one
-    quarter is a bucket collision, not one point per bucket.
-    """
-    yaml_source = _board_yaml(
-        time_unit="yearquarter", expr="timeFormat(datum.value, 'Q%q %Y')"
-    )
-    warnings = _render(yaml_source, _QUARTERLY_ROWS)
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-
-
-def test_silent_when_expr_already_uses_utcformat() -> None:
-    """The UTC-safe fix the warning itself recommends must not also warn."""
-    yaml_source = _board_yaml(
-        time_unit="yearmonth",
-        expr="utcFormat(toDate(datum.value), '%b %Y')",
-    )
-    warnings = _render(yaml_source)
-    codes = {w.code for w in warnings}
-    assert _CODE not in codes, codes
-
-
-def test_silent_when_axis_is_not_bucketed() -> None:
-    """timeFormat() on a continuous (non-bucketed) temporal axis is not the
-    UTC-midnight hazard this detector targets -- no grain boundary exists."""
-    yaml_source = _board_yaml(time_unit="none", expr="timeFormat(datum.value, '%b %Y')")
-    warnings = _render(yaml_source)
-    codes = {w.code for w in warnings}
-    assert _CODE not in codes, codes
-
-
-def test_fires_for_color_series_line_chart_with_endpoint_labels() -> None:
-    """The theme default turns on endpoint_labels for a multi-series line
-    chart, which wraps the emitted spec in an hconcat -- the x encoding
-    lands at hconcat[0], not the spec root. A detector reading the root
-    misses this, the ordinary shape for any time-series chart with a
-    series color."""
-    yaml_source = """
-title: Probe
-charts:
-  line1:
-    query: q
-    type: line
-    x: month
-    y: val
-    color: seg
-    style:
-      axis_x:
-        time_unit: yearmonth
-        labels:
-          expr: "timeFormat(datum.value, '%b %Y')"
-queries:
-  q:
-    sql: SELECT * FROM t
-    source: test_source
-rows:
-  - line1
-"""
-    warnings = _render(yaml_source, rows=_COLOR_ROWS)
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-
-
-def test_silent_when_time_unit_is_monthofyear_time_part_unit() -> None:
-    """monthofyear is a documented, non-bucketed time-part grain (VL's
-    non-UTC `month` transform) -- not the UTC-midnight calendar bucketing
-    this detector targets. Firing here would tell the author to switch to
-    utcFormat(), which renders the wrong month under a positive UTC offset."""
-    yaml_source = _board_yaml(
-        time_unit="monthofyear", expr="timeFormat(datum.value, '%b')"
-    )
-    warnings = _render(yaml_source)
-    codes = {w.code for w in warnings}
-    assert _CODE not in codes, codes
-
-
-def test_fires_for_bar_chart_with_todate_expr() -> None:
-    """An ordinal bar chart whose label expr calls toDate() is the hazard.
-    complete_ordinal_time_series rewrites every x value to a date-only ISO
-    bucket string, so toDate() always receives a UTC-midnight-parseable value
-    in the emitted spec -- regardless of whether the raw rows held datetime
-    strings ('2024-04-15 00:00:00') or Python date objects. The detector uses
-    _ordinal_bucket_key to mirror this normalization and fires correctly."""
-    yaml_source = """
-title: Probe
-charts:
-  bar1:
-    query: q
-    type: bar
-    x: month
-    y: val
-    style:
-      axis_x:
-        time_unit: yearmonth
-        labels:
-          expr: "timeFormat(toDate(datum.value), '%b %Y')"
-queries:
-  q:
-    sql: SELECT * FROM t
-    source: test_source
-rows:
-  - bar1
-"""
-    warnings = _render(
-        yaml_source
-    )  # _ROWS has datetime-space strings -- emitter rewrites
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-
-
-def test_fires_for_auto_detected_yearmonth_grain_no_authored_time_unit() -> None:
-    """When time_unit: is absent from axis_x, the detector auto-detects the
-    grain from query data via resolve_cartesian_x_type. The warning's own doc
-    says it fires 'whether that grain was authored via axis_x.time_unit or
-    auto-detected from the query data' -- this test pins that claim.
-
-    An area chart with yearmonth data resolves to vl_type='temporal' (line/area
-    always temporal for bucketed grains) so the warning fires on bare
-    timeFormat(datum.value, ...) without toDate()."""
-    yaml_source = _board_yaml(time_unit=None, expr="timeFormat(datum.value, '%b %Y')")
-    warnings = _render(
-        yaml_source
-    )  # _ROWS has three monthly rows -- yearmonth detected
-    codes = {w.code for w in warnings}
-    assert _CODE in codes, codes
-
-
-def test_silent_when_no_authored_expr() -> None:
-    """The built-in smart labelExpr path is already UTC-safe -- must stay silent."""
-    yaml_source = """
-title: Probe
-charts:
-  area1:
-    query: q
-    type: area
-    x: month
-    y: val
-    style:
-      axis_x:
-        time_unit: yearmonth
-queries:
-  q:
-    sql: SELECT * FROM t
-    source: test_source
-rows:
-  - area1
-"""
-    warnings = _render(yaml_source)
-    codes = {w.code for w in warnings}
-    assert _CODE not in codes, codes
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
+        warnings, refused = _warnings(case, mode)
+        found = [
+            {
+                "path": w.path,
+                "field": w.field,
+                "message": w.message,
+                "fix": w.fix,
+                "fields": dict(w.fields),
+            }
+            for w in warnings
+        ]
+        assert found == ([_ORACLE[case]] if _ORACLE[case] else []), mode
+        if mode is engine_router.EngineMode.AUTO:
+            assert refused == (case in _REFUSED)

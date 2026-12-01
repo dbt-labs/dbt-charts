@@ -7,14 +7,12 @@ Entry Points:
     find_meta_files(board_path, root_dir) -> list[ProjectPath]
     load_meta_file(meta_path) -> tuple[dict[str, Any], MetaLintConfig]
     parse_meta_content(text, relpath) -> tuple[dict[str, Any], MetaLintConfig]
-    resolve_meta_lint(board_path, root_dir) -> MetaLintConfig | None
 
 meta.yml is a partial AuthoredBoard — the same authoring surface as a board file,
 but without a layout requirement. Content fields are merged by the resolution engine
 (merge_metas / merged_patch). Lint directives are extracted separately here.
 
-lint: is extracted before the AuthoredBoard merge and threaded separately; it
-is not a board content field.
+lint: is stripped before the AuthoredBoard merge; it is not a board content field.
 """
 
 from __future__ import annotations
@@ -180,34 +178,3 @@ def find_meta_files(
                 break
 
     return meta_paths
-
-
-def resolve_meta_lint(
-    board_path: ProjectPath,
-    root_dir: ProjectDirectory,
-) -> MetaLintConfig | None:
-    """Return combined MetaLintConfig for the meta.yml chain above board_path.
-
-    Walks up from board_path to root_dir, collects lint directives from every
-    meta.yml found, merges them root→leaf, and returns the result. Returns
-    None when no meta files exist or none carry a lint: block.
-
-    Args:
-        board_path: ProjectPath handle for the board file.
-        root_dir:  Upper bound for the meta walk.
-
-    Returns:
-        MetaLintConfig with merged ignore / ignore_queries, or None.
-    """
-    meta_paths = find_meta_files(board_path, root_dir)
-    merged_ignore: list[str] = []
-    merged_ignore_queries: dict[str, list[str]] = {}
-    for mp in meta_paths:
-        _, lint = load_meta_file(mp)
-        merged_ignore = list(dict.fromkeys(merged_ignore + lint.ignore))
-        for qname, codes in lint.ignore_queries.items():
-            existing = merged_ignore_queries.get(qname, [])
-            merged_ignore_queries[qname] = list(dict.fromkeys(existing + codes))
-    if not merged_ignore and not merged_ignore_queries:
-        return None
-    return MetaLintConfig(ignore=merged_ignore, ignore_queries=merged_ignore_queries)

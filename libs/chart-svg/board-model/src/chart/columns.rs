@@ -51,7 +51,10 @@ pub struct SlotColumns<'a> {
 
 impl<'a> SlotColumns<'a> {
     pub(super) fn one(name: &'a str) -> Self {
-        Self { names: vec![name], shown: name.to_string() }
+        Self {
+            names: vec![name],
+            shown: name.to_string(),
+        }
     }
 }
 
@@ -81,7 +84,11 @@ impl Columns {
                 let names: Vec<&str> = c.iter().map(Channel::as_str).collect();
                 let shown = format!(
                     "[{}]",
-                    names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+                    names
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 SlotColumns { names, shown }
             }

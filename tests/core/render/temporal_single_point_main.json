@@ -1,0 +1,80 @@
+{
+ "a colored line, one row": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (line): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "a wide line, one row": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (line): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "area, one dated row": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (area): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "area, one row of ISO date text": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (area): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "bar, one dated row": [],
+ "line, one dated row": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (line): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "line, one datetime row": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (line): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "line, one numeric row": [],
+ "line, one ordinal row": [],
+ "line, one row of ISO date text": [
+  {
+   "chart": "c",
+   "field": "date",
+   "fields": {},
+   "fix": "Widen the date filter to include more time periods, or switch to a KPI or stat tile if a single-point value is intentional.",
+   "message": "Chart 'c' (line): temporal x-axis has exactly one data point; a one-point line/area conveys no trend.",
+   "path": "charts.c.x"
+  }
+ ],
+ "line, ten dated rows": [],
+ "line, ten rows of ISO date text": [],
+ "line, two dated rows": [],
+ "line, zero rows": [],
+ "scatter, one dated row": []
+}

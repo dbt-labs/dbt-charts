@@ -121,8 +121,8 @@ def test_wide_area_truncation_names_the_y_key_not_the_fold_column(make_chart):
     from dbt_charts.core.compile.config import get_theme_style
     from dbt_charts.core.compile.resolve import resolve
     from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.chart.series_label_truncation import (
-        collect_series_label_truncations,
+    from dbt_charts.core.render.chart.geometry_warnings import (
+        collect_geometry_warnings,
     )
     from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 
@@ -135,15 +135,15 @@ def test_wide_area_truncation_names_the_y_key_not_the_fold_column(make_chart):
     chart = make_chart("area", x="date", y=[long_measure, "costs"])
     resolved = resolve(chart, rows, chart_style_context=board_ctx)
 
-    with collect_series_label_truncations() as truncations:
+    with collect_geometry_warnings() as warnings:
         render_resolved_chart(resolved, rows_result(rows), board_style, width=400)
 
-    records = [r for r in truncations[resolved.id] if r.fate == "truncated"]
-    assert [r.authored_field for r in records] == ["y"]
+    records = warnings[resolved.id]["WARN-SERIES-LABEL-TRUNCATED"]
+    assert [r["authored_field"] for r in records] == ["y"]
     # Humanized (field_title), matching the rail's own rendered text
     # and the wide chart's y-axis title for the same measure -- not the raw
     # column name.
     assert (
-        records[0].series_name
-        == "Enterprise cloud data integration platform north america west"
+        "Enterprise cloud data integration platform north america west"
+        in (records[0]["labels"])
     )

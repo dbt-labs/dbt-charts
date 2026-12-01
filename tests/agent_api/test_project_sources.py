@@ -3,8 +3,11 @@
 See the module's own docstring for what it does and does not read.
 """
 
+import os
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from dbt_charts.agent_api.project_sources import read_project_sources
 from dbt_charts.cli.filesystem_project import FilesystemProject
@@ -153,6 +156,10 @@ class TestReadProjectSources:
         assert result.sources == []
         assert result.error is not None
 
+    @pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="root reads a file whatever its mode",
+    )
     def test_an_unreadable_dbt_charts_yml_is_an_error_not_a_crash(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:

@@ -1,5 +1,5 @@
 """End-to-end: a board with a table draws on the whole-board engine with the host inputs the current
-renderer gives it: the data freshness stamp, a flat export's fit-to-slot tables, and the open page."""
+renderer gives it: the data freshness stamp, a wide table's sideways scroll, and the open page."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import pytest
 from dbt_charts.core.compile import compile
 from dbt_charts.core.compile.models.cache import CachePolicy
 from dbt_charts.core.render import engine_router, render
-from dbt_charts.core.render.controls import flat_export
 
 from ..._run import Run
 from .test_area_unstacked_reads_as_stacked_warning_e2e import (
@@ -63,7 +62,6 @@ def _render(
     *,
     variables: dict[str, Any] | None = None,
     aged: datetime | None = None,
-    flat: bool = False,
     fmt: str = "svg",
     table_style: str = "",
 ) -> tuple[str, int]:
@@ -75,14 +73,13 @@ def _render(
     if aged is not None:
         run.ledger.ages = [("_seeded", aged, CachePolicy(enabled=True, ttl=None), True)]
     before = engine_router.routing_counts()["engine"]
-    with flat_export(flat):
-        rendered = render(
-            result.board,
-            run.ctx,
-            run.ledger,
-            format=fmt,
-            variables=variables,
-        )
+    rendered = render(
+        result.board,
+        run.ctx,
+        run.ledger,
+        format=fmt,
+        variables=variables,
+    )
     assert isinstance(rendered.output, str)
     return rendered.output, engine_router.routing_counts()["engine"] - before
 
@@ -105,15 +102,11 @@ _FROZEN = "      column_layout:\n        freeze: 1\n"
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_a_wide_table_scrolls_sideways_unless_the_render_is_a_flat_export(
+def test_a_wide_table_with_a_frozen_column_scrolls_sideways(
     mode: engine_router.EngineMode,
 ) -> None:
-    scrolls, _ = _render(mode, _WIDE_ROWS, table_style=_FROZEN)
+    scrolls, engine = _render(mode, _WIDE_ROWS, table_style=_FROZEN)
     assert "data-dbt-table-scroll" in scrolls
-    fits, engine = _render(mode, _WIDE_ROWS, flat=True, table_style=_FROZEN)
-    assert "data-dbt-table-scroll" not in fits
-    # A frozen column pins while the table scrolls sideways: a flat export must lift it, not fail on it.
-    assert "pins columns" not in fits
     assert engine == (mode is engine_router.EngineMode.AUTO)
 
 

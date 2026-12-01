@@ -256,7 +256,7 @@ def plan_cartesian(
     _reject_unfitted_open_domain(normalized.id, normalized.type, baked)
     _reject_text_scatter_y_domain(normalized.id, normalized.type, baked)
     if horizontal is not None:
-        ax, ay, _ = settle_axis_edges(
+        ax, ay = settle_axis_edges(
             baked.x.style, baked.y.style, axis_overrides, horizontal, normalized.id
         )
         baked = replace(

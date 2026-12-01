@@ -305,7 +305,7 @@ impl<'a> Built<'a> {
         if cap < 1 {
             return Err(diag::err_internal(format!("max_rows_per_query must be a positive int, got {cap}")));
         }
-        let document = compiled.structure.document()?;
+        let document = compiled.document()?;
         let (board, styles, resolved, nested) = host::prepare(compiled)?;
         let board = host::widened(&board, &facts.derived_formats).map_err(diag::err_internal)?.unwrap_or(board);
         let datasets = facts.datasets.clone();

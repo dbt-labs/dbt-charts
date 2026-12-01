@@ -2,8 +2,8 @@
 
 Detection rule: fires when the endpoint-label feature capped the rail on a
 layout that honors that width, so Vega will ellipsize the recorded names. The
-truncation fact is recorded by the feature at the site that commits the layout;
-the detector reads the sink, never the spec.
+engine raises the warning where it commits the rail, carrying every input the
+message needs; the detector reads it, never the spec.
 
 The warning names the authored key the labels came from — `color` for a
 series-color chart, `y` for a wide-form area, which has no color key at all.
@@ -20,10 +20,7 @@ from dbt_charts.core.compile.models.source import (
 from dbt_charts.core.diagnostics import (
     WARN_RAIL_VALUE_DROPPED,
     WARN_SERIES_LABEL_TRUNCATED,
-)
-from dbt_charts.core.render.chart.series_label_truncation import (
-    SeriesLabelSource,
-    SeriesLabelTruncation,
+    WarningCode,
 )
 from dbt_charts.core.render.warnings import series_label_truncated as detector
 from dbt_charts.core.render.warnings.base import WarningContext
@@ -38,7 +35,11 @@ from ...core._board_utils import make_test_resolved_board, make_test_resolved_ch
 _LONG = "Enterprise Cloud Data Integration Platform — North America Region West"
 
 
-def _ctx(truncations: dict[str, list[SeriesLabelTruncation]] | None = None):
+_LONG_QUOTED = repr(_LONG)
+
+
+def _ctx(code: WarningCode | None = None, **params: Any) -> WarningContext:
+    """A context holding the one warning the engine raised for `c1`, if any."""
     from dbt_charts.core.compile.models.chart.normalized import LineChart
 
     chart = LineChart(
@@ -48,27 +49,30 @@ def _ctx(truncations: dict[str, list[SeriesLabelTruncation]] | None = None):
         {"month": "2024-01-01", "revenue": 10, "segment": _LONG}
     ]
     resolved = make_test_resolved_chart(chart, rows)
+    geometry = (
+        {} if code is None else {"c1": {code.code: [{"chart_id": "c1", **params}]}}
+    )
     return WarningContext(
         board_spec=make_test_resolved_board(charts={resolved.id: resolved}),
         chart_results={resolved.id: rows},
-        series_label_truncations=truncations or {},
+        geometry_warnings=geometry,
     )
 
 
-def _cut(
-    *names: str, authored_field: SeriesLabelSource = "color"
-) -> list[SeriesLabelTruncation]:
-    return [
-        SeriesLabelTruncation(
-            authored_field=authored_field, series_name=n, fate="truncated"
-        )
-        for n in names
-    ]
+def _cut(authored_field: str = "color", **params: Any) -> WarningContext:
+    return _ctx(
+        WARN_SERIES_LABEL_TRUNCATED,
+        authored_field=authored_field,
+        count=params.get("count", 1),
+        labels_noun=params.get("labels_noun", "label"),
+        were=params.get("were", "was"),
+        labels=params.get("labels", _LONG_QUOTED),
+    )
 
 
 def test_detector_anchors_on_the_color_key_and_quotes_the_full_value() -> None:
     """A cut color label → one warning on `color`, carrying the untruncated text."""
-    warnings = detector.detect(_ctx({"c1": _cut(_LONG)}))
+    warnings = detector.detect(_cut())
 
     assert len(warnings) == 1
     warning = warnings[0]
@@ -83,19 +87,24 @@ def test_detector_anchors_on_the_color_key_and_quotes_the_full_value() -> None:
 
 def test_detector_anchors_on_y_for_wide_form_measures() -> None:
     """A wide-form area has no color key, so the warning points at `y`."""
-    warnings = detector.detect(_ctx({"c1": _cut(_LONG, authored_field="y")}))
+    warnings = detector.detect(_cut("y"))
 
     assert len(warnings) == 1
     assert warnings[0].path == "charts.c1.y"
-    # The internal fold column must never surface in author-facing text.
-    assert "__df_wide_measure_label" not in warnings[0].message
     fix = warnings[0].fix
     assert fix is not None and "Shorten the y values" in fix
 
 
-def test_detector_folds_many_cut_labels_into_one_warning() -> None:
-    """Thirty long categories are one problem, not thirty warnings."""
-    warnings = detector.detect(_ctx({"c1": _cut(*(f"{_LONG} {i}" for i in range(30)))}))
+def test_detector_words_the_count_and_grammar_the_engine_carries() -> None:
+    """Thirty long categories are one warning, worded from the engine's own count."""
+    warnings = detector.detect(
+        _cut(
+            count=30,
+            labels_noun="labels",
+            were="were",
+            labels="'A', 'B', 'C' and 27 more",
+        )
+    )
 
     assert len(warnings) == 1
     assert "30 series labels" in warnings[0].message
@@ -103,43 +112,26 @@ def test_detector_folds_many_cut_labels_into_one_warning() -> None:
 
 
 def test_detector_names_a_label_whose_value_was_dropped_under_its_own_code() -> None:
-    """A dropped value is a different fact from a cut name: its own code, one per fate."""
-    dropped = SeriesLabelTruncation(
-        authored_field="color", series_name=_LONG, fate="value_dropped"
-    )
-    warnings = detector.detect(_ctx({"c1": [*_cut("Other long name"), dropped]}))
-
-    assert {w.code for w in warnings} == {
-        WARN_SERIES_LABEL_TRUNCATED.code,
-        WARN_RAIL_VALUE_DROPPED.code,
-    }
-    value_warning = next(w for w in warnings if w.code == WARN_RAIL_VALUE_DROPPED.code)
-    assert value_warning.path == "charts.c1.color"
-    assert _LONG in value_warning.message
-    assert "without the final value" in value_warning.message
-
-
-def test_engine_warning_for_a_dropped_value_reaches_the_sink() -> None:
-    """The engine's WARN-RAIL-VALUE-DROPPED is mapped to a sink, not refused as unmapped."""
-    from dbt_charts.core.render.chart.series_label_truncation import (
-        collect_series_label_truncations,
-    )
-    from dbt_charts.core.render.engine import _WARNING_SINKS
-
-    with collect_series_label_truncations() as sink:
-        _WARNING_SINKS["WARN-RAIL-VALUE-DROPPED"](
-            {"chart_id": "c1", "authored_field": "color", "series_names": [_LONG]}
+    """A dropped value is a different fact from a cut name: its own code."""
+    warnings = detector.detect(
+        _ctx(
+            WARN_RAIL_VALUE_DROPPED,
+            authored_field="color",
+            count=1,
+            labels_noun="label",
+            were="was",
+            labels=_LONG_QUOTED,
         )
+    )
 
-    assert sink["c1"] == [
-        SeriesLabelTruncation(
-            authored_field="color", series_name=_LONG, fate="value_dropped"
-        )
-    ]
+    assert [w.code for w in warnings] == [WARN_RAIL_VALUE_DROPPED.code]
+    assert warnings[0].path == "charts.c1.color"
+    assert _LONG in warnings[0].message
+    assert "without the final value" in warnings[0].message
 
 
 def test_detector_silent_when_nothing_was_truncated() -> None:
-    """An empty sink → no warnings."""
+    """No engine warning → no diagnostics."""
     assert detector.detect(_ctx()) == []
 
 

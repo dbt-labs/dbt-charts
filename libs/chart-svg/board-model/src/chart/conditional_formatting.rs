@@ -141,7 +141,10 @@ union_leaf!(
 pub enum Threshold {
     Number(f64),
     /// A YAML date or timestamp, or ISO text, as written, and that instant as days since the epoch.
-    Date { text: String, day: f64 },
+    Date {
+        text: String,
+        day: f64,
+    },
 }
 
 impl Threshold {
@@ -159,7 +162,10 @@ impl ReadScalar for Threshold {
         // Only a full `YYYY-MM-DD…` is a date: pydantic reads a quoted `"2026"` as a number.
         if let Kind::Scalar(Value::Timestamp(text) | Value::Str(text)) = &node.kind {
             if let Some(day) = d3rs::calendar::date_text_day(text).filter(|_| text.len() >= 10) {
-                return Some(Self::Date { text: text.clone(), day });
+                return Some(Self::Date {
+                    text: text.clone(),
+                    day,
+                });
             }
         }
         crate::unit::Number::read(node, cx).map(|n| Self::Number(n.get()))
@@ -217,7 +223,10 @@ impl ::model_core::Spell for Bound {
 
 union_leaf!(
     Bound,
-    ::model_core::TypeExpr::Either(&THRESHOLD, &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str))
+    ::model_core::TypeExpr::Either(
+        &THRESHOLD,
+        &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str)
+    )
 );
 
 /// `between: [low, high]`, inclusive: two numbers or two dates, low first, or aggregates.
@@ -228,16 +237,26 @@ impl ReadScalar for Between {
     fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
         let items = <Vec<Bound> as FromNode>::whole(node, cx)?;
         let Ok(pair) = <[Bound; 2]>::try_from(items.clone()) else {
-            let side = if items.len() < 2 { "at least" } else { "at most" };
+            let side = if items.len() < 2 {
+                "at least"
+            } else {
+                "at most"
+            };
             cx.invalid(
                 node.span,
-                format!("List should have {side} 2 items after validation, not {}", items.len()),
+                format!(
+                    "List should have {side} 2 items after validation, not {}",
+                    items.len()
+                ),
             );
             return None;
         };
         if let [Bound::Threshold(low), Bound::Threshold(high)] = &pair {
             if matches!(low, Threshold::Number(_)) != matches!(high, Threshold::Number(_)) {
-                cx.invalid(node.span, "Value error, between needs two numbers or two dates, not a mix");
+                cx.invalid(
+                    node.span,
+                    "Value error, between needs two numbers or two dates, not a mix",
+                );
                 return None;
             }
             if low.key() > high.key() {

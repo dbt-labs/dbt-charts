@@ -1,3 +1,3 @@
 kind: Fixes
-body: 'A floating legend no longer covers a bar''s value labels: a label it would cover moves down below the legend, or hides when there is no room, and the legend stays put.'
+body: 'A floating legend no longer covers a bar''s value labels: a label it would cover moves down below the legend, or hides when there is no room.'
 time: 2026-11-23T22:00:08.921943-08:00

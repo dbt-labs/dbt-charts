@@ -69,7 +69,7 @@ pub fn roles(style: &Style) -> IndexMap<String, String> {
 
 /// Whether `error` is a `ValueError` production's resolve raises for one chart, which fails that chart alone.
 pub fn is_raised(error: &Diagnostic) -> bool {
-    error.code == diagnostic::codes::ERR_INTERNAL.id && error.params.get("message").and_then(|message| message.as_str()).is_some_and(|message| message.starts_with("ValueError: "))
+    error.is_raised_by_resolve()
 }
 
 /// What a pattern is drawn on.
@@ -148,7 +148,7 @@ pub fn default_palette(scale: PatternScale) -> &'static str {
 /// `roles` is the theme's `palettes:` map, which binds the `pattern_*` roles to pattern palette files.
 pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<String, String>) -> Result<ResolvedPattern, Diagnostic> {
     let field = input.field;
-    let raised = |text: String| diag::err_internal(format!("ValueError: {text}"));
+    let raised = |text: String| Diagnostic::raised_by_resolve(format!("ValueError: {text}"));
     if let Some(color) = input.color.filter(|color| *color != field) {
         return Err(raised(format!(
             "chart.pattern ({}) and chart.color ({}) must name the same column: one column \

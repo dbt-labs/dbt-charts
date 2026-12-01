@@ -25,7 +25,9 @@ use crate::facet::Color;
 use crate::names::PaletteName;
 use crate::primitives::{BorderStyle, BoxShadow, FormatConfig, SpacingValues};
 use crate::style::annotations::AnnotationsStyle;
-use crate::style::board::{CommentsStyle, FrameStyle, PlaceholderStyle, RootFontStyle, TextStyle, TitleStyle};
+use crate::style::board::{
+    CommentsStyle, FrameStyle, PlaceholderStyle, RootFontStyle, TextStyle, TitleStyle,
+};
 use crate::style::charts::ChartsStyle;
 use crate::style::font::NamedFont;
 use crate::style::kpi::KpiTonesStyle;
@@ -34,7 +36,9 @@ use crate::style::page::{FooterStyle, TimestampStyle};
 use crate::style::variables::VariablesStyle;
 use crate::unit::pixel_length;
 use indexmap::IndexMap;
-use model_core::{build_leaf, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr};
+use model_core::{
+    build_leaf, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr,
+};
 use model_derive::Model;
 use yaml::{Kind, Value};
 
@@ -65,7 +69,9 @@ impl Gap {
             let got = diagnostic::py_repr(&serde_json::Value::String(text.clone()));
             cx.invalid(
                 node.span,
-                format!("Value error, gap must be a number or a pixel length like '12px', got {got}"),
+                format!(
+                    "Value error, gap must be a number or a pixel length like '12px', got {got}"
+                ),
             );
             return None;
         };

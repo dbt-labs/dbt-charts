@@ -34,6 +34,8 @@ pub struct RenderedBoard {
     charts: Value,
     diagnostics: Value,
     boxes: Value,
+    chart_facts: Value,
+    text_lines: Value,
     #[pyo3(get)]
     width: f64,
     #[pyo3(get)]
@@ -55,9 +57,22 @@ impl RenderedBoard {
         json_to_py(py, &self.diagnostics)
     }
 
+    /// `{public chart id: [line]}`: finished lines of the plain-text rendering, placed verbatim.
+    #[getter]
+    fn text_lines<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_to_py(py, &self.text_lines)
+    }
+
     #[getter]
     fn boxes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         json_to_py(py, &self.boxes)
+    }
+
+    /// What each cartesian chart's bind decided, by public chart id: `y_axis`,
+    /// `line_mark_connect`, `stacks_series`, `horizontal` and `panel_axes`.
+    #[getter]
+    fn chart_facts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_to_py(py, &self.chart_facts)
     }
 }
 
@@ -172,22 +187,21 @@ impl Clock {
     }
 }
 
-/// What the host ships and acts on: whether it ships the page runtime, acts on the controls it draws, draws a flat export, and what the board's template output budget has left.
+/// What the host ships and acts on: whether it ships the page runtime, acts on the controls it draws, and what the board's template output budget has left.
 #[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
 #[derive(Clone)]
 pub struct Host {
     page_runtime: bool,
     interactive_controls: bool,
-    flat_export: bool,
     template_output_bytes: u64,
 }
 
 #[pymethods]
 impl Host {
     #[new]
-    #[pyo3(signature = (*, page_runtime, interactive_controls, flat_export, template_output_bytes))]
-    fn new(page_runtime: bool, interactive_controls: bool, flat_export: bool, template_output_bytes: u64) -> Self {
-        Self { page_runtime, interactive_controls, flat_export, template_output_bytes }
+    #[pyo3(signature = (*, page_runtime, interactive_controls, template_output_bytes))]
+    fn new(page_runtime: bool, interactive_controls: bool, template_output_bytes: u64) -> Self {
+        Self { page_runtime, interactive_controls, template_output_bytes }
     }
 }
 
@@ -223,8 +237,8 @@ impl RunVariables {
 }
 
 /// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`, `empty_filters` `{chart id: [(label, text)]}`,
-/// `automatic_links` `{chart id: link template}`, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
-/// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}`, `builtins` the host's
+/// `automatic_links` `{chart id: link template}`, `x_date_ranges` `{chart id: (start, end)}` the ISO dates a bar's x is proven filtered to, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
+/// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}` `builtins` the host's
 /// directory variables a custom chart's template reads (`{name: JSON value}`), `derived_formats` `{plan key: {column: format}}` the formats the host
 /// read off the dbt columns each query selects, `preset_windows` each daterange preset's `(start, end)` today, and `geo` the geo sources the board's maps
 /// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map). A `PreparedBoard` draws each chart
@@ -239,7 +253,7 @@ pub struct RunFacts {
 #[pymethods]
 impl RunFacts {
     #[new]
-    #[pyo3(signature = (*, datasets, truncations, chart_errors, empty_filters, automatic_links, fk_column_links, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, preset_windows, geo, default_view, focused_item=None))]
+    #[pyo3(signature = (*, datasets, truncations, chart_errors, empty_filters, automatic_links, x_date_ranges, fk_column_links, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, preset_windows, geo, default_view, focused_item=None, query_errors=None, listings=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         datasets: Datasets,
@@ -247,6 +261,7 @@ impl RunFacts {
         chart_errors: &Bound<'_, pyo3::types::PyDict>,
         empty_filters: IndexMap<String, Vec<(String, String)>>,
         automatic_links: IndexMap<String, String>,
+        x_date_ranges: IndexMap<String, [String; 2]>,
         fk_column_links: IndexMap<String, IndexMap<String, String>>,
         variables: Py<RunVariables>,
         clock: Clock,
@@ -260,6 +275,8 @@ impl RunFacts {
         geo: &str,
         default_view: DefaultView,
         focused_item: Option<usize>,
+        query_errors: Option<IndexMap<String, String>>,
+        listings: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let run_variables = variables.get();
         let mut facts = host::RunFacts::new(clock.rendered_at);
@@ -273,6 +290,7 @@ impl RunFacts {
         facts.chart_errors = object_of(chart_errors)?;
         facts.empty_filters = empty_filters;
         facts.automatic_links = automatic_links;
+        facts.x_date_ranges = x_date_ranges;
         facts.fk_column_links = fk_column_links;
         facts.variables = run_variables.values.clone();
         facts.presets = run_variables.presets.clone();
@@ -282,6 +300,17 @@ impl RunFacts {
         facts.geo = bind::geo_source::geo_inputs(geo).map_err(PyValueError::new_err)?;
         facts.images = images;
         facts.image_failures = image_failures;
+        facts.query_errors = query_errors.unwrap_or_default();
+        facts.listings = listings
+            .map(object_of)
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(board, rows)| {
+                let rows = serde_json::from_value(rows).map_err(|e| PyValueError::new_err(format!("listings {board}: {e}")))?;
+                Ok((board, rows))
+            })
+            .collect::<PyResult<_>>()?;
         facts.builtins = object_of(builtins)?;
         facts.env.data_as_of = clock.data_as_of;
         facts.env.link_context = match link_context {
@@ -294,7 +323,6 @@ impl RunFacts {
         };
         facts.env.page_runtime = host.page_runtime;
         facts.env.interactive_controls = host.interactive_controls;
-        facts.env.flat_export = host.flat_export;
         facts.env.template_output_bytes = host.template_output_bytes;
         Ok(Self { facts, variables })
     }
@@ -366,18 +394,27 @@ impl BoardRequest {
     }
 }
 
+type PreparedRun = (host::Prepared, bind::run::RunResult);
+
+/// The board, its style scopes and the run `render_board` and `bind_diagnostics` both read.
+fn prepared_run(py: Python<'_>, request: &BoardRequest) -> PyResult<PreparedRun> {
+    let board = request.board.bind(py);
+    let compiled = &board.get().0;
+    let prepared = py.detach(|| host::prepare(compiled)).map_err(|d| coded_error(py, &d))?;
+    let facts = request.run.get().facts();
+    let board = host::widened(&prepared.0, &facts.derived_formats).map_err(PyValueError::new_err)?.unwrap_or(prepared.0);
+    let run = host::run_result(compiled, &board, facts).map_err(PyValueError::new_err)?;
+    Ok(((board, prepared.1, prepared.2, prepared.3), run))
+}
+
 /// `render_board(request, fonts)`: draws `request`'s board over its run; see [`RunFacts`] and [`Chrome`] for the facts. A refusal raises `RenderDiagnosticError`. The GIL is released
 /// while rendering.
 #[pyfunction]
 fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound<'_, ShapedFonts>) -> PyResult<RenderedBoard> {
     let request = request.get();
-    let (board, run, chrome) = (request.board.bind(py), request.run.get(), request.chrome.get());
-    let compiled = &board.get().0;
+    let chrome = request.chrome.get();
     let book = &fonts.get().0;
-    let (board, styles, resolved, nested) = py.detach(|| host::prepare(compiled)).map_err(|d| coded_error(py, &d))?;
-    let facts = run.facts();
-    let board = host::widened(&board, &facts.derived_formats).map_err(PyValueError::new_err)?.unwrap_or(board);
-    let run_result = host::run_result(compiled, &board, facts).map_err(PyValueError::new_err)?;
+    let ((board, styles, resolved, nested), run_result) = prepared_run(py, request)?;
     let public_ids: std::collections::BTreeMap<String, String> = styles.public_ids.iter().map(|(id, public)| (id.as_str().to_string(), public.clone())).collect();
     let publics: std::collections::BTreeSet<&String> = public_ids.values().collect();
     // A layout warning names its chart by internal id, a bind one by public id; neither may name a chart the board does not have.
@@ -405,7 +442,7 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
         .report
         .diagnostics
         .iter()
-        .map(|d| Ok(json!({"code": d.code, "params": d.params, "chart": d.params.get("chart_id").and_then(Value::as_str).map(public).transpose()?})))
+        .map(|d| Ok(wire(d, d.params.get("chart_id").and_then(Value::as_str).map(public).transpose()?)))
         .collect::<PyResult<Vec<_>>>()?;
     let mut placed = std::collections::BTreeMap::<String, usize>::new();
     let mut boxes = serde_json::Map::new();
@@ -419,13 +456,31 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
             json!({"x": r.x, "y": r.y, "width": r.width, "height": r.height}),
         );
     }
-    let documents = request.formats.iter().map(|format| py.detach(|| document(compiled, run.facts(), format, &rendered.y_rungs)).map_err(|d| coded_error(py, &d))).collect::<PyResult<Vec<_>>>()?;
+    let mut chart_facts = serde_json::Map::new();
+    for (chart, export) in &rendered.report.chart_exports {
+        let y_axis = export.y_axis.as_ref().map(|y| json!({"continuous_scale": y.continuous_scale, "authored_domain": y.authored_domain, "domain_min": y.domain_min, "domain_max": y.domain_max, "stacked_domain_max": y.stacked_domain_max, "zero_anchored": y.zero_anchored, "pinned_floor": y.pinned_floor}));
+        chart_facts.insert(public(chart.as_str())?, json!({"y_axis": y_axis, "line_mark_connect": export.line_mark_connect, "stacks_series": export.stacks_series, "horizontal": export.horizontal, "panel_axes": export.panel_axes.iter().map(|axis| json!({"field": axis.field, "values": axis.values})).collect::<Vec<_>>()}));
+    }
+    let (compiled_board, run_facts) = (request.board.bind(py), request.run.get());
+    let compiled = &compiled_board.get().0;
+    let documents = request.formats.iter().map(|format| py.detach(|| document(compiled, run_facts.facts(), format, &rendered.y_rungs)).map_err(|d| coded_error(py, &d))).collect::<PyResult<Vec<_>>>()?;
     Ok(RenderedBoard {
+        chart_facts: Value::Object(chart_facts),
         documents,
         charts: Value::Object(rendered.charts.into_iter().map(|(key, svg)| (key, Value::String(svg))).collect()),
         svg: rendered.svg,
         diagnostics: Value::Array(diagnostics),
         boxes: Value::Object(boxes),
+        text_lines: {
+            let mut lines = serde_json::Map::new();
+            for (chart, line) in &rendered.report.text_lines {
+                let held = lines.entry(public(chart)?).or_insert_with(|| Value::Array(Vec::new()));
+                if let Value::Array(held) = held {
+                    held.push(Value::String(line.clone()));
+                }
+            }
+            Value::Object(lines)
+        },
         width: rendered.report.width,
         height: rendered.report.height,
     })
@@ -544,7 +599,7 @@ impl PreparedBoard {
         let diagnostics = drawn
             .diagnostics
             .iter()
-            .map(|d| json!({"code": d.code, "params": d.params, "chart": d.params.get("chart_id")}))
+            .map(|d| wire(d, d.params.get("chart_id").and_then(Value::as_str).map(str::to_string)))
             .collect();
         Ok(RenderedCell { svg: drawn.svg, height: drawn.height, diagnostics: Value::Array(diagnostics) })
     }
@@ -569,6 +624,63 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PreparedBoard>()?;
     m.add_class::<ShapedFonts>()?;
     m.add_function(wrap_pyfunction!(load_shaped_fonts, m)?)?;
+    m.add_function(wrap_pyfunction!(bind_diagnostics, m)?)?;
     m.add_function(wrap_pyfunction!(render_board, m)?)?;
     m.add_function(wrap_pyfunction!(render_documents, m)?)
+}
+
+/// A finished diagnostic as the host reads it: `code`, `params`, `chart`, and where it sits (`path`, `related`) and the column it is
+/// about (`field`) when it says.
+fn wire(d: &diagnostic::Diagnostic, chart: Option<String>) -> Value {
+    json!({
+        "code": d.code,
+        "params": d.params,
+        "chart": chart,
+        "path": d.path.as_ref().map(ToString::to_string),
+        "related": d.related.iter().map(|r| json!({"path": r.path.as_ref().map(ToString::to_string), "message": r.message})).collect::<Vec<_>>(),
+        "field": d.field(),
+    })
+}
+
+/// `bind_diagnostics(request, fonts)`: the finished diagnostics (`code`, `params`, `chart`, `path`, `related`, `field`) the engine's bind and layout raise over `render_board`'s run, for a board
+/// whose draw the host does not take from the engine. The board is laid out as `render_board` lays it out, a chart the engine refuses isolated as there,
+/// and nothing is painted for the host. A board the engine cannot prepare or lay out at all raises `RenderDiagnosticError`.
+#[pyfunction]
+pub fn bind_diagnostics<'py>(py: Python<'py>, request: &Bound<'py, BoardRequest>, fonts: &Bound<'_, ShapedFonts>) -> PyResult<Bound<'py, PyAny>> {
+    let request = request.get();
+    let chrome = request.chrome.get();
+    let book = &fonts.get().0;
+    let ((board, styles, resolved, nested), run) = prepared_run(py, request)?;
+    let public_ids: std::collections::BTreeMap<String, String> = styles.public_ids.iter().map(|(id, public)| (id.as_str().to_string(), public.clone())).collect();
+    let publics: std::collections::BTreeSet<&String> = public_ids.values().collect();
+    let public = |id: &str| -> PyResult<String> {
+        match public_ids.get(id) {
+            Some(public) => Ok(public.clone()),
+            None if publics.contains(&id.to_string()) => Ok(id.to_string()),
+            None => Err(PyValueError::new_err(format!("no public id for the chart {id}"))),
+        }
+    };
+    // The host draws every chart with chart-renderer here, so `bind::owner::speaker` says which diagnostics the bind leaves to its payload feed.
+    let families: std::collections::BTreeMap<String, &'static str> = styles.public_ids.iter().filter_map(|(id, public)| Some((public.clone(), bind::board::family(board.body.charts.get(id.as_str())?)))).collect();
+    let rendered = py
+        .detach(|| {
+            host::check_presets(&board, &run)?;
+            let mut facts = host::Facts::of(&board, styles, &resolved, nested, chrome.stylesheet.clone());
+            let styles = std::mem::take(&mut facts.styles);
+            engine::render_board(&board, &styles, &run, book, &mut facts)
+        })
+        .map_err(|d| coded_error(py, &d))?;
+    // chart-renderer's feed never runs for a chart that failed before it drew, so the bind speaks for that chart.
+    let failed: std::collections::BTreeSet<&str> = rendered.report.diagnostics.iter().filter(|d| d.code.starts_with("ERR-")).filter_map(|d| d.params.get("chart_id").and_then(Value::as_str)).collect();
+    let wired = rendered
+        .report
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            let chart = d.params.get("chart_id").and_then(Value::as_str);
+            bind::owner::speaker(&d.code, chart.and_then(|chart| families.get(chart)).copied().unwrap_or_default(), !chart.is_some_and(|chart| failed.contains(chart))) == bind::owner::Speaker::Bind
+        })
+        .map(|d| Ok(wire(d, d.params.get("chart_id").and_then(Value::as_str).map(public).transpose()?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    json_to_py(py, &Value::Array(wired))
 }

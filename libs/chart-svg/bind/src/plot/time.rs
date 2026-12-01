@@ -4,21 +4,16 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use board_model::style::axis::FillMode;
-use board_model::board::Board;
-use board_model::chart::CartesianChartFields;
-use board_model::query::Query;
 use column_types::Dataset;
 use serde_json::{Map, Value};
-use diagnostic::{diag, refuse, Diagnostic, ModelPath};
+use board_model::chart::CartesianChartFields;
+use diagnostic::{diag, Diagnostic, ModelPath};
 
 use crate::bound::{BandDomain, GrainDrop, Key, Month, TimeDomain};
-use crate::layers::Layer;
 use crate::style::axis::AxisLadder;
-use crate::style::Tiers;
 use crate::time_format::AuthoredTimeFormat;
 use crate::rows::row_str;
-use crate::temporal::{detect_time_unit, tooltip_header_date, complete_buckets, normalize_labeled_temporal, floor_to_bucket_start, TimeUnit, VegaType};
+use crate::temporal::{detect_time_unit, tooltip_header_date, complete_buckets, normalize_labeled_temporal, floor_to_bucket_start, TimePart, TimeUnit, VegaType};
 use crate::time_axis::{Grain, TimeAxis, Unreadable};
 use d3rs::calendar::MS_PER_DAY;
 use crate::x_type::{resolve_cartesian_x_type, resolve_filled_x, FilledX, Grain as XGrain, XAxis, XResolution};
@@ -35,6 +30,8 @@ pub enum TimeUnitSetting {
     Absent,
     Auto,
     Unit(TimeUnit),
+    /// The axis's own cyclic time part (`axis_x.time_unit: monthofyear`): no calendar grain, no detection.
+    Part(TimePart),
 }
 
 impl TimeUnitSetting {
@@ -46,7 +43,7 @@ impl TimeUnitSetting {
     fn authored(self) -> Option<TimeUnit> {
         match self {
             Self::Unit(unit) => Some(unit),
-            Self::Absent | Self::Auto => None,
+            Self::Absent | Self::Auto | Self::Part(_) => None,
         }
     }
 }
@@ -84,9 +81,15 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
     if x.is_empty() {
         return Ok(None);
     }
-    let unit = match input.time_unit.authored() {
-        Some(unit) => Some(unit),
-        None => detect(x)?,
+    let part = match input.time_unit {
+        TimeUnitSetting::Part(part) => Some(part),
+        _ => None,
+    };
+    let unit = match (input.time_unit.authored(), part) {
+        (Some(unit), _) => Some(unit),
+        (None, Some(_)) => None,
+        // A year or labeled bucket is read as its ISO start (`normalize_labeled_temporal`), which the detection sees, not the raw text.
+        (None, None) => detect(&x.iter().map(|text| input.rewritten.get(text).unwrap_or(text).clone()).collect::<Vec<_>>())?,
     };
     let fiscal = input.fiscal_start.map_or(1, Month::get);
     // The axis floors an instant to a calendar bucket; a fiscal start moves year and quarter
@@ -94,7 +97,7 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
     let moved = fiscal != 1 && unit.is_some_and(TimeUnit::is_fiscal_sensitive);
     // A dropped grain still names the labels' ladder (`unit`), but the scale is continuous: no bucket to key by.
     let bucketed = unit.filter(|_| input.grain_drop.is_none());
-    let mut axis = TimeAxis::new(Grain { unit: bucketed.filter(|_| !moved), part: None, band: false }, input.rewritten.clone());
+    let mut axis = TimeAxis::new(Grain { unit: bucketed.filter(|_| !moved), part, band: false }, input.rewritten.clone());
     let unreadable = |e: Unreadable| e.diagnostic(input.chart_id, input.x_field, input.family);
     x.iter().try_for_each(|text| axis.add(text)).map_err(unreadable)?;
     let keys = match bucketed {
@@ -121,27 +124,6 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
     Ok(Some(TimeDomain { field: input.x_field.to_string(), axis, unit, grain_drop: input.grain_drop.filter(|_| unit.is_some()), buckets, fiscal_start: input.fiscal_start, label_format: None, header_format: None, label_rules: None, anchored: Vec::new(), reach: Vec::new(), header_unit: None, pinned: None }))
 }
 
-/// The x-axis leaves of a `family` chart that `axis_x` sets, read over the chart's own, its family's and the board's tiers.
-fn x_axes<'a>(tiers: &'a Tiers<'a>) -> impl Iterator<Item = &'a model_core::Patch<board_model::style::axis::AxisXStyle>> {
-    [tiers.own.axis_x, tiers.family.axis_x, Some(&tiers.charts.axis_x)].into_iter().flatten()
-}
-
-/// The gap fill of a `family` chart's time axis, which a scatter's and a heatmap's date bands do not read.
-pub fn refuse_unmodeled_fill(tiers: &Tiers<'_>, family: &str) -> Result<(), Diagnostic> {
-    if x_axes(tiers).any(|axis| axis.fill.is_some_and(|fill| fill != FillMode::Null)) {
-        return Err(Diagnostic::refused(refuse!("a {family} time axis that sets `fill` is not supported")));
-    }
-    Ok(())
-}
-
-/// A fiscal year of a `family` chart's time axis, which a heatmap's date bands do not read.
-pub fn refuse_fiscal_year(tiers: &Tiers<'_>, family: &str) -> Result<(), Diagnostic> {
-    if x_axes(tiers).any(|axis| axis.fiscal_year_start_month.is_some_and(|month| month != 1)) {
-        return Err(Diagnostic::refused(refuse!("a {family} time axis that sets `fiscal_year_start_month` is not supported")));
-    }
-    Ok(())
-}
-
 /// The x-type law's verdict and the year or labeled-bucket rewrite it was read with (raw text to ISO start).
 pub type XLaw = (XResolution, HashMap<String, String>);
 
@@ -155,12 +137,54 @@ pub fn x_law(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadd
     Ok((law, rewritten))
 }
 
+/// An authored `type: temporal` reads every x as a date, and raises `ERR-X-VALUE-NOT-A-DATE` on the first that is none, ahead of the law's own detection.
+pub fn require_dates(chart_id: &str, dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>) -> Result<(), Diagnostic> {
+    let (_, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
+    let mut axis = TimeAxis::new(Grain { unit: None, part: None, band: false }, rewritten);
+    dataset.rows.iter().filter_map(|row| row.get(x_field).and_then(serde_json::Value::as_str)).try_for_each(|text| axis.add(text)).map_err(|e| e.diagnostic(chart_id, x_field, family))
+}
+
 /// [`x_law`] as a bar resolves it (`bar.rs::x_resolution`, `resolve_filled_x`): the ordinal calendar gap fill runs
 /// before the verdict is read again, so the verdict is the one over the filled rows.
 pub fn x_filled(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<(FilledX, HashMap<String, String>), Diagnostic> {
+    x_filled_by_panel(dataset, x_field, family, x_ladder, band_step, &[])
+}
+
+/// [`x_filled`] over a chart under `multiples:`: the fill runs per panel, and the law reads the panels' own rows (`panel_fields`).
+pub fn x_filled_by_panel(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool, panel_fields: &[&str]) -> Result<(FilledX, HashMap<String, String>), Diagnostic> {
     let (law_rows, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
-    let filled = resolve_filled_x(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, &[]).map_err(Diagnostic::refused)?;
+    let filled = resolve_filled_x(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, panel_fields).map_err(Diagnostic::refused)?;
     Ok((filled, rewritten))
+}
+
+/// The x axis `filled` resolves to, as a host reads it ([`bound::XVerdict`]): the type and the grain after the gap fill,
+/// and whether the fill ran.
+pub fn x_verdict(filled: &FilledX, axis: &AxisLadder<'_>) -> crate::bound::XVerdict {
+    crate::bound::XVerdict {
+        gap_filled: filled.filled.is_some(),
+        rows_rewritten: law_axis(axis).rewrites_rows(&filled.resolution),
+        ..resolution_verdict(&filled.resolution, axis)
+    }
+}
+
+/// The x axis `resolution` names, for a family whose rows no gap fill touches (a scatter's): the type and the grain.
+pub fn resolution_verdict(
+    resolution: &XResolution,
+    axis: &AxisLadder<'_>,
+) -> crate::bound::XVerdict {
+    let time_unit = match resolution.grain {
+        // An authored `time_unit: none` is the grain the verdict names, as production's law returns it.
+        XGrain::None if axis.time_unit_none() => Some("none"),
+        XGrain::None => None,
+        XGrain::Calendar(unit) => Some(crate::x_errors::tu_name(unit)),
+        XGrain::Part(part) => Some(part.name()),
+    };
+    crate::bound::XVerdict {
+        vl_type: resolution.vl_type.name(),
+        time_unit,
+        gap_filled: false,
+        rows_rewritten: false,
+    }
 }
 
 /// The bare local-time accessors a label expression reads `datum.value` through; their `utc` siblings share no word boundary
@@ -173,11 +197,12 @@ static QUOTED_STRING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::n
 /// expression on a calendar-bucketed x that reads `datum.value` in local time, where that value is a UTC-midnight date (a
 /// time scale) or a date-only ISO string (a band: `timeFormat` also needs a `toDate(`, else it renders `0NaN` in every
 /// zone). A horizontal bar never draws a time scale; a step line or area over a calendar grain reads as a band (`band_step`). The grain is the axis's, else the scaffold's where the budget dropped it.
-pub fn local_time_label_expr(chart_id: &str, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, dataset: &Dataset, (horizontal, band_step): (bool, bool)) -> Result<Option<Diagnostic>, Diagnostic> {
+pub fn local_time_label_expr(chart_id: &str, fields: &CartesianChartFields, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, dataset: &Dataset, (horizontal, band_step): (bool, bool)) -> Result<Option<Diagnostic>, Diagnostic> {
     let Some(expr) = x_ladder.labels_expr() else { return Ok(None) };
     let stripped = QUOTED_STRING.replace_all(expr, "");
     let Some(accessor) = LOCAL_TIME_ACCESSOR.captures(&stripped).map(|c| c["accessor"].to_string()) else { return Ok(None) };
-    let resolution = x_filled(dataset, x_field, family, x_ladder, band_step)?.0.resolution;
+    let panels: Vec<&str> = fields.multiples.iter().flat_map(|multiples| [multiples.rows.as_deref(), multiples.columns.as_deref()]).flatten().collect();
+    let resolution = x_filled_by_panel(dataset, x_field, family, x_ladder, band_step, &panels)?.0.resolution;
     let time_scale = resolution.vl_type == VegaType::Temporal && !horizontal;
     let unit = match resolution.grain {
         XGrain::Calendar(unit) => unit,
@@ -199,7 +224,8 @@ pub fn local_time_label_expr(chart_id: &str, x_field: &str, family: &str, x_ladd
 
 /// The calendar bucketing of a date x the x-type law reads as an ordinal axis (an authored `type: ordinal`): its
 /// grain, whether the empty buckets between the first and the last are filled, and the rewrite of labeled buckets and
-/// years to their ISO start. `None` over a time scale. An ordinal date with no calendar bucket is refused by name.
+/// years to their ISO start. `None` over a time scale, and over an ordinal date no calendar grain explains: production draws that on
+/// the time scale too (see `line::raw_date_x`; a scatter's panics, `scatter::time_x`).
 pub struct Bucketing {
     pub unit: TimeUnit,
     pub fiscal_start: Option<Month>,
@@ -212,39 +238,71 @@ pub struct Bucketing {
 pub fn ordinal_bucketing(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>) -> Result<Option<Bucketing>, Diagnostic> {
     let (law, rewritten) = x_law(dataset, x_field, family, x_ladder, false)?;
     match (law.vl_type, law.grain) {
-        (VegaType::Temporal, _) => Ok(None),
         (VegaType::Ordinal | VegaType::Nominal, XGrain::Calendar(unit)) => {
             let (filled, _) = x_filled(dataset, x_field, family, x_ladder, false)?;
             let fill = filled.filled.filter(|_| matches!(filled.resolution.vl_type, VegaType::Ordinal | VegaType::Nominal));
             Ok(Some(Bucketing { unit: fill.unwrap_or(unit), fiscal_start: x_ladder.fiscal_start(), fill_gaps: fill.is_some(), rewritten }))
         }
-        _ => Err(Diagnostic::refused(refuse!("a {family} over an ordinal date x with no calendar bucket is not supported"))),
+        _ => Ok(None),
     }
 }
 
 /// Production's gap fill of an ordinal date x (`gap_fill_ordinal_time`): one row per calendar bucket and series from the first
 /// to the last, the missing ones written by the axis's `fill` (`null` included), each row keyed by the bucket holding it,
-/// in chronological order. `None` where the axis fills no gap. `band_step` is the chart's literal `curve: step`.
-pub fn fill_calendar_buckets(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, dims: &[&str], band_step: bool) -> Result<Option<Dataset>, Diagnostic> {
-    let (filled, _) = x_filled(dataset, x_field, family, x_ladder, band_step)?;
+/// in chronological order. `None` where the axis fills no gap. `band_step` is the chart's literal `curve: step`. Under `multiples:`
+/// each panel (`panels`, the partition fields) is filled on its own (`gap_fill_ordinal_time_per_panel`).
+pub fn fill_calendar_buckets(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, (dims, panels): (&[&str], &[&str]), band_step: bool) -> Result<Option<Dataset>, Diagnostic> {
+    let (filled, _) = x_filled_by_panel(dataset, x_field, family, x_ladder, band_step, panels)?;
     if !matches!(filled.resolution.vl_type, VegaType::Ordinal | VegaType::Nominal) {
         return Ok(None);
     }
-    scaffold_rows(dataset, x_field, x_ladder, dims, filled.filled)
+    scaffold_rows(dataset, x_field, x_ladder, (dims, panels), filled.filled)
+}
+
+/// The partition fields of a chart's `multiples:`.
+pub fn panel_fields(multiples: Option<&board_model::chart::MultiplesConfig>) -> Vec<&str> {
+    multiples.into_iter().flat_map(|multiples| [multiples.rows.as_deref(), multiples.columns.as_deref()]).flatten().collect()
 }
 
 /// [`fill_calendar_buckets`] over a time scale: a bar's gap fill runs whatever scale the filled rows then resolve to
 /// (`bar/time_x.rs::plot_rows`), so a continuous time scale plots the scaffold's rows too.
-pub fn fill_time_buckets(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, dims: &[&str]) -> Result<Option<Dataset>, Diagnostic> {
-    let (filled, _) = x_filled(dataset, x_field, family, x_ladder, false)?;
-    scaffold_rows(dataset, x_field, x_ladder, dims, filled.filled)
+pub fn fill_time_buckets(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, (dims, panels): (&[&str], &[&str])) -> Result<Option<Dataset>, Diagnostic> {
+    let (filled, _) = x_filled_by_panel(dataset, x_field, family, x_ladder, false, panels)?;
+    scaffold_rows(dataset, x_field, x_ladder, (dims, panels), filled.filled)
 }
 
-fn scaffold_rows(dataset: &Dataset, x_field: &str, x_ladder: &AxisLadder<'_>, dims: &[&str], unit: Option<TimeUnit>) -> Result<Option<Dataset>, Diagnostic> {
+/// A panel's key and its rows.
+type Panel = (Vec<Value>, Vec<Map<String, Value>>);
+
+/// One row per bucket and series for each panel's rows alone, the panels' rows pooled in chronological order. A series field that is
+/// itself a partition field is constant within a panel, so nothing is left to cross-join over.
+fn scaffold_rows(dataset: &Dataset, x_field: &str, x_ladder: &AxisLadder<'_>, (dims, panels): (&[&str], &[&str]), unit: Option<TimeUnit>) -> Result<Option<Dataset>, Diagnostic> {
     let fill = x_ladder.fill_mode();
     let Some(unit) = unit else { return Ok(None) };
     let fiscal = x_ladder.fiscal_start().map_or(1, Month::get);
-    let mut rows = crate::temporal::complete_ordinal_rows(&dataset.rows, x_field, dims, unit, fill.as_str(), fiscal)?;
+    let dims: Vec<&str> = dims.iter().copied().filter(|dim| !panels.contains(dim)).collect();
+    let mut groups: Vec<Panel> = Vec::new();
+    for row in dataset.rows.iter() {
+        let key: Vec<Value> = panels.iter().map(|field| row.get(*field).cloned().unwrap_or(Value::Null)).collect();
+        match groups.iter_mut().find(|(seen, _)| *seen == key) {
+            Some((_, held)) => held.push(row.clone()),
+            None => groups.push((key, vec![row.clone()])),
+        }
+    }
+    let mut rows = Vec::with_capacity(dataset.rows.len());
+    for (key, held) in groups {
+        let mut completed = crate::temporal::complete_ordinal_rows(&held, x_field, &dims, unit, fill.as_str(), fiscal)?;
+        for row in &mut completed {
+            for (field, value) in panels.iter().zip(&key) {
+                row.insert((*field).to_string(), value.clone());
+            }
+        }
+        rows.extend(completed);
+    }
+    // Disjoint panel ranges concatenate out of order; the buckets are date-only ISO strings, which sort as the dates do.
+    if !panels.is_empty() {
+        rows.sort_by_cached_key(|row| row_str(row, x_field));
+    }
     empty_non_numeric_columns(dataset, &mut rows);
     // An interpolated cell is no integer: the column it fills is declared a float.
     let mut schema = dataset.schema.clone();
@@ -269,14 +327,6 @@ fn empty_non_numeric_columns(dataset: &Dataset, rows: &mut [Map<String, Value>])
     }
 }
 
-/// A `fill` over `multiples:`, which production applies to each panel's rows on their own.
-pub fn refuse_fill_with_multiples(x_ladder: &AxisLadder<'_>, family: &str) -> Result<(), Diagnostic> {
-    if x_ladder.fill_mode() != FillMode::Null {
-        return Err(Diagnostic::refused(refuse!("a {family} time axis that sets `fill` and `multiples:` is not supported")));
-    }
-    Ok(())
-}
-
 /// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the bucket that encloses it
 /// (`_enclosing_bucket`), ahead of every other law. `None` when no row moves. A line keys quarters alone; a bar keys
 /// every grain.
@@ -296,6 +346,8 @@ pub fn rekey_to_enclosing_buckets(dataset: &Dataset, x_field: &str, family: &str
 pub struct DateBands {
     pub keys: Vec<Key>,
     pub headers: Vec<String>,
+    /// The hover header of each band of the domain, by the date its bucket starts at: the head of a bucket no row falls in.
+    pub bucket_headers: Vec<String>,
     pub domain: BandDomain,
     /// The bucket each layer x text falls in, and the date its hover opens with, by text.
     pub layer_buckets: HashMap<String, String>,
@@ -343,30 +395,37 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
         keys.sort_unstable();
         keys.dedup();
         let grain = if fill_gaps { detect_time_unit(&axis.dates(&keys)).unwrap_or(unit) } else { unit };
-        let buckets = if fill_gaps {
+        // The date each bucket starts at: the span's own instants where it fills; else the date of the first x text that fell in it, the buckets being those texts' own.
+        let spanned: Vec<(String, (i32, u8, u8))> = if fill_gaps {
             let input = TimeInput { chart_id, family, x_field, time_unit: TimeUnitSetting::Unit(grain), grain_drop: None, fill_gaps, fiscal_start: fiscal_start.filter(|_| grain.is_fiscal_sensitive()), rewritten: HashMap::new() };
-            time_domain(&keys, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?.buckets.iter().map(|bucket| bucket.key.clone()).collect()
+            time_domain(&keys, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?.buckets.iter().map(|bucket| (bucket.key.clone(), bucket.date)).collect()
         } else {
-            keys
+            let mut pairs = texts.iter().chain(layer_texts).map(|text| at(text).map(|instant| (instant.key.clone(), instant.date))).collect::<Result<Vec<_>, Diagnostic>>()?;
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            pairs.dedup_by(|a, b| a.0 == b.0);
+            pairs
         };
+        let buckets = spanned.iter().map(|(key, _)| key.clone()).collect();
+        let bucket_headers = spanned.iter().map(|(_, date)| head(*date, grain)).collect::<Result<Vec<_>, Diagnostic>>()?;
         let headers = texts.iter().map(|text| head(at(text)?.date, grain)).collect::<Result<Vec<_>, Diagnostic>>()?;
         let domain = BandDomain::dated(buckets, grain, fiscal_start).map_err(|invalid| diag::err_internal(format!("a dated band domain is invalid: {invalid:?}")))?;
         let layer_buckets = layer_texts.iter().map(|text| Ok((text.clone(), at(text)?.key.clone()))).collect::<Result<HashMap<String, String>, Diagnostic>>()?;
         let layer_headers = layer_texts.iter().map(|text| Ok((text.clone(), head(at(text)?.date, grain)?))).collect::<Result<_, Diagnostic>>()?;
         // The rows stand at the dates they carry, so a layer date that falls in no bucket start has no place.
         let layer_off_start = layer_buckets.iter().filter(|(_, bucket)| !domain.text().contains(bucket)).map(|(text, _)| text.clone()).collect();
-        return Ok(DateBands { keys: starts.into_iter().map(Key::Text).collect(), headers, domain, layer_buckets, layer_headers, layer_off_start });
+        return Ok(DateBands { keys: starts.into_iter().map(Key::Text).collect(), headers, bucket_headers, domain, layer_buckets, layer_headers, layer_off_start });
     }
     let input = TimeInput { chart_id, family, x_field, time_unit: TimeUnitSetting::Unit(unit), grain_drop: None, fill_gaps, fiscal_start, rewritten };
     let domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
     let at = |text: &String| domain.axis.get(text).ok_or_else(|| diag::err_internal(format!("the time axis read every x, but not {text:?}")));
     let keys = texts.iter().map(|text| Ok(Key::Text(at(text)?.key.clone()))).collect::<Result<Vec<_>, Diagnostic>>()?;
     let headers = texts.iter().map(|text| head(at(text)?.date, unit)).collect::<Result<Vec<_>, Diagnostic>>()?;
+    let bucket_headers = domain.buckets.iter().map(|bucket| head(bucket.date, unit)).collect::<Result<Vec<_>, Diagnostic>>()?;
     let domain = BandDomain::dated(domain.buckets.iter().map(|bucket| bucket.key.clone()).collect(), unit, fiscal_start).map_err(|invalid| diag::err_internal(format!("a dated band domain is invalid: {invalid:?}")))?;
     let layer_buckets = layer_texts.iter().map(|text| Ok((text.clone(), at(text)?.key.clone()))).collect::<Result<_, Diagnostic>>()?;
     let layer_off_start = layer_texts.iter().map(|text| Ok((text, at(text)?))).collect::<Result<Vec<_>, Diagnostic>>()?.into_iter().filter(|(_, instant)| !instant.starts_its_bucket()).map(|(text, _)| text.clone()).collect();
     let layer_headers = layer_texts.iter().map(|text| Ok((text.clone(), head(at(text)?.date, unit)?))).collect::<Result<_, Diagnostic>>()?;
-    Ok(DateBands { keys, headers, domain, layer_buckets, layer_headers, layer_off_start })
+    Ok(DateBands { keys, headers, bucket_headers, domain, layer_buckets, layer_headers, layer_off_start })
 }
 
 /// The rows with each year or labeled bucket of `x_field` at its ISO start, and that rewrite by raw text.
@@ -388,8 +447,8 @@ fn rewritten_rows<'a>(dataset: &'a Dataset, x_field: &str, x_ladder: &AxisLadder
     Ok((law_rows, rewritten))
 }
 
-/// The x axis as the x-type law reads it on a chart the bind draws: the authored `type` and
-/// `time_unit: none`, no authored grain or fill (the prelude refuses them, `refuse_unmodeled_leaves`).
+/// The x axis as the x-type law reads it on a chart the bind draws: the authored `type`, `time_unit: none`, `fill` and
+/// fiscal start, no authored grain.
 /// `authored_type` is `resolve_authored_x_type`: the `type` unless it is `auto`.
 pub fn law_axis(x_ladder: &AxisLadder<'_>) -> XAxis<'static> {
     let raw_type = x_ladder.x_type();
@@ -403,68 +462,18 @@ pub fn law_axis(x_ladder: &AxisLadder<'_>) -> XAxis<'static> {
     }
 }
 
-/// Production hands a bar, line or area chart's proven date range (`chart_resolution.chart_x_date_range`,
-/// `date_range_axis.proven_range`) to two places: the gap fill's `complete_ordinal_time_series`
-/// (`_channels.gap_fill_ordinal_time`, which reaches it only where [`XAxis::fills_gaps`] holds) and a
-/// bar's continuous time scale (`bar/time_x.rs::range_domain`, which an authored `scale.continuous.domain`
-/// overrides). The engine is not handed the range and would draw the data's own extent, so a chart whose
-/// `widens` is true, with an `x` and a SQL query that production could prove a range for, is refused:
-/// the query (no `{{ queries.X.cache }}` in it) names `filter_date_range`, itself or in a query it
-/// expands, and no layer is on its own query or another `x`. Whether sqlglot then proves a range, and
-/// whether the range lies beyond the data, are the warehouse's to say, so a chart whose filter proves
-/// nothing is refused too.
-pub fn refuse_unwidened_scaffold(family: &str, board: &Board, fields: &CartesianChartFields, layers: &[Layer<'_>], x_field: &str, widens: bool) -> Result<(), Diagnostic> {
-    if !widens {
-        return Ok(());
-    }
-    let Some(query) = crate::hoisted(fields.shared.base.query.as_ref())? else { return Ok(()) };
-    if layers.iter().any(|layer| layer.base().query.is_some() || layer.base().x.as_deref().is_some_and(|own| own != x_field)) {
-        return Ok(());
-    }
-    let Some(Query::Sql(own)) = crate::board::declared_query(board, query) else { return Ok(()) };
-    static CACHE_REF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    static QUERY_REF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let cache_ref = CACHE_REF.get_or_init(|| regex::Regex::new(r"\{\{\s*queries\.\w+\s*\.\s*cache\s*\}\}").expect("a valid pattern"));
-    let query_ref = QUERY_REF.get_or_init(|| regex::Regex::new(r"\{\{\s*queries\.(\w+)\s*\}\}").expect("a valid pattern"));
-    if cache_ref.is_match(&own.sql) {
-        return Ok(());
-    }
-    // `expanded_sql`: every `{{ queries.X }}` reference replaced, down the chain. A query another file
-    // declares is held as `<file>#<name>`, and the names its SQL reads are that file's own.
-    let file_of = |id: &str| id.rsplit_once('#').map(|(file, _)| file.to_string());
-    let mut seen = HashSet::new();
-    let mut pending = vec![(board.body.queries.contains_key(&query.to_string()).then(|| query.file().as_str().to_string()), own.sql.as_str())];
-    while let Some((file, sql)) = pending.pop() {
-        if sql.contains("filter_date_range") {
-            return Err(Diagnostic::refused(refuse!("a {family} whose query filters its x by `filter_date_range` is not supported")));
-        }
-        for name in query_ref.captures_iter(sql).map(|caught| caught.get(1).map_or("", |m| m.as_str())) {
-            let key = file.as_ref().map_or_else(|| name.to_string(), |file| format!("{file}#{name}"));
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            match board.body.queries.get(&key) {
-                Some(Query::Sql(referenced)) => pending.push((file_of(&key), referenced.sql.as_str())),
-                // Another kind holds no `filter_date_range`.
-                Some(_) => {}
-                None => return Err(diag::err_internal(format!("normalize hoists query {key} into its board"))),
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The time domain of the x `x_field` of a `family` chart over its `texts` (the x cells of the rows that
 /// have one): the x-type law's verdict on the whole column, which must read as a time scale, then the
 /// grain it settles on, dropped for the scaffold budget or authored `time_unit: none`.
 pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: &str, x_ladder: &AxisLadder<'_>, (label_format, formats): (Option<&str>, crate::formats::Formats<'_>), texts: &[&str]) -> Result<TimeDomain, Diagnostic> {
-    if law.vl_type != VegaType::Temporal {
+    // An ordinal date no calendar grain explains draws on the time scale as a bare temporal one (`ordinal_bucketing`).
+    if !matches!((law.vl_type, law.grain), (VegaType::Temporal, _) | (VegaType::Ordinal, XGrain::None)) {
         return Err(diag::err_internal(format!("a {family} time x reads a law that is not temporal")));
     }
     let time_unit = match law.grain {
         XGrain::Calendar(unit) => TimeUnitSetting::Unit(unit),
         XGrain::None => TimeUnitSetting::Absent,
-        XGrain::Part(_) => return Err(Diagnostic::refused(refuse!("a {family} on a time part such as `monthofyear` is not supported"))),
+        XGrain::Part(part) => TimeUnitSetting::Part(part),
     };
     let mut seen = HashSet::new();
     let distinct: Vec<String> = texts.iter().filter(|text| seen.insert(**text)).map(|text| text.to_string()).collect();
@@ -474,7 +483,8 @@ pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: 
     let input = TimeInput { chart_id, family, x_field, time_unit, grain_drop, fill_gaps: false, fiscal_start: x_ladder.fiscal_start(), rewritten: rewritten.clone() };
     let mut domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
     // A bar's tooltip detects its own grain over the rows' dates, which an authored `time_unit` does not change.
-    if family == "bar" && x_ladder.time_unit().is_some_and(|unit| unit != "none") {
+    // A time part's tooltip names the grain it detects over the rows' dates (`header_tu`, `line/layout.rs`).
+    if matches!(law.grain, XGrain::Part(_)) || family == "bar" && x_ladder.time_unit().is_some_and(|unit| unit != "none") {
         domain.header_unit = Some(detect(&distinct)?);
     }
     // Without a `labels.format`, the board's redefinition of the grain's `date_<grain>` name labels the axis

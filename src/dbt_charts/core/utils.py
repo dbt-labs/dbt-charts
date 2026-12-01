@@ -382,16 +382,6 @@ def classify_date_column_align(values: Sequence[Any]) -> Literal["right"] | None
     return "right" if dated else None
 
 
-def format_error_summary(errors: list[str]) -> str:
-    """Format a list of errors into a human-readable summary (first 5 shown)."""
-    error_summary = f"Found {len(errors)} error(s):\n"
-    for i, error in enumerate(errors[:5], 1):
-        error_summary += f"{i}. {error}\n"
-    if len(errors) > 5:
-        error_summary += f"... and {len(errors) - 5} more errors\n"
-    return error_summary
-
-
 def normalize_data_for_json(data: Rows) -> Rows:
     """Normalize data types for JSON serialization.
 

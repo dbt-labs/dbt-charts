@@ -79,11 +79,11 @@ fn needle_line(text: &str, value: &Node, needle: &str) -> Option<SourceRange> {
 }
 
 /// Where the SQL parser stopped: its line and columns within the SQL text, and that line's text.
-struct SqlPosition<'a> {
-    line: usize,
-    start_col: usize,
-    end_col: usize,
-    line_text: &'a str,
+pub struct SqlPosition<'a> {
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub line_text: &'a str,
 }
 
 impl<'a> SqlPosition<'a> {
@@ -132,24 +132,41 @@ fn sql_token(text: &str, value: &Node, at: &SqlPosition) -> Option<SourceRange> 
     ))
 }
 
+/// The model paths a finding may sit at, best first. A path walks up to its nearest authored
+/// ancestor, never to the bare top-level section. A query failure that names only its chart tries
+/// the query's SQL first: the SQL is what is wrong, though the chart's own `path` still names it.
+fn candidates(path: &ModelPath, query: Option<&str>) -> Vec<ModelPath> {
+    let named = |segments: &[&str]| ModelPath(segments.iter().map(ToString::to_string).collect());
+    if let (Some(query), [charts, id]) = (query, path.0.as_slice()) {
+        if charts == "charts" {
+            return vec![
+                named(&["queries", query, "sql"]),
+                named(&["queries", query]),
+                named(&["charts", id, "query", "sql"]),
+                named(&["charts", id, "query"]),
+                path.clone(),
+            ];
+        }
+    }
+    let len = path.0.len();
+    (len.min(2)..=len)
+        .rev()
+        .filter_map(|n| path.0.get(..n))
+        .map(|prefix| ModelPath(prefix.to_vec()))
+        .collect()
+}
+
 fn resolve(
     root: &Node,
     text: &str,
     path: &ModelPath,
+    query: Option<&str>,
     needle: Option<&str>,
     sql: Option<&SqlPosition>,
 ) -> Option<SourceRange> {
-    let mut path = path.clone();
-    let (start, node) = loop {
-        if let Some(found) = find(root, &path) {
-            break found;
-        }
-        // Never up to the bare top-level section: `charts:` spans every chart in the file.
-        if path.0.len() <= 2 {
-            return None;
-        }
-        path.0.pop();
-    };
+    let (start, node) = candidates(path, query)
+        .iter()
+        .find_map(|candidate| find(root, candidate))?;
     let range = SourceRange::new(start, node.span.end);
     if matches!(node.kind, Kind::Map(_) | Kind::Seq(_)) {
         let end = line_end(text, start);
@@ -166,6 +183,28 @@ fn resolve(
         .and_then(|at| sql_token(text, node, at))
         .or_else(|| needle.and_then(|n| needle_line(text, node, n)));
     Some(narrowed.unwrap_or(range))
+}
+
+/// Where a finding a host raised after compile sits in the board file, `path` in Python's grammar:
+/// a chart's `type:` tag at index 2 of `charts.<id>.<type>.…` is not a YAML key and is dropped
+/// (only there, so a chart named `line` is never mistaken for it). The range is resolved as a
+/// compile finding's is, then in the wire shape. `None` when nothing resolves, or the board has no
+/// project location.
+pub fn locate_external(
+    source: &Source,
+    path: &ModelPath,
+    query: Option<&str>,
+    needle: Option<&str>,
+    sql: Option<&SqlPosition>,
+) -> Option<WireRange> {
+    let mut path = path.clone();
+    if let [charts, _, family, ..] = path.0.as_slice() {
+        if charts == "charts" && crate::extra_field::families().contains_key(family) {
+            path.0.remove(2);
+        }
+    }
+    let range = resolve(&source.node, &source.text, &path, query, needle, sql)?;
+    wire_range(source, &range)
 }
 
 /// Fills `range` from `path` on every diagnostic and related place that names a path and has no
@@ -189,6 +228,7 @@ pub fn stamp(diagnostics: &mut [Diagnostic], root: &Node, text: &str) {
                     root,
                     text,
                     path,
+                    None,
                     needle.as_deref(),
                     SqlPosition::of(d).as_ref(),
                 );
@@ -197,7 +237,7 @@ pub fn stamp(diagnostics: &mut [Diagnostic], root: &Node, text: &str) {
         for r in &mut d.related {
             if r.range.is_none() {
                 if let Some(path) = &r.path {
-                    r.range = resolve(root, text, path, None, None);
+                    r.range = resolve(root, text, path, None, None, None);
                 }
             }
         }
@@ -226,6 +266,8 @@ pub struct WireDiagnostic<'a> {
     pub range: Option<WireRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<&'a str>,
     pub related: Vec<WireRelated>,
 }
 
@@ -351,6 +393,7 @@ pub fn wire(d: &Diagnostic, source: &Source) -> Value {
             .and_then(|file| syntax_range(d, file))
             .or_else(|| d.range.as_ref().and_then(|r| wire_range(source, r))),
         hint: d.hint(),
+        field: d.field(),
         related: d.related.iter().map(|r| wire_related(source, r)).collect(),
     };
     serde_json::to_value(wire).unwrap_or_else(|e| unreachable!("a diagnostic is plain data: {e}"))
@@ -367,6 +410,7 @@ mod tests {
             &node,
             text,
             &ModelPath(path.split('.').map(str::to_string).collect()),
+            None,
             None,
             None,
         )
@@ -399,11 +443,11 @@ mod tests {
         row.get_mut("text").unwrap().value.span = migrate::SYNTHETIC;
         row.get_mut("title").unwrap().key_span = migrate::SYNTHETIC;
         // the row itself is authored, so a made value or key lands on it, never on line 1
-        let row_range = resolve(&node, text, &path("rows.0"), None, None).unwrap();
+        let row_range = resolve(&node, text, &path("rows.0"), None, None, None).unwrap();
         assert!(row_range.start > 0);
         for made in ["rows.0.text", "rows.0.title"] {
             assert_eq!(
-                resolve(&node, text, &path(made), None, None),
+                resolve(&node, text, &path(made), None, None, None),
                 Some(row_range),
                 "{made}"
             );
@@ -421,6 +465,62 @@ mod tests {
         assert!(wire_range(&source, &SourceRange::new(0, 99)).is_none());
         // byte 4 is the middle of the two-byte character
         assert!(wire_range(&source, &SourceRange::new(0, 4)).is_none());
+    }
+
+    /// A located range's start line, end line and columns.
+    type Located = (usize, usize, Option<(usize, usize)>);
+
+    /// Where a host finding at `path` is located in `text`.
+    fn located(
+        text: &str,
+        path: &str,
+        query: Option<&str>,
+        sql: Option<&SqlPosition>,
+    ) -> Option<Located> {
+        let source = Source {
+            file: Some(ProjectPath::try_from("b.yaml").unwrap()),
+            text: text.to_string(),
+            node: yaml::parse_node(text).unwrap(),
+        };
+        let range = locate_external(&source, &ModelPath::parse(path).unwrap(), query, None, sql)?;
+        Some((
+            range.start_line,
+            range.end_line,
+            range.columns.map(|c| (c.start_col, c.end_col)),
+        ))
+    }
+
+    const CHARTS: &str = "queries:\n  q:\n    sql: |\n      SELECT a\n      FROM t WHERE ((\ncharts:\n  c1:\n    type: bar\n    query: q\n    x: a\n  line:\n    type: line\n    x: a\n";
+
+    #[test]
+    fn a_chart_type_tag_is_dropped_only_at_its_place_in_the_path() {
+        // `charts.c1.bar.x` is a model path: the tag is no YAML key
+        assert_eq!(located(CHARTS, "charts.c1.bar.x", None, None), located(CHARTS, "charts.c1.x", None, None));
+        assert_eq!(located(CHARTS, "charts.c1.x", None, None).unwrap().0, 10);
+        // a chart named `line` keeps its name; `type` is a real key there
+        assert_eq!(located(CHARTS, "charts.line.type", None, None).unwrap().0, 12);
+        assert_eq!(located(CHARTS, "charts.line", None, None).unwrap().0, 11);
+    }
+
+    #[test]
+    fn a_query_failure_naming_only_its_chart_lands_on_the_query_sql() {
+        // the whole `sql:` block scalar, not the chart
+        assert_eq!(located(CHARTS, "charts.c1", Some("q"), None).unwrap().0, 3);
+        // a path inside the chart knows a line the query does not
+        assert_eq!(located(CHARTS, "charts.c1.x", Some("q"), None).unwrap().0, 10);
+    }
+
+    #[test]
+    fn a_sql_position_narrows_to_its_token_in_the_board_file() {
+        let at = SqlPosition { line: 2, start_col: 15, end_col: 16, line_text: "FROM t WHERE ((" };
+        assert_eq!(located(CHARTS, "charts.c1", Some("q"), Some(&at)), Some((5, 5, Some((21, 22)))));
+    }
+
+    #[test]
+    fn a_container_collapses_to_its_key_line_and_an_unresolvable_path_has_no_range() {
+        assert_eq!(located(CHARTS, "charts.c1", None, None), Some((7, 7, None)));
+        assert_eq!(located(CHARTS, "charts.gone.x", None, None), None);
+        assert_eq!(located(CHARTS, "charts.gone", Some("gone"), None), None);
     }
 
     fn token(text: &str, at: &SqlPosition) -> Option<(usize, usize)> {

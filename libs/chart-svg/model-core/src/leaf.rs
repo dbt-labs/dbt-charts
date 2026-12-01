@@ -308,6 +308,34 @@ pub trait Leaf {
     const MERGE: Merge;
     /// The type as written, for the field table.
     const EXPR: TypeExpr;
+
+    /// Set the node at `path` (field indices below this model) of `into` to `from`'s value, or to
+    /// unset where `from` is `None` (an absent container above it is missing on its side). Derived for
+    /// models; a cascade path never goes below a leaf.
+    fn copy_at(_into: &mut Self::Patch, _from: Option<&Self::Patch>, _path: &[u16]) {}
+
+    /// [`Leaf::copy_at`] on the value an absent field holds.
+    fn copy_value_at(
+        _into: &mut <Self::Patch as Lift>::Value,
+        _from: Option<&<Self::Patch as Lift>::Value>,
+        _path: &[u16],
+    ) {
+    }
+
+    /// Whether `from` leaves the node at `path` unset. With `null_unset`, an absent node's `null` is
+    /// unset too: a link refills it.
+    fn unset_at(_from: &Self::Patch, _path: &[u16], _null_unset: bool) -> bool {
+        true
+    }
+
+    /// [`Leaf::unset_at`] on the value an absent field holds.
+    fn unset_value_at(_from: &<Self::Patch as Lift>::Value, _path: &[u16], _null_unset: bool) -> bool {
+        true
+    }
+
+    /// Rebuild the node at `path` of this total value from `patch`; `at` is the node's authored path
+    /// and an unset leaf is named in `unset`.
+    fn rebuild_at(&mut self, _patch: &Self::Patch, _path: &[u16], _at: &str, _unset: &mut Vec<String>) {}
 }
 
 macro_rules! scalar {
@@ -398,6 +426,26 @@ impl<T: Leaf> Leaf for Box<T> {
     type Patch = Box<T::Patch>;
     const MERGE: Merge = T::MERGE;
     const EXPR: TypeExpr = T::EXPR;
+
+    fn copy_at(into: &mut Self::Patch, from: Option<&Self::Patch>, path: &[u16]) {
+        T::copy_at(into, from.map(|f| &**f), path);
+    }
+
+    fn copy_value_at(into: &mut <Self::Patch as Lift>::Value, from: Option<&<Self::Patch as Lift>::Value>, path: &[u16]) {
+        T::copy_value_at(into, from.map(|f| &**f), path);
+    }
+
+    fn unset_at(from: &Self::Patch, path: &[u16], null_unset: bool) -> bool {
+        T::unset_at(from, path, null_unset)
+    }
+
+    fn unset_value_at(from: &<Self::Patch as Lift>::Value, path: &[u16], null_unset: bool) -> bool {
+        T::unset_value_at(from, path, null_unset)
+    }
+
+    fn rebuild_at(&mut self, patch: &Self::Patch, path: &[u16], at: &str, unset: &mut Vec<String>) {
+        (**self).rebuild_at(patch, path, at, unset);
+    }
 }
 
 impl<S: Slot> Slot for Box<S> {

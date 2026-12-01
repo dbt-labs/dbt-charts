@@ -21,6 +21,7 @@ from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.codes_execute import ERR_CONNECTION_NOT_PASSING
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
 from dbt_charts.core.render import engine_router, render
 from dbt_charts.core.render.chart import automatic_link
 from dbt_charts.core.render.errors import RenderError
@@ -30,7 +31,6 @@ from dbt_charts.core.render.font_selection import (
     board_font_face_css,
 )
 
-from ..._paths import DBT_CHARTS_DIR
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env, typed_rows
 from ..._svg_normalize import normalize_same_run_svg
@@ -93,6 +93,8 @@ def draw(
             diagnostics=diagnostics or [],
             boxes=boxes or {"revenue": {"width": 300.0}},
             charts={},
+            chart_facts={},
+            text_lines={},
             width=1,
             height=1,
         )
@@ -192,6 +194,37 @@ def test_an_engine_internal_error_is_raised_not_masked(
     assert rendered.board_error.code == "ERR-INTERNAL"
 
 
+def test_a_value_error_looking_internal_error_without_the_flag_is_still_a_bug(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    internal = diagnostic_error(
+        "ERR-INTERNAL", chart_id="revenue", message="ValueError: looks raised"
+    )
+    rendered, _ = draw(tmp_path, monkeypatch, internal)
+    assert rendered.output is None
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-INTERNAL"
+
+
+def test_an_internal_error_flagged_as_the_resolve_stages_is_the_charts_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy, _ = draw(tmp_path, monkeypatch, None)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    raised = diagnostic_error(
+        "ERR-INTERNAL",
+        chart_id="revenue",
+        message="ValueError: resolve raised",
+        raised_by_resolve=True,
+    )
+    routed, _ = draw(tmp_path, monkeypatch, raised)
+    assert routed.board_error == legacy.board_error
+    assert normalize_same_run_svg(routed.output) == normalize_same_run_svg(
+        legacy.output
+    )
+
+
 def test_an_engine_crash_is_the_boards_internal_error_not_a_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -239,6 +272,24 @@ def test_a_chart_the_engine_reports_refused_sends_the_whole_board_back(
     assert "ERR-ENGINE-REFUSED" in caplog.text
 
 
+def test_an_error_production_raises_on_a_chart_is_its_error_card_and_the_board_draws(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raised = {
+        "code": "ERR-ENGINE-REFUSED",
+        "params": {
+            "chart_id": "revenue",
+            "message": "table: bad palette",
+            "raised": True,
+        },
+        "chart": "revenue",
+    }
+    rendered, _ = draw(tmp_path, monkeypatch, None, [raised])
+    assert rendered.board_error is None
+    assert [e.code for e in rendered.chart_errors] == ["ERR-ENGINE-REFUSED"]
+    assert 'data-from="engine"' in rendered.output
+
+
 _TABLE = """
 links:
   auto: true
@@ -281,6 +332,27 @@ def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the
     assert _words(rendered.output) == _words(legacy.output)
 
 
+def test_a_table_whose_foreign_keys_were_not_planned_is_that_charts_error_card_in_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lookup(query: object, schema: object) -> dict[str, str]:
+        raise UnplannedLinkSchemaError("Foreign keys of dw.t were not planned")
+
+    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    legacy = real_render(tmp_path, _TABLE)
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    rendered = real_render(tmp_path, _TABLE)
+    after = engine_router.routing_counts()
+    assert "Foreign keys of dw.t were not planned" in rendered.output
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    assert [d.code for d in rendered.chart_errors] == [
+        d.code for d in legacy.chart_errors
+    ]
+
+
 _DOMINANT_PIE = """
 queries:
   q:
@@ -306,7 +378,9 @@ def test_a_dominant_pie_warning_from_the_engine_keeps_the_board_on_the_engine(
         "code": "WARN-PIE-DOMINANT-SEGMENT",
         "chart": "split",
         "params": {"chart_id": "split", "dominant_field": "n", "dominant_share": 0.96},
-        "kind": "warning",
+        "path": "charts.split.type",
+        "related": [],
+        "field": "n",
     }
     rendered, calls = draw(
         tmp_path,
@@ -349,7 +423,14 @@ def test_a_chart_view_the_caller_holds_reaches_the_engine_as_a_variable(
     def render_board(*args: object, **options: object) -> SimpleNamespace:
         calls.append(args)
         return SimpleNamespace(
-            svg=ENGINE_SVG, diagnostics=[], boxes={}, charts={}, width=1, height=1
+            svg=ENGINE_SVG,
+            diagnostics=[],
+            boxes={},
+            charts={},
+            chart_facts={},
+            text_lines={},
+            width=1,
+            height=1,
         )
 
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
@@ -375,7 +456,14 @@ def test_a_cleared_chart_view_is_not_sent_to_the_engine(
     def render_board(*args: object, **options: object) -> SimpleNamespace:
         calls.append(args)
         return SimpleNamespace(
-            svg=ENGINE_SVG, diagnostics=[], boxes={}, charts={}, width=1, height=1
+            svg=ENGINE_SVG,
+            diagnostics=[],
+            boxes={},
+            charts={},
+            chart_facts={},
+            text_lines={},
+            width=1,
+            height=1,
         )
 
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
@@ -714,6 +802,8 @@ def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
             diagnostics=[warning],
             boxes={"revenue": {"width": 321.0}},
             charts={},
+            chart_facts={},
+            text_lines={},
             width=1,
             height=1,
         )
@@ -757,12 +847,15 @@ def test_a_warning_the_host_cannot_record_sends_the_board_to_the_current_rendere
 def test_the_dual_axis_warning_the_engine_raises_does_not_send_the_board_to_the_current_renderer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A detector reports it from the resolved board and partitions it against the
-    chart's own `warnings_ignore`, so the engine's copy has no sink to refuse for."""
+    """The engine's finished diagnostic is relayed to its detector, which partitions it
+    against the chart's own `warnings_ignore`, so it has no sink to refuse for."""
     warning = {
         "code": "WARN-DUAL-AXIS-COMPETING-SCALES",
         "params": {"chart_id": "@rows[0]"},
         "chart": "@rows[0]",
+        "path": None,
+        "related": [],
+        "field": None,
     }
     rendered, calls = draw(tmp_path, monkeypatch, None, [warning])
     assert len(calls) == 1
@@ -834,24 +927,6 @@ rows:
         {"sold": "float", "price": "float"},
         [{"sold": None, "price": 1.0}, {"sold": None, "price": 2.0}],
     ),
-    "bar_y": (
-        """
-queries:
-  q:
-    source: test_source
-    sql: SELECT k, price FROM t
-charts:
-  c:
-    query: q
-    type: bar
-    x: k
-    y: price
-rows:
-  - c
-""",
-        {"k": "string", "price": "float"},
-        [{"k": "a", "price": None}, {"k": "b", "price": None}],
-    ),
     "line_x": (
         """
 queries:
@@ -871,6 +946,47 @@ rows:
         [{"n": None, "price": 1.0}],
     ),
 }
+
+
+_ALL_NULL_BAR = """
+queries:
+  q:
+    source: test_source
+    sql: SELECT k, price FROM t
+charts:
+  c:
+    query: q
+    type: bar
+    x: k
+    y: price
+rows:
+  - c
+"""
+
+
+def test_a_bar_with_an_all_null_value_column_is_the_engines_no_results_card() -> None:
+    """The engine draws the quiet card production draws for a bar with nothing to plot, as main's
+    Rust parity cases hold; this holds that the router keeps the board on the engine."""
+    result = compile_board(_ALL_NULL_BAR)
+    assert result.success and result.board is not None, result.errors
+    typed = typed_rows(
+        [{"k": "a", "price": None}, {"k": "b", "price": None}],
+        {"k": ColumnType(kind="string"), "price": ColumnType(kind="float")},
+    )
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    run = Run(
+        result.board,
+        env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
+        clock=_clock,
+    )
+    before = engine_router.routing_counts()
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    after = engine_router.routing_counts()
+    assert rendered.board_error is None, rendered.board_error
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    assert isinstance(rendered.output, str)
+    assert 'data-authored-kind="no_results">No results</text>' in rendered.output
 
 
 @pytest.mark.parametrize("name", sorted(_ALL_NULL_BOARDS))
@@ -908,58 +1024,12 @@ def test_a_board_with_an_all_null_axis_column_renders_as_legacy_does(
 
 
 # Boards the engine draws instead of refusing to legacy: compared by drawn words, not bytes.
-_ENGINE_DRAWN_ALL_NULL_BOARDS = {"scatter_x"}
+_ENGINE_DRAWN_ALL_NULL_BOARDS = {"scatter_x", "bar_y"}
 
 
 def _drawn_words(svg: str) -> tuple[list[str], list[str]]:
     texts = re.findall(r"<text\b[^>]*>([^<]*)</text>", svg)
     return texts, re.findall(r'aria-label="([^"]*)"', svg)
-
-
-_INK_FIXTURES = DBT_CHARTS_DIR / "tests" / "visual" / "fixtures" / "ink"
-
-
-@pytest.mark.parametrize(
-    ("name", "refusal"),
-    [
-        (
-            "map-choropleth-tints",
-            "a geoshape with `tints`, `strip_key` or `no_data_dash` is not supported",
-        ),
-        (
-            "map-dots-by-value",
-            "a point map with `tints`, `named`, `size_key` or `marks.point.halo`"
-            " is not supported",
-        ),
-    ],
-)
-def test_an_ink_board_renders_as_legacy_does(
-    name: str, refusal: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    result = compile_board((_INK_FIXTURES / f"{name}.yml").read_text())
-    assert result.success and result.board is not None, result.errors
-
-    def draw_in(mode: engine_router.EngineMode) -> str:
-        engine_router.set_engine_mode(mode)
-        run = Run(
-            result.board,
-            env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: [])),
-            clock=_clock,
-        )
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
-        assert rendered.board_error is None, rendered.board_error
-        assert isinstance(rendered.output, str)
-        return rendered.output
-
-    legacy = draw_in(engine_router.EngineMode.LEGACY)
-    before = engine_router.routing_counts()
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        auto = draw_in(engine_router.EngineMode.AUTO)
-    after = engine_router.routing_counts()
-    assert after["fallback"] == before["fallback"] + 1
-    assert after["engine"] == before["engine"]
-    assert refusal in caplog.text
-    assert normalize_same_run_svg(auto) == normalize_same_run_svg(legacy)
 
 
 _NESTED_TITLE_BOARD = """title: Router
@@ -1254,3 +1324,125 @@ def test_the_engine_embeds_the_faces_the_current_renderer_embeds(
     assert "data:font/woff2;base64," in embedded
     expected = plain.replace(served, embedded)
     assert standalone == expected
+
+
+def test_a_warning_no_detector_words_is_relayed_whole_and_the_engine_draws_the_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine decides every warning: one with no sink of its own and no Python detector
+    reaches the render's warnings with the registry's text over the params it was raised with."""
+    warning = {
+        "code": "WARN-RESTATED-INFERRED",
+        "params": {
+            "path": "title",
+            "value": "Sales",
+            "source": "the board's title",
+            "why": "the board's title",
+        },
+        "chart": None,
+        "path": None,
+        "field": None,
+    }
+    rendered, calls = draw(tmp_path, monkeypatch, None, [warning, warning])
+    assert len(calls) == 1
+    assert 'data-from="engine"' in rendered.output
+    (relayed,) = [w for w in rendered.warnings if w.code == warning["code"]]
+    assert relayed.message == "`title: Sales` is already the board's title; remove it."
+    assert relayed.path == "title"
+    assert (
+        relayed.fix
+        == "Delete `title`. Keep a key only to override a different inherited or inferred value."
+    )
+    # The CLI prints a restated key from the fields the compile stage keeps for it.
+    assert relayed.fields["value"] == "Sales"
+
+
+_RANGED_BAR = """
+variables:
+  date_range:
+    input: daterange
+queries:
+  q:
+    type: sql
+    source: mem
+    sql: |
+      SELECT date_trunc('week', created_at) AS week, SUM(n) AS total
+      FROM orders
+      WHERE {{ filter_date_range('created_at', date_range) }}
+      GROUP BY 1
+      ORDER BY 1
+charts:
+  c:
+    query: q
+    type: bar
+    x: week
+    y: total
+    style:
+      orientation: vertical
+      axis_x:
+        type: temporal
+rows:
+  - c
+"""
+
+
+def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import duckdb
+
+    from dbt_charts.core.compile.config import ProjectSourcesConfig
+
+    warehouse = tmp_path / "warehouse.duckdb"
+    with duckdb.connect(str(warehouse)) as con:
+        con.execute(
+            "CREATE TABLE orders AS SELECT * FROM (VALUES "
+            "(DATE '2026-03-02', 1), (DATE '2026-03-09', 2)) AS t(created_at, n)"
+        )
+    (tmp_path / "dbt_charts.yml").write_text(
+        f'sources:\n  mem:\n    type: duckdb\n    path: "{warehouse}"\n'
+    )
+    calls: list[Any] = []
+
+    def render_board(*args: Any, **options: Any) -> SimpleNamespace:
+        calls.append(args)
+        return SimpleNamespace(
+            svg=ENGINE_SVG,
+            diagnostics=[],
+            boxes={"c": {"width": 300.0}},
+            charts={},
+            width=1,
+            height=1,
+        )
+
+    facts: list[dict[str, Any]] = []
+    run_facts = engine_router._engine.RunFacts
+
+    def spy_run_facts(**fields: Any) -> Any:
+        facts.append(fields)
+        return run_facts(**fields)
+
+    monkeypatch.setattr(engine_router._engine, "render_board", render_board)
+    monkeypatch.setattr(engine_router._engine, "RunFacts", spy_run_facts)
+    result = compile_board(
+        _RANGED_BAR,
+        project_sources=ProjectSourcesConfig(
+            sources={"mem": {"type": "duckdb", "path": str(warehouse)}}
+        ),
+    )
+    assert result.success and result.board is not None, result.errors
+    run = Run(
+        result.board,
+        build_exec_env(FilesystemProject(tmp_path)),
+        variables={"date_range": [date(2026, 3, 1), date(2026, 3, 31)]},
+        clock=_clock,
+    )
+    render(
+        result.board,
+        run.ctx,
+        run.ledger,
+        format="svg",
+        variables={"date_range": [date(2026, 3, 1), date(2026, 3, 31)]},
+    )
+    assert len(calls) == 1
+    assert facts[0]["x_date_ranges"] == {"c": ("2026-03-01", "2026-03-31")}

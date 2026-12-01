@@ -100,9 +100,6 @@ class ResolvedLineAreaEndpointLabelsConfig(ResolvedEndpointLabelsConfig):
     overlay_x: tuple[ResolvedDirectOverlayX, ...] = Field(
         description="Series whose name prefers an x inside the plot."
     )
-    unseen_overlay_x: tuple[str, ...] = Field(
-        description="`overlay_x` keys naming a series this render never draws; a warning input."
-    )
 
 
 class _SeriesCartesianResolvedStyle(_CartesianResolvedStyle):

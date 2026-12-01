@@ -96,7 +96,7 @@ class QueryResults:
     column_format_errors: dict[str, DbtChartsError]
     range_filters: Callable[[str], tuple[str, str | None, list[DateRangeFilter]] | None]
 
-    def _key(self, query_name: str) -> str:
+    def key_of(self, query_name: str) -> str:
         """The plan key a chart's or variable's query name stands for; a name nothing reads
         stays as asked and is the uncollected error."""
         name = query_name.removeprefix("queries.")
@@ -123,7 +123,7 @@ class QueryResults:
             UncollectedQueryError: The query was not collected, or *variables*
                 differ from the ones it was collected under.
         """
-        name = self._key(query_name)
+        name = self.key_of(query_name)
         if dict(self.variables) != dict(variables):
             raise UncollectedQueryError(
                 f"Query {name!r} was collected under variables "
@@ -153,7 +153,7 @@ class QueryResults:
                 f"Query {query_name!r} was planned under variables "
                 f"{dict(self.variables)!r}, but render asked for {dict(variables)!r}."
             )
-        return self.range_filters(self._key(query_name))
+        return self.range_filters(self.key_of(query_name))
 
     @property
     def link_schema(self) -> LinkSchema:

@@ -1,0 +1,99 @@
+{
+ "a chart built from a truncated upstream, fresh then warm": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query 'row_count' is built from 'base', and its data was cut by the max_rows limit, so the values shown are incomplete.",
+   "path": "charts.c.query"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Query 'base': query result exceeded the max_rows limit; truncated to 3 rows.",
+   "path": "queries.base"
+  }
+ ],
+ "a fetch cut to zero rows by the byte budget": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query result exceeded the max_result_bytes limit; truncated to 0 rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a fetch that stopped at the byte budget": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query result exceeded the max_result_bytes limit; truncated to 2 rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a persistent-cache warm hit keeps the warning": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query result exceeded the max_rows limit; truncated to 3 rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a real source over the ceiling": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query result exceeded the max_rows limit; truncated to 3 rows.",
+   "path": "charts.c.query"
+  }
+ ],
+ "a result under the ceiling": [],
+ "a truncated upstream no chart owns": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query 'composed' is built from 'upstream', and its data was cut by the max_rows limit, so the values shown are incomplete.",
+   "path": "charts.c.query"
+  },
+  {
+   "chart": null,
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Query 'upstream': query result exceeded the max_rows limit; truncated to 2 rows.",
+   "path": "queries.upstream"
+  }
+ ],
+ "only the truncated chart of two warns": [
+  {
+   "chart": "big",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'big': query result exceeded the max_rows limit; truncated to 3 rows.",
+   "path": "charts.big.query"
+  }
+ ],
+ "the row ceiling cuts a scripted result": [
+  {
+   "chart": "c",
+   "field": null,
+   "fields": {},
+   "fix": "Add a LIMIT to the query, narrow its filters, or raise execution.max_rows/max_result_bytes in dbt_charts.yml if the full result is genuinely needed.",
+   "message": "Chart 'c': query result exceeded the max_rows limit; truncated to 2 rows.",
+   "path": "charts.c.query"
+  }
+ ]
+}

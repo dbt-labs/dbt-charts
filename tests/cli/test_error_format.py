@@ -81,7 +81,7 @@ def test_detail_and_evidence_reach_rendered_output() -> None:
     for a missing-join-predicate warning) must reach the printed body, not just
     `fields`.
 
-    Regression: from_query_diagnostic.py deliberately stops concatenating
+    Regression: a query lint deliberately stops concatenating
     detail/evidence into `message` (they're typed `fields` values instead),
     but print_diagnostics only read code/message/hint/fix/field/range —
     nothing rendered `fields`, so a join warning's table names were silently

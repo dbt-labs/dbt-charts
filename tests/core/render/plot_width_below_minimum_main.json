@@ -1,0 +1,16 @@
+{
+  "a card at 1125": [],
+  "a card at 300": [],
+  "a card at 400": [],
+  "a card at 600": [
+    {
+      "chart": "w",
+      "field": null,
+      "fields": {},
+      "fix": "Drop a support_table column, widen the card, or move the block to `position: right` \u2014 or accept it deliberately and suppress this warning per-chart with `warnings_ignore`.",
+      "message": "Chart 'w': the support_table column block (243px) already claims most of the 522px card, leaving the plot an estimated 279px.",
+      "path": "charts.w"
+    }
+  ],
+  "a card at 800": []
+}

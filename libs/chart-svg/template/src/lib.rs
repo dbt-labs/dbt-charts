@@ -3,7 +3,7 @@
 //! never renders it; rendering stays where the values are.
 
 mod deps;
-pub use deps::OperatorSite;
+pub use deps::{AttrSite, OperatorSite};
 pub mod environment;
 pub mod mask;
 
@@ -60,14 +60,16 @@ pub struct TemplateInfo {
     pub unanalyzed: Option<&'static str>,
     /// `format` is applied as a filter or named as a constant (`map('format', …)`).
     pub format: bool,
-    /// Some expression does arithmetic (`+ - * / // % **`).
-    pub arithmetic: bool,
+    /// Each arithmetic operation (`+ - * / // % **`), with its two operands' byte ranges.
+    pub arithmetics: Vec<OperatorSite>,
     /// Each `~` join (a run of `~` is one), with its operands' byte ranges.
     pub concats: Vec<OperatorSite>,
     /// Each comparison with an ordering operator (a chain is one), with its operands' byte ranges.
     pub orderings: Vec<OperatorSite>,
     /// Each `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one).
     pub equalities: Vec<OperatorSite>,
+    /// Each `base._name` attribute read with an underscore name that is no dunder, in walk order.
+    pub underscore_attrs: Vec<AttrSite>,
     /// The name of every test (`is <name>`) applied.
     pub tests: BTreeSet<String>,
     /// The name of every filter (`| <name>`) applied.
@@ -143,10 +145,11 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
         header,
         unanalyzed: d.unanalyzed,
         format: d.format,
-        arithmetic: d.arithmetic,
+        arithmetics: d.arithmetics,
         concats: d.concats,
         orderings: d.orderings,
         equalities: d.equalities,
+        underscore_attrs: d.underscore_attrs,
         tests: d.tests,
         filters: d.filters,
         emitted: d.emitted,

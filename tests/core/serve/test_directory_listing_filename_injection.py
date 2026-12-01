@@ -83,7 +83,7 @@ def test_directory_listing_compiles_the_pristine_packaged_template(
     )
 
     with (
-        patch("dbt_charts.core.compile.compile", wraps=_real_compile) as mock_compile,
+        patch("dbt_charts.core.board.compile", wraps=_real_compile) as mock_compile,
         TestClient(create_server(project), raise_server_exceptions=False) as client,
     ):
         response = client.get("/")

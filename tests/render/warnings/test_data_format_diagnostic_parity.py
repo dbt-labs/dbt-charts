@@ -11,12 +11,15 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.query.normalized import AnyQuery
 from dbt_charts.core.diagnostics import ERR_CHART_PAINTED_NO_MARKS
 from dbt_charts.core.diagnostics.codes_render import WARN_TABLE_HEADER_EXTRA_WRAP
+from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
@@ -111,7 +114,7 @@ def test_measurement_warnings_have_parity_across_formats(
     partially suppressed: present on both sides, but fewer instances on data).
     """
     result = compile_board(_header_wrap_table_board())
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     board = result.board
     assert board is not None
     project = local_project(tmp_path)
@@ -146,7 +149,7 @@ def test_painted_no_marks_error_reported_on_data_format_same_as_svg(
     chart the svg path treats as a genuine rendering failure.
     """
     result = compile_board(_no_marks_board())
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     board = result.board
     assert board is not None
     project = local_project(tmp_path)
@@ -178,6 +181,9 @@ def test_painted_no_marks_error_reported_on_data_format_same_as_svg(
         )
 
 
+@pytest.mark.legacy_render(
+    reason="an SVG resolves the board only on the current renderer's route"
+)
 def test_render_first_is_unconditional_on_format(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
@@ -203,45 +209,42 @@ def test_render_first_is_unconditional_on_format(
         ChartResolveFailure,
         ResolvedBoard,
     )
-    from dbt_charts.core.execute.category_colors import DefaultView
     from dbt_charts.core.render.layout_sizing import RenderCache
 
     result = compile_board(_map_board())
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     board = result.board
     assert board is not None
     project = local_project(tmp_path)
 
-    real_build = _board_resolve_mod.build_resolved_board
+    real_build = _board_resolve_mod.resolve_prepared_board
     seen_render_first: dict[str, bool | None] = {}
     current_format = ""
 
     def _spy(
         board: Board,
-        executor: Run,
+        results: ResolveDataProvider,
         variables: VariableValues,
         render_first: bool = True,
         *,
         resolve_errors: dict[str, ChartResolveFailure] | EllipsisType = ...,
         authored_slot_heights: dict[str, float] | EllipsisType = ...,
         hug_board: Board | EllipsisType = ...,
-        default_view: DefaultView | None = None,
     ) -> tuple[ResolvedBoard, RenderCache]:
         seen_render_first[current_format] = render_first
         return real_build(
             board,
-            executor,
+            results,
             variables,
             render_first,
             resolve_errors=resolve_errors,
             authored_slot_heights=authored_slot_heights,
             hug_board=hug_board,
-            default_view=default_view,
         )
 
     for current_format in ("svg", *_DATA_FORMATS):
         executor = _build_executor(board, result.query_registry, project)
-        with patch.object(_board_resolve_mod, "build_resolved_board", _spy):
+        with patch.object(_board_resolve_mod, "resolve_prepared_board", _spy):
             render(board, executor.ctx, executor.ledger, format=current_format)
 
     assert seen_render_first == dict.fromkeys(("svg", *_DATA_FORMATS), True)

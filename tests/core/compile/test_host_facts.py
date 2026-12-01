@@ -63,7 +63,9 @@ def test_the_facts_carry_each_query_chart_link_and_suppression(
         "sql": "select a, b from {{ ref('orders') }}",
         "setup_sql": None,
         "dialect": None,
+        "formats": {},
     }
+    assert got["links_auto"] is False
     assert got["column_refs"] == {"bars": [["q", "x", "a"], ["q", "y", "b"]]}
     assert got["unbound_charts"] == [
         {"chart": "bare", "type": "pie", "query": "q", "side_columns": {}}

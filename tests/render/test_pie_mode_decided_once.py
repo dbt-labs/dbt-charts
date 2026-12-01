@@ -16,6 +16,10 @@ from dbt_charts.core.project import InMemoryBoard
 
 from .._scripted_env import ScriptedBackend, scripted_env
 
+pytestmark = pytest.mark.legacy_render(
+    reason="the Python size stage decides a pie's mode; the engine route has none"
+)
+
 ROWS = [
     {"segment": "North America", "sessions": 40},
     {"segment": "Europe", "sessions": 25},

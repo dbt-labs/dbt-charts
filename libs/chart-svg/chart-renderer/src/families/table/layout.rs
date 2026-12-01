@@ -5733,22 +5733,9 @@ pub(crate) fn lay_out(
                 tail.close(Open::Group);
             }
         }
-        // Every static multi-page render reports how it paginated. The pager
-        // itself shows the true page count, so the file never needs a cap
-        // note and the user-facing warning stays silent.
-        diagnostics.push(
-            Diagnostic::new(
-                &codes::WARN_STATIC_PAGINATION_CAPPED,
-                [
-                    ("chart_id", json!(chart_id)),
-                    ("page_rows", json!(rows_per_page)),
-                    ("total_rows", json!(n_rows)),
-                    ("rendered_pages", json!(rendered_pages)),
-                    ("total_pages", json!(true_total_pages)),
-                ],
-            )
-            .with_sink_param("cap_note_dropped", json!(false)),
-        );
+        // Every static multi-page render tells the plain-text rendering how it paginated: the pager shows the true page count, so
+        // the file needs no cap note and there is nothing to warn of.
+        diagnostic::text_line(chart_id, ::layout::families::table::pagination_line(n_rows, rows_per_page, true_total_pages));
         embed_table_pagination_script(&mut tail);
     } else if pool_page_rows.is_some() {
         // Every row once, in query order; the runtime lays out the page. The

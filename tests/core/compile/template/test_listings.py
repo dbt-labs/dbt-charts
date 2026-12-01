@@ -16,6 +16,7 @@ from dbt_charts.core.compile.compiler import CompileResult, compile_file
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
+from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
 from dbt_charts.core.render.render_result import RenderResult
 
 from ...._compile import remember
@@ -132,6 +133,28 @@ def test_listing_renders_into_board_text(
         assert f'href="{href}"' in svg
     assert "Partial" not in svg
     assert "WIP" not in svg
+
+
+def test_one_pattern_in_two_directories_lists_each_directorys_own_boards(
+    in_memory_project: Callable[..., Project],
+) -> None:
+    """The engine draws a listing as the directory its text was written in reads it:
+    the same text in two boards is two lists."""
+    set_engine_mode(EngineMode.ENGINE)
+    nav = "text: |\n  {% for b in glob_boards('*') %}- {{ b.title }}\n  {% endfor %}\n"
+    project = in_memory_project(
+        Path("/p"),
+        {
+            "charts/index.yml": f"title: Root\n{nav}rows:\n  - sales/section.yml\n",
+            "charts/home2.yml": "title: Home Two\n",
+            "charts/sales/section.yml": f"title: Sales\n{nav}",
+            "charts/sales/pipeline.yml": "title: Pipeline Board\n",
+        },
+    )
+    svg = _render(project).output
+    assert isinstance(svg, str)
+    assert svg.count("Home Two") == 1
+    assert svg.count("Pipeline Board") == 1
 
 
 def test_nonliteral_pattern_is_rejected_at_compile(
@@ -261,7 +284,7 @@ def test_import_closure_lists_a_shared_template_from_each_extending_folder(
                 "extends: _shared/_nav.yml\nrows:\n  - sales/index.yml\n"
             ),
             "charts/home2.yml": "title: Home 2\n",
-            "charts/sales/index.yml": "extends: ../_shared/_nav.yml\n",
+            "charts/sales/index.yml": "title: Sales\nextends: ../_shared/_nav.yml\n",
             "charts/sales/pipeline.yml": "title: Pipeline\n",
         },
     )

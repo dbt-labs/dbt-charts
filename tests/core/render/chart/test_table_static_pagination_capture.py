@@ -1,10 +1,9 @@
-"""The table renderer records how a static export paginated it into the sink.
+"""The table renderer records the line the text format prints about how a static export paginated it.
 
-The text format states each paginated table's row, page-size and page counts
-from what the renderer actually drew, not an estimate. These tests render real
-tables and assert the sink reflects the render: a paginated table records its
-page size and counts (capped at the pre-render limit); a table that fits one
-page records nothing; and with no sink open, recording is a no-op.
+The engine words the line from what the renderer actually drew, not an estimate, and the text format places
+it verbatim. These tests render real tables and assert the sink holds that line: a paginated table records
+its row, page-size and page counts (capped at the pre-render limit); a table that fits one page records
+nothing; and with no sink open, recording is a no-op.
 """
 
 from __future__ import annotations
@@ -19,10 +18,7 @@ from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 
 _STATIC_MULTI_PAGE_MAX_PAGES = 20
-from dbt_charts.core.render.chart.table_static_pagination import (
-    StaticPagination,
-    collect_static_paginations,
-)
+from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
 
 from ..._engine_render import render_table_svg
 
@@ -33,7 +29,7 @@ def _data(n: int) -> list[dict[str, Any]]:
     return [{"name": f"row_{i}", "value": i} for i in range(1, n + 1)]
 
 
-def _render(n_rows: int, sink_open: bool) -> dict[str, StaticPagination]:
+def _render(n_rows: int, sink_open: bool) -> dict[str, list[str]]:
     chart = resolve(
         TableChart(
             id="orgs",
@@ -50,32 +46,22 @@ def _render(n_rows: int, sink_open: bool) -> dict[str, StaticPagination]:
     if not sink_open:
         render_table_svg(chart, _data(n_rows), width=600, board_style=_BOARD_RS)
         return {}
-    with collect_static_paginations() as sink:
+    with collect_table_text_lines() as sink:
         render_table_svg(chart, _data(n_rows), width=600, board_style=_BOARD_RS)
         return sink
 
 
 def test_table_over_cap_records_the_capped_and_real_page_counts() -> None:
     n_rows = (_STATIC_MULTI_PAGE_MAX_PAGES + 5) * 5  # page_rows=5
-    pagination = _render(n_rows, sink_open=True)["orgs"]
-    assert pagination == StaticPagination(
-        page_rows=5,
-        total_rows=n_rows,
-        rendered_pages=_STATIC_MULTI_PAGE_MAX_PAGES,
-        total_pages=_STATIC_MULTI_PAGE_MAX_PAGES + 5,
-        cap_note_dropped=False,
-    )
+    assert _render(n_rows, sink_open=True)["orgs"] == [
+        f"{n_rows} rows, 5 a page, 25 pages; the static file carries the first 20 pages"
+    ]
 
 
 def test_table_within_cap_records_every_page_as_rendered() -> None:
-    pagination = _render(20, sink_open=True)["orgs"]  # 4 pages of 5
-    assert pagination == StaticPagination(
-        page_rows=5,
-        total_rows=20,
-        rendered_pages=4,
-        total_pages=4,
-        cap_note_dropped=False,
-    )
+    assert _render(20, sink_open=True)["orgs"] == [  # 4 pages of 5
+        "20 rows, 5 a page, 4 pages; the static file carries all 4 pages"
+    ]
 
 
 def test_table_on_one_page_records_nothing() -> None:

@@ -1,0 +1,3 @@
+kind: Fixes
+body: Hovering a line, area or scatter point drops its guide line to the axis again, stops it at a torn baseline, and adds a line across to the y-axis for a single-series chart
+time: 2026-11-30T15:28:33.958846-08:00

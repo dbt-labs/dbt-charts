@@ -9,26 +9,28 @@ row then renders alone.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
+from dbt_charts import _engine
 from dbt_charts.agent_api.boards import BoardRenderResult
 from dbt_charts.agent_api.project_session import ProjectSession
-from dbt_charts.core.compile.compiler import compile_file
-from dbt_charts.core.compile.models.board.normalized import Board, LayoutItem
-from dbt_charts.core.compile.models.chart.normalized import Chart, KpiChart
-from dbt_charts.core.compile.models.variable.authored import Variable
-from dbt_charts.core.compile.normalize.chart_focus import focus_on_item
+from dbt_charts.core.compile.document import (
+    Document,
+    DocumentItem,
+    parse_document,
+)
+from dbt_charts.core.compile.engine import engine_compile_board, refusal_diagnostics
 from dbt_charts.core.compile.parse.markdown import (
     ChartFence,
     chart_fences,
     has_chart_fence,
 )
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
 from dbt_charts.core.project import CHARTS_SUBDIR, BoardFile, InMemoryBoard, Project
 
 if TYPE_CHECKING:
@@ -127,10 +129,15 @@ def render_chart_fences(
     text = page.content
     if not has_chart_fence(text):
         return ChartFencesRender(fences=[], errors=[], warnings=[])
-    compiled = compile_file(page)
-    if not compiled.success or compiled.board is None:
+    try:
+        whole = parse_document(
+            engine_compile_board(page, session.project).document_json()
+        )
+    except _engine.CompileError as refusal:
         return ChartFencesRender(
-            fences=[], errors=_by_fence(compiled.errors, text), warnings=[]
+            fences=[],
+            errors=_by_fence(refusal_diagnostics(refusal), text),
+            warnings=[],
         )
     fences = chart_fences(text)
     # The host draws the prose, so a warning about a prose row is not for it.
@@ -139,15 +146,31 @@ def render_chart_fences(
     rendered: list[RenderedFence] = []
     errors: list[Diagnostic] = []
     warnings: dict[str, Diagnostic] = {}
-    page_variables = _registry(compiled.board)
+    page_variables = {variable["name"] for variable in whole["variables"]}
     for fence in fences:
-        focused = focus_on_item(compiled.board, fence.row)
+        try:
+            focused = parse_document(
+                engine_compile_board(
+                    page, session.project, focus=_engine.Focus.Item(fence.row)
+                ).document_json()
+            )
+            item = focused["layout"]["items"][0]
+        except _engine.CompileError as refusal:
+            if any(d["code"] != ERR_ENGINE_REFUSED.code for d in refusal.diagnostics):
+                errors.extend(_at_fence(e, fence) for e in refusal_diagnostics(refusal))
+                continue
+            # A fence the engine cannot narrow to draws from the whole page.
+            focused, item = whole, whole["layout"]["items"][fence.row]
+        chart_ids = _chart_ids(item)
         result = session.render_board(
             board=page,
-            compile_result=dataclasses.replace(compiled, board=focused),
-            only_charts=[c.id for c in focused.placed_charts() if c.id],
+            only_charts=chart_ids,
             item=fence.row,
-            variables=_for_fence(variables, page_variables, _registry(focused)),
+            variables=_for_fence(
+                variables,
+                page_variables,
+                {variable["name"] for variable in focused["variables"]},
+            ),
             format="svg",
             ignore_codes=ignore_codes,
             max_workers=max_workers,
@@ -171,7 +194,7 @@ def render_chart_fences(
                 RenderedFence(
                     first_line=fence.first_line,
                     last_line=fence.last_line,
-                    title=_title(focused.layout.items[0]),
+                    title=_title(item, focused),
                     svg=result.data,
                 )
             )
@@ -182,12 +205,6 @@ def render_chart_fences(
     return ChartFencesRender(
         fences=rendered, errors=[], warnings=list(warnings.values())
     )
-
-
-def _registry(board: Board) -> dict[str, Variable]:
-    registry = board.variable_registry
-    assert registry is not None  # the normalizer builds it on every root board
-    return registry
 
 
 def _for_fence(
@@ -270,22 +287,22 @@ def splice_lines(text: str, spans: list[tuple[int, int, str]]) -> str:
     return "\n".join(out)
 
 
-def _title(item: LayoutItem) -> str:
+def _chart_ids(item: DocumentItem) -> list[str]:
+    """The ids of the charts *item* places, in order."""
+    if item["kind"] == "chart":
+        return [item["id"]]
+    return [id_ for inner in item["layout"]["items"] for id_ in _chart_ids(inner)]
+
+
+def _title(item: DocumentItem, document: Document) -> str:
     """What the item's picture is called: its chart's title, a board's title, or
     the titles of the board's charts."""
-    if item.chart is not None:
-        return _chart_title(item.chart)
-    assert item.board is not None  # a layout item holds a chart or a board
-    if item.board.title:
-        return item.board.title
-    return "; ".join(
-        title for chart in item.board.placed_charts() if (title := _chart_title(chart))
-    )
-
-
-def _chart_title(chart: Chart) -> str:
-    # A KPI is named by its label; a callout's title is optional.
-    return (chart.label if isinstance(chart, KpiChart) else chart.title) or ""
+    titles = {chart["id"]: chart["title"] or "" for chart in document["charts"]}
+    if item["kind"] == "chart":
+        return titles[item["id"]]
+    if item["title"]:
+        return item["title"]
+    return "; ".join(title for id_ in _chart_ids(item) if (title := titles[id_]))
 
 
 def _alt_text(title: str) -> str:

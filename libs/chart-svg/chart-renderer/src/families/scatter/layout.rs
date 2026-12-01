@@ -275,7 +275,6 @@ pub(super) fn fit(
     // The size value of each kept row, parallel to `kept` — empty when no
     // size channel is bound.
     let mut kept_size: Vec<f64> = Vec::new();
-    let mut cut_marks = 0;
     let mut shown_kept: Vec<(f64, &serde_json::Map<String, Value>)> = Vec::new();
     let y_pair = drawn_y_domain(ax_y, y_ladder_pass.2, !shared_layers.is_empty()).filter(|_| !ax_y.is_log_scale() && !y_nominal);
     // A layered facet's base layer carries the whole chart's data of its own, so
@@ -311,7 +310,6 @@ pub(super) fn fit(
         // A cut mark still names its x category.
         shown_kept.push((xv, row));
         if yv.zip(y_pair).is_some_and(|(yv, (a, b))| !(a.min(b)..=a.max(b)).contains(&yv)) {
-            cut_marks += 1;
             continue;
         }
         if let Some(yv) = yv {
@@ -321,9 +319,6 @@ pub(super) fn fit(
             kept_size.push(sv);
         }
         kept.push((xv, row));
-    }
-    if let Some((lo, hi)) = y_pair.filter(|_| cut_marks > 0) {
-        diagnostic::warn(diagnostic::diag::warn_layer_data_outside_domain(r.id.as_str(), r.y.as_str(), y_dmin, y_dmax, lo, hi));
     }
     // Layers on the shared scales join their domains (Vega-Lite unions them).
     y_dmin = y_dmin.min(layer_y_extent.0);

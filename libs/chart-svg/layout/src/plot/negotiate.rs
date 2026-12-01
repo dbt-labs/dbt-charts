@@ -29,7 +29,7 @@ const MAX_SLOPE: f64 = 0.95;
 const SETTLED_STEP: f64 = SETTLED * (1.0 - MAX_SLOPE) / MAX_SLOPE;
 
 /// Production's padding passes (`AUTOSIZE_PADDING_PASSES`).
-const PRODUCTION_PASSES: usize = 3;
+pub(crate) const PRODUCTION_PASSES: usize = 3;
 
 /// The largest distance a first candidate can be from its fixed point: a card's width.
 const MAX_OFFSET: f64 = 10_000.0;
@@ -89,28 +89,40 @@ pub enum Passes {
 /// [`negotiate`] under `passes`.
 pub fn negotiate_from(area: Rect, passes: Passes, mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
     let start = match passes {
-        Passes::Settle => return settle(area, gutters),
+        Passes::Settle => area.size(),
         Passes::Bounded { start } => start,
     };
-    let (mut size, mut plot, mut margins) = (start, area, Insets::ZERO);
-    for _ in 0..PRODUCTION_PASSES {
-        let reach = gutters(size)?;
-        margins = Insets {
-            top: reach.top.max(0.0).ceil(),
-            right: reach.right.max(0.0).ceil(),
-            bottom: reach.bottom.max(0.0).ceil(),
-            left: reach.left.max(0.0).ceil(),
-        };
-        plot = area.inset(margins);
-        size = plot.size();
-    }
-    Ok(Fit { plot, gutters: margins })
+    crate::plot::label_view::fit(area, start, &mut gutters, |gutters| match passes {
+        Passes::Settle => settle(area, gutters),
+        Passes::Bounded { start } => bounded(area, start, gutters),
+    })
 }
 
-fn settle(area: Rect, mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
-    match settled(area, &mut gutters)? {
+/// One of production's padding passes: the overhangs the axes reach at a plot of `size`, each ceiled, and the plot refit to them.
+pub(crate) fn pass(area: Rect, size: Size, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    let reach = gutters(size)?;
+    let margins = Insets {
+        top: reach.top.max(0.0).ceil(),
+        right: reach.right.max(0.0).ceil(),
+        bottom: reach.bottom.max(0.0).ceil(),
+        left: reach.left.max(0.0).ceil(),
+    };
+    Ok(Fit { plot: area.inset(margins), gutters: margins })
+}
+
+/// [`PRODUCTION_PASSES`] padding passes, the first measured at a plot of `start`.
+fn bounded(area: Rect, start: Size, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    let mut fit = pass(area, start, gutters)?;
+    for _ in 1..PRODUCTION_PASSES {
+        fit = pass(area, fit.plot.size(), gutters)?;
+    }
+    Ok(fit)
+}
+
+fn settle(area: Rect, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    match settled(area, gutters)? {
         Some(fit) => Ok(fit),
-        None => rounded(area, gutters),
+        None => bounded(area, area.size(), gutters),
     }
 }
 
@@ -152,26 +164,8 @@ fn settled(area: Rect, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnost
 /// Production's bounded rule: three passes from the whole area, each rounding the overhangs it measures up to whole
 /// pixels. A gutter that reads the plot's size through placed text (a bar's annotation) settles on whichever pass
 /// production stops at, not on the fixed point, so it is negotiated here.
-pub fn rounded(
-    area: Rect,
-    mut gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>,
-) -> Result<Fit, Diagnostic> {
-    let mut plot = area;
-    let mut margins = Insets::ZERO;
-    for _ in 0..PRODUCTION_PASSES {
-        let reach = gutters(plot.size())?;
-        margins = Insets {
-            top: reach.top.max(0.0).ceil(),
-            right: reach.right.max(0.0).ceil(),
-            bottom: reach.bottom.max(0.0).ceil(),
-            left: reach.left.max(0.0).ceil(),
-        };
-        plot = area.inset(margins);
-    }
-    Ok(Fit {
-        plot,
-        gutters: margins,
-    })
+pub fn rounded(area: Rect, gutters: impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Fit, Diagnostic> {
+    negotiate_from(area, Passes::Bounded { start: area.size() }, gutters)
 }
 
 /// The times production fits a data-sized ladder's plot again after its first fit (`line/layout.rs`: `rungs_at`).

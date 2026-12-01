@@ -329,8 +329,10 @@ scalar_leaf!(
     DomainBound,
     TypeExpr::Either(&DOMAIN_NUMBER, &TypeExpr::Scalar(Scalar::Str))
 );
-const OPEN_DOMAIN_END: TypeExpr =
-    TypeExpr::Option(&TypeExpr::Either(&DOMAIN_NUMBER, &TypeExpr::Scalar(Scalar::Str)));
+const OPEN_DOMAIN_END: TypeExpr = TypeExpr::Option(&TypeExpr::Either(
+    &DOMAIN_NUMBER,
+    &TypeExpr::Scalar(Scalar::Str),
+));
 const AXIS_DOMAIN_ITEMS: TypeExpr = TypeExpr::Tuple(&[&OPEN_DOMAIN_END, &OPEN_DOMAIN_END]);
 
 /// Where an axis scale's ends sit; `[min, max]` is its shorthand. An unset end
@@ -363,7 +365,10 @@ fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
         Shorthand::Keep => node,
     };
     if let Kind::Map(m) = &map.kind {
-        let text = |k: &str| m.get(k).and_then(|e| e.value.to_json().as_str().map(str::to_string));
+        let text = |k: &str| {
+            m.get(k)
+                .and_then(|e| e.value.to_json().as_str().map(str::to_string))
+        };
         let set = |k: &str| m.get(k).is_some_and(|e| !e.value.to_json().is_null());
         let lone = match (set("min"), set("max")) {
             (true, false) => text("min"),
@@ -575,9 +580,12 @@ pub struct AxisTicksStyle {
 /// is the quantitative-axis cadence lever, and whether the axis resolves to
 /// quantitative, temporal or ordinal is data-dependent.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(at_most_one_of(time_unit, count, auto(count),
-        message = "ticks.time_unit and ticks.count cannot both be set — they are two different ways to express tick cadence. Use ticks.time_unit/step for a step-anchored cadence (every N years/quarters/months), or ticks.count for VL's advisory tick-count hint, not both."
-    )))]
+#[model(constraint(at_most_one_of(
+    time_unit,
+    count,
+    auto(count),
+    message = "ticks.time_unit and ticks.count cannot both be set — they are two different ways to express tick cadence. Use ticks.time_unit/step for a step-anchored cadence (every N years/quarters/months), or ticks.count for VL's advisory tick-count hint, not both."
+)))]
 pub struct DimensionTicksStyle {
     /// Show axis ticks. 'auto' shows the tick only where the gridlines cannot
     /// reach all the way to the labels on their own.
@@ -735,27 +743,41 @@ pub struct ScaleSymlogStyle {
 // One `range` or `forbids` names one field, so several are several constraints.
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(items_match(domain,
+    constraint(items_match(
+        domain,
         pattern = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?$",
         when(is_in(type, "temporal")),
         message = "scale.domain bound {item!r} is not an ISO-8601 date/datetime string, but scale.type: temporal requires both domain bounds to be dates (e.g. '1955-01-01')."
     )),
-    constraint(forbids("log.base", when(not_in(type, "log")),
+    constraint(forbids(
+        "log.base",
+        when(not_in(type, "log")),
         message = "scale.continuous.log.base is only meaningful with type: log — set axis_y.scale.continuous.type: log, or remove log.base."
     )),
-    constraint(forbids("pow.exponent", when(not_in(type, "pow")),
+    constraint(forbids(
+        "pow.exponent",
+        when(not_in(type, "pow")),
         message = "scale.continuous.pow.exponent is only meaningful with type: pow — set axis_y.scale.continuous.type: pow, or remove pow.exponent."
     )),
-    constraint(forbids("symlog.constant", when(not_in(type, "symlog")),
+    constraint(forbids(
+        "symlog.constant",
+        when(not_in(type, "symlog")),
         message = "scale.continuous.symlog.constant is only meaningful with type: symlog — set axis_y.scale.continuous.type: symlog, or remove symlog.constant."
     )),
-    constraint(forbids(zero, when(is_in(type, "log"), is_in(zero, true)),
+    constraint(forbids(
+        zero,
+        when(is_in(type, "log"), is_in(zero, true)),
         message = "scale.continuous.type: log is incompatible with zero: true — a log domain cannot include 0. Remove zero or drop the log scale."
     )),
-    constraint(range(domain, gt = 0, when(is_in(type, "log")),
+    constraint(range(
+        domain,
+        gt = 0,
+        when(is_in(type, "log")),
         message = "scale.continuous.type: log requires a positive domain — a log scale is undefined at and below 0, got domain [{domain.min}, {domain.max}]. Use positive bounds or drop the log scale."
     )),
-    constraint(range("log.base", gt = 1,
+    constraint(range(
+        "log.base",
+        gt = 1,
         message = "scale.continuous.log.base must be greater than 1, got {log.base}. A base at or below 1 flips or flattens the scale's decades, so the nice domain no longer covers the data."
     ))
 )]
@@ -915,10 +937,14 @@ pub struct TooltipStyle {
 // Vega-Lite ignores `format` whenever a label expression is present, so both
 // set makes `format` dead config; an empty object overrides nothing.
 #[model(
-    constraint(at_most_one_of(format, expr,
+    constraint(at_most_one_of(
+        format,
+        expr,
         message = "mirror takes format or expr, not both — expr fully controls the label text (call format() inside it if needed)."
     )),
-    constraint(at_least_one_of(format, expr,
+    constraint(at_least_one_of(
+        format,
+        expr,
         message = "empty mirror override — set format or expr to relabel the mirrored edge, or use `mirror: true` to mirror the primary axis's label verbatim."
     ))
 )]

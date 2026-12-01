@@ -13,16 +13,18 @@ Submodules:
 
 High-Level API:
     >>> from pathlib import Path
-    >>> from dbt_charts.core.compile import compile
-    >>> from dbt_charts.core.execute.lookup import Ledger
-    >>> from dbt_charts.core.execute.plan import make_context
-    >>> from dbt_charts.core.execute.env import build_exec_env
-    >>> from dbt_charts.core.render import render
-    >>> result = compile(yaml_content)
     >>> from dbt_charts.cli.filesystem_project import FilesystemProject
-    >>> env = build_exec_env(FilesystemProject(Path.cwd()))
-    >>> ctx = make_context(planned, env)
-    >>> html = render(result.board, ctx, Ledger(), format="html")
+    >>> from dbt_charts.core.board import render_dashboard
+    >>> from dbt_charts.core.execute.env import make_exec_env
+    >>> from dbt_charts.core.project import InMemoryBoard
+    >>> project = FilesystemProject(Path.cwd())
+    >>> result = render_dashboard(
+    ...     board=InMemoryBoard(yaml_content, path=None),
+    ...     project=project,
+    ...     env=make_exec_env(project=project),
+    ...     result_cache=None,
+    ...     format="html",
+    ... )
 """
 
 from __future__ import annotations

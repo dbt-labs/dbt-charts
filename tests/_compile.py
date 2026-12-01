@@ -5,7 +5,10 @@ test that holds a compiled ``Board`` gets the plan the engine makes of the text 
 compiled from. A board built by hand has no text and no plan: asking for one raises.
 """
 
+import os
 import weakref
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +24,8 @@ from dbt_charts.core.execute.planned import Planned
 from dbt_charts.core.project import InMemoryBoard, ProjectDirectory
 
 _TEXTS: dict[int, tuple[str, ProjectDirectory | None, ProjectSourcesConfig | None]] = {}
+# The theme each board held when it was compiled: a `Board.set_theme` since then is a theme the text does not say.
+_THEMES: dict[int, str | None] = {}
 
 
 def remember(
@@ -33,7 +38,9 @@ def remember(
     resolved against (``None``: a board with no location) and the sources it was
     compiled against (``None``: none given)."""
     _TEXTS[id(board)] = (text, base_dir, project_sources)
+    _THEMES[id(board)] = board.theme
     weakref.finalize(board, _TEXTS.pop, id(board), None)
+    weakref.finalize(board, _THEMES.pop, id(board), None)
 
 
 def _named_sources(node: object) -> set[str]:
@@ -76,6 +83,24 @@ def _sources_for(
     )
 
 
+@contextmanager
+def _theme_floor(theme: str | None) -> Generator[None]:
+    """The engine compiles under *theme* as the floor a board that names none falls back to
+    (the host's `default_theme`, which `get_default_theme_name` reads); `None` leaves it be."""
+    if theme is None:
+        yield
+        return
+    held = os.environ.get("DCT_DEFAULT_THEME")
+    os.environ["DCT_DEFAULT_THEME"] = theme
+    try:
+        yield
+    finally:
+        if held is None:
+            del os.environ["DCT_DEFAULT_THEME"]
+        else:
+            os.environ["DCT_DEFAULT_THEME"] = held
+
+
 def plan_of(
     board: Board,
     env: ExecEnv,
@@ -94,14 +119,19 @@ def plan_of(
             "compile its YAML instead of building it by hand"
         )
     text, base_dir, declared_sources = recorded
-    return plan_for_board(
-        InMemoryBoard(text, path=None if base_dir is None else base_dir / "board.yaml"),
-        env.project,
-        variables,
-        None,
-        now,
-        strict,
-        active_tab_only,
-        all_queries=all_queries,
-        sources=_sources_for(text, env, declared_sources),
-    )
+    # A theme set through the board API (`Board.set_theme`) after the text compiled reaches the engine as its floor.
+    changed = board.theme if board.theme != _THEMES[id(board)] else None
+    with _theme_floor(changed):
+        return plan_for_board(
+            InMemoryBoard(
+                text, path=None if base_dir is None else base_dir / "board.yaml"
+            ),
+            env.project,
+            variables,
+            None,
+            now,
+            strict,
+            active_tab_only,
+            all_queries=all_queries,
+            sources=_sources_for(text, env, declared_sources),
+        )

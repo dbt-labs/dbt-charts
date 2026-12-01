@@ -21,7 +21,7 @@ metadata:
 
 ## Targets and pacers
 
-A value against a target per period (monthly revenue against plan) is bars with the target drawn as a flat tick on each bar, never a line across the bars. A period still in progress gets a dashed pace tick at the target times the share of the period elapsed, from a one-row `pace` query, so a partial bar reads against pace. Every layer's `x` has the bars' type (cast both to DATE):
+A value against a target per period is bars with the target drawn as a flat tick on each bar, never a line across the bars. A period still in progress gets a dashed pace tick at the target times the share of the period elapsed, from a one-row `pace` query, so a partial bar reads against pace. Every layer's `x` has the bars' type (cast both to DATE):
 
 ```yaml
 type: bar
@@ -49,3 +49,21 @@ layers:
 ```
 
 One target for the whole chart is a `rule` annotation at `y:`. A cumulative pacer is a running-total `line` with a `layers:` line from 0 at the period's start to the target at its end.
+
+## Partial period
+
+Recede a line's last segment with `style.conditional`; both end points must match, so flag the prior period too:
+
+```yaml
+type: line
+x: day
+y: sales
+style:
+  conditional:
+    is_partial:
+      - eq: true
+        marks:
+          line:
+            stroke:
+              color: "#8a8a8a"
+```

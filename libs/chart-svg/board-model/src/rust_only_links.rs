@@ -11,12 +11,28 @@
 ///   from the enclosing `charts.color.categorical` (`chart_style.py`'s chart-local fold and
 ///   `shared.py`'s `effective_single_series_palette` when the family's value is `None`).
 pub fn is_rust_only_link(to: &str, from: &str) -> bool {
-    let under = |to_root: &str, from_root: &str| to.strip_prefix(to_root).is_some_and(|rest| from.strip_prefix(from_root) == Some(rest));
+    let under = |to_root: &str, from_root: &str| {
+        to.strip_prefix(to_root)
+            .is_some_and(|rest| from.strip_prefix(from_root) == Some(rest))
+    };
     under("charts.marks.bar.labels.font", "charts.marks.text.font")
-        || ["geoshape", "point_map"].iter().any(|family| under(&format!("charts.{family}.font"), "charts.font"))
-        || ["bar", "line", "area", "scatter", "histogram", "heatmap", "pie"].iter().any(|family| {
+        || ["geoshape", "point_map"]
+            .iter()
+            .any(|family| under(&format!("charts.{family}.font"), "charts.font"))
+        || [
+            "bar",
+            "line",
+            "area",
+            "scatter",
+            "histogram",
+            "heatmap",
+            "pie",
+        ]
+        .iter()
+        .any(|family| {
             let base = format!("charts.{family}.color.categorical");
             (to == base && from == "charts.color.categorical")
-                || (to == format!("{base}.single_series_palette") && from == "charts.color.categorical.single_series_palette")
+                || (to == format!("{base}.single_series_palette")
+                    && from == "charts.color.categorical.single_series_palette")
         })
 }

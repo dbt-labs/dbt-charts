@@ -125,6 +125,9 @@ pub struct KpiCard<'a> {
     pub faces: &'a KpiFaces,
     /// The padding the host shrank the card by: a card with its own fill paints it back out over it.
     pub pad: Insets,
+    /// Whether a KPI this card lines up with, itself included, authors a label. When none does, a
+    /// stacked card reserves no label line and its support row sits directly under the value.
+    pub row_labeled: bool,
 }
 
 /// The face the headline glyph is drawn in: the arrow's when a `good` sign drew it.
@@ -219,12 +222,24 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     let prefix_baseline = value_baseline - (faces.value.size - faces.affix.size) * AFFIX_ELEVATION;
     let glyph_baseline = value_baseline - (faces.value.size - glyph_face(card).size) * AFFIX_ELEVATION;
     let label_baseline = value_baseline + MINIMUM_TITLE_VALUE_GAP + label.size * CAP_HEIGHT_RATIO;
-    // The slot holds the lines the fitted label draws, at least one, whether or not there is a label.
-    let reserved_lines = label_lines.len().max(1) as f64;
-    let support_baseline = label_baseline + reserved_lines * (label.size + LABEL_LEADING);
-    let natural_height = match card.kpi.support {
-        Some(_) => support_baseline + faces.support.size * DESCENDER_RATIO + pad.bottom,
-        None => label_baseline + (reserved_lines - 1.0) * (label.size + LABEL_LEADING) + label.size * DESCENDER_RATIO + pad.bottom,
+    // The slot holds the lines the fitted label draws, at least one: an empty label reserves its slot
+    // too, so a row of mixed cards keeps its support rows level, unless no card it lines up with has a
+    // label: then the slot is gone.
+    let (support_baseline, natural_height) = if card.row_labeled {
+        let reserved_lines = label_lines.len().max(1) as f64;
+        let support_baseline = label_baseline + reserved_lines * (label.size + LABEL_LEADING);
+        let natural_height = match card.kpi.support {
+            Some(_) => support_baseline + faces.support.size * DESCENDER_RATIO + pad.bottom,
+            None => label_baseline + (reserved_lines - 1.0) * (label.size + LABEL_LEADING) + label.size * DESCENDER_RATIO + pad.bottom,
+        };
+        (support_baseline, natural_height)
+    } else {
+        let support_baseline = value_baseline + MINIMUM_TITLE_VALUE_GAP + faces.support.size * CAP_HEIGHT_RATIO;
+        let natural_height = match card.kpi.support {
+            Some(_) => support_baseline + faces.support.size * DESCENDER_RATIO,
+            None => value_baseline + faces.value.size * DESCENDER_RATIO,
+        } + pad.bottom;
+        (support_baseline, natural_height)
     };
     // kpi.rs:`fit_explainer`: a stacked card's explainer the row overflows is cut to an ellipsis (the
     // glyph and value are never cut) and the full text rides a `<title>`.

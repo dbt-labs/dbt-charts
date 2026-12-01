@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use diagnostic::Diagnostic;
-use crate::temporal::{extent_of, floor_day, instant_iso, next_bucket, TimePart, TimeUnit};
+use crate::temporal::{extent_of, floor_day, floor_to_bucket_start, instant_iso, next_bucket, TimePart, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil, parse_date_part, read_clock};
 pub use d3rs::calendar::{clock_fields, date_text_day};
 
@@ -62,7 +62,7 @@ impl Unreadable {
 }
 
 /// A temporal x value, parsed once. Every date computation reads these fields, never the text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Instant {
     /// The UTC instant in days (offset applied, millisecond precision): the ordering tiebreak and the last x.
     pub at: f64,
@@ -393,6 +393,36 @@ pub fn x_numbers_outside(domain: &[String], anchors: impl IntoIterator<Item = f6
     Ok(out.into_iter().map(number_text).collect())
 }
 
+/// `temporal_range_domain`: the days a proven date range (`range`, ISO dates; `execute/date_range_axis.py::proven_range`) pins a
+/// time axis to. A bucketed axis runs from where Vega-Lite draws the bucket holding the range's start to the end of the one holding
+/// its end (a week mark sits on the Sunday on or before its bucket); an unbucketed one over the range's whole days. `None` when a
+/// data date (`dates`) would fall outside it, which leaves the axis as the data made it rather than clipping a mark.
+pub fn range_domain(axis: &mut TimeAxis, range: [&str; 2], grain: Option<TimeUnit>, dates: &[&str], fiscal: u8) -> Result<Option<(i64, i64)>, Unreadable> {
+    let (start, end) = (axis.read(range[0])?.at.floor() as i64, axis.read(range[1])?.at.floor() as i64);
+    let instants = dates.iter().map(|d| axis.read(d).map(|instant| instant.at)).collect::<Result<Vec<_>, _>>()?;
+    let Some(anchor) = instants.iter().copied().reduce(f64::min).map(f64::floor) else { return Ok(None) };
+    let (lower, upper, marks) = match grain {
+        Some(tu) => {
+            let enclosing = |day: i64| match tu {
+                TimeUnit::YearWeek => anchor as i64 + 7 * (day - anchor as i64).div_euclid(7),
+                _ => {
+                    let (y, m, d) = civil_from_days(day);
+                    let (fy, fm, fd) = floor_to_bucket_start((y, m, d), tu, fiscal);
+                    days_from_civil(fy, fm, fd)
+                }
+            };
+            let position = |day: i64| if tu == TimeUnit::YearWeek { day - (day + 4).rem_euclid(7) } else { day };
+            let (lower, upper) = (position(enclosing(start)), position(enclosing(end)));
+            let (ny, nm, nd) = civil_from_days(upper);
+            let (ey, em, ed) = next_bucket((ny, nm, nd), tu);
+            let upper = days_from_civil(ey, em, ed);
+            (lower, upper, instants.iter().map(|&at| position(enclosing(at.floor() as i64)) as f64).collect::<Vec<_>>())
+        }
+        None => (start, end + 1, instants),
+    };
+    Ok(marks.iter().all(|&mark| (lower as f64..=upper as f64).contains(&mark)).then_some((lower, upper)))
+}
+
 /// A number as the text a domain entry or an aria label carries: an integer without its point.
 pub fn number_text(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { n.to_string() }
@@ -706,6 +736,37 @@ mod tests {
         // or " " (time_unit_detect.py); grain detection uses the date part.
         assert_eq!(parse_iso_date("2025-01-06 00:00:00"), Some((2025, 1, 6)));
         assert_eq!(parse_iso_date("2025-01-06T12:30:00"), Some((2025, 1, 6)));
+    }
+
+    fn domain(range: [&str; 2], unit: Option<TimeUnit>, dates: &[&str]) -> Option<(String, String)> {
+        let iso = |day: i64| {
+            let (y, m, d) = civil_from_days(day);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        range_domain(&mut axis(None), range, unit, dates, 1).unwrap().map(|(lower, upper)| (iso(lower), iso(upper)))
+    }
+
+    #[test]
+    fn a_bucketed_range_runs_from_the_start_bucket_to_the_end_of_the_end_bucket() {
+        let dates = ["2024-01-01", "2024-02-01", "2024-05-01"];
+        assert_eq!(domain(["2024-01-15", "2024-05-20"], Some(TimeUnit::YearMonth), &dates), Some(("2024-01-01".into(), "2024-06-01".into())));
+    }
+
+    #[test]
+    fn an_unbucketed_range_runs_over_its_whole_days() {
+        assert_eq!(domain(["2024-02-10", "2024-04-20"], None, &["2024-02-10", "2024-04-20"]), Some(("2024-02-10".into(), "2024-04-21".into())));
+    }
+
+    #[test]
+    fn a_range_a_date_falls_outside_is_left_to_the_data() {
+        assert_eq!(domain(["2024-02-10", "2024-04-20"], None, &["2024-01-01", "2024-03-01"]), None);
+    }
+
+    /// A week's mark sits on the Sunday on or before its bucket, and the week buckets step 7 days from the data's first day.
+    #[test]
+    fn a_weekly_range_floors_its_marks_to_sundays() {
+        let dates = ["2024-01-03", "2024-01-10", "2024-01-17"];
+        assert_eq!(domain(["2024-01-03", "2024-01-17"], Some(TimeUnit::YearWeek), &dates), Some(("2023-12-31".into(), "2024-01-21".into())));
     }
 }
 

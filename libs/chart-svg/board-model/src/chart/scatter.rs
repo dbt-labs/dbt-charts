@@ -10,13 +10,18 @@ use model_derive::Model;
 /// Scatter chart. `support_table:` is declared but refused: only bar, line and area draw one.
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(
-    constraint(forbids(support_table,
+    constraint(forbids(
+        support_table,
         message = "chart.support_table is not supported for chart type {type!r} in v1. Supported chart types: area, bar, funnel, line."
     )),
-    constraint(forbids(tooltip, when(list(y)),
+    constraint(forbids(
+        tooltip,
+        when(list(y)),
         message = "tooltip is not supported with a multi-measure y: list: a wide scatter draws no structured hover card."
     )),
-    constraint(requires(size, when(set("style.size")),
+    constraint(requires(
+        size,
+        when(set("style.size")),
         message = "style.size configures the size channel, but this {type} chart has no size: field."
     ))
 )]

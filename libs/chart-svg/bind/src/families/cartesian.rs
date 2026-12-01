@@ -17,7 +17,6 @@ use board_model::rule::Auto;
 use board_model::style::legend::{LegendAlign, LegendEdge, LegendStyleBase};
 use board_model::chart::{CartesianChartFields, Columns};
 use board_model::ids::ChartId;
-use board_model::query::Query;
 use color::Rgba;
 use column_types::Dataset;
 use diagnostic::{diag, refuse, Diagnostic};
@@ -161,6 +160,12 @@ impl<'a> Prelude<'a> {
         Self::open(fields, board, x_type, ChannelType::Quantitative, false, Gated::No, COUNT_TITLE, (y_title.clone(), y_title), placed)
     }
 
+    /// A number the continuous arm leaves on a band: its x axis crowds its labels as a band's does and takes a quantitative axis's face.
+    pub fn x_numbers_on_a_band(&mut self) -> Result<(), Diagnostic> {
+        self.x_ladder = AxisLadder::styled(AxisName::X, (ChannelType::Nominal, ChannelType::Quantitative), &self.tiers, self.x_declared.as_ref().map(column_rung), false)?;
+        Ok(())
+    }
+
     /// The board's `style.formats` aliases, which a format naming one resolves against.
     pub fn formats(&self) -> Formats<'_> {
         Formats::new(Some(&self.aliases))
@@ -170,7 +175,7 @@ impl<'a> Prelude<'a> {
     /// only; an unlayered chart's single series keeps naming itself by its axis title.
     pub fn y_name(&self, layered: bool) -> Result<String, Diagnostic> {
         match &self.fields.y {
-            Some(Columns::One(_)) if layered && self.y_labeled => axis_title(self.y_field, None, self.fields),
+            Some(Columns::One(_)) if layered => layered_y_name(self.fields, self.y_field),
             _ => Ok(self.y_title.clone()),
         }
     }
@@ -247,6 +252,11 @@ fn hover_label(label: Option<&str>) -> Option<&str> {
     label.filter(|label| !label.trim().is_empty())
 }
 
+/// The base series' own name under layers (`y_name(true)`) for a single `y:`: its column's title, `y_label:` titling the axis only.
+pub fn layered_y_name(fields: &CartesianChartFields, y_field: &str) -> Result<String, Diagnostic> {
+    axis_title(y_field, None, fields)
+}
+
 fn axis_title(field: &str, label: Option<&str>, fields: &CartesianChartFields) -> Result<String, Diagnostic> {
     match label {
         Some(label) => Ok(display_text::collapse_title_newlines(label)),
@@ -301,7 +311,7 @@ fn pattern_plane(placed: &Placed<'_>, dataset: Option<&Dataset>, (field, color, 
     let single_color = placed.pattern_ink()?;
     let input = crate::pattern::PatternInput { board_ink: placed.ink(), by_series, ..crate::pattern::PatternInput::of(field, color, style, local_ink, &single_color) };
     let resolved = crate::pattern::resolve(&input, scale, &crate::pattern::roles(placed.style))?;
-    Ok(bound::PlanePattern { resolved, canvas: canvas.to_string(), bands: Vec::new() })
+    Ok(bound::PlanePattern { resolved, canvas: canvas.to_string(), rows: Vec::new() })
 }
 
 /// A cell of a declared number column as a value; `None` for a null.
@@ -414,8 +424,8 @@ pub fn band_format(p: &Prelude<'_>) -> Result<Option<String>, Diagnostic> {
 /// The one law the families call for the parts both axes draw, walked over the placing scope
 /// (`ChartStyles.scope`); the title of an axis is `None` where the walked `title.visible` hides it or its text is blank, and
 /// an `auto` title shows only where `p` says the chart authors the axis's label. `y_domain` is `None` for
-/// a y axis with no value ladder (a point scale). `x_cased`: the family's x axis draws `labels.font.case`.
-/// `y_mirrors`: the family draws the y axis's `mirror` ghost; any other refuses a chart that sets it.
+/// a y axis with no value ladder (a point scale).
+/// `y_mirrors`: the family draws the y axis's `mirror` ghost.
 #[allow(clippy::too_many_arguments)]
 pub fn axes(
     p: &Prelude<'_>,
@@ -425,7 +435,6 @@ pub fn axes(
     x_is_ruler: bool,
     y_is_ruler: bool,
     y_auto_right: bool,
-    x_cased: bool,
     y_mirrors: bool,
     merges_scales: bool,
     layers_share_axis: bool,
@@ -434,8 +443,8 @@ pub fn axes(
     // A point y scale bakes no ladder, so its floor is unknown and a drawn grid is taken to cap the plot.
     let caps = y_domain.map_or(grid, |domain| caps_bottom(domain, grid, merges_scales));
     let band_format = if family == "bar" { band_format(p)? } else { None };
-    let mut x_style = p.x_ladder.parts(scope, family, x_is_ruler, y_auto_right, caps, p.x_labeled, x_cased, false, band_format)?;
-    let mut y_style = p.y_ladder.parts(scope, family, y_is_ruler, y_auto_right, false, p.y_labeled, false, y_mirrors, None)?;
+    let mut x_style = p.x_ladder.parts(scope, family, x_is_ruler, y_auto_right, caps, p.x_labeled, band_format)?;
+    let mut y_style = p.y_ladder.parts(scope, family, y_is_ruler, y_auto_right, false, p.y_labeled, None)?;
     let ink = base_axis_ink(family, p.fields.color.is_some(), matches!(p.fields.y, Some(Columns::Many(_))), layers_share_axis, || p.placed.single_series_ink())?;
     let canvas = hex(p.placed.derive()?.frame.canvas);
     let theme_grid = p.style.charts.axis_y.grid.color.as_ref().unwrap_or(&p.style.charts.axis.grid.color).as_str();
@@ -505,29 +514,10 @@ pub fn hex(color: Rgba) -> String {
     color::rgb01_to_hex(color.0, color.1, color.2)
 }
 
-/// The dataset a cartesian chart reads. A query whose declared format names one of `fields` is read by the axis and tooltip
-/// walks, which a family that binds its axes through [`Prelude`] (`axes_fed`) feeds with an axis column's; any other column's
-/// declared format (a legend's, a size's) has no walk here, and a family that does not feed its axes has none for either.
-pub fn dataset<'a>(
-    id: &ChartId,
-    chart: &CartesianChartFields,
-    board: &Board,
-    run: &'a RunResult,
-    fields: &[&str],
-    axes_fed: bool,
-) -> Result<&'a Dataset, Diagnostic> {
+/// The dataset a cartesian chart reads.
+pub fn dataset<'a>(id: &ChartId, chart: &CartesianChartFields, run: &'a RunResult) -> Result<&'a Dataset, Diagnostic> {
     // A chart that names no query holds no rows (`vega_lite.py` renders it over none).
     let Some(query) = crate::hoisted(chart.shared.base.query.as_ref())? else { return run.rows_of(None, id) };
-    let declared = crate::board::declared_query(board, query).ok_or_else(|| diag::err_internal(format!("normalize hoists query {query} into its board")))?;
-    let formats = match declared {
-        Query::Sql(q) => &q.base.formats,
-        Query::Values(q) => &q.base.formats,
-        Query::Schema(q) => &q.base.formats,
-    };
-    let axis_columns: Vec<&str> = if axes_fed { chart.x.iter().map(|x| x.as_str()).chain(chart.y.iter().flat_map(|y| y.slot().names)).collect() } else { Vec::new() };
-    if fields.iter().any(|field| formats.contains_key(*field) && !axis_columns.contains(field)) {
-        return Err(unsupported(refuse!("a cartesian chart whose query declares a column format that no axis reads is not supported")));
-    }
     run.dataset(query, id)
 }
 
@@ -596,8 +586,8 @@ pub fn tick_label_spec(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: 
 /// (`ruler`: a horizontal axis along a ruler; see [`axes`] for the other flags). `side` stands the axis on
 /// an edge of its own, where it is not the one the ladder's tiers put it on.
 #[allow(clippy::too_many_arguments)]
-pub fn axis_labeling(ladder: &AxisLadder<'_>, placed: &Placed<'_>, family: &str, ruler: bool, y_auto_right: bool, mirrors: bool, format: &ResolvedFormat, column_forming: bool, side: Option<bound::Side>) -> Result<AxisLabeling, Diagnostic> {
-    ladder.labeling(placed.scope, placed.public_id, family, ruler, y_auto_right, mirrors, format, column_forming, side)
+pub fn axis_labeling(ladder: &AxisLadder<'_>, placed: &Placed<'_>, family: &str, ruler: bool, y_auto_right: bool, format: &ResolvedFormat, column_forming: bool, side: Option<bound::Side>) -> Result<AxisLabeling, Diagnostic> {
+    ladder.labeling(placed.scope, placed.public_id, family, ruler, y_auto_right, format, column_forming, side)
 }
 
 /// Whether the format's affix anchors on one rung (`_anchors_affix`).
@@ -1047,7 +1037,7 @@ pub fn independent_measure_axis(ladder: &AxisLadder<'_>, zero: Zero, (values, al
     if let (Some(count), Ladder::BySize { count: at, .. }) = (count, &mut measured.domain.ladder) {
         *at = Some(count);
     }
-    measured.estimate = Some(Box::new(GutterEstimate { rows: all, format: None, unbaked: nice.is_some(), log_base: None }));
+    measured.estimate = Some(Box::new(GutterEstimate { rows: all, format: None, unbaked: nice.is_some(), log_base: None, measured: false }));
     Ok(measured)
 }
 
@@ -1123,6 +1113,22 @@ pub struct ColorSeries {
 }
 
 impl ColorSeries {
+    /// The series `held` names first, then the rest, each run in `listed`'s order: the plotted series lead, so a grouped bar's columns
+    /// are the plotted series' alone.
+    pub fn plotted_first(self, listed: &[String], held: &[String]) -> Self {
+        let mut order: Vec<usize> = (0..self.series.len()).collect();
+        order.sort_by_key(|&index| {
+            let name = &self.series[index].display;
+            (!held.contains(name), listed.iter().position(|option| option == name))
+        });
+        let mut moved = vec![0; order.len()];
+        for (to, &from) in order.iter().enumerate() {
+            moved[from] = to;
+        }
+        let mut series: Vec<Option<Series>> = self.series.into_iter().map(Some).collect();
+        Self { series: order.iter().map(|&from| series[from].take().expect("each series moves once")).collect(), of_row: self.of_row.into_iter().map(|index| moved[index]).collect() }
+    }
+
     /// The legend naming every series, in series order, under `title`.
     pub fn legend(&self, title: Option<String>) -> Legend {
         let entries = self.series.iter().enumerate().map(|(series, s)| LegendEntry { series, label: s.display.clone() });
@@ -1315,7 +1321,7 @@ fn unmeasurable_align(p: &Prelude<'_>, scope: &Resolved<Style>, family: &str, (y
     }
     let relabel = y_style.mirror_relabel.as_ref();
     let cased = {
-        let cased = p.y_ladder.parts(scope, family, *y_is_ruler, *y_auto_right, false, p.y_labeled, true, true, None)?;
+        let cased = p.y_ladder.parts(scope, family, *y_is_ruler, *y_auto_right, false, p.y_labeled, None)?;
         cased.labels.is_some_and(|labels| matches!(labels.case, LetterCase::Upper | LetterCase::Lower))
     };
     // A heatmap's y is its nominal band axis: no numeric value to estimate from.

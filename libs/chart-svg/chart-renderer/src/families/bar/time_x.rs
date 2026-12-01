@@ -15,10 +15,10 @@ use crate::families::scatter_axis::{authored_day_domain, DateColumn, Indexed, Te
 use crate::families::subday::SubdaySource;
 use ::layout::plot::support_table::{first_bucket_of_each_label, strip_column, Align, Column};
 use ::bind::temporal::{complete_ordinal_rows, normalize_labeled_temporal};
-use ::bind::temporal::{floor_to_bucket_start, next_bucket, TimePart, TimeUnit};
-use d3rs::calendar::{civil_from_days, days_from_civil};
+use ::bind::temporal::{TimePart, TimeUnit};
+use d3rs::calendar::civil_from_days;
 use diagnostic::Diagnostic;
-use ::bind::time_axis::{TimeAxis, Unreadable};
+use ::bind::time_axis::{range_domain, TimeAxis, Unreadable};
 use ::bind::x_type::{Grain, XResolution};
 use measure::FontBook;
 
@@ -95,40 +95,6 @@ pub(super) struct TimeX {
 pub(crate) struct DateRange {
     start: String,
     end: String,
-}
-
-/// `temporal_range_domain`: the domain a proven date range pins a time axis to. A bucketed axis runs from where
-/// Vega-Lite draws the bucket holding the range's start to the end of the one holding its end (a week mark sits
-/// on the Sunday on or before its bucket); an unbucketed one over the range's whole days. `None` when a data
-/// date would fall outside it, which leaves the axis as the data made it rather than clipping a mark.
-fn range_domain(axis: &mut TimeAxis, range: &DateRange, grain: Option<TimeUnit>, dates: &[&str], fiscal: u8) -> Result<Option<[String; 2]>, Unreadable> {
-    let iso = |day: i64| {
-        let (y, m, d) = civil_from_days(day);
-        format!("{y:04}-{m:02}-{d:02}")
-    };
-    let (start, end) = (axis.read(&range.start)?.at.floor() as i64, axis.read(&range.end)?.at.floor() as i64);
-    let instants = dates.iter().map(|d| axis.read(d).map(|instant| instant.at)).collect::<Result<Vec<_>, _>>()?;
-    let Some(anchor) = instants.iter().copied().reduce(f64::min).map(f64::floor) else { return Ok(None) };
-    let (lower, upper, marks) = match grain {
-        Some(tu) => {
-            let enclosing = |day: i64| match tu {
-                TimeUnit::YearWeek => anchor as i64 + 7 * (day - anchor as i64).div_euclid(7),
-                _ => {
-                    let (y, m, d) = civil_from_days(day);
-                    let (fy, fm, fd) = floor_to_bucket_start((y, m, d), tu, fiscal);
-                    days_from_civil(fy, fm, fd)
-                }
-            };
-            let position = |day: i64| if tu == TimeUnit::YearWeek { day - (day + 4).rem_euclid(7) } else { day };
-            let (lower, upper) = (position(enclosing(start)), position(enclosing(end)));
-            let (ny, nm, nd) = civil_from_days(upper);
-            let (ey, em, ed) = next_bucket((ny, nm, nd), tu);
-            let upper = days_from_civil(ey, em, ed);
-            (lower, upper, instants.iter().map(|&at| position(enclosing(at.floor() as i64)) as f64).collect::<Vec<_>>())
-        }
-        None => (start, end + 1, instants),
-    };
-    Ok(marks.iter().all(|&mark| (lower as f64..=upper as f64).contains(&mark)).then(|| [iso(lower), iso(upper)]))
 }
 
 /// The closest pair of distinct dates, the pair a continuous bar's width is sized against. Every date is read.
@@ -349,8 +315,12 @@ impl TimeX {
         // An authored domain wins over the range a filter proves.
         if let (Some(range), None) = (&r.x_date_range, ax_x.scale.get("continuous").and_then(|c| c.get("domain"))) {
             let dates: Vec<&str> = range_dates.iter().map(String::as_str).collect();
-            if let Some(domain) = range_domain(axis, range, grain, &dates, ax_x.fiscal_year_start_month).map_err(unreadable)? {
-                scale_ax.scale["continuous"]["domain"] = Value::from(domain.to_vec());
+            if let Some((lower, upper)) = range_domain(axis, [&range.start, &range.end], grain, &dates, ax_x.fiscal_year_start_month).map_err(unreadable)? {
+                let iso = |day: i64| {
+                    let (y, m, d) = civil_from_days(day);
+                    format!("{y:04}-{m:02}-{d:02}")
+                };
+                scale_ax.scale["continuous"]["domain"] = Value::from(vec![iso(lower), iso(upper)]);
             }
         }
         // The scale spans every datum, and a bar to the end of its bucket: a layer's own last date is a point.
@@ -681,38 +651,6 @@ mod tests {
 
     fn plain_axis() -> TimeAxis {
         TimeAxis::new(::bind::time_axis::Grain::default(), HashMap::new())
-    }
-
-    fn range(start: &str, end: &str) -> DateRange {
-        DateRange { start: start.into(), end: end.into() }
-    }
-
-    #[test]
-    fn a_bucketed_range_runs_from_the_start_bucket_to_the_end_of_the_end_bucket() {
-        let dates = ["2024-01-01", "2024-02-01", "2024-05-01"];
-        let domain = range_domain(&mut plain_axis(), &range("2024-01-15", "2024-05-20"), Some(TimeUnit::YearMonth), &dates, 1).unwrap();
-        assert_eq!(domain, Some(["2024-01-01".to_string(), "2024-06-01".to_string()]));
-    }
-
-    #[test]
-    fn an_unbucketed_range_runs_over_its_whole_days() {
-        let domain = range_domain(&mut plain_axis(), &range("2024-02-10", "2024-04-20"), None, &["2024-02-10", "2024-04-20"], 1).unwrap();
-        assert_eq!(domain, Some(["2024-02-10".to_string(), "2024-04-21".to_string()]));
-    }
-
-    #[test]
-    fn a_range_a_date_falls_outside_is_left_to_the_data() {
-        let domain = range_domain(&mut plain_axis(), &range("2024-02-10", "2024-04-20"), None, &["2024-01-01", "2024-03-01"], 1).unwrap();
-        assert_eq!(domain, None);
-    }
-
-    /// A week's mark sits on the Sunday on or before its bucket, and the week buckets step 7 days from the data's
-    /// first day.
-    #[test]
-    fn a_weekly_range_floors_its_marks_to_sundays() {
-        let dates = ["2024-01-03", "2024-01-10", "2024-01-17"];
-        let domain = range_domain(&mut plain_axis(), &range("2024-01-03", "2024-01-17"), Some(TimeUnit::YearWeek), &dates, 1).unwrap();
-        assert_eq!(domain, Some(["2023-12-31".to_string(), "2024-01-21".to_string()]));
     }
 
     #[test]

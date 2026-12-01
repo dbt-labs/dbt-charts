@@ -1250,7 +1250,7 @@ WARN_RETIRED_IGNORE_CODE = REGISTRY.register(
         title="Ignore list names a retired warning code",
         message_template="{source}: {code} no longer exists and suppresses nothing",
         fix_template="Remove it from the ignore list.",
-        doc="Fired when `dct render --ignore-warning`, a chart's `warnings_ignore` or a query's `ignore` names a warning code an earlier release shipped and a later one removed. The code can no longer fire, so the entry is dead weight rather than a typo, and the render proceeds.",
+        doc="Fired when `dct render --ignore-warning`, a chart's `warnings_ignore` or a query's `ignore` names a warning code an earlier release shipped and a later one removed. The code can no longer fire, so the entry is dead weight rather than a typo, and the render proceeds. From a chart's `warnings_ignore` it carries that chart's `chart_id`, so the chart's own list silences it.",
         summary="Fired when an ignore list names a retired warning code.",
         docs_topic="board",
     )
@@ -1609,6 +1609,30 @@ ERR_BAR_ZERO_BASELINE_CROPPED = REGISTRY.register(
     )
 )
 
+ERR_PIE_SLICE_FORMAT_QUOTES = REGISTRY.register(
+    ErrorCode(
+        code="ERR-PIE-SLICE-FORMAT-QUOTES",
+        domain="compile",
+        title="A pie slice format spec holds both quote characters",
+        message_template="Pie chart {chart_id!r}: the slice format spec {text!r} contains both quote characters, so the default slice label cannot embed it.",
+        doc="The default slice label writes the tooltip format's spec into a template as a quoted string, so a spec holding both a single and a double quote cannot be written. Use a spec without one of them, or author `labels.template`.",
+        summary="A pie slice format spec holds both quote characters.",
+        docs_topic="charts",
+    )
+)
+
+ERR_PIE_SLICE_AFFIX_BRACE = REGISTRY.register(
+    ErrorCode(
+        code="ERR-PIE-SLICE-AFFIX-BRACE",
+        domain="compile",
+        title="A pie slice format affix holds a brace",
+        message_template="Pie chart {chart_id!r}: the slice format affix {text!r} contains '{{', which the default slice label would read as template syntax. Drop the brace or author `labels.template`.",
+        doc="The default slice label writes the tooltip format's prefix and suffix into a template, where a brace is template syntax. Drop the brace from the affix, or author `labels.template`.",
+        summary="A pie slice format affix holds a brace.",
+        docs_topic="charts",
+    )
+)
+
 ERR_TABLE_GLYPH_INK_WITHOUT_GLYPH = REGISTRY.register(
     ErrorCode(
         code="ERR-TABLE-GLYPH-INK-WITHOUT-GLYPH",
@@ -1742,7 +1766,7 @@ WARN_RESTATED_STYLE = REGISTRY.register(
         title="Authored style equals the value it inherits",
         message_template="`{path}: {value}` is already {source}; remove it.",
         fix_template="Delete `{path}`. Keep a key only to override a different inherited or inferred value.",
-        doc="Fires when an authored style value equals the value the same key resolves to without it. That value comes from the cascade: shipped defaults, theme, `extends:`, meta.yml, parent boards, or the board's style for the chart type. Comparison is exact, leaf by leaf, on unresolved values, so `8` against `8.5`, or a color token against its hex, never warns. Emitted by `compile/restated.py`.",
+        doc="Fires when an authored style value equals the value the same key resolves to without it. That value comes from the cascade: shipped defaults, theme, `extends:`, meta.yml, parent boards, or the board's style for the chart type. Comparison is exact, leaf by leaf, on unresolved values, so `8` against `8.5`, or a color token against its hex, never warns. A finding on a chart's own keys carries its `chart_id`, so that chart's `warnings_ignore` silences it.",
         docs_topic="board",
         redundant=True,
     )
@@ -1755,7 +1779,7 @@ WARN_RESTATED_INFERRED = REGISTRY.register(
         title="Authored value equals the one the engine infers",
         message_template="`{path}: {value}` is already {source}; remove it.",
         fix_template="Delete `{path}`. Keep a key only to override a different inherited or inferred value.",
-        doc="Fires when an authored value equals what the engine would infer without it: a variable's input type, label or schema default, a table header derived from the column name, a `source:` the enclosing board already sets, or an `options.static` list that is every value of the column the variable filters. Emitted by `compile/restated.py`.",
+        doc="Fires when an authored value equals what the engine would infer without it: a variable's input type, label or schema default, a table header derived from the column name, a `source:` the enclosing board already sets, or an `options.static` list that is every value of the column the variable filters. A finding on a chart's own keys carries its `chart_id`, so that chart's `warnings_ignore` silences it.",
         summary="Fired when an authored value equals what the engine would infer without it.",
         docs_topic="board",
         redundant=True,
@@ -1769,7 +1793,7 @@ WARN_RESTATED_FORMAT = REGISTRY.register(
         title="Authored format equals the query's declared format",
         message_template="`{path}: {value}` is already {source}; remove it.",
         fix_template="Delete `{path}`. Keep a key only to override a different inherited or inferred value.",
-        doc="Fires when a chart or table column names the same format its query already declares for that column in `formats:`. Emitted by `compile/restated.py`.",
+        doc="Fires when a chart or table column names the same format its query already declares for that column in `formats:`. A finding on a chart's own keys carries its `chart_id`, so that chart's `warnings_ignore` silences it.",
         docs_topic="board",
         redundant=True,
     )
@@ -1782,7 +1806,7 @@ WARN_FLAT_COLS_UNSIZED_OVERFLOW = REGISTRY.register(
         title="Flat cols: row has too many unsized non-KPI cells",
         message_template="cols: has {growable_count} unsized non-KPI cells (max recommended {max_unsized}). Each inherits the row's full vertical budget, so a wide flat row makes row height unpredictable. KPI cards are height-stable and don't count.",
         fix_template='Nest cells into sized rows-in-cols groups instead, e.g.:\n  cols:\n  - width: "17%"\n    rows:\n      - kpi_a\n      - kpi_b\n  - width: "55%"\n    rows:\n      - hero',
-        doc="Fires when a flat `cols:` row has more unsized non-KPI cells than the recommended limit. Each unsized cell inherits the row's full vertical budget, making row height unpredictable with many columns. KPI cards are carved out because they are height-stable. Emitted by `compile/validate/authoring_warnings.py`.",
+        doc="Fires when a flat `cols:` row has more unsized non-KPI cells than the recommended limit. Each unsized cell inherits the row's full vertical budget, making row height unpredictable with many columns. KPI cards are carved out because they are height-stable. Emitted by `normalize/src/authoring_warnings.rs`.",
         docs_topic="layout",
     )
 )
@@ -1806,7 +1830,7 @@ WARN_LABEL_TITLE_CASE = REGISTRY.register(
         title="Authored label is in Title Case",
         message_template="{text!r} capitalizes its words like a heading; labels print as written, so it will show in Title Case.",
         fix_template="Write the label in sentence case, keeping proper nouns and acronyms capitalized. Leave it as is if the capitals are proper nouns.",
-        doc="Fires when an authored `label`, `x_label`, `y_label` or `field_labels` entry is shaped like a headline: its second word is a plain capitalized word, every later word that is not a small word (`by`, `of`, `per`, ...) is one too, and at least two words after the first are capitalized (`Avg Order Value`, `Revenue By Region`). `Sales in North America` and `Griddle Royale launched in March` do not fire. Subtitles and query data are never checked. Headings are title-cased for you; every other label is sentence case, and an authored label prints exactly as typed. Acronyms (`ARR`) and mixed-case words (`iOS`) are not plain capitalized words. Emitted by `compile/validate/authoring_warnings.py`.",
+        doc="Fires when an authored `label`, `x_label`, `y_label` or `field_labels` entry is shaped like a headline: its second word is a plain capitalized word, every later word that is not a small word (`by`, `of`, `per`, ...) is one too, and at least two words after the first are capitalized (`Avg Order Value`, `Revenue By Region`). `Sales in North America` and `Griddle Royale launched in March` do not fire. Subtitles and query data are never checked. Headings are title-cased for you; every other label is sentence case, and an authored label prints exactly as typed. Acronyms (`ARR`) and mixed-case words (`iOS`) are not plain capitalized words. Emitted by `normalize/src/authoring_warnings.rs`.",
         summary="Fired when an authored label is shaped like a headline in Title Case.",
         docs_topic="styling",
     )
@@ -1819,7 +1843,7 @@ WARN_HEADING_TRAILING_PERIOD = REGISTRY.register(
         title="Heading ends with a period",
         message_template="Title {text!r} ends with a period; headings do not take one.",
         fix_template="Delete the trailing period from the title.",
-        doc="Fires when a board, section, tab, or chart `title:` ends with a period; axis and legend titles are labels and are not checked. Headings are title-cased and carry no closing punctuation; the engine never strips an authored period for you. An ellipsis does not count. Emitted by `compile/validate/authoring_warnings.py`.",
+        doc="Fires when a board, section, tab, or chart `title:` ends with a period; axis and legend titles are labels and are not checked. Headings are title-cased and carry no closing punctuation; the engine never strips an authored period for you. An ellipsis does not count. Emitted by `normalize/src/authoring_warnings.rs`.",
         docs_topic="styling",
     )
 )
@@ -1869,7 +1893,7 @@ WARN_TEXT_UNDECLARED_NAME = REGISTRY.register(
         title="Board text reads a name nothing declares",
         message_template="Board {field} reads {name!r}, which no variable declares, so it renders as nothing.",
         fix_template="Fix the name, or declare it under `variables:`.",
-        doc="Fires at compile time when a board's `text:` or `title:` reads a Jinja name that no variable anywhere in the board declares and that is not a built-in (`queries`, `glob_boards`, `glob_folders`, `range`, a `{% set %}` or `{% for %}` name). Board text renders an unknown name as nothing, so a typo would otherwise vanish without a trace. A declared variable that has no value yet does not fire. The hint names the closest variable, or `queries.<name>` when the name is a query's. Fenced code is not Jinja and is not read. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires at compile time when a board's `text:` or `title:` reads a Jinja name that no variable anywhere in the board declares and that is not a built-in (`queries`, `glob_boards`, `glob_folders`, `range`, a `{% set %}` or `{% for %}` name). Board text renders an unknown name as nothing, so a typo would otherwise vanish without a trace. A declared variable that has no value yet does not fire. The hint names the closest variable, or `queries.<name>` when the name is a query's. Fenced code is not Jinja and is not read. Emitted by `normalize/src/authoring_warnings.rs`.",
         summary="A board's text or title reads a name that no variable declares.",
         docs_topic="variables",
     )
@@ -1895,7 +1919,7 @@ WARN_SINGLE_CHART_REDUNDANT_TITLE = REGISTRY.register(
         title="Single-chart board has both a board title and a chart title",
         message_template="Board title {title!r} sits above a single chart that carries its own title {chart_title!r}; two headers for one chart.",
         fix_template="Remove the board's `title:` and keep the chart's `title:`.",
-        doc="Fires when a board's whole content is one chart and both the board and the chart carry a title, so the board stacks two headers over a single piece of content. A one-chart board is headed by its chart, so the board's `title:` is the one to remove. Does not fire when only one of the two is titled, when the board holds more than one chart, or when body prose sits between the two titles. KPI and callout charts are excluded: a KPI labels itself with `label:` and a callout's title is a prose lead-in, so neither stacks a chart header under the board's. Checked on the board itself, not on nested section boards. Emitted by `compile/validate/board_warnings.py`.",
+        doc="Fires when a board's whole content is one chart and both the board and the chart carry a title, so the board stacks two headers over a single piece of content. A one-chart board is headed by its chart, so the board's `title:` is the one to remove. Does not fire when only one of the two is titled, when the board holds more than one chart, or when body prose sits between the two titles. KPI and callout charts are excluded: a KPI labels itself with `label:` and a callout's title is a prose lead-in, so neither stacks a chart header under the board's. Checked on the board itself, not on nested section boards. Carries the chart's `chart_id`, so the chart's own `warnings_ignore` silences it.",
         docs_topic="board",
         redundant=True,
     )

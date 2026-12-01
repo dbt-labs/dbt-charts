@@ -11,7 +11,7 @@ import pytest
 from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
-from dbt_charts.core.render import render
+from dbt_charts.core.render import engine_router, render
 
 from ..._run import Run
 
@@ -58,6 +58,22 @@ def test_a_bar_layer_on_the_base_query_draws_each_row_once(
     assert re.findall(r"Churn: (\d)", svg) == ["3", "2"]
 
 
+@pytest.mark.parametrize(
+    ("base", "layer"), [("line", "bar"), ("line", "scatter"), ("bar", "scatter")]
+)
+def test_a_layer_over_a_y_list_is_the_engines_draw(
+    tmp_path: Path, local_project: Callable[..., Project], base: str, layer: str
+) -> None:
+    board = _BOARD.format(base=base, layer=layer, layer_y="churn")
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
+    svg = _svg(tmp_path, local_project, board)
+    after = engine_router.routing_counts()
+    assert after["engine"] == before["engine"] + 1
+    assert after["fallback"] == before["fallback"]
+    assert re.findall(r"Churn: (\d)", svg) == ["3", "2"]
+
+
 def test_a_scatter_layer_on_the_base_query_draws_each_row_once(
     tmp_path: Path, local_project: Callable[..., Project]
 ) -> None:
@@ -69,15 +85,20 @@ def test_a_scatter_layer_on_the_base_query_draws_each_row_once(
     assert re.findall(r"Churn: (\d)", svg) == ["3", "2"]
 
 
+@pytest.mark.parametrize("base", ["bar", "line"])
 def test_a_layer_labeled_like_a_folded_series_is_refused(
-    tmp_path: Path, local_project: Callable[..., Project]
+    tmp_path: Path, local_project: Callable[..., Project], base: str
 ) -> None:
+    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    before = engine_router.routing_counts()
     svg = _svg(
         tmp_path,
         local_project,
-        _BOARD.format(base="bar", layer="line", layer_y="revenue"),
+        _BOARD.format(base=base, layer="line", layer_y="revenue"),
     )
+    after = engine_router.routing_counts()
     assert "ERR-LAYER-LABEL-COLLISION" in svg
+    assert after["engine"] == before["engine"] + 1
 
 
 def test_a_base_query_layer_over_bar_multiples_is_refused(

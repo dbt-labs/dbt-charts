@@ -470,31 +470,11 @@ class TestEmissionScan:
     covered here, since it reads outside dbt-charts/.
     """
 
-    def test_sub_assertion_sql_lint_codes_found_in_inspect_and_adapter(self) -> None:
-        """Narrowing to core/inspect/ + from_query_diagnostic.py must still find every SQL-lint code.
-
-        This sub-assertion documents that the wide scan must reach core/inspect/ (where
-        QueryDiagnostic.code is one of the SQL-lint codes) and
-        from_query_diagnostic.py (the adapter that maps lowercase codes to WARN-* strings).
-        """
-        narrow_roots = [
-            DBT_CHARTS_DIR / "src" / "dbt_charts" / "core" / "inspect",
-            DBT_CHARTS_DIR
-            / "src"
-            / "dbt_charts"
-            / "core"
-            / "diagnostics"
-            / "from_query_diagnostic.py",
-        ]
-        # Build a small emission check just on narrow roots
-        narrow_roots_for_fn = []
-        for r in narrow_roots:
-            if r.is_dir():
-                narrow_roots_for_fn.append(r)
-            elif r.is_file():
-                narrow_roots_for_fn.append(r.parent)
-
-        narrow_emitted = _find_emitted_codes(narrow_roots_for_fn)
+    def test_sub_assertion_sql_lint_codes_found_in_inspect(self) -> None:
+        """Narrowing to core/inspect/ must still find every SQL-lint code."""
+        narrow_emitted = _find_emitted_codes(
+            [DBT_CHARTS_DIR / "src" / "dbt_charts" / "core" / "inspect"]
+        )
         sql_lint_codes = {
             "WARN-MISSING-JOIN-PREDICATE",
             "WARN-PARSE-ERROR",
@@ -503,12 +483,12 @@ class TestEmissionScan:
         }
         missing = sql_lint_codes - narrow_emitted
         assert missing == set(), (
-            f"SQL-lint warning codes not found in core/inspect/ + "
-            f"from_query_diagnostic.py (wide scan would flag them dead): {missing}"
+            f"SQL-lint warning codes not found in core/inspect/ "
+            f"(wide scan would flag them dead): {missing}"
         )
 
     def test_sub_assertion_compile_codes_found_in_compile(self) -> None:
-        """Narrowing to core/compile/ must still find UNREFERENCED-CHART + 5 authoring codes."""
+        """Narrowing to core/compile/ must still find the codes the Python compile emits."""
         compile_root = [DBT_CHARTS_DIR / "src" / "dbt_charts" / "core" / "compile"]
         compile_emitted = _find_emitted_codes(compile_root)
         compile_warn_codes = {
@@ -516,7 +496,6 @@ class TestEmissionScan:
             "WARN-RESTATED-STYLE",
             "WARN-RESTATED-INFERRED",
             "WARN-RESTATED-FORMAT",
-            "WARN-FLAT-COLS-UNSIZED-OVERFLOW",
             "WARN-DOUBLE-HEADER",
             "WARN-SINGLE-CHART-REDUNDANT-TITLE",
         }

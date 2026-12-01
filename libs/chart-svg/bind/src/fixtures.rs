@@ -24,12 +24,15 @@ pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
         chart_errors: IndexMap::new(),
         empty_filters: IndexMap::new(),
         automatic_links: IndexMap::new(),
+        x_date_ranges: IndexMap::new(),
         fk_column_links: IndexMap::new(),
         geo: IndexMap::new(),
         images: Default::default(),
         image_failures: Default::default(),
+        query_errors: Default::default(),
+        listings: Default::default(),
         builtins: Default::default(),
         preset_windows: Default::default(),
-        env: RenderEnv { link_context: None, interactive_controls: false, page_runtime: false, flat_export: false, template_output_bytes: 10_000_000, template_spent: Default::default(), data_as_of: None, is_placeholder: false, rendered_at: RENDERED_AT.parse().expect("RENDERED_AT is an RFC 3339 instant") },
+        env: RenderEnv { link_context: None, interactive_controls: false, page_runtime: false, template_output_bytes: 10_000_000, template_spent: Default::default(), data_as_of: None, is_placeholder: false, rendered_at: RENDERED_AT.parse().expect("RENDERED_AT is an RFC 3339 instant") },
     }
 }

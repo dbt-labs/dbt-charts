@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import traceback
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 
@@ -26,6 +26,31 @@ class Operation(StrEnum):
     on the error card (`operation_lead`, the engine's, is the one copy of the wording)."""
 
     FILE_SOURCE = "file_source"
+
+
+FieldValues = Mapping[
+    str,
+    Any,  # type-state: explicit_any — registered-code fields are runtime-heterogeneous
+]
+
+
+def displayed_fields(
+    fields: FieldValues,
+) -> dict[str, Any]:  # type-state: explicit_any — the same values, lists of text joined
+    """`fields` as a message template prints them: a list of text is one comma-joined
+    string (an empty one reads "none configured"), the engine's rule for an error."""
+    return {
+        key: (
+            (", ".join(value) if value else "none configured")
+            if (
+                isinstance(value, Sequence)
+                and not isinstance(value, str)
+                and all(isinstance(item, str) for item in value)
+            )
+            else value
+        )
+        for key, value in fields.items()
+    }
 
 
 class DbtChartsError(Exception):
@@ -84,18 +109,7 @@ class DbtChartsError(Exception):
         `ec.message_template` under the same `{detail}` key, for a code whose
         authored template embeds it directly.
         """
-        display_fields = {
-            key: (
-                (", ".join(value) if value else "none configured")
-                if (
-                    isinstance(value, Sequence)
-                    and not isinstance(value, str)
-                    and all(isinstance(item, str) for item in value)
-                )
-                else value
-            )
-            for key, value in fields.items()
-        }
+        display_fields = displayed_fields(fields)
         if detail is not None:
             display_fields["detail"] = detail
         message = ec.message_template.format(**display_fields)

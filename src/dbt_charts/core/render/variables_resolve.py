@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 
     from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
     from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
+    from dbt_charts.core.compile.models.chart.normalized import Chart
     from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
     from dbt_charts.core.compile.models.primitives import ResolvedFontStyle
     from dbt_charts.core.compile.models.style.theme.variables import VariablesStyle
@@ -448,7 +449,7 @@ def board_variable_defs(board: Board | ResolvedBoard) -> dict[str, Variable]:
 
 
 def empty_filters(
-    chart: ResolvedChart,
+    chart: Chart | ResolvedChart,
     variable_defs: Mapping[str, Variable],
     values: VariableValues,
     variables_style: VariablesStyle,

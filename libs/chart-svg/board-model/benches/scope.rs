@@ -13,9 +13,19 @@ type StylePatch = <board_model::style::style::Style as Leaf>::Patch;
 
 /// The style layer a board's YAML writes under `style:`.
 fn layer(style: &str) -> StylePatch {
-    let text = format!("style:\n{}", style.lines().map(|l| format!("  {l}\n")).collect::<String>());
+    let text = format!(
+        "style:\n{}",
+        style
+            .lines()
+            .map(|l| format!("  {l}\n"))
+            .collect::<String>()
+    );
     let parsed = parse_patch::<BoardBody>(&yaml::parse_node(&text).unwrap(), None);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors.first().map(|e| e.path()));
+    assert!(
+        parsed.errors.is_empty(),
+        "{:?}",
+        parsed.errors.first().map(|e| e.path())
+    );
     match parsed.twin.style {
         Tri::Value(style) => *style,
         _ => panic!("no style"),
@@ -54,7 +64,14 @@ fn bench(c: &mut Criterion) {
     }
     // A theme the cascade has no resolved base for: the same layers over the same style, resolved from scratch.
     g.bench_function("one leaf/custom theme", |b| {
-        b.iter(|| black_box(resolve_over_theme("a custom theme", &clarity, one_leaf.clone())).is_ok())
+        b.iter(|| {
+            black_box(resolve_over_theme(
+                "a custom theme",
+                &clarity,
+                one_leaf.clone(),
+            ))
+            .is_ok()
+        })
     });
     g.finish();
 }

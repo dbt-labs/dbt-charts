@@ -6,6 +6,11 @@
 use diagnostic::{diag, py_str_repr, Diagnostic};
 use unicase::UniCase;
 
+/// Python's `str.casefold()` of `text`: Unicode full case folding (`unicase`'s tables).
+pub fn casefold(text: &str) -> String {
+    UniCase::new(text).to_folded_case()
+}
+
 /// The result column `reference` names: its exact spelling, else the one column equal to it under
 /// Unicode full case folding (Python's `str.casefold`; `unicase`'s tables, whose Unicode version may
 /// trail CPython's for characters assigned since); `None` when none does. Two columns that fold

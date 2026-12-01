@@ -222,7 +222,9 @@ pub fn resolved_theme(
 /// so it is what normalize would resolve for a board that paints no background of its own.
 pub fn resolved_style(theme: &str) -> Result<Box<crate::style::style::Style>, FixtureError> {
     let resolved = resolved_theme(theme)?;
-    let on = resolved.on_canvas(resolved.total.background.as_str()).map_err(|e| FixtureError(vec![e.to_string()]))?;
+    let on = resolved
+        .on_canvas(resolved.total.background.as_str())
+        .map_err(|e| FixtureError(vec![e.to_string()]))?;
     Ok(Box::new(std::sync::Arc::unwrap_or_clone(on.total)))
 }
 

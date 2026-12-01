@@ -361,9 +361,9 @@ class TestRenderRegisteredViewFragmentFormat:
         """
         import sys
 
-        from dbt_charts.core.render import render as real_render
+        from dbt_charts.core.board import render as real_render
 
-        render_pkg = sys.modules["dbt_charts.core.render"]
+        render_pkg = sys.modules["dbt_charts.core.board"]
         captured: dict[str, object] = {}
 
         def spy(board: object, ctx: object, ledger: object, **kwargs: object) -> object:
@@ -401,14 +401,24 @@ class TestRenderRegisteredViewPayloadErrorsGate:
     ) -> None:
         import sys
 
-        from dbt_charts.core.diagnostics import ERR_CHART_PAINTED_NO_MARKS, Diagnostic
+        from dbt_charts.core.diagnostics import (
+            ERR_CHART_PAINTED_NO_MARKS,
+            ERR_INTERNAL,
+            Diagnostic,
+        )
         from dbt_charts.core.render.render_result import RenderResult
 
-        render_pkg = sys.modules["dbt_charts.core.render"]
+        render_pkg = sys.modules["dbt_charts.core.board"]
         paint_error = Diagnostic.from_code(
             ERR_CHART_PAINTED_NO_MARKS,
             message="Chart 'c1' received 1 row(s) but painted no marks",
             fields={"chart_id": "c1"},
+        )
+
+        other_error = Diagnostic.from_code(
+            ERR_INTERNAL,
+            message="Chart 'c2' failed",
+            fields={"chart_id": "c2"},
         )
 
         def fake_render(
@@ -429,7 +439,7 @@ class TestRenderRegisteredViewPayloadErrorsGate:
             # agent asking for json must still see it) but not payload_errors.
             return RenderResult(
                 output="title: fake\ncharts: {}\n",
-                chart_errors=[paint_error],
+                chart_errors=[paint_error, other_error],
                 payload_errors=[],
             )
 
@@ -457,6 +467,36 @@ class TestRenderRegisteredViewPayloadErrorsGate:
         )
         assert isinstance(svg_result, RenderError)
         assert svg_result.dashboard.chart_errors == [paint_error]
+
+
+class TestRenderRegisteredViewCompileFailure:
+    def test_validation_errors_alone_fail_the_view(
+        self, project_with_duckdb: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A board the engine refuses reports validation_errors with no board_error."""
+        import sys
+
+        from dbt_charts.core.board import BoardRenderResult
+        from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
+
+        refusal = Diagnostic.from_code(ERR_INTERNAL, message="refused")
+        board_pkg = sys.modules["dbt_charts.core.board"]
+        monkeypatch.setattr(
+            board_pkg,
+            "render_dashboard",
+            lambda **kwargs: BoardRenderResult(
+                status="failed", validation_errors=[refusal]
+            ),
+        )
+        result = render_registered_view(
+            request_path="/data/",
+            project=project_with_duckdb,
+            env=_make_env(project_with_duckdb),
+            result_cache=None,
+            format="yaml",
+        )
+        assert isinstance(result, RenderError)
+        assert result.dashboard.validation_errors == [refusal]
 
 
 class TestRenderRegisteredViewYamlFormat:
@@ -595,11 +635,11 @@ class TestRenderRegisteredViewThreadsVariables:
     ) -> None:
         import sys
 
-        from dbt_charts.core.render import render as real_render
+        from dbt_charts.core.board import render as real_render
 
         # The pipeline does `from dbt_charts.core.render import render` at call
         # time, resolving the package's re-exported name — patch that.
-        render_pkg = sys.modules["dbt_charts.core.render"]
+        render_pkg = sys.modules["dbt_charts.core.board"]
 
         captured: dict[str, object] = {}
 

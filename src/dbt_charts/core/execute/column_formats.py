@@ -2,56 +2,72 @@
 
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Container, Mapping
+from typing import TYPE_CHECKING
 
 from dbt_charts.core.column_lineage import lineage_column_formats
-from dbt_charts.core.compile.format import grain_is_redefined
+from dbt_charts.core.compile.host_facts import SqlHostQuery, parse_host_facts, sql_texts
 from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
 from dbt_charts.core.compile.models.chart.normalized import Chart
 from dbt_charts.core.compile.models.chart.normalized._base import _BaseChartFields
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.models.style.context import ChartStyleContext
 from dbt_charts.core.compile.sql_guard import dialect_for_source, sqlglot_dialect
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
-from dbt_charts.core.text.predefined_formats import ALL_PREDEFINED_NAMES, GRAIN_NAMES
+from dbt_charts.core.execute.query_results import QueryResults
+
+if TYPE_CHECKING:
+    from dbt_charts import _engine
+    from dbt_charts.core.execute.query_plan import JsonValue, QueryPlan
 
 
-def known_format_names(chart_style_context: ChartStyleContext) -> frozenset[str]:
-    """Every format name the board resolves; a grain name only once redefined."""
-    table = chart_style_context.formats
-    aliases = {} if table is None else table.aliases
-    redefined = {name for name in GRAIN_NAMES if grain_is_redefined(name, aliases)}
-    return frozenset((ALL_PREDEFINED_NAMES - GRAIN_NAMES) | aliases.keys() | redefined)
-
-
-def reads_dbt_node(query: SqlQuery) -> bool:
+def reads_dbt_node(sql: str, setup_sql: str | None) -> bool:
     """Only a dbt node carries a format, and one reaches SQL through ref()/source()."""
-    if query.setup_sql is None:
-        return has_dbt_jinja(query.sql)
-    return has_dbt_jinja(query.sql) or has_dbt_jinja(query.setup_sql)
-
-
-def with_dbt_column_formats(
-    board: Board, results: ResolveDataProvider, variables: VariableValues
-) -> Board:
-    """The board with each dbt-reading chart query's ``formats:`` widened by lineage."""
-    return dbt_column_formats(board, results, variables)[0]
+    return has_dbt_jinja(sql) or (setup_sql is not None and has_dbt_jinja(setup_sql))
 
 
 def dbt_column_formats(
-    board: Board, results: ResolveDataProvider, variables: VariableValues
-) -> tuple[Board, dict[str, dict[str, str]]]:
-    """The board with each dbt-reading chart query's ``formats:`` widened by lineage,
-    and the formats each query gained, by query name.
+    compiled: _engine.CompiledBoard,
+    plan: QueryPlan,
+    results: QueryResults,
+    variables: VariableValues,
+) -> dict[str, dict[str, str]]:
+    """The formats lineage derives for each dbt-reading query a drawn chart reads that the
+    query's own ``formats:`` does not set, by plan key.
 
-    Lineage runs once per query, before anything resolves, against the engine
-    names and the root board's ``style.formats`` (nested boards inherit them): a
-    name outside those fails the query's charts in every placement.
+    Lineage runs once per query, before anything resolves, against the format names the
+    board resolves (the root's ``style.formats`` and the engine's; nested boards inherit them):
+    a name outside those fails the query's charts in every placement.
     """
+    facts = parse_host_facts(compiled.host_facts_json())
+    known = frozenset(facts["format_names"])
+    sources = {**plan["sources"]["project"], **plan["sources"]["inline"]}
+    queries = sql_texts(facts["queries"])
     derived: dict[str, dict[str, str] | None] = {}
     gained: dict[str, dict[str, str]] = {}
+    for reads in plan["chart_queries"].values():
+        key = reads["query"]
+        if key is None or key in derived or key not in queries:
+            continue
+        query = queries[key]
+        if not reads_dbt_node(query["sql"], query["setup_sql"]):
+            continue
+        found = derived[key] = _derive(key, query, sources, results, variables, known)
+        usable = (
+            {}
+            if found is None
+            else {col: fmt for col, fmt in found.items() if col not in query["formats"]}
+        )
+        if usable:
+            gained[key] = usable
+    return gained
+
+
+def with_derived_formats(
+    board: Board, gained: Mapping[str, dict[str, str]], results: ResolveDataProvider
+) -> Board:
+    """The board with each query in *gained* (``dbt_column_formats``) widened by its formats."""
 
     def widen(node: Board) -> Board:
         items = []
@@ -65,31 +81,15 @@ def dbt_column_formats(
                 isinstance(chart, _BaseChartFields)
                 and isinstance(chart.query, SqlQuery)
                 and chart.query_name is not None
-                and reads_dbt_node(chart.query)
+                and (key := results.key_of(chart.query_name)) in gained
             ):
-                if chart.query_name not in derived:
-                    derived[chart.query_name] = _derive(
-                        chart.query_name,
-                        chart.query,
-                        results,
-                        variables,
-                        known_format_names(board.chart_style_context),
-                    )
-                found = derived[chart.query_name]
                 authored = {} if chart.query.formats is None else chart.query.formats
-                usable = (
-                    {}
-                    if found is None
-                    else {col: fmt for col, fmt in found.items() if col not in authored}
+                query = chart.query.model_copy(
+                    update={"formats": {**gained[key], **authored}}
                 )
-                if usable:
-                    gained[chart.query_name] = usable
-                    query = chart.query.model_copy(
-                        update={"formats": {**usable, **authored}}
-                    )
-                    item = item.model_copy(
-                        update={"chart": chart.model_copy(update={"query": query})}
-                    )
+                item = item.model_copy(
+                    update={"chart": chart.model_copy(update={"query": query})}
+                )
             items.append(item)
         # Sizing mutates the layout in place; an untouched board stays the caller's.
         if all(new is old for new, old in zip(items, node.layout.items, strict=True)):
@@ -98,7 +98,7 @@ def dbt_column_formats(
             update={"layout": node.layout.model_copy(update={"items": items})}
         )
 
-    return widen(board), gained
+    return widen(board)
 
 
 def raise_column_format_error(chart: Chart, results: ResolveDataProvider) -> None:
@@ -110,16 +110,18 @@ def raise_column_format_error(chart: Chart, results: ResolveDataProvider) -> Non
     if (
         isinstance(chart, _BaseChartFields)
         and isinstance(chart.query, SqlQuery)
-        and reads_dbt_node(chart.query)
-        and chart.query_name in results.column_format_errors
+        and reads_dbt_node(chart.query.sql, chart.query.setup_sql)
+        and chart.query_name is not None
+        and results.key_of(chart.query_name) in results.column_format_errors
     ):
-        raise results.column_format_errors[chart.query_name]
+        raise results.column_format_errors[results.key_of(chart.query_name)]
 
 
 def _derive(
     query_name: str,
-    query: SqlQuery,
-    results: ResolveDataProvider,
+    query: SqlHostQuery,
+    sources: Mapping[str, dict[str, JsonValue]],
+    results: QueryResults,
     variables: VariableValues,
     known: Container[str],
 ) -> dict[str, str] | None:
@@ -127,18 +129,18 @@ def _derive(
     them (``result_column_name``). The query's own ``formats:`` columns are never
     derived, so a bad ``meta.format`` under one cannot fail. None, with the
     failure recorded, when lineage fails."""
-    authored = {} if query.formats is None else query.formats
+    authored = query["formats"]
     try:
-        base_formats = results.base_column_formats(query.source)
+        base_formats = results.base_column_formats(query["source"])
         if not base_formats:
             return {}
-        dialect = sqlglot_dialect(query.dialect) or sqlglot_dialect(
-            dialect_for_source(query.source, results.board.sources)
+        dialect = sqlglot_dialect(query["dialect"]) or sqlglot_dialect(
+            dialect_for_source(query["source"], sources)
         )
         found = lineage_column_formats(
-            query.sql,
+            query["sql"],
             dialect=dialect,
-            setup_sql=query.setup_sql,
+            setup_sql=query["setup_sql"],
             base_formats=base_formats,
             known=known,
             exclude={col.lower() for col in authored},

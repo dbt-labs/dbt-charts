@@ -440,14 +440,9 @@ pub(super) fn fit(
     // place a dash palette is encoded, so it paints solid.
     let dashed = is_multi && !draw_areas && r.wide_measures.is_empty() && !r.style.dashes.is_empty();
     let styled = bound.line_styled();
-    // A colorless chart with layers names the base and every layer on the rail
-    // (`layered_endpoint_rail_fires`): only when no layer splits by a color field.
     let named_layers = || overlays.iter().filter(|o| o.legend());
-    let layered_rail = !is_multi
-        && r.style.endpoint_labels.visible
-        && named_layers().next().is_some()
-        && named_layers().all(|o| o.color().is_none() || matches!(o, OverlayLayer::Scatter(_)));
-    let show_rail = (is_multi || layered_rail) && r.style.endpoint_labels.visible;
+    let layered_rail = r.layered_rail(&overlays);
+    let show_rail = r.series_on_rail(layered_rail);
     let has_per_series = support_table_config
         .as_ref()
         .is_some_and(|c| c.entries.iter().any(|e| e.per_series.is_some()));
@@ -2796,7 +2791,7 @@ pub(super) fn fit(
     // A time-part axis crowds the part's own band texts (`_generic_temporal_labels`).
     let part_layout: Option<::layout::time_labels::GenericLayout> = match x_part {
         Some(part) if bare_temporal => {
-            let texts = crate::families::temporal::part_band_texts(&x.time.dates(&x_domain), part, ax_x.labels.time_unit.as_deref(), authored_time_format)
+            let texts = ::layout::time_part::part_band_texts(&x.time.dates(&x_domain), part, ::layout::time_part::named_label_unit(ax_x.labels.time_unit.as_deref())?, authored_time_format)
                 .map_err(|e| format!("{fam}: {e}"))?;
             let gap = ax_x.labels.font.measure_weighted(fonts, " ", x_font_size)?;
             let widths = texts
@@ -6058,9 +6053,7 @@ pub(super) fn fit(
     // One clip definition per plot size, shared with the layers below.
     let clips = crate::families::layers::PlotClips::new(&r.id);
     let base_ink_from = plot.len();
-    if let Some((lo, hi)) = cut_pair.filter(|_| data.values().flatten().any(|&yv| past(yv))) {
-        let (data_min, data_max) = data.values().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-        diagnostic::warn(diagnostic::diag::warn_layer_data_outside_domain(r.id.as_str(), r.y.as_str(), data_min, data_max, lo, hi));
+    if cut_pair.is_some() && data.values().flatten().any(|&yv| past(yv)) {
         plot.extend(clips.wrap((plot_w, plot_h), Vec::new()));
     }
     let clip_base_ink = plot.len() > base_ink_from;

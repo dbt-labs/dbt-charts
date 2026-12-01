@@ -83,7 +83,12 @@ const VEGA_DIVERGING: [&str; 10] = ["blueorange", "brownbluegreen", "purplegreen
 /// `gradient_hinge_mismatch._problem` over a color scale: a diverging palette with no hinge, a sequential one with a
 /// hinge, or `hinge: auto` over a domain with no neutral value to pivot on. `(lo, hi)` is the scale's authored bound
 /// where set, else the data's.
-pub fn hinge_problem(palette: &ScalePalette, hinge: Option<&Value>, (lo, hi): (Option<f64>, Option<f64>)) -> Option<String> {
+pub fn hinge_problem(
+    palette: &ScalePalette,
+    hinge: Option<&Value>,
+    (lo, hi): (Option<f64>, Option<f64>),
+    col_format: Option<&str>,
+) -> Option<String> {
     let name = match palette {
         ScalePalette::Name(name) => name.as_str(),
         _ => "",
@@ -97,7 +102,7 @@ pub fn hinge_problem(palette: &ScalePalette, hinge: Option<&Value>, (lo, hi): (O
         (Some("diverging"), None) => Some(format!("uses the diverging palette '{name}' with no hinge, so its neutral color falls at the middle of the data, not at a chosen value")),
         (Some("sequential"), Some(_)) => Some(format!("sets a hinge on the sequential palette '{name}', which has no neutral center to pivot on")),
         (_, Some(auto)) if auto.as_str() == Some("auto") => match (lo, hi) {
-            (Some(lo), Some(hi)) if lo != hi && !(lo < 0.0 && 0.0 <= hi) => Some(format!(
+            (Some(lo), Some(hi)) if lo != hi && !has_auto_pivot(lo, hi, col_format) => Some(format!(
                 "sets hinge: auto but its domain {} to {} does not cross zero, so the pivot falls back to the midpoint {}",
                 d3rs::py_float::format_g(lo),
                 d3rs::py_float::format_g(hi),
@@ -109,6 +114,10 @@ pub fn hinge_problem(palette: &ScalePalette, hinge: Option<&Value>, (lo, hi): (O
     }
 }
 
+/// Whether `hinge: auto` finds a neutral value to pivot on (`auto_hinge_pivot`): zero inside the domain, or one inside it on a percent column.
+fn has_auto_pivot(lo: f64, hi: f64, col_format: Option<&str>) -> bool {
+    (lo < 0.0 && 0.0 <= hi) || (col_format.is_some_and(|f| f.contains('%')) && lo < 1.0 && 1.0 < hi)
+}
 
 /// `resolve_hinge`: `None` for sequential; a degenerate domain (`lo == hi`)
 /// falls back to sequential regardless of what was authored; an explicit
@@ -569,10 +578,20 @@ pub fn symbol_ticks(lo: f64, hi: f64) -> (Vec<f64>, String) {
 }
 
 impl ContinuousColor {
-    /// A symbol legend's entries over this scale: each tick's text and color.
-    pub fn symbol_ladder(&self) -> Result<Vec<(String, String)>, String> {
+    /// A symbol legend's entries over this scale: each tick's text and color. A column's declared format prints each tick as a plain
+    /// axis tick (`legend_ladder`'s `paint_tick`).
+    pub fn symbol_ladder(&self, format: Option<&crate::formats::ResolvedFormat>) -> Result<Vec<(String, String)>, String> {
         let (ticks, spec) = symbol_ticks(self.lo, self.hi);
-        ticks.into_iter().map(|v| Ok((crate::formats::locale::d3_format(&spec, v)?, self.fill(v)))).collect()
+        ticks
+            .into_iter()
+            .map(|v| {
+                let text = match format {
+                    Some(format) => format.paint_tick(&crate::formats::locale::active_number_locale(), v).map_err(|diagnostic| diagnostic.to_string())?,
+                    None => crate::formats::locale::d3_format(&spec, v)?,
+                };
+                Ok((text, self.fill(v)))
+            })
+            .collect()
     }
 }
 

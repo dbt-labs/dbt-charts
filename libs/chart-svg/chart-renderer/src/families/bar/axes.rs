@@ -257,6 +257,7 @@ pub(super) fn bar_temporal_labels(
         ax_x.fiscal_year_start_month,
         authored,
         true,
+        false,
         ladder_w,
         chart_w,
         usable_ratio,

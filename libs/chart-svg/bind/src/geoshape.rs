@@ -98,7 +98,7 @@ pub(crate) fn unknown_field_labels(id: &ChartId, geo: &GeoChartFields, run: &Run
     available.sort_unstable();
     let fields = unknown.iter().map(|field| diagnostic::py_str_repr(field)).collect::<Vec<_>>().join(", ");
     let diagnostic = diag::err_field_labels_field_not_found(fields, available.join(", ")).with_sink_param("chart_id", placed.public_id.into());
-    Ok(Some(Failure { chart: id.clone(), diagnostic }))
+    Ok(Some(Failure { chart: id.clone(), diagnostic, table: None }))
 }
 
 /// Binds `chart`, a base map with no data encoding, at the placement `placed`.
@@ -242,6 +242,39 @@ pub(crate) fn palette(scope: &board_model::style::style::Style) -> Result<Vec<St
     }
 }
 
+/// The column that shades a choropleth: its `value:`, else its `color:` (`_resolve_choropleth_value_field`).
+fn shading_column(geo: &GeoChartFields) -> Option<&str> {
+    geo.value.as_ref().map(|value| value.as_str()).or_else(|| geo.color.as_ref().map(|color| color.as_str()))
+}
+
+/// A categorical choropleth's color domain: the text cells of `value_field` in first-seen order. Production's domain holds the
+/// text cells alone: a cell of any other kind keeps no fill.
+fn text_domain(rows: &[Map<String, Value>], value_field: &str) -> Vec<String> {
+    let mut domain: Vec<String> = Vec::new();
+    for row in rows {
+        if let Some(Value::String(text)) = row.get(value_field) {
+            if !domain.contains(text) {
+                domain.push(text.clone());
+            }
+        }
+    }
+    domain
+}
+
+/// `legend_values_unresolved.py` for a choropleth the engine refuses to draw, whose bind therefore built no legend: the categorical
+/// `value:` column's text cells against the authored `legend.values`, from the builder the drawn bind raises it through.
+pub(crate) fn refused_legend_values(placed: &Placed, chart: &GeoshapeChart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
+    let geo = &chart.geo;
+    let (Some(_), Some(value_field)) = (&geo.lookup, shading_column(geo)) else { return Ok(None) };
+    let rows: Vec<Map<String, Value>> = dataset.rows.as_slice().iter().map(normalized).collect();
+    if rows.is_empty() || crate::temporal::infer_vega_type(&dataset.schema, &rows, value_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative || !placed.key_visible()? {
+        return Ok(None);
+    }
+    let domain = text_domain(&rows, value_field);
+    let names: Vec<&str> = domain.iter().map(String::as_str).collect();
+    Ok(crate::legend::unresolved_warning(placed.public_id, geoshape_legend(placed)?.values.as_deref(), &names, None, Some(value_field)))
+}
+
 /// The features a `lookup:` column's rows match and what each is painted (`bind_choropleth` in chart-renderer's
 /// `families/geo/geoshape.rs`, for a categorical or quantitative `value:` or `color:`). A chart with a `lookup:` and no shading column, or a
 /// query with no row, is a base map. A shading column with no `lookup:` never compiles in production
@@ -250,11 +283,10 @@ pub(crate) fn palette(scope: &board_model::style::style::Style) -> Result<Vec<St
 fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale], input: &GeoInput, decoded: &Decoded, stroke: Option<&GeoStroke>, conditional: &IndexMap<String, Vec<GeoshapeChartStyleConditional>>) -> Result<Result<Option<Choropleth>, Failure>, Diagnostic> {
     let geo = &chart.geo;
     // The `value:` column shades the regions, else the `color:` column (`_resolve_choropleth_value_field`).
-    let (lookup, value_field) = match (&geo.lookup, &geo.value, &geo.color) {
-        (Some(lookup), Some(value), _) => (lookup.as_str(), value.as_str()),
-        (Some(lookup), None, Some(color)) => (lookup.as_str(), color.as_str()),
-        (Some(_), None, None) | (None, None, None) => return Ok(Ok(None)),
-        (None, ..) => return Err(diag::err_internal(format!("the geoshape {id} shades by a column with no `lookup:`"))),
+    let (lookup, value_field) = match (&geo.lookup, shading_column(geo)) {
+        (Some(lookup), Some(value)) => (lookup.as_str(), value),
+        (_, None) => return Ok(Ok(None)),
+        (None, Some(_)) => return Err(diag::err_internal(format!("the geoshape {id} shades by a column with no `lookup:`"))),
     };
     let query = crate::hoisted(geo.shared.base.query.as_ref())?;
     let dataset = run.rows_of(query, id)?;
@@ -267,7 +299,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
     }
     if let Err(diagnostic) = check_lookup_key(placed.public_id, input, lookup, rows) {
         let diagnostic = diagnostic.with_sink_param("source_path", serde_json::json!(format!("charts.{}", placed.public_id)));
-        return Ok(Err(Failure { chart: id.clone(), diagnostic }));
+        return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
     }
     let quantitative = crate::temporal::infer_vega_type(&dataset.schema, rows, value_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative;
     let keys = join_keys(input, decoded, &input.join_key)?;
@@ -331,8 +363,12 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
         // `auto` shows a map's legend: only an authored `false` hides it.
         let legend_visible = placed.key_visible()?;
         let target = ScaleTarget::of(gradient);
-        let scale = ContinuousColor::gradient(&target, extent, (lo, hi), legend_visible).map_err(Diagnostic::refused)?;
-        let tooltip = tooltip_over(&drawn.iter().map(|&(_, n, _)| n).collect::<Vec<_>>())?;
+        let scale = ContinuousColor::gradient(&target, extent, (lo, hi), legend_visible)
+            .map_err(Diagnostic::refused)?;
+        let tooltip = crate::support_table::reject_native(
+            tooltip_over(&drawn.iter().map(|&(_, n, _)| n).collect::<Vec<_>>())?,
+            "style.tooltip.format",
+        )?;
         let locale = crate::formats::locale::active_number_locale();
         let mut regions = Vec::with_capacity(drawn.len());
         for (feature, n, row) in drawn {
@@ -344,15 +380,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
         return Ok(Ok(Some(Choropleth { regions, coloring: Coloring::Gradient { scale }, key, unresolved: None })));
     }
     let affixed = tooltip_over(&[])?.has_affix();
-    // Production's domain holds the text cells alone: a cell of any other kind keeps no fill.
-    let mut domain: Vec<String> = Vec::new();
-    for row in rows {
-        if let Some(Value::String(text)) = row.get(value_field) {
-            if !domain.contains(text) {
-                domain.push(text.clone());
-            }
-        }
-    }
+    let domain = text_domain(rows, value_field);
     // A field the board's plan seats (shared by charts, or pinned) paints each category its board slot (`category_scale_for`).
     // The plan seats a choropleth's `color:` channel; one with a `value:` fills from that measure, so it takes palette positions.
     let palette = palette(placed.style)?;

@@ -20,6 +20,10 @@ from dbt_charts.core.render.svg_utils import extract_svg_dimensions
 from ..._results import rows_result
 from .._svg_render import SAMPLE_BOARD_YAML, render_board_to_svg
 
+pytestmark = pytest.mark.legacy_render(
+    reason="measures the Python sizing pass's render_native probe"
+)
+
 _ROWS = [{"cat": f"c{i}", "val": i + 1} for i in range(5)]
 
 
@@ -67,13 +71,13 @@ def test_sizing_caches_a_cartesian_chart_rendered_at_its_settled_slot(
 ) -> None:
     """A probe measures; the slot's own render is what the render pass reuses."""
     caches: list[RenderCache] = []
-    real = board_resolve.build_resolved_board
+    real = board_resolve.resolve_prepared_board
 
     def spy(*args: Any, **kwargs: Any) -> tuple[Any, RenderCache]:
         resolved, cache = real(*args, **kwargs)
         caches.append(cache)
         return resolved, cache
 
-    monkeypatch.setattr(board_resolve, "build_resolved_board", spy)
+    monkeypatch.setattr(board_resolve, "resolve_prepared_board", spy)
     render_board_to_svg(SAMPLE_BOARD_YAML)
     assert [key[:3] for key in caches[0]] == [("c1", 600.0, 408.0)]

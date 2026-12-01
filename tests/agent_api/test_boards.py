@@ -749,7 +749,7 @@ rows:
     def test_render_requires_path_or_content(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """Test that render_dashboard requires one of board or compile_result."""
+        """Test that render_dashboard requires a board."""
         from dbt_charts.core.execute.env import build_exec_env
 
         registry = build_exec_env(local_project(tmp_path), read_only=False)

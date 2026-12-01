@@ -19,15 +19,12 @@ from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.models.style.authored import TableChartStylePatch
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.table_page_squeeze import (
-    TablePageSqueeze,
-    _sinks,
-    collect_table_page_squeezes,
-)
+from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
 
 from ..._engine_render import render_table_svg
 
 _BOARD_RS, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+_CODE = "WARN-TABLE-PAGE-SQUEEZED"
 
 # Fits one of the four rows once title, header and padding are taken out — the
 # flowed-tile shape the register measured on dashboard 1328.
@@ -45,8 +42,7 @@ def _render(
     *,
     page_rows: int | None = None,
     explicit_null: bool = False,
-    sink_open: bool = True,
-) -> dict[str, TablePageSqueeze]:
+) -> dict[str, dict[str, Any]]:
     pagination: dict[str, Any] = {"enabled": True, "mode": "pages"}
     if page_rows is not None or explicit_null:
         pagination["page_rows"] = page_rows
@@ -62,12 +58,13 @@ def _render(
         data,
         chart_style_context=_BOARD_CTX,
     )
-    if not sink_open:
+    with collect_geometry_warnings() as found:
         render_table_svg(chart, data, width=600, height=height, board_style=_BOARD_RS)
-        return {}
-    with collect_table_page_squeezes() as sink:
-        render_table_svg(chart, data, width=600, height=height, board_style=_BOARD_RS)
-        return sink
+    return {
+        chart_id: by_code[_CODE][0]
+        for chart_id, by_code in found.items()
+        if _CODE in by_code
+    }
 
 
 def test_short_slot_records_the_squeeze() -> None:
@@ -75,9 +72,9 @@ def test_short_slot_records_the_squeeze() -> None:
     sink = _render(4, _SQUEEZING_HEIGHT)
     assert "svc" in sink
     squeeze = sink["svc"]
-    assert squeeze.drawn_rows == 1
-    assert squeeze.page_rows == 4
-    assert squeeze.total_rows == 4
+    assert squeeze["drawn_rows"] == 1
+    assert squeeze["page_rows"] == 4
+    assert squeeze["total_rows"] == 4
 
 
 def test_slot_that_fits_every_row_records_nothing() -> None:
@@ -93,18 +90,12 @@ def test_honored_authored_page_size_records_nothing() -> None:
 def test_page_rows_is_capped_at_the_rows_that_exist() -> None:
     """A 20-row page over 4 rows asks for 4, so the squeeze reads 1-of-4, not 1-of-20."""
     sink = _render(4, _SQUEEZING_HEIGHT, page_rows=20)
-    assert sink["svc"].page_rows == 4
-
-
-def test_no_sink_is_noop() -> None:
-    """Rendering without an open sink must not raise, and must open none."""
-    _render(4, _SQUEEZING_HEIGHT, sink_open=False)
-    assert _sinks.get() == ()
+    assert sink["svc"]["page_rows"] == 4
 
 
 def test_setting_page_rows_to_drawn_rows_clears_the_squeeze() -> None:
     """The Fix line prescribes ``page_rows: <drawn_rows>``; following it clears it."""
-    drawn = _render(30, 300.0, page_rows=25)["svc"].drawn_rows
+    drawn = _render(30, 300.0, page_rows=25)["svc"]["drawn_rows"]
     assert 1 < drawn < 25
     assert _render(30, 300.0, page_rows=drawn) == {}
 

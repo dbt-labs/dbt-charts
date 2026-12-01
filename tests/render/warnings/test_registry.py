@@ -20,6 +20,8 @@ def _make_ctx() -> WarningContext:
     return WarningContext(
         board_spec=make_test_resolved_board(),
         chart_results={"c1": [{"x": 1}]},
+        geometry_warnings={},
+        bound_diagnostics=[],
     )
 
 
@@ -85,19 +87,27 @@ def test_run_all_does_not_overwrite_a_detector_authored_path(
     assert result[0].path == "charts.c1.style"
 
 
+@pytest.mark.parametrize(
+    ("error", "named"),
+    [
+        (RuntimeError("detector exploded"), "RuntimeError: detector exploded"),
+        (KeyError("c"), "KeyError: 'c'"),
+    ],
+)
 def test_buggy_detector_does_not_propagate_exception(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error: Exception, named: str
 ) -> None:
-    """A detector that raises must not break run_all — returns [] (or other successful output)."""
+    """A detector that raises must not break run_all, nor vanish: run_all reports it as ERR-INTERNAL
+    naming the detector and the exception, a relay's missing-chart KeyError included."""
     buggy = ModuleType("buggy_detector")
 
     def _broken_detect(ctx: WarningContext) -> list[Diagnostic]:
-        raise RuntimeError("detector exploded")
+        raise error
 
     buggy.detect = _broken_detect  # type: ignore[attr-defined]
 
     monkeypatch.setattr(_registry, "DETECTORS", [buggy])
 
-    # Must not raise; returns [] because the only detector failed.
-    result = run_all(_make_ctx())
-    assert result == []
+    (result,) = run_all(_make_ctx())
+    assert result.code == "ERR-INTERNAL"
+    assert result.message == f"Warning detector buggy_detector raised {named}"

@@ -1205,18 +1205,6 @@ WARN_REDUNDANT_ENCODING = REGISTRY.register(
     )
 )
 
-WARN_STATIC_PAGINATION_CAPPED = REGISTRY.register(
-    WarningCode(
-        code="WARN-STATIC-PAGINATION-CAPPED",
-        domain="render",
-        title="Static export stopped short of every table page",
-        message_template="Table {chart_id!r}: static export pre-rendered {rendered_pages} of {total_pages} pages ({page_rows} rows each, {total_rows} rows total); rows past page {rendered_pages} are not in this file.",
-        fix_template="Reduce the row count, raise style.pagination.page_rows so fewer pages are needed, give the table a taller slot, or view it on an interactive host (dct serve, Cloud) instead of a static export.",
-        doc="Fires when a static export (dct render --format html/svg/png) has a table with more pages than the renderer will pre-draw AND its slot is too short for the note that says so inside the file. A static export ships no JS runtime that can ask a server for another page, so every page's rows are pre-rendered into the artifact as toggle groups; left uncapped, that makes file size scale with total row count instead of page size. Past the cap the artifact shows only the first N pages. When the slot has room, the file states the cap itself and nothing fires; the text format states the page counts and never fires.",
-        docs_topic="charts",
-    )
-)
-
 WARN_TABLE_COLUMNS_OVERFLOW = REGISTRY.register(
     WarningCode(
         code="WARN-TABLE-COLUMNS-OVERFLOW",
@@ -1345,8 +1333,8 @@ WARN_TOO_MANY_X_CATEGORIES = REGISTRY.register(
         code="WARN-TOO-MANY-X-CATEGORIES",
         domain="render",
         title="x-axis has too many distinct values to read",
-        message_template="Chart {chart_id!r}: x field {field!r} has {count} distinct values; labels collide and marks are too thin to read (limit: {max_categories}).",
-        fix_template="Filter to the top N categories by value, roll up to a coarser grouping, or switch to a scrollable table for wide categorical data.",
+        message_template="{message}",
+        fix_template="{fix}",
         doc="Fires when a categorical (nominal/ordinal) x-axis has more distinct values than fit legibly; labels collide and the marks are too thin to read. For a bar chart, also fires on a temporal x-axis: bars still draw one band per distinct x value even where the density gate has moved bucketed temporal data off the ordinal scale. On that axis the warning is about band width only: a temporal axis thins its own tick labels, so nothing is claimed about label collision, and the fix is to widen the chart, roll up to a coarser time grain, or switch to a line chart. Never fires on a quantitative axis, or on a temporal axis for line/area/scatter charts, where a dense axis is a continuous draw, not a crowded band.",
         docs_topic="charts",
     )

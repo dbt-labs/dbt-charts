@@ -65,7 +65,9 @@ from dbt_charts.core.compile.config import (
     get_project_server_config,
     resolve_cache_boot,
 )
+from dbt_charts.core.compile.engine import engine_document
 from dbt_charts.core.compile.template.variables import variables_from_query_pairs
+from dbt_charts.core.compile.theme_chrome import theme_chrome
 from dbt_charts.core.constants.window import WINDOW_MAX_ROWS
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -93,6 +95,7 @@ from dbt_charts.core.project import (
     BOARD_CANDIDATE_SUFFIXES,
     CHARTS_SUBDIR,
     PROJECT_CONFIG_NAME,
+    BoardFile,
     InMemoryBoard,
     Project,
     ProjectDirectory,
@@ -333,36 +336,29 @@ def _serve_template(name: str) -> Template:
 def _error_palette_for_theme(theme_name: str | None = None) -> dict[str, str]:
     """Structured-error page CSS values; an error card inverts the theme's page
     colors."""
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-
-    rstyle = resolve_style(get_theme_style(theme_name))
+    chrome = theme_chrome(theme_name)
     return {
-        "page_bg": rstyle.background,
-        "font_family": rstyle.font.family,
-        "card_bg": rstyle.font.color,
-        "card_text": rstyle.background,
-        "card_radius": f"{rstyle.chart_defaults.tooltip.border.radius:g}px",
+        "page_bg": chrome["background"],
+        "font_family": chrome["font_family"],
+        "card_bg": chrome["font_color"],
+        "card_text": chrome["background"],
+        "card_radius": f"{chrome['tooltip_radius']:g}px",
     }
 
 
-def _board_theme_name(board: ProjectPath) -> str | None:
-    """Return a board file's resolved ``theme:``, for callers with no compile result.
+def _board_theme_name(board: BoardFile, project: Project) -> str | None:
+    """Return a board's resolved ``theme:``, or None when the engine refuses the board.
 
     Both the error page's palette and its nav chrome need this, so it returns the
     theme rather than a finished palette — a nav themed differently from the page
-    it sits on is worse than an unthemed one.
+    it sits on is worse than an unthemed one. A refused board draws as an error
+    page, so its theme is the default.
 
-    Intentionally compiles without the markdown_metadata_table flag: only the
-    resolved theme is read here, and the metadata header table does not affect
-    a board's theme.
+    Compiles without the markdown_metadata_table flag: the metadata header table
+    does not affect a board's theme.
     """
-    from dbt_charts.core.compile import compile_file
-
-    result = compile_file(board.read_board())
-    if result.success and result.board is not None:
-        return result.board.theme
-    return None
+    document = engine_document(board, project)
+    return None if document is None else document["theme"]
 
 
 def _render_structured_errors_html(
@@ -623,18 +619,8 @@ def _render_board_file(
     board_name = PurePosixPath(file_path.relpath)
     url_mount_dir = _url_mount_dir(file_path.relpath, project)
 
-    # Compile once, reuse for the nav's theme read and the render — render_dashboard
-    # otherwise re-opens the same YAML to recompile it.
-    from dbt_charts.core.compile import compile_file as _compile_file
-
     board = file_path.read_board()
-    compile_result = _compile_file(
-        board,
-        markdown_metadata_table=get_project_markdown_metadata_table(project),
-    )
-    board_theme = (
-        compile_result.board.theme if compile_result.board is not None else None
-    )
+    board_theme = _board_theme_name(board, project)
 
     nav_fragment = (
         render_nav_html(
@@ -665,7 +651,6 @@ def _render_board_file(
             url_mount_dir=url_mount_dir,
             result_cache=result_cache,
             max_workers=max_workers,
-            compile_result=compile_result,
             markdown_metadata_table=get_project_markdown_metadata_table(project),
             chrome=chrome,
             livereload=True,
@@ -687,7 +672,6 @@ def _render_board_file(
                     env=env,
                     result_cache=result_cache,
                     max_workers=max_workers,
-                    compile_result=compile_result,
                     clock=clock,
                 )
             return HTMLResponse(content=html, background=background)
@@ -784,7 +768,7 @@ def _render_board_download(
     board_name = PurePosixPath(file_path.relpath)
     url_mount_dir = _url_mount_dir(file_path.relpath, project)
     if result.status == "failed" or not result.data:
-        board_theme = _board_theme_name(file_path)
+        board_theme = _board_theme_name(file_path.read_board(), project)
         return _render_structured_errors_html(
             result,
             request_path=board_name.name,
@@ -937,9 +921,10 @@ def _handle_inspect_route(
         return _render_structured_errors_html(
             BoardRenderResult(
                 status="failed",
-                validation_errors=list(e.result.errors),
-                warnings=list(e.result.warnings),
-                suppressed_warnings=list(e.result.suppressed_warnings),
+                validation_errors=e.result.validation_errors,
+                board_error=e.result.board_error,
+                warnings=e.result.warnings,
+                suppressed_warnings=e.result.suppressed_warnings,
             ),
             request_path=f"/inspect/{template_name}/",
         )
@@ -979,17 +964,12 @@ def _render_directory_listing(
     per URL, the first directory's entry winning, so a host board shadows the
     package board with the same slug.
     """
-    from dbt_charts.core.compile import compile
-
     dir_handle = dir_handles[0]
 
     if not url_path and all(pf.is_meta for pf in project.iter_boards()):
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-
         return HTMLResponse(
             _serve_template("intro.html.j2").render(
-                style=resolve_style(get_theme_style()),
+                style=theme_chrome(None),
                 docs_url=docs_site_url(),
             )
         )
@@ -1000,12 +980,6 @@ def _render_directory_listing(
     board_text, listing_variables = directory_listing(dir_handles, url_path)
 
     try:
-        compile_result = compile(board_text)
-        if compile_result.errors or compile_result.board is None:
-            raise RuntimeError(
-                f"Directory board failed: {[e.message for e in compile_result.errors]}"
-            )
-
         nav_fragment = (
             render_nav_html(
                 nav_dir=dir_handle,
@@ -1028,7 +1002,6 @@ def _render_directory_listing(
             env=make_exec_env(project=project),
             format="html",
             result_cache=result_cache,
-            compile_result=compile_result,
             chrome=nav_fragment,
             controls=True,
             builtin_variables=listing_variables,

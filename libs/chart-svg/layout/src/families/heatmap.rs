@@ -22,7 +22,7 @@
 //! height it may draw at: one pixel per row.
 //!
 //! Refused by name: an alignment or a band constraint (a heatmap honors neither),
-//! an axis with a domain line, hidden labels, an authored angle or alignment, an upright color bar above the plot, a legend no smaller than its plot under
+//! an axis with a domain line, an upright color bar above the plot, a legend no smaller than its plot under
 //! `align: center`, and a legend the side strip does not model. An axis's `ticks.offset` is the x axis's alone, as production's heatmap reads it.
 
 use board_model::style::legend::LegendEdge;
@@ -32,7 +32,7 @@ use board_model::rule::Auto;
 use board_model::style::marks::RectMarkStyle;
 use board_model::style::style::Style;
 use d3rs::scale::Band;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
 use model_core::Engine;
 use scene::{Attrs, Extent, Node, Role, Shape};
@@ -44,7 +44,7 @@ use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::pattern::{Paint as PatternPaint, PatternPlan, OUTLINE_W};
 use board_model::palette::PatternKind;
-use crate::plot::cartesian::{AuthoredAngle, axis_group, axis_items, band_axis, date_labels_y, Bands, discrete_description, heading_block, marks_background, parts, Env, Heading, Parts, Planned};
+use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, y_baseline, axis_items, band_axis, date_labels_y, Bands, discrete_description, heading_block, marks_background, parts, Env, Heading, Parts, Planned};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::strip_key::{Face as StripFace, StripKey};
 use crate::plot::key::Key;
@@ -397,7 +397,7 @@ fn union(a: Insets, b: Insets) -> Insets {
 /// (`layout.rs`: "a tick snaps to a whole pixel first"), from the plot's floor `start` to `offset` and one
 /// tick's length past the axis's edge `edge`.
 pub(crate) fn x_tick_nodes(planned: &Planned, ticks: &bind::bound::Ticks, (start, edge): (f64, f64)) -> Vec<Node> {
-    let end = edge + planned.offset + CRISP + ticks.length;
+    let end = if planned.above { -planned.offset - ticks.length + CRISP } else { edge + planned.offset + CRISP + ticks.length };
     planned.tick_xs().map(|x| tick_line(Role::Axis, (x + CRISP, start), (x + CRISP, end), ticks.line.color.as_str(), ticks.line.width)).collect()
 }
 
@@ -439,6 +439,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         exact_x,
         floor_ticks: true,
         prints_blank: !skipped,
+        unpainted: false,
         boundaries: None,
         parity: false,
         above: false,
@@ -457,7 +458,8 @@ impl Family for HeatmapCard<'_> {
 
     fn layout(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
         // A label expression that throws leaves the grid no marks, as it does a bar.
-        let mut laid = self.laid_out(c, book).map_err(|failure| {
+        let heat = self.heat;
+        let mut laid = if heat.panels == Panels::Single && crate::plot::label_view::reads(&heat.axes) { crate::plot::label_view::replay(None, || self.laid_out(c, book)) } else { self.laid_out(c, book) }.map_err(|failure| {
             crate::labels_expr::recode(failure, || crate::labels_expr::throw_diagnostic("heatmap", || crate::labels_expr::painted_no_marks(c.width, self.id.into(), self.heat.rows)))
         })?;
         laid.diagnostics.extend(crate::plot::legend::width_fallback_of(&bind::bound::AuthoredLegend { visible: self.heat.key_visible, ..self.heat.legend.clone() }, false, c.width, self.id));
@@ -485,11 +487,17 @@ impl HeatmapCard<'_> {
         let [y_style] = heat.axes.y.as_slice() else {
             return Err(diag::err_internal("a heatmap binds its one y axis"));
         };
-        let (mut x_parts, mut y_parts) = (parts(&heat.axes.x, true, heat.x.title.as_deref(), if heat.x_grain.is_some() { AuthoredAngle::Refused } else { AuthoredAngle::Tilts })?, parts(y_style, true, heat.y.title.as_deref(), AuthoredAngle::Refused)?);
+        crate::plot::label_view::register_grid(&heat.x.domain, &heat.y.domain)?;
+        // A single heatmap paints its x labels whatever `labels.visible` says; only a facet's x axis honors it (`heatmap/layout.rs` reads no
+        // visibility, `HeatmapXAxis` in `heatmap_facet.rs` does).
+        let x_style = bind::bound::AxisStyle { labels: heat.axes.x.labels.clone().or_else(|| heat.axes.x.hidden_labels.clone()), ..heat.axes.x.clone() };
+        let (mut x_parts, mut y_parts) = (parts(&x_style, true, heat.x.title.as_deref(), AuthoredAngle::Tilts)?, parts(y_style, true, heat.y.title.as_deref(), AuthoredAngle::Turns)?);
         // The x title wraps in the card's width and may overhang a narrower plot, as a facet's wraps in its panel's.
         if let (Some(text), Some(face)) = (heat.x.title.as_deref(), &x_parts.title) {
             x_parts.title_text = Some(heatmap_facet::wrapped_title(text, face, (width, 1.0), "x_label", &env)?);
             x_parts.wraps_title = true;
+        } else if let Some(warning) = crate::plot::cartesian::hidden_title_warning(&heat.axes.x, "x_label", (width, 1.0), &env)? {
+            diagnostic::warn(warning);
         }
         // A date x axis's labels are the ISO starts the band axis labels by the calendar ladder.
         let x_text = match heat.x_grain {
@@ -497,7 +505,8 @@ impl HeatmapCard<'_> {
             None => x_parts.band_texts("x", &heat.x.domain)?,
         };
         let x_frozen = c.frozen.map(|frozen| frozen.x_angle);
-        let mut x_axis = band_axis(Bands::Grid { text: &x_text, grain: heat.x_grain, frozen: x_frozen, format: heat.x_format.as_deref(), within: None, pad_over: None }, &heat.axes.x, &x_parts, Side::Bottom, (width, width), false, &env)?;
+        let x_side = if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom };
+        let mut x_axis = band_axis(Bands::Grid { text: &x_text, grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: x_frozen, format: heat.x_format.as_deref(), within: None, pad_over: None }, &x_style, &x_parts, x_side, (width, width), false, &env)?;
         x_axis.geometry.at_start = heat.label_divides;
         let y_side = match y_parts.edge {
             Edge::Left => Side::Left,
@@ -516,23 +525,31 @@ impl HeatmapCard<'_> {
             let (wrapped, warned) = diagnostic::collect(|| heatmap_facet::wrapped_title(text, face, (match c.height { Height::Fill(filled) => filled, Height::Natural => natural }, 1.0), "y_label", &env));
             y_parts.title_text = Some(wrapped?);
             y_title_warnings = warned;
+        } else {
+            let extent = match c.height { Height::Fill(filled) => filled, Height::Natural => natural };
+            y_title_warnings.extend(crate::plot::cartesian::hidden_title_warning(y_style, "y_label", (extent, 1.0), &env)?);
         }
         let y_text_at = |height: f64| match heat.y_grain {
-            Some(grain) => date_labels_y(&heat.y.domain, (grain, heat.y_format.as_deref()), &heat.axes.x, y_style, &y_parts, height),
-            None => y_parts.band_texts("y", &heat.y.domain),
+            Some(grain) => date_labels_y(&heat.y.domain, (grain, heat.y_format.as_deref()), &x_style, y_style, &y_parts, height),
+            None => y_parts.band_texts("y", &heat.y.domain).map(|texts| (texts, None)),
         };
-        let attempt = |y_text: &[String]| -> Result<Result<Layout<Decisions>, Vec<String>>, Diagnostic> {
+        let attempt = |(y_text, greedy): &(Vec<String>, Option<f64>)| -> Result<Result<Layout<Decisions>, (Vec<String>, Option<f64>)>, Diagnostic> {
         let own_side = y_style.labels.as_ref().is_some_and(|labels| y_parts.labels_own_side(&labels.align, heat.y_grain.is_some()));
-        let y_axis = band_axis(Bands::Grid { text: &y_text, grain: None, frozen: None, format: None, within: None, pad_over: None }, y_style, &y_parts, y_side, (width, width), own_side, &env)?;
+        let mut y_axis = band_axis(Bands::Grid { text: &y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, &y_parts, y_side, (width, width), own_side, &env)?;
         // A verbatim mirror repeats the y labels on the far edge, with no title (`mirror_axis.py` nulls it).
         let ghost_side = if y_side == Side::Left { Side::RightAway } else { Side::Left };
-        let mut ghost_parts = y_style.mirror.then(|| parts(y_style, true, None, AuthoredAngle::Refused)).transpose()?;
+        let mut ghost_parts = y_style.mirror.then(|| parts(y_style, true, None, AuthoredAngle::Turns)).transpose()?;
         // The ghost hangs away from its edge, at the measured gutter the primary's own-side labels bake: production
         // anchors both edges at it.
         if let (Some(ghost), true) = (ghost_parts.as_mut(), own_side) {
             ghost.padding = y_parts.own_side_padding(&y_text, book)?;
         }
-        let ghost_axis = ghost_parts.as_ref().map(|ghost| band_axis(Bands::Grid { text: &y_text, grain: None, frozen: None, format: None, within: None, pad_over: None }, y_style, ghost, ghost_side, (width, width), false, &env)).transpose()?;
+        y_axis.greedy = *greedy;
+        let mut ghost_axis = ghost_parts.as_ref().map(|ghost| band_axis(Bands::Grid { text: &y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, ghost, ghost_side, (width, width), false, &env)).transpose()?;
+        if let Some(ghost) = ghost_axis.as_mut() {
+            ghost.greedy = *greedy;
+            ghost.own_side = own_side;
+        }
         // A y title longer than the plot hangs past its ends, which the fit counts (production's ink union) and the least height does not.
         let y_title_reach = y_axis.title_reach()?;
         let y_gutter = |size: Size, titled: bool| -> Result<Insets, Diagnostic> {
@@ -619,7 +636,7 @@ impl HeatmapCard<'_> {
         // How far the axes' ink, the cells' stroke and the color bar reach past each edge of a plot of `size`.
         // What a strip stands past: the y axes' ink at its sides and the x axis's under the plot, not the cells' stroke
         // (`legend_origin`'s bounds are the axes').
-        let strip_axis = |x: Insets, y: Insets| Insets { top: 0.0, bottom: x.bottom, ..y };
+        let strip_axis = |x: Insets, y: Insets| Insets { top: x.top, bottom: x.bottom, ..y };
         let reach = |size: Size, titled: bool| -> Result<Insets, Diagnostic> {
             let (x, y) = (x_axis.place(size)?.gutter, y_gutter(size, titled)?);
             let axes = Insets {
@@ -654,7 +671,7 @@ impl HeatmapCard<'_> {
         let height = c.height.resolve(self.id, natural, min_height)?;
         if heat.y_grain.is_some() {
             let at_height = y_text_at(height)?;
-            if at_height != y_text {
+            if at_height != (y_text.clone(), *greedy) {
                 return Ok(Err(at_height));
             }
         }
@@ -663,14 +680,17 @@ impl HeatmapCard<'_> {
 
         let mut x_planned = band_planned(x_axis.place(at)?, &x_parts, ("X", true), (&heat.x.domain, x_axis.blanks), (x_axis.axis.angle().rem_euclid(360.0), &heat.x_label_fills));
         x_planned.boundaries = x_axis.boundary_xs(at.width);
-        let y_planned = band_planned(y_axis.place(at)?, &y_parts, ("Y", false), (&heat.y.domain, y_text.iter().any(String::is_empty)), (0.0, &[]));
-        let x_ticks = x_parts.ticks.as_ref().map(|ticks| x_tick_nodes(&x_planned, ticks, (at.height, at.height))).unwrap_or_default();
+        x_planned.above = x_side == Side::Top;
+        let mut y_planned = band_planned(y_axis.place(at)?, &y_parts, ("Y", false), (&heat.y.domain, y_text.iter().any(String::is_empty)), (y_axis.axis.angle().rem_euclid(360.0), &[]));
+        y_planned.parity = greedy.is_some();
+        let x_ticks = x_parts.ticks.as_ref().map(|ticks| x_tick_nodes(&x_planned, ticks, if x_planned.above { (0.0, 0.0) } else { (at.height, at.height) })).unwrap_or_default();
         let y_ticks = y_parts.ticks.as_ref().map(|ticks| y_tick_nodes(&y_planned, ticks, (y_parts.edge == Edge::Left, at))).unwrap_or_default();
         let ghost = match (&ghost_axis, &ghost_parts) {
             (Some(axis), Some(parts)) => {
-                let planned = band_planned(axis.place(at)?, parts, ("Y", false), (&heat.y.domain, false), (0.0, &[]));
+                let mut planned = band_planned(axis.place(at)?, parts, ("Y", false), (&heat.y.domain, false), (axis.axis.angle().rem_euclid(360.0), &[]));
+                planned.parity = greedy.is_some();
                 let ticks = parts.ticks.as_ref().map(|ticks| y_tick_nodes(&planned, ticks, (ghost_side == Side::Left, at))).unwrap_or_default();
-                Some(axis_group(&planned, "y-axis", None, (at.height, at.height), false, &Rules::none(), ticks, true)?)
+                Some(axis_group(&planned, ("y-axis", (y_baseline(if ghost_side == Side::Left { Edge::Left } else { Edge::Right }, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &Rules::none(), ticks, true)?)
             }
             _ => None,
         };
@@ -680,8 +700,8 @@ impl HeatmapCard<'_> {
         // A grained date axis's title is a mark of the chart after the axis group (`heatmap/layout.rs`); a category axis keeps it inside.
         let mut x_items = axis_items(&x_planned, None, (at.height, at.height), false, &rules, x_ticks, true)?;
         let x_title = (heat.x_grain.is_some() && x_planned.placement.title.is_some() && x_planned.title.is_some()).then(|| x_items.pop()).flatten();
-        let x_group = [Some(crate::contract::axis_frame("x-axis", &x_planned.caption, (CRISP, CRISP), x_items)), x_title].into_iter().flatten();
-        let y_group = axis_group(&y_planned, "y-axis", None, (at.height, at.height), false, &rules, y_ticks, true)?;
+        let x_group = [Some(crate::contract::axis_frame("x-axis", &x_planned.caption, (CRISP, x_baseline(at.height, x_planned.offset, x_planned.above)), x_items)), x_title].into_iter().flatten();
+        let y_group = axis_group(&y_planned, ("y-axis", (y_baseline(y_parts.edge, at.width, 0.0)?, 0.0)), None, (at.height, at.height), false, &rules, y_ticks, true)?;
         // A mirrored y axis lists its primary ahead of the x axis and the ghost after it.
         match ghost {
             Some(ghost) => {
@@ -734,12 +754,12 @@ impl HeatmapCard<'_> {
             diagnostics,
         }))
         };
-        let mut y_text = y_text_at(natural)?;
+        let mut y_labels = y_text_at(natural)?;
         // The ladder is a function of the height alone, so the second pass settles; a third would be a bug.
         for _ in 0..3 {
-            match attempt(&y_text)? {
+            match attempt(&y_labels)? {
                 Ok(layout) => return Ok(layout),
-                Err(at_height) => y_text = at_height,
+                Err(at_height) => y_labels = at_height,
             }
         }
         Err(diag::err_internal("a date y axis's labels settle at the height they are drawn at"))

@@ -19,25 +19,25 @@
 //!   no thresholds is the empty map.
 //! - `PixelWidth` is a pixel count or a CSS width.
 
-use crate::facet::{Color, ColorOrColumn, DisplayText, FontFamily, FontWeightValue};
 use crate::chart::conditional_formatting::Predicate;
+use crate::facet::{Color, ColorOrColumn, DisplayText, FontFamily, FontWeightValue};
 use crate::primitives::{
-    Tone, BorderStyle, LineLimit, ColumnPalette, CornerStyle, DividerStyle, FormatSpec, GlyphText, LinkSpec,
-    ScaleTargetRest, SpacingValues, GradientColorStyle, StrokeStyle,
+    BorderStyle, ColumnPalette, CornerStyle, DividerStyle, FormatSpec, GlyphText,
+    GradientColorStyle, LineLimit, LinkSpec, ScaleTargetRest, SpacingValues, StrokeStyle, Tone,
 };
 use crate::rule::Auto;
 use crate::string_enum;
-use crate::style::board::PaddingStyle;
 use crate::style::bar::misplaced_defaults;
+use crate::style::board::PaddingStyle;
 use crate::style::chart_base::TitledChartStyleBase;
 use crate::style::font::{FontSlant, FontStyle, LetterCase, TextDecoration};
 use crate::unit::{Fraction, Px};
+use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
+use model_core::{Authored, Tri};
 use model_core::{
     Cx, Engine, FromNode, Leaf, Merge, Node, Patch, ReadScalar, Scalar, Spell, TypeExpr,
 };
-use diagnostic::{diag, Diagnostic};
-use model_core::{Authored, Tri};
 use model_derive::Model;
 use serde_json::Value;
 
@@ -84,7 +84,9 @@ impl TableMaxLines {
             Value::String(word) => Self::from_word(word),
             _ => LineLimit::from_resolved(value).ok().map(Self::Limit),
         };
-        setting.ok_or_else(|| format!("table: `max_lines` {value} is not a keyword, a percentile or a line count"))
+        setting.ok_or_else(|| {
+            format!("table: `max_lines` {value} is not a keyword, a percentile or a line count")
+        })
     }
 
     /// One line is no wrapping at all.
@@ -240,21 +242,36 @@ impl ReadScalar for SparkSpec {
             let config = SparkConfig::whole(node, cx);
             // `thresholds` is `dict[int | float, str]`: a key Python's `float()` reads as none fails the block, and the union
             // reports the literal branch beside the model's own error for each such key.
-            let Some(thresholds) = block.get("thresholds").and_then(|entry| match &entry.value.kind {
-                model_core::Kind::Map(keys) => Some(keys),
-                _ => None,
-            }) else {
+            let Some(thresholds) =
+                block
+                    .get("thresholds")
+                    .and_then(|entry| match &entry.value.kind {
+                        model_core::Kind::Map(keys) => Some(keys),
+                        _ => None,
+                    })
+            else {
                 return config.map(|b| Self::Block(Box::new(b)));
             };
-            let unread: Vec<&String> = thresholds.keys().filter(|key| d3rs::py_str::py_float(key).is_none()).collect();
+            let unread: Vec<&String> = thresholds
+                .keys()
+                .filter(|key| d3rs::py_str::py_float(key).is_none())
+                .collect();
             if unread.is_empty() {
                 return config.map(|b| Self::Block(Box::new(b)));
             }
             cx.literal_branch_error(node, SparkType::VALUES);
             for key in unread {
                 let message = format!("Input should be a valid integer, unable to parse string as an integer (got: {})", diagnostic::py_str_repr(key));
-                let hint = format!("`[key]` expects an integer; received a string: {}.", diagnostic::py_str_repr(key));
-                cx.branch_error(node, &["SparkConfig", "thresholds", key, "[key]"], message, Some(hint));
+                let hint = format!(
+                    "`[key]` expects an integer; received a string: {}.",
+                    diagnostic::py_str_repr(key)
+                );
+                cx.branch_error(
+                    node,
+                    &["SparkConfig", "thresholds", key, "[key]"],
+                    message,
+                    Some(hint),
+                );
             }
             return None;
         }
@@ -474,7 +491,10 @@ impl TableRowStyle {
             .iter()
             .flat_map(|(column, rules)| {
                 let rules = rules.as_deref().unwrap_or_default();
-                let defaults: Vec<bool> = rules.iter().map(|r| matches!(r.predicate.default, Tri::Value(_))).collect();
+                let defaults: Vec<bool> = rules
+                    .iter()
+                    .map(|r| matches!(r.predicate.default, Tri::Value(_)))
+                    .collect();
                 misplaced_defaults(column, &defaults)
             })
             .collect()
@@ -511,13 +531,36 @@ pub struct TableCellPatch {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(background, font, columns,
+    constraint(at_least_one_of(
+        background,
+        font,
+        columns,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -558,13 +601,16 @@ pub struct TableEdgeStyle {
 /// The placeholder for an empty sparkline.
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(
-    constraint(requires("stroke.color",
+    constraint(requires(
+        "stroke.color",
         message = "spark.empty.stroke.color is required (renderer reads color/width/dasharray)"
     )),
-    constraint(requires("stroke.width",
+    constraint(requires(
+        "stroke.width",
         message = "spark.empty.stroke.width is required (renderer reads color/width/dasharray)"
     )),
-    constraint(requires("stroke.dasharray",
+    constraint(requires(
+        "stroke.dasharray",
         message = "spark.empty.stroke.dasharray is required (renderer reads color/width/dasharray)"
     ))
 )]
@@ -821,13 +867,38 @@ pub struct ColumnFontStyleConditional {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(at_least_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_least_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator"
     )),
-    constraint(at_most_one_of(eq, ne, lt, lte, gt, gte, between, "in", is_null, default,
+    constraint(at_most_one_of(
+        eq,
+        ne,
+        lt,
+        lte,
+        gt,
+        gte,
+        between,
+        "in",
+        is_null,
+        default,
         message = "A conditional rule requires exactly one condition operator, got: {set}"
     )),
-    constraint(at_least_one_of(tone, background, font, glyph, glyph_color,
+    constraint(at_least_one_of(
+        tone,
+        background,
+        font,
+        glyph,
+        glyph_color,
         message = "A conditional rule requires at least one style to apply"
     ))
 )]
@@ -907,7 +978,9 @@ pub struct SparkValueConfig {
 #[model(
     constraint(range(height, gt = 0)),
     constraint(range(width, gt = 0)),
-    constraint(forbids(value, when(is_in(type, "line", "area", "columns", null)),
+    constraint(forbids(
+        value,
+        when(is_in(type, "line", "area", "columns", null)),
         message = "SparkConfig: 'value' needs a single-number spark type (bar, bar-normalize or column); line, area and columns draw a series."
     ))
 )]
@@ -980,20 +1053,34 @@ pub struct ColumnScaleConfig {
 #[derive(Debug, Clone, PartialEq, Model)]
 #[allow(clippy::duplicated_attributes)]
 #[model(
-    constraint(requires(glyph, when(set(glyph_color)),
+    constraint(requires(
+        glyph,
+        when(set(glyph_color)),
         message = "TableColumnConfig glyph_color requires glyph to be set"
     )),
-    constraint(requires(glyph,
-        when(items_set(conditional, tone, glyph_color), no_items_set(conditional, glyph)),
+    constraint(requires(
+        glyph,
+        when(
+            items_set(conditional, tone, glyph_color),
+            no_items_set(conditional, glyph)
+        ),
         message = "TableColumnConfig: a 'conditional' rule sets tone or glyph_color without a glyph: set glyph in a rule or on the column."
     )),
-    constraint(at_most_one_of(width, max_width,
+    constraint(at_most_one_of(
+        width,
+        max_width,
         message = "TableColumnConfig: 'width' and 'max_width' are mutually exclusive. Use 'width' for a hard pin, or 'max_width' to cap auto-sizing."
     )),
-    constraint(forbids(conditional, when(is_in(visible, false)),
+    constraint(forbids(
+        conditional,
+        when(is_in(visible, false)),
         message = "TableColumnConfig: 'conditional' rules on a column with 'visible: false' paint nothing. Remove the rules, show the column, or key a rule on it in style.row.conditional."
     )),
-    constraint(forbids(format, spark, swatch, when(is_in(list, true)),
+    constraint(forbids(
+        format,
+        spark,
+        swatch,
+        when(is_in(list, true)),
         message = "TableColumnConfig: a 'list: true' column draws each value as text, one per line. Remove 'format', 'spark' or 'swatch', or format the values in the query."
     ))
 )]
@@ -1276,7 +1363,10 @@ pub struct SupportTableStyle {
     /// Support_table font style overrides. Its `color` also takes `auto`: a
     /// per-series cell paints in its series' dark ink and every other cell in
     /// `neutral_color`; a color paints every cell.
-    #[model(inherit_slot = "Style.charts.font", color_keywords_at(to = "color", with = "crate::palette::is_auto_keyword"))]
+    #[model(
+        inherit_slot = "Style.charts.font",
+        color_keywords_at(to = "color", with = "crate::palette::is_auto_keyword")
+    )]
     pub font: FontStyle,
     /// Ink for cells that belong to no series (totals, source columns, labels)
     /// when `font.color` is 'auto'.

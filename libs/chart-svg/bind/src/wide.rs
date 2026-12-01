@@ -57,7 +57,7 @@ pub fn unfold_wide_rows(
 }
 
 /// `unfold_wide_rows`, each folded row beside the index of the source row it was cloned from.
-fn unfold_wide_indexed(
+pub(crate) fn unfold_wide_indexed(
     rows: &[serde_json::Map<String, Value>],
     measures: &[String],
     dimension: Option<&str>,

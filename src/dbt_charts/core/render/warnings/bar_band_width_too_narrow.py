@@ -14,7 +14,7 @@ the closest-x step in ``min_band_width``.
 
 from __future__ import annotations
 
-from dbt_charts.core.compile.models.chart.resolved.bar import ResolvedBarChart
+from dbt_charts.core.compile.models.chart.normalized import BarChart
 from dbt_charts.core.diagnostics import WARN_BAR_BAND_WIDTH_TOO_NARROW, Diagnostic
 from dbt_charts.core.render.warnings.base import WarningContext, engine_warnings
 
@@ -37,8 +37,8 @@ def detect(ctx: WarningContext) -> list[Diagnostic]:
             if params.get("continuous")
             else WARN_BAR_BAND_WIDTH_TOO_NARROW.message_template.format(**params)
         )
-        chart = ctx.board_spec.charts[chart_id]
-        assert isinstance(chart, ResolvedBarChart)
+        chart = ctx.charts[chart_id].chart
+        assert isinstance(chart, BarChart)
         field = chart.x
         warnings.append(
             Diagnostic.from_code(

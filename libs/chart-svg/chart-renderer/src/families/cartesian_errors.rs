@@ -616,7 +616,7 @@ fn layers(facts: &Facts, payload: &Payload) -> Result<(), Diagnostic> {
         } else {
             layer.query_name.as_deref().and_then(|name| payload.datasets.as_ref()?.get(name))
         };
-        if own_rows.is_some_and(|rows| rows.iter().all(|row| row.get(color).map_or(true, Value::is_null))) {
+        if own_rows.is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row.get(color).map_or(true, Value::is_null))) {
             return Err(Diagnostic::new(
                 &codes::ERR_LAYER_COLOR_ALL_NULL,
                 [("chart_id", chart_id()), ("layer_index", json!(index)), ("color_field", json!(color))],

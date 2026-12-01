@@ -35,7 +35,7 @@ rows:
 
 def _boards():
     result = compile_board(_BOARD)
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     root = result.board
     return root, root.layout.items[0].board
 
@@ -121,7 +121,7 @@ def test_a_nested_board_that_authors_its_own_height_keeps_it() -> None:
         "        position: top\n        input:\n          height: 40\n",
     )
     result = compile_board(authored)
-    assert result.success, result.diagnostics
+    assert result.success, result.errors
     nested = result.board.layout.items[0].board
 
     nested_vars = nested.resolved_style.variables

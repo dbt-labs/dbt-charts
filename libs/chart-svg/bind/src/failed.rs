@@ -115,7 +115,7 @@ pub fn title(chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String
         _ => None,
     };
     let Some(text) = authored.filter(|text| !text.is_empty()) else { return Ok(None) };
-    match crate::display_text::render_text_in(text, &run.variables, &run.builtins, &IndexMap::new(), &IndexMap::new()) {
+    match crate::display_text::render_text_in(text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new()) {
         Ok(filled) => {
             run.env.charge_text(text, &filled)?;
             Ok(Some(filled).filter(|filled| !filled.is_empty()))

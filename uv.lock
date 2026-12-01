@@ -1081,7 +1081,7 @@ requires-dist = [
     { name = "dbt-snowflake", marker = "extra == 'snowflake'", specifier = ">=1.10,<2.0" },
     { name = "dbt-spark", marker = "extra == 'spark'", specifier = ">=1.10,<2.0" },
     { name = "dbt-sqlserver", extras = ["pyodbc"], marker = "extra == 'sqlserver'", specifier = ">=1.10,<2.0" },
-    { name = "dbtlabs-vortex", specifier = ">=0.2.0" },
+    { name = "dbtlabs-vortex", specifier = ">=0.3.0" },
     { name = "duckdb", specifier = ">=1.2.0" },
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.100.0" },
@@ -1415,17 +1415,16 @@ pyodbc = [
 
 [[package]]
 name = "dbtlabs-vortex"
-version = "0.2.1"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbt-protos" },
     { name = "pydantic" },
     { name = "requests" },
-    { name = "uuid" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/e3/73b8ccc1e74d8d7baa30fc8140d50c8b2346f12b64bb3870955f8f5c148d/dbtlabs_vortex-0.2.1.tar.gz", hash = "sha256:61f95e271f759b9f27046528af0a93fc775054f912da566bf645b67fd2a4c2c4", size = 13061, upload-time = "2026-06-18T15:25:13.162Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/71/31b737cb7f1da8455ba67cd547aca3ecf01004ee6aabbba9d3a4b6525d87/dbtlabs_vortex-0.3.0.tar.gz", hash = "sha256:839292289aa9892f83940e56a794cf088a6796a7da1f8a75c7a8c3a637d46c27", size = 13440, upload-time = "2026-11-26T12:17:04.346Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/ca/3b6b100514961277bc6b71835f7b0d52a07aa4df0235849f2f4e6e0cdc62/dbtlabs_vortex-0.2.1-py3-none-any.whl", hash = "sha256:49de6314436fe87d98cc32f73f105b73502136c352626274dbd66c402c53b74a", size = 15333, upload-time = "2026-06-18T15:25:12.017Z" },
+    { url = "https://files.pythonhosted.org/packages/30/cb/856fdad4cb69a52f2c46e081f9dd2e4188803191123908f161d7baf82ff6/dbtlabs_vortex-0.3.0-py3-none-any.whl", hash = "sha256:d1b157e3dbe171a1982a6482c4aded76e0864ffb7b81286a54ac217149b100f0", size = 15801, upload-time = "2026-11-26T12:17:03.379Z" },
 ]
 
 [[package]]
@@ -4958,12 +4957,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909
 wheels = [
     { url = "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl", hash = "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3", size = 135717, upload-time = "2026-09-15T19:29:34.577Z" },
 ]
-
-[[package]]
-name = "uuid"
-version = "1.30"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ce/63/f42f5aa951ebf2c8dac81f77a8edcc1c218640a2a35a03b9ff2d4aa64c3d/uuid-1.30.tar.gz", hash = "sha256:1f87cc004ac5120466f36c5beae48b4c48cc411968eed0eaecd3da82aa96193f", size = 5811, upload-time = "2007-05-26T11:13:24Z" }
 
 [[package]]
 name = "uvicorn"

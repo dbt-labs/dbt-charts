@@ -122,8 +122,10 @@ def test_broken_chart_is_listed_with_its_error_and_serves_500(
     assert result.exit_code == 1, result.output
     assert f"http://localhost:{port}/good/  ok" in result.output
     bad_line = next(
-        line for line in result.output.splitlines() if f"{port}/bad/" in line
+        (line for line in result.output.splitlines() if f"{port}/bad/" in line),
+        None,
     )
+    assert bad_line is not None, result.output
     assert "1 error" in bad_line
     assert "ERR-" in result.output
     assert "the server is up" in result.output.lower()
@@ -141,8 +143,10 @@ def test_a_board_that_is_not_valid_yaml_is_checked_too(
 
     assert result.exit_code == 1, result.output
     typo_line = next(
-        line for line in result.output.splitlines() if f"{port}/typo/" in line
+        (line for line in result.output.splitlines() if f"{port}/typo/" in line),
+        None,
     )
+    assert typo_line is not None, result.output
     assert "1 error" in typo_line
 
 

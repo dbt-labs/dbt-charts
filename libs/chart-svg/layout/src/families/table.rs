@@ -30,7 +30,7 @@ use board_model::primitives::DividerStyle;
 use board_model::style::style::Style;
 use board_model::style::table::{RowNumberAlign, CellAlign, TableMaxLines, ColumnOverflow, PaginationConfig, PaginationMode, TableChartStyle};
 use d3rs::py_float::py_float_sum;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::SAMPLE_ROWS;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run};
@@ -81,6 +81,17 @@ const SCROLL_MAX_ROWS: usize = 1000;
 /// table.rs:`STATIC_MULTI_PAGE_MAX_PAGES`: the most pages a static export pre-renders. The pager still counts every page
 /// and disables the ones past the cap.
 const STATIC_MULTI_PAGE_MAX_PAGES: usize = 20;
+
+/// The plain-text rendering's line on how a static export paginated a table: its rows, the rows a page shows, the table's
+/// pages and what the file carries of them, as the plain-text rendering prints it. `rendered_pages` is at most
+/// `STATIC_MULTI_PAGE_MAX_PAGES`.
+pub fn pagination_line(total_rows: usize, page_rows: usize, total_pages: usize) -> String {
+    let rendered_pages = total_pages.min(STATIC_MULTI_PAGE_MAX_PAGES);
+    let carried = if rendered_pages < total_pages { format!("the first {rendered_pages} pages") } else { format!("all {total_pages} pages") };
+    let digits = total_rows.to_string();
+    let grouped = digits.as_bytes().rchunks(3).rev().map(|group| std::str::from_utf8(group).unwrap_or_default()).collect::<Vec<_>>().join(",");
+    format!("{grouped} rows, {page_rows} a page, {total_pages} pages; the static file carries {carried}")
+}
 /// A column whose demand is within this is compact: pinned at its natural width, where a wider one shares what is left.
 const COMPACT_DEMAND_CEILING: f64 = 220.0;
 /// layout.rs:`PROPORTIONAL_CAP`. Share of a budget one text column may take.
@@ -519,7 +530,7 @@ impl Plan {
     /// layout.rs:`lay_out`'s warnings, in the order it raises them: the cells that wrap taller than their column is wide, a title
     /// or subtitle the overflow mode cut (WARN-CHART-TITLE-TRUNCATED, which names the title as cased), the headers that need
     /// more than two lines, the WARN-TABLE-SCROLL-ROWS-CAPPED cap, and WARN-TABLE-PAGE-SQUEEZED when the slot holds fewer rows
-    /// than `page_rows` asked a viewport or a page to show, then WARN-STATIC-PAGINATION-CAPPED for a page set that is not live.
+    /// than `page_rows` asked a viewport or a page to show.
     fn warnings(&self, card: &TableCard) -> Vec<Diagnostic> {
         let n_rows = card.table.rows();
         let faces = card.faces;
@@ -527,13 +538,12 @@ impl Plan {
         let truncated = card.cell.into_iter().flat_map(|cell| [cut(cell.id, "title", faces.title.as_ref().map(|title| title.text.as_str()), &self.title_lines), cut(cell.id, "subtitle", faces.subtitle.as_ref().map(|subtitle| subtitle.text.as_str()), &self.subtitle_lines)]).flatten();
         let capped = card.cell.filter(|_| scroll_capped(&card.style.pagination, n_rows)).map(|cell| diag::warn_table_scroll_rows_capped(cell.id, n_rows, SCROLL_MAX_ROWS));
         let squeezed = card.cell.zip(self.squeezed).map(|(cell, (drawn, requested))| diag::warn_table_page_squeezed(cell.id, drawn, requested, n_rows));
-        // Every static multi-page render reports how it paginated (layout.rs:`lay_out`'s WARN-STATIC-PAGINATION-CAPPED): the pager
-        // shows the true page count, so the file needs no cap note and the user-facing warning stays silent.
-        let paginated = self.paged.as_ref().filter(|paged| !paged.live).map(|paged| {
-            let total_pages = n_rows.div_ceil(paged.per_page);
-            diag::warn_static_pagination_capped(paged.id.as_str(), total_pages.min(STATIC_MULTI_PAGE_MAX_PAGES), total_pages, paged.per_page, n_rows).with_sink_param("cap_note_dropped", serde_json::json!(false))
-        });
-        self.fit_warning.iter().cloned().chain(self.taller_warnings.iter().cloned()).chain(self.align_warnings.iter().cloned()).chain(truncated).chain(self.header_warnings.iter().cloned()).chain(capped).chain(squeezed).chain(paginated).collect()
+        // Every static multi-page render tells the plain-text rendering how it paginated. The pager shows the true page count, so the
+        // file needs no cap note and there is nothing to warn of.
+        if let Some(paged) = self.paged.as_ref().filter(|paged| !paged.live) {
+            diagnostic::text_line(paged.id.as_str(), pagination_line(n_rows, paged.per_page, n_rows.div_ceil(paged.per_page)));
+        }
+        self.fit_warning.iter().cloned().chain(self.taller_warnings.iter().cloned()).chain(self.align_warnings.iter().cloned()).chain(truncated).chain(self.header_warnings.iter().cloned()).chain(capped).chain(squeezed).collect()
     }
 }
 

@@ -42,8 +42,9 @@ use crate::title::{facet_title, ChartTitle, TitleMetrics};
 use crate::knockout::placed_scope;
 use crate::plot::layer_labels::LayerCaptions;
 use crate::plot::bars::{bars, ink as bar_ink, over_bars, value_label_inks, CHROME_PX};
-use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, parts, silent_axis, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
+use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, parts, Ink, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
 use crate::plot::label::Align;
+use crate::plot::time_axis::TimeAxis;
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::legend::{self, Legends};
 use crate::plot::lines::{self, Metrics};
@@ -90,6 +91,8 @@ impl FacetXAxis for PanelX<'_> {
     fn label_left_reach(&self, plot_w: f64, _fonts: &FontBook) -> Result<f64, String> {
         match &self.plan(plot_w).map_err(|e| e.to_string())?.0.x {
             XPlanned::Time(time) if self.marks.is_none() => Ok(time.placement.labels.iter().filter(|label| label.visible).map(|label| -label.ink.x1).fold(0.0, f64::max)),
+            // A line's number or text axis centers its first label on the plot's left edge: its half width hangs past it.
+            XPlanned::Value(planned) if matches!(self.plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))) => Ok(planned.placement.rungs.iter().filter(|rung| rung.visible && !rung.text.is_empty()).map(|rung| -rung.ink.x1).fold(0.0, f64::max)),
             XPlanned::Value(_) | XPlanned::Time(_) => Ok(self.reach.0),
         }
     }
@@ -105,9 +108,15 @@ impl FacetXAxis for PanelX<'_> {
         let reaches: Vec<f64> = match &plan.x {
             XPlanned::Value(planned) if planned.angle != 0.0 => planned.placement.rungs.iter().filter(|rung| !rung.text.is_empty()).map(|rung| rung.space.y2 - size.height).collect(),
             // A date axis's ink is measured below the axis line (`PlacedLabel`), which hangs `top_offset` below the plot; the
-            // composer reads the reach from the plot, as chart-renderer's `reach_of` does (`ink.y2 - ph`), whose axis
-            // hangs by the same `PanelXAxis::top_offset`. A turned label above its plot is refused upstream.
-            XPlanned::Time(planned) => planned.placement.labels.iter().filter(|label| label.visible && label.angle != 0.0).map(|label| label.ink.y2 + self.top_offset()).collect(),
+            // composer reads the reach from the plot, as chart-renderer's `reach_of` does (`ink.y2 - ph`, or `-ink.y1` over a top
+            // axis), whose axis hangs by the same `PanelXAxis::top_offset`.
+            XPlanned::Time(planned) => planned
+                .placement
+                .labels
+                .iter()
+                .filter(|label| label.visible && label.angle != 0.0)
+                .map(|label| if planned.above { TimeAxis::rise(label, planned.labels.size) } else { label.ink.y2 } + self.top_offset())
+                .collect(),
             XPlanned::Value(_) => Vec::new(),
         };
         Ok(reaches.into_iter().reduce(f64::max))
@@ -256,15 +265,11 @@ pub(crate) fn ticks_style(ticks: Option<&bound::Ticks>) -> AxisTicks {
 
 /// The width the card's budget gives each panel (`multiples.rs::panel_width`), which sizes a line's marks
 /// and the composer's first pass. A card the facet chrome leaves no width sizes its panels by the theme's default view
-/// width for the x scale, as Vega-Lite does when the spec leaves `width` out (`view_width`); only a point plot draws
-/// that card as production does, a line, area or bar facet there is refused.
-pub(crate) fn budgeted_width(card: f64, grid: &Grid, extra_axis_px: f64, points: bool) -> Result<f64, Diagnostic> {
+/// width for the x scale, as Vega-Lite does when the spec leaves `width` out (`view_width`).
+pub(crate) fn budgeted_width(card: f64, grid: &Grid, extra_axis_px: f64) -> Result<f64, Diagnostic> {
     let width = facet_panel_width(card, grid.cols().map_or(1, <[Key]>::len), grid.mirror(), extra_axis_px);
     if width > 0.0 {
         return Ok(width);
-    }
-    if !points {
-        return Err(Diagnostic::refused(refuse!("a faceted plot in a card no wider than its facet chrome is not supported")));
     }
     let view = grid.view();
     view.width.ok_or_else(|| diag::err_internal(format!("a card with no width needs board_style.{}", view.key)))
@@ -272,6 +277,8 @@ pub(crate) fn budgeted_width(card: f64, grid: &Grid, extra_axis_px: f64, points:
 
 /// What every panel of a faceted plot shares.
 struct Facet<'a> {
+    /// The chart's one pattern plan, which every panel's bars take their tiles from and whose tiles the composite defines once.
+    patterns: crate::pattern::PatternPlan,
     chart: &'a bound::Chart,
     plot: &'a bound::Plane,
     env: &'a Env<'a>,
@@ -321,9 +328,9 @@ impl<'a> Facet<'a> {
         let env = (self.env.book, self.env.chart_id);
         for (at, metrics) in self.layer_marks.iter().enumerate() {
             let ground = (self.canvas, painted.as_slice());
-            let layer = match (&self.plot.layers()[at + 1].mark, self.marks) {
-                (Mark::Dots(_), Some(base)) => points::layer_dots(self.plot, (at + 1, index), size, base.pad, env, ground, None)?,
-                _ => lines::layer_lines(self.plot, (at + 1, index), *metrics, size, None, env, ground, &self.line_slots)?,
+            let layer = match &self.plot.layers()[at + 1].mark {
+                Mark::Dots(_) => points::layer_dots(self.plot, (at + 1, index), size, lines::layer_pad_of(self.plot, self.marks)?, env, ground, None)?,
+                _ =>lines::layer_lines(self.plot, (at + 1, index), *metrics, size, None, env, ground, &self.line_slots)?,
             };
             painted.extend(layer);
         }
@@ -343,12 +350,9 @@ impl<'a> Facet<'a> {
         // Production judges the whole chart's categories and series over the naive panel width (`decision_width`), once: the
         // shared x domain holds every category, where a panel's own band may hold fewer.
         if index == 0 && layer.mark == Mark::Bars {
-            // A calendar-dated band is a temporal axis to production's density check.
             if let (Some(style), ScaleKind::Band(domain)) = (&self.plot.mark_style().bars, &self.plot.x().kind) {
-                if domain.grain().is_none() {
-                    let series = if style.column_steps.is_some() && self.plot.layers().len() == 1 { self.plot.series().len() } else { 1 };
-                    crate::plot::continuous_bars::band_too_narrow(self.env.chart_id, self.decision_width, domain.keys().len(), series).into_iter().for_each(diagnostic::warn);
-                }
+                let series = if style.column_steps.is_some() && self.plot.layers().len() == 1 { self.plot.series().len() } else { 1 };
+                crate::plot::continuous_bars::band_too_narrow(self.env.chart_id, self.decision_width, domain.keys().len(), series).into_iter().for_each(diagnostic::warn);
             }
         }
         let mut plan = plan_panel(self.chart, PanelAt { index, size, stand_off, marks: self.marks, decision_width: self.decision_width, title_extent: self.title_extent, left_primary: self.left_primary, row_title: false }, self.env)?;
@@ -366,7 +370,7 @@ impl<'a> Facet<'a> {
             |plot, size, _off| {
                 if layer.mark == Mark::Bars {
                     let over = |painted: &mut Painted| over_bars(plot, index, painted, &LayerCaptions::default(), size, (self.canvas, self.scope), (self.env.book, self.env.chart_id));
-                    let (mut painted, captions) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, self.mirror.then_some(y_labels.color.as_str())), self.env.book, self.env.chart_id, false, None, &over)?;
+                    let (mut painted, captions) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, self.mirror.then_some(y_labels.color.as_str())), self.env.book, self.env.chart_id, &self.patterns, false, None, &over)?;
                     over_bars(plot, index, &mut painted, &captions, size, (self.canvas, self.scope), (self.env.book, self.env.chart_id))?;
                     crate::plot::annotation::over_bars(plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas, self.scope), &mut painted)?;
                     return Ok(painted);
@@ -391,6 +395,9 @@ impl<'a> Facet<'a> {
                     let ghosts = mirror_ghosts(plot, (index, layer, datums), self.marks, size, &y_labels.color)?;
                     // A point panel's ghost layer is a mark set ahead of the axes, a line's or area's a foreground one over them.
                     if self.marks.is_none() { painted.marks.extend(ghosts) } else { painted.foreground.extend(ghosts) }
+                }
+                if self.marks.is_none() {
+                    crate::plot::annotation::over_points(plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas, self.scope), &mut painted)?;
                 }
                 Ok(painted)
             },
@@ -417,10 +424,6 @@ impl<'a> Facet<'a> {
         } else {
             (left_marks, right_marks)
         };
-        // Five or more narrow columns of layered independent panels: production's panel pitch differs from the engine's by tens of pixels.
-        if self.independent && self.marks.is_some() && !self.layer_marks.is_empty() && self.cols >= 5 && size.width < 120.0 {
-            return Err(Diagnostic::refused(refuse!("a faceted plot with layers on an independent scale in five or more narrow columns is not supported")));
-        }
         let y = &plan.y.placement;
         let shown: Vec<&crate::plot::value_axis::PlacedRung> = y.rungs.iter().filter(|rung| rung.visible && !rung.text.is_empty()).collect();
         // The fit's ink (`pad_plot`): the plot, the value axis's gutter, its labels (a label past the
@@ -430,6 +433,8 @@ impl<'a> Facet<'a> {
         let rule_reach = rules.ink(size);
         // An independent scale's left axis stands in its cell: its gutter is cell ink left of the plot.
         let own_left = if self.independent && self.plot.axis_styles().y[0].side == Edge::Left { y.gutter.left } else { 0.0 };
+        // Its labels reach left past a plot narrower than they are wide, which is cell ink too (the fit unions each visible label's ink).
+        let own_left = if self.independent { shown.iter().map(|rung| -rung.ink.x1).fold(own_left, f64::max) } else { own_left };
         let raw_left = left_marks.max(rule_reach.left).max(own_left).max(0.0);
         let raw_right = if self.ghost_only() { right_marks.max(rule_reach.right) } else { y.gutter.right.max(right_marks).max(rule_reach.right) };
         let left_margin = raw_left.ceil().max(left_overhang);
@@ -482,6 +487,11 @@ impl<'a> Facet<'a> {
             for (at, stroke) in rules.horizontal_in_cell(height) {
                 ink.union(&Bounds::new(left_margin, at, left_margin + width, at).expand(stroke));
             }
+        }
+        // A point panel's annotation text reaches past its plot as a line's does.
+        if self.marks.is_none() && layer.mark != Mark::Bars {
+            let (text, ..) = crate::plot::annotation::text_reach(self.plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas))?;
+            ink.union(&Bounds::new(left_margin - text.left, -text.top, left_margin + width + text.right, height + text.bottom));
         }
         // A line's own extent and its marks' reach.
         if let Some(metrics) = self.marks {
@@ -559,9 +569,8 @@ impl<'a> Facet<'a> {
             Ok(GhostStyle {
                 caption: Some(GhostCaption { titled: plan.y.caption.clone(), untitled }),
                 val_font_size: y_labels.size,
-                val_weight: f64::from(y_labels.weight).to_string(),
-                // The engine's value labels are upright (`Ink::attrs`).
-                val_style: Some("normal".to_string()),
+                val_weight: y_labels.written.clone(),
+                val_style: Some(y_labels.slant().to_string()),
                 val_color: y_labels.color.clone(),
                 val_family: y_labels.family().to_string(),
             })
@@ -624,7 +633,7 @@ impl<'a> Facet<'a> {
             &plan,
             |plot, size, _off| {
                 let over = |painted: &mut Painted| self.over(index, size, &mut painted.marks);
-                let (mut painted, _) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, None), self.env.book, self.env.chart_id, false, None, &over)?;
+                let (mut painted, _) = bars(plot, 0, index, layer, datums, (size, size), (self.canvas, self.scope, None), self.env.book, self.env.chart_id, &self.patterns, false, None, &over)?;
                 self.over(index, size, &mut painted.marks)?;
                 crate::plot::annotation::over_bars(plot, index, size, crate::plot::annotation::Reach::default(), (self.env.book, self.env.chart_id, self.canvas, self.scope), &mut painted)?;
                 Ok(painted)
@@ -699,8 +708,8 @@ impl<'a> Facet<'a> {
             mirror_style: Some(GhostStyle {
                 caption: Some(GhostCaption { titled, untitled }),
                 val_font_size: labels.size,
-                val_weight: f64::from(labels.weight).to_string(),
-                val_style: Some("normal".to_string()),
+                val_weight: labels.written.clone(),
+                val_style: Some(labels.slant().to_string()),
                 val_color: labels.color.clone(),
                 val_family: labels.family().to_string(),
             }),
@@ -716,6 +725,7 @@ impl<'a> Facet<'a> {
     /// places one shared plot offset inside every panel canvas: the widest left ink any panel measures.
     fn panels(&self, width: f64, height: f64, stand_off: f64) -> Result<Vec<PanelGeometry<PanelX<'a>>>, Diagnostic> {
         let size = Size { width, height };
+        self.patterns.reset_fallbacks();
         let count = self.plot.layers()[0].panels.len();
         // An independent panel's own axis sits at its plot edge: no shared footer rides the marks' right reach.
         let stand_off = if self.independent { 0.0 } else { stand_off };
@@ -763,7 +773,7 @@ fn category_title(plot: &bound::Plane, env: &Env, extent: (f64, f64)) -> Result<
     let styles = plot.axis_styles();
     let mut category = styles.x.clone();
     category.side = styles.y[0].side;
-    let axis = parts(&category, true, plot.x().title.as_deref(), AuthoredAngle::Refused)?;
+    let axis = parts(&category, true, plot.x().title.as_deref(), AuthoredAngle::Ignored)?;
     let (Some(text), Some(face)) = (&axis.title_text, &axis.title) else { return Ok((String::new(), axis.title_style())) };
     let font = face.font();
     let (lines, truncated) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
@@ -771,6 +781,20 @@ fn category_title(plot: &bound::Plane, env: &Env, extent: (f64, f64)) -> Result<
         diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, "x_label", text.as_str()));
     }
     Ok((lines.join("\n"), axis.title_style()))
+}
+
+/// Production wraps a vertical facet's x axis title in the panel width the budget declares, shown or hidden, and warns of
+/// one it cuts (`wrapped_axis_title` over `facet_title_boxes`' x box).
+fn warn_cut_x_title(plot: &bound::Plane, env: &Env, extent: (f64, f64)) -> Result<(), Diagnostic> {
+    let x = &plot.axis_styles().x;
+    let (Some(title), Some(text)) = (x.title.as_ref().or(x.hidden_title.as_ref()), x.title.as_ref().and(plot.x().title.as_ref()).or(x.hidden_title_text.as_ref())) else { return Ok(()) };
+    let ink = Ink::of(&title.face)?;
+    let font = ink.font();
+    let (_, cut) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    if cut {
+        diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, "x_label", text.as_str()));
+    }
+    Ok(())
 }
 
 /// What each narrowed panel's own category axis costs the card's budget (`facet_extra_axis_width_px`): the chrome and the
@@ -796,8 +820,10 @@ fn category_axis_px(plot: &bound::Plane, grid: &Grid, card: f64, env: &Env) -> R
     let styles = plot.axis_styles();
     let mut category = styles.x.clone();
     category.side = styles.y[0].side;
-    let axis = parts(&category, true, plot.x().title.as_deref(), AuthoredAngle::Refused)?;
-    narrowed_axis_px(domain.text().iter().map(String::as_str), &axis, grid, card, env)
+    let axis = parts(&category, true, plot.x().title.as_deref(), AuthoredAngle::Ignored)?;
+    // Production measures the categories as the rows spell them: a date axis' own labels name the dates, which are wider or narrower.
+    let spelled = domain.listed();
+    narrowed_axis_px(spelled.iter().map(String::as_str), &axis, grid, card, env)
 }
 
 /// A scatter's narrowed category y: the labels of every category any panel holds, which the shared axis would print.
@@ -813,25 +839,13 @@ fn point_y_axis_px(plot: &bound::Plane, grid: &Grid, card: f64, env: &Env) -> Re
             }
         }
     }
-    let axis = parts(&plot.axis_styles().y[0], true, plot.y()[0].title.as_deref(), AuthoredAngle::Refused)?;
+    let axis = parts(&plot.axis_styles().y[0], true, plot.y()[0].title.as_deref(), AuthoredAngle::Ignored)?;
     // Only panels that hold fewer categories than the chart narrow, and the axis then costs its width.
     let narrowed = plot.y().iter().any(|scale| matches!(&scale.kind, ScaleKind::Point { domain, .. } if domain.keys().len() < texts.len()));
     if !narrowed {
         return Ok(Some(0.0));
     }
     narrowed_axis_px(texts.into_iter(), &axis, grid, card, env)
-}
-
-/// What a faceted plot does not draw yet, refused by name.
-fn refuse_unported(plot: &bound::Plane) -> Result<(), Diagnostic> {
-    let styles = plot.axis_styles();
-    // A horizontal bar's value axis with nothing to draw is no axis at all (a funnel's), which the panels leave out too.
-    let silent = plot.orient() == Orient::Horizontal && silent_axis(&styles.y[0]);
-    let (along, beside) = if plot.orient() == Orient::Horizontal { (&styles.y[0], &styles.x) } else { (&styles.x, &styles.y[0]) };
-    if beside.labels.is_none() || (along.labels.is_none() && !silent) {
-        return Err(Diagnostic::refused(refuse!("a faceted plot with hidden axis labels is not supported")));
-    }
-    Ok(())
 }
 
 /// The chart's title and subtitle resolved over a card of `width`, with the style whose slot set them: present
@@ -843,13 +857,10 @@ pub(crate) fn heading_title<'a>((title, subtitle): (Option<&str>, Option<&str>),
     Ok(titled.map(|(title, ink)| FacetTitle { title, style: h.style, ink }))
 }
 
-/// Production's composite takes a title wider than the card whole and widens its canvas (and the board's) to it, where the engine cuts it; a scatter facet's cut title is drawn as production draws it.
-pub(crate) fn heading_title_whole<'a>(texts: (Option<&str>, Option<&str>), heading: Option<&Heading<'a>>, width: f64, padding: Insets, book: &FontBook) -> Result<Option<FacetTitle<'a>>, Diagnostic> {
-    let titled = heading_title(texts, heading, width, padding, book)?;
-    if titled.as_ref().is_some_and(|t| t.title.lines.last().is_some_and(|line| line.ends_with('\u{2026}'))) {
-        return Err(Diagnostic::refused(refuse!("a faceted chart whose title is cut to its card is not supported")));
-    }
-    Ok(titled)
+/// `WARN-CHART-TITLE-TRUNCATED` for the title and subtitle the card's width or line cap cut: a facet's title is the
+/// composite's, so no panel's plan reports it.
+pub(crate) fn warn_title_cut(title: Option<&FacetTitle>) {
+    title.into_iter().flat_map(|facet| &facet.title.diagnostics).cloned().for_each(diagnostic::warn);
 }
 
 /// A facet's chart title: the block, the style whose slot set it and the ink the composite stacks above its grid.
@@ -937,7 +948,6 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
             .collect::<Result<_, Diagnostic>>()?,
         None => vec![None; over.len()],
     };
-    refuse_unported(plot)?;
     let (axes, panels) = partition(grid)?;
     let rows = grid.rows().map_or(1, <[Key]>::len);
     let cols = grid.cols().map_or(1, <[Key]>::len);
@@ -946,8 +956,8 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let horizontal = plot.orient() == Orient::Horizontal;
     // A horizontal bar swaps the screen axes: the measure runs along the footer, the categories down the row header.
     let (along, beside) = if horizontal { (&styles.y[0], &styles.x) } else { (&styles.x, &styles.y[0]) };
-    // No labels on the value axis means it is silent (`refuse_unported`): no label band under the panels and no title.
-    let (x_labels, y_labels) = match (&along.labels, &beside.labels) {
+    // No labels on the value axis means it is silent: no label band under the panels and no title.
+    let (x_labels, y_labels) = match (&along.labels, beside.labels.as_ref().or(beside.hidden_labels.as_ref())) {
         (x, Some(y)) => (x.as_ref(), y),
         _ => return Err(diag::err_internal("a faceted plot's category axis is labeled")),
     };
@@ -958,7 +968,9 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let title_extent = facet_title_boxes((cell.width, cell.height), (cols, rows), grid.mirror(), extra_axis_px).1;
     let (left_title_text, left_title_style) = match x_labels {
         Some(_) => {
-            let left_title = parts(&styles.y[0], false, plot.y()[0].title.as_deref(), AuthoredAngle::Refused)?;
+            let mut value_style = styles.y[0].clone();
+            value_style.labels = value_style.labels.or(value_style.hidden_labels.clone());
+            let left_title = parts(&value_style, false, plot.y()[0].title.as_deref(), AuthoredAngle::Ignored)?;
             let text = left_title.title_text.clone().unwrap_or_default();
             // A row-header title (`row_left`) wraps here; a `left_primary` title stays raw, as production paints it.
             let text = match (&left_title.title, row_left && !text.is_empty()) {
@@ -977,7 +989,10 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         None => (String::new(), crate::plot::cartesian::no_title_style()),
     };
     let cell_categories = horizontal && (plot.panels_narrow_x() || styles.y[0].side == Edge::Right);
-    let panel_w_guess = budgeted_width(cell.width, grid, extra_axis_px, matches!(layer.mark, Mark::Points { .. }))?;
+    let panel_w_guess = budgeted_width(cell.width, grid, extra_axis_px)?;
+    // A line's, area's and point's crowding, cadence and tilt are judged at the panel width the budget declared, which a card with no room
+    // leaves at zero (the view width only sizes the panels); a bar's panel is fitted at the width it is drawn at.
+    let decision_width = if layer.mark == Mark::Bars { panel_w_guess } else { facet_panel_width(cell.width, cols, grid.mirror(), extra_axis_px) };
     // Production heads the panels in the theme's base sans stack, the legend labels' face
     // (`r.legend.label.font.family`).
     let header_font_family = crate::plot::legend::label_family(&plot.naming().authored);
@@ -990,7 +1005,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         Some(metrics) if !plot.line_palette().is_empty() => lines::line_slots(plot, metrics, Size { width: panel_w_guess, height: cell.height / rows as f64 })?,
         _ => Vec::new(),
     };
-    let facet = Facet { chart, plot, env, marks, layer_marks, cols, missing, independent, mirror: grid.mirror(), relabel: plot.axis_styles().y[0].mirror_relabel.as_ref(), canvas: &canvas, scope: &scope, decision_width: panel_w_guess, title_extent, left_primary, line_slots, row_left, cell_categories, categories_narrowed: horizontal && plot.panels_narrow_x() };
+    let facet = Facet { patterns: crate::plot::patterns::plan(plot, env.chart_id)?, chart, plot, env, marks, layer_marks, cols, missing, independent, mirror: grid.mirror(), relabel: plot.axis_styles().y[0].mirror_relabel.as_ref(), canvas: &canvas, scope: &scope, decision_width, title_extent, left_primary, line_slots, row_left, cell_categories, categories_narrowed: horizontal && plot.panels_narrow_x() };
     let spec = FacetSpec {
         family: match layer.mark {
             Mark::Lines(_) => "line",
@@ -1016,7 +1031,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         x_style: &(),
         axis_facts: FacetAxes {
             x_top: !horizontal && styles.x.side == Edge::Top,
-            x_labels: x_labels.map_or(XLabels::Hidden { tick_width: 0.0 }, |labels| XLabels::Shown { size: labels.face.size }),
+            x_labels: x_labels.map_or(XLabels::Hidden { tick_width: along.tick_look.line.width }, |labels| XLabels::Shown { size: labels.face.size }),
             y_label_size: y_labels.face.size,
             y_labels_above: styles.y[0].labels_above,
             y_grid: &y_grid,
@@ -1027,30 +1042,33 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         panel_w_guess,
     };
     let none_title = AxisTitleStyle { font: crate::chrome::font::Font::default(), padding: None, visible: Some(false) };
-    // A column facet on a card this narrow: production picks another date cadence (its tick unit follows the panels' decision width) and warns of
-    // collisions and cut titles the engine does not.
-    if matches!(layer.mark, Mark::Points { .. }) && matches!(plot.x().kind, ScaleKind::Time(_)) && cols > 1 && WidthTier::of(cell.width) == WidthTier::Tiny {
-        return Err(Diagnostic::refused(refuse!("a faceted scatter with a time x axis over several columns on a card of the tiny width tier is not supported")));
-    }
     // A date axis that turns its labels, as a horizontal bar's category axis, is read off a panel's plan.
-    let probe = (horizontal || matches!(plot.x().kind, ScaleKind::Time(_))).then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height }, stand_off: 0.0, marks, decision_width: panel_w_guess, title_extent, left_primary, row_title: horizontal }, env)).transpose()?;
-    // A bar axis on a turned date column carries interval ticks the shared axis does not draw yet.
-    if let Some(PlotPlan { x: XPlanned::Time(planned), .. }) = &probe {
-        if plot.layers().iter().any(|layer| layer.mark == Mark::Bars) && planned.placement.labels.iter().any(|label| label.angle != 0.0) {
-            return Err(Diagnostic::refused(refuse!("a faceted bar with tilted date labels is not supported")));
-        }
+    let probe = (horizontal || matches!(plot.x().kind, ScaleKind::Time(_))).then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height }, stand_off: 0.0, marks, decision_width, title_extent, left_primary, row_title: horizontal }, env)).transpose()?;
+    if !horizontal {
+        warn_cut_x_title(plot, env, facet_title_boxes((cell.width, cell.height), (cols, rows), grid.mirror(), extra_axis_px).0)?;
     }
     let (category_text, category_style) = if horizontal { category_title(plot, env, facet_title_boxes((cell.width, cell.height), (cols, rows), grid.mirror(), 0.0).1)? } else { (String::new(), none_title) };
+    // Production wraps the bottom title, drawn or hidden, inside the card's width divided across the columns, and warns when it cuts it.
+    // A bar's composer also wraps it as the row header's title, in the card's height divided across the rows, whatever its
+    // orientation (`bar/facet.rs`'s `cat_title`): a vertical bar warns when either cuts it.
+    if !horizontal {
+        let (x_box, row_box) = facet_title_boxes((cell.width, cell.height), (cols, rows), grid.mirror(), extra_axis_px);
+        let title = plot.x().title.as_deref();
+        let warning = match crate::plot::cartesian::axis_title_warning(along, title, "x_label", x_box, env)? {
+            None if layer.mark == Mark::Bars => crate::plot::cartesian::axis_title_warning(along, title, "x_label", row_box, env)?,
+            found => found,
+        };
+        if let Some(warning) = warning {
+            diagnostic::warn(warning);
+        }
+    }
     let row_axis = probe.filter(|_| horizontal && !cell_categories).map(|probe| category_axis(&probe, &category_text, &category_style)).transpose()?;
     let row_axis = match row_axis {
         None if row_left => Some(RowAxisSpec { title: &left_title_text, title_style: &left_title_style, reserve: 0.0, label_x: 0.0, label_anchor: "end", title_x: 0.0, hugs_labels: Some(crate::chrome::axis_title::y_title_extra(&left_title_style, &left_title_text)) }),
         other => other,
     };
-    let title = if matches!(layer.mark, Mark::Points { .. }) {
-        heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, padding, env.book)?
-    } else {
-        heading_title_whole((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, padding, env.book)?
-    };
+    let title = heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, padding, env.book)?;
+    warn_title_cut(title.as_ref());
     // The legends stand where the authored legend names, beside the whole grid (`facet_legend_edge`).
     // The rail names series for one panel, which a facet has none of: a card of the tiny tier names them in a compact top legend
     // instead (`_series_label_layout_for_width`), any wider one is production's error (`FacetFeature.apply`).
@@ -1062,24 +1080,27 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         Some(Mark::Bars) => format!("layer_grad-{}-0", crate::knockout::safe_scope(env.chart_id)),
         _ => format!("scatter_grad-{}", crate::knockout::safe_scope(env.chart_id)),
     };
+    // A bar's numeric color layer scales over each panel's own rows in production, and its bar names the first panel's scale: the bind
+    // scales it over the whole chart. A line's layer names the whole domain, which the bind models.
+    if matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)) && !plot.layer_gradients().is_empty() {
+        return Err(Diagnostic::refused(refuse!("a numeric color layer's legend under multiples: is not supported")));
+    }
     let side = legend::position(plot, authored, cell.width, env)?;
     let placement = legend::decided(authored, false);
     // Several panels have no single plot to slide a legend along (`_stamp_legend_align_sentinel`).
     if side.is_some() && placement.align == LegendAlign::Center {
         return Err(diag::err_legend_align_unsupported(env.chart_id, "small multiples and endpoint-label rails have no single plot to align in"));
     }
-    // The facet chrome stacks `Legends::parts`, which has no strip for a layer's number legend, so it would draw the lines and drop the scale.
-    if !plot.layer_gradients().is_empty() {
-        return Err(Diagnostic::refused(refuse!("a numeric color layer's legend under multiples: is not supported")));
-    }
-    let legends = Legends::of(plot, authored, side, env.book, cell, None, (Some(&gradient_id), "", env.chart_id))?;
+    let legends = Legends::of(plot, authored, side, env.book, cell, None, (Some(&gradient_id), "", env.chart_id))?
+        .map(|legends| legends.layers_beside(cell, env.book))
+        .transpose()?;
     let parts = legends.as_ref().map(Legends::parts).unwrap_or_default();
     // A continuous color's bar follows the unit panel it stands beside (`GradientAt::measure`), and no other legend shares its strip.
     // A bar chart's color bar is lifted once from the first panel of a pass over a naive row height (`bar/facet.rs`'s `facet_legend`), so
     // it keeps that panel's length however the panels finally size.
     let lifted = layer.mark == Mark::Bars;
     let lifted_unit = lifted
-        .then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height / rows as f64 }, stand_off: 0.0, marks, decision_width: panel_w_guess, title_extent, left_primary, row_title: horizontal }, env))
+        .then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height / rows as f64 }, stand_off: 0.0, marks, decision_width, title_extent, left_primary, row_title: horizontal }, env))
         .transpose()?
         .map(|plan| Size { width: plan.plot.width, height: plan.plot.height });
     let bar_at = |unit: Size| legends.as_ref().and_then(Legends::gradient_key).map(|key| GradientLegend::lay_out(key, &gradient_id, env.book, lifted_unit.unwrap_or(unit))).transpose();
@@ -1109,7 +1130,14 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let at = FacetBox { width: cell.width, height: cell.height, padding, continuous_height: None, measuring: sizing, chart_id: env.chart_id };
     let render_pass = |width: f64, height: f64, stand_off: f64| facet.panels(width, height, stand_off);
     let band = title.as_ref().map(|facet| facet.title.band);
-    let composite = compose_facet_full(&at, env.book, &spec, Some(&chrome), row_axis.as_ref(), &render_pass)?;
+    let mut composite = compose_facet_full(&at, env.book, &spec, Some(&chrome), row_axis.as_ref(), &render_pass)?;
+    // The tiles the panels painted with are defined once, ahead of everything the card draws.
+    if let Some(defs) = facet.patterns.finish(true)? {
+        match &mut composite.shape {
+            scene::Shape::Svg { children, .. } => children.insert(0, defs),
+            _ => return Err(diag::err_internal("facet composite root: expected an svg node")),
+        }
+    }
     Ok((vec![composite], band))
 }
 

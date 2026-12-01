@@ -3169,7 +3169,6 @@ rows:
             text_style=resolve_style(get_theme_style()).text,
             base_dir=None,
             error_collector=None,
-            painted_canvas=None,
             plan=full_width_plan(resolve_style(get_theme_style()), 497.92),
         )
 

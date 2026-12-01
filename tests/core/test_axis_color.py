@@ -238,6 +238,7 @@ def _auto_colors(node: Any) -> list[str]:
     return []
 
 
+@pytest.mark.legacy_render("spies on the chart-renderer draw the fallback runs")
 def test_engine_payload_carries_colors_never_auto_and_dash_renders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

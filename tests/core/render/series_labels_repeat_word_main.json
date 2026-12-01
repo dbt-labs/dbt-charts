@@ -1,0 +1,153 @@
+{
+ "CJK labels": null,
+ "CJK labels without a space": null,
+ "None among string color cells": {
+  "field": null,
+  "fields": {},
+  "fix": "'Revenue by Plan' already says it, so drop it from the labels. Tighter labels: 'Pro', 'Starter'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'Plan': 'Pro Plan', 'Starter Plan'.",
+  "path": "charts.c.color"
+ },
+ "a color column with one value": null,
+ "a composed and a decomposed e acute": null,
+ "a filler word": null,
+ "a fix that folds two series": null,
+ "a float and a word": null,
+ "a label that would become empty": null,
+ "a non-ASCII word split by punctuation": {
+  "field": null,
+  "fields": {},
+  "fix": "'\u00c4rzte Volume' already says it, so drop it from the labels. Tighter labels: 'Nord', 'S\u00fcd'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats '\u00c4rzte': '\u00c4rzte\u2013Nord', '\u00c4rzte\u2013S\u00fcd'.",
+  "path": "charts.c.color"
+ },
+ "a remainder that cannot stand alone": null,
+ "a repeat at both ends": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume Trend' already says it, so drop it from the labels. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents', 'trend': 'Documents created trend', 'Documents completed trend'.",
+  "path": "charts.c.y"
+ },
+ "a short leading word": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'Us created', 'Us completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'documents': 'Us documents created', 'Us documents completed'.",
+  "path": "charts.c.y"
+ },
+ "a single series": null,
+ "a trailing shared word": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'Created', 'Completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'documents': 'Created documents', 'Completed documents'.",
+  "path": "charts.c.y"
+ },
+ "a wide scatter": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents': 'Documents created', 'Documents completed'.",
+  "path": "charts.c.y"
+ },
+ "a word the title lacks moves to it": {
+  "field": null,
+  "fields": {},
+  "fix": "Say it once, in the chart title or `y_label`, not in every label. Tighter labels: 'order value', 'basket size'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Avg': 'Avg order value', 'Avg basket size'.",
+  "path": "charts.c.y"
+ },
+ "a word the y_label says": {
+  "field": null,
+  "fields": {},
+  "fix": "'Documents' already says it, so drop it from the labels. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents': 'Documents created', 'Documents completed'.",
+  "path": "charts.c.y"
+ },
+ "bool color cells": null,
+ "capital sharp s": {
+  "field": null,
+  "fields": {},
+  "fix": "'Massen Volume' already says it, so drop it from the labels. Tighter labels: 'Beta', 'Alpha'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'MA\u1e9eEN': 'MA\u1e9eEN Beta', 'Ma\u00dfen Alpha'.",
+  "path": "charts.c.color"
+ },
+ "color values sharing a word the title lacks": null,
+ "color values sharing a word the title says": {
+  "field": null,
+  "fields": {},
+  "fix": "'Revenue by Plan' already says it, so drop it from the labels. Tighter labels: 'Pro', 'Starter'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'Plan': 'Pro Plan', 'Starter Plan'.",
+  "path": "charts.c.color"
+ },
+ "color values sharing a word the y_label says": {
+  "field": null,
+  "fields": {},
+  "fix": "'Ad Signups' already says it, so drop it from the labels. Tighter labels: 'Bing', 'Google'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'Ads': 'Bing Ads', 'Google Ads'.",
+  "path": "charts.c.color"
+ },
+ "combining marks inside a shared word": {
+  "field": null,
+  "fields": {},
+  "fix": "'Cafe\u0301 Volume' already says it, so drop it from the labels. Tighter labels: 'Alpha', 'Beta'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'Cafe': 'Cafe\u0301 Alpha', 'Cafe\u0301 Beta'.",
+  "path": "charts.c.color"
+ },
+ "date color values": null,
+ "dotless i does not fold to i": null,
+ "dotless i is its own letter": {
+  "field": null,
+  "fields": {},
+  "fix": "'I\u015f\u0131k Index' already says it, so drop it from the labels. Tighter labels: 'North', 'South'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'I\u015f\u0131k': 'I\u015f\u0131k North', 'I\u015f\u0131k South'.",
+  "path": "charts.c.color"
+ },
+ "dotted capital I folds to i and a dot": null,
+ "float color cells": null,
+ "int color cells": null,
+ "long-form color values the title says": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'Completed', 'Created'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'Documents': 'Documents Completed', 'Documents Created'.",
+  "path": "charts.c.color"
+ },
+ "no title": {
+  "field": null,
+  "fields": {},
+  "fix": "Say it once, in the chart title or `y_label`, not in every label. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents': 'Documents created', 'Documents completed'.",
+  "path": "charts.c.y"
+ },
+ "sharp s and its capital fold to ss": {
+  "field": null,
+  "fields": {},
+  "fix": "'Strasse Volume' already says it, so drop it from the labels. Tighter labels: 'Beta', 'Alpha'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'STRASSE': 'STRASSE Beta', 'Stra\u00dfe Alpha'.",
+  "path": "charts.c.color"
+ },
+ "snake_case color values": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'completed', 'created'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'color' series label repeats 'documents': 'documents_completed', 'documents_created'.",
+  "path": "charts.c.color"
+ },
+ "title punctuation": {
+  "field": null,
+  "fields": {},
+  "fix": "'Documents: Created vs Completed' already says it, so drop it from the labels. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents': 'Documents created', 'Documents completed'.",
+  "path": "charts.c.y"
+ },
+ "wide measures crossed with color": null,
+ "wide measures sharing a word": {
+  "field": null,
+  "fields": {},
+  "fix": "'Document Volume' already says it, so drop it from the labels. Tighter labels: 'created', 'completed'. Alias the query column for a wide `y: [...]` chart (`SELECT ... AS created`), or shorten the `color:` column's own values for a long-form chart. Keep the repeat only when a label would be unclear without it.",
+  "message": "Chart 'c': every 'y' series label repeats 'Documents': 'Documents created', 'Documents completed'.",
+  "path": "charts.c.y"
+ }
+}

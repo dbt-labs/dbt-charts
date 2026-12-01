@@ -21,7 +21,7 @@ use crate::derived::Placed;
 use crate::families::{cartesian, line};
 use crate::layers::Layer;
 use crate::run::RunResult;
-use crate::temporal::{infer_vega_type, is_date_like_string, normalize_labeled_temporal, VegaType};
+use crate::temporal::{infer_vega_type, is_date_like_string, VegaType};
 use crate::x_errors::{self, XFacts};
 
 /// The family whose `layers:` are checked: the laws differ only in these.
@@ -66,6 +66,8 @@ pub fn is_resolve_error(error: &Diagnostic) -> bool {
         &codes::ERR_LAYER_AXIS_STYLE_WITHOUT_POSITION,
         &codes::ERR_AXIS_COLOR_AUTO_NO_INK,
         &codes::ERR_LAYERS_AMBIGUOUS_Y_DOMAIN,
+        &codes::ERR_FORMAT_SIGN_BEFORE_ANCHORED_PREFIX,
+        &codes::ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT,
     ]
     .iter()
     .any(|code| error.code == code.id)
@@ -88,7 +90,7 @@ pub fn is_render_error(error: &Diagnostic) -> bool {
 }
 
 /// What a column's first samples say it is (`_domain.py::_span_column_kind`), and whether it is text that reads as numbers,
-/// which production draws as a measure and the engine never reads as one.
+/// which production raises as no measure.
 pub fn span_kind(types: &column_types::ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<(&'static str, bool), Diagnostic> {
     Ok(match field_kind(types, rows, field)? {
         ColumnKind::Number { .. } | ColumnKind::Empty => ("numeric", false),
@@ -275,12 +277,13 @@ fn ambiguous_y_domain(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), D
     }
 }
 
-/// `cartesian_errors.rs::layers`: a layer colored by a column that holds no value splits into no series.
+/// `cartesian_errors.rs::layers`: a layer colored by a column that holds no value splits into no series. A layer with no rows
+/// draws nothing and is no error.
 fn color_all_null(id: &ChartId, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, public_id: &str) -> Result<(), Diagnostic> {
     for (index, layer) in layers.iter().enumerate() {
         let Some(color) = layer.base().color.as_ref().map(|color| color.as_str()) else { continue };
         let own = crate::layers::layer_dataset(id, *layer, base, run)?;
-        if own.rows.iter().all(|row| row.get(color).is_none_or(Value::is_null)) {
+        if !own.rows.is_empty() && own.rows.iter().all(|row| row.get(color).is_none_or(Value::is_null)) {
             return Err(diag::err_layer_color_all_null(public_id, index, color));
         }
     }
@@ -391,14 +394,14 @@ fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Datase
 
 fn own_x(id: &ChartId, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, placed: &Placed<'_>, facts: &XFacts<'_>) -> Result<(), Diagnostic> {
     let base_type = x_errors::base_x_type(facts, &base.schema, &base.rows)?;
-    let base_rows = normalize_labeled_temporal(&base.schema, &base.rows, facts.x).map_err(Diagnostic::refused)?;
+    let base_rows = facts.law.law_rows(&base.schema, &base.rows, facts.x).map_err(Diagnostic::refused)?;
     let mut base_values = base_rows.iter().filter_map(|row| row.get(facts.x)).filter(|value| !value.is_null()).peekable();
     // Only a date-like base takes a temporal layer.
     let base_date_shaped = base_values.peek().is_some() && base_values.all(|value| value.as_str().is_some_and(is_date_like_string));
     for layer in layers.iter().filter(|layer| layer.base().y.is_some()) {
         let Some(x_field) = layer.base().x.as_deref() else { continue };
         let own = crate::layers::layer_dataset(id, *layer, base, run)?;
-        let own_rows = if layer.base().query.is_none() { Cow::Borrowed(&own.rows[..]) } else { normalize_labeled_temporal(&own.schema, &own.rows, x_field).map_err(Diagnostic::refused)? };
+        let own_rows = if layer.base().query.is_none() { Cow::Borrowed(&own.rows[..]) } else { facts.law.law_rows(&own.schema, &own.rows, x_field).map_err(Diagnostic::refused)? };
         let layer_type = infer_vega_type(&own.schema, &own_rows, x_field).map_err(Diagnostic::refused)?;
         let error = if base_type == VegaType::Quantitative && own_rows.first().is_some_and(|row| row.contains_key(x_field)) && layer_type != VegaType::Quantitative {
             diag::err_layer_x_not_quantitative

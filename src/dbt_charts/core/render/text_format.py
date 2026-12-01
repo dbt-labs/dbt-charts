@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
-from dbt_charts.core.render.chart.table_static_pagination import StaticPagination
 from dbt_charts.core.render.chart_text import ChartText, TableColumnText
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.rows_cap import (
@@ -31,7 +30,7 @@ def board_text(
     document: str,
     *,
     include_data: bool,
-    static_paginations: Mapping[str, StaticPagination],
+    table_text_lines: Mapping[str, list[str]],
 ) -> str:
     """The engine's text document as compact markdown text for AI agents.
 
@@ -40,13 +39,12 @@ def board_text(
     charts is dumped once), capped the same way every other row-embedding
     format is (head + tail, never silent).
 
-    ``static_paginations`` is what the draw recorded per paginated table
-    (keyed by chart id); each such table gets a line stating its row and page
-    counts and how many pages a static export carries.
+    ``table_text_lines`` is what the draw recorded per chart id: finished lines
+    (a paginated table's row and page counts) placed verbatim under the chart.
     """
     d = json.loads(document)
     lines: list[str] = []
-    _render_board(d, lines, 1, static_paginations)
+    _render_board(d, lines, 1, table_text_lines)
     if include_data:
         data_lines = _render_include_data(d)
         if data_lines:
@@ -149,7 +147,7 @@ def _render_board(
     board: dict[str, Any],  # type-state: explicit_any — wire dict
     lines: list[str],
     depth: int,
-    static_paginations: Mapping[str, StaticPagination],
+    table_text_lines: Mapping[str, list[str]],
 ) -> bool:
     """Render a board dict to markdown lines at the given heading depth.
 
@@ -171,12 +169,10 @@ def _render_board(
         lines.extend(_text_excerpt(text))
     for item in items:
         if item["type"] == "chart":
-            _render_chart(item, lines, child_depth, static_paginations)
+            _render_chart(item, lines, child_depth, table_text_lines)
         elif item["type"] == "board":
             child_lines: list[str] = []
-            if _render_board(
-                item["board"], child_lines, child_depth, static_paginations
-            ):
+            if _render_board(item["board"], child_lines, child_depth, table_text_lines):
                 # A chart block opens with its own blank line.
                 if child_lines[0]:
                     lines.append("")
@@ -200,7 +196,7 @@ def _render_chart(
     item: dict[str, Any],  # type-state: explicit_any — wire dict
     lines: list[str],
     depth: int,
-    static_paginations: Mapping[str, StaticPagination],
+    table_text_lines: Mapping[str, list[str]],
 ) -> None:
     """Render a chart item to markdown lines."""
     # A chart whose query failed carries its error and no words.
@@ -275,9 +271,8 @@ def _render_chart(
         )
         if columns_line:
             lines.append(f"- {columns_line}")
-        pagination = static_paginations.get(item["id"])
-        if pagination is not None:
-            lines.append(f"- {_pagination_line(pagination)}")
+        if item["id"] in table_text_lines:
+            lines.extend(f"- {line}" for line in table_text_lines[item["id"]])
         if data:
             lines.extend(_table_row_preview(item, data))
 
@@ -350,19 +345,6 @@ def _table_columns_summary(
         more = len(parts) - MAX_TABLE_COLUMNS_SHOWN
         return f"columns: {', '.join(shown)}, +{more} more"
     return f"columns: {', '.join(parts)}"
-
-
-def _pagination_line(pagination: StaticPagination) -> str:
-    """State a paginated table's row and page counts and what a static file keeps."""
-    carried = (
-        f"the first {pagination.rendered_pages} pages"
-        if pagination.rendered_pages < pagination.total_pages
-        else f"all {pagination.total_pages} pages"
-    )
-    return (
-        f"{pagination.total_rows:,} rows, {pagination.page_rows} a page, "
-        f"{pagination.total_pages} pages; the static file carries {carried}"
-    )
 
 
 def _markdown_table(

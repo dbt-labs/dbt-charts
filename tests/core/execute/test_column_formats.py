@@ -13,12 +13,9 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import plan_for_board
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.compile.host_facts import parse_host_facts
 from dbt_charts.core.compile.models.board.normalized import Board
-from dbt_charts.core.compile.models.chart.normalized.table import TableChart
-from dbt_charts.core.execute.column_formats import (
-    known_format_names,
-    with_dbt_column_formats,
-)
+from dbt_charts.core.execute.column_formats import dbt_column_formats
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
@@ -287,27 +284,37 @@ def test_the_text_format_resolves_the_dbt_format_too(tmp_path: Path) -> None:
     assert "$" in result.output
 
 
+def _planned(tmp_path: Path, text: str) -> Any:
+    """The engine's compile and plan of *text*, planned as a render plans it."""
+    project = FilesystemProject(tmp_path)
+    return plan_for_board(
+        InMemoryBoard(text, path=None),
+        project,
+        None,
+        None,
+        utc_now(),
+        False,
+        False,
+        sources=env_sources(build_exec_env(project)),
+    )
+
+
 def test_a_derived_column_takes_the_casing_the_result_returns(
     tmp_path: Path,
 ) -> None:
-    result = compile_board(
+    _prepare(tmp_path, {"format": "currency"})
+    planned = _planned(
+        tmp_path,
         _BOARD.replace("sum(amount) as revenue", "sum(amount) as Revenue")
         % {"chart": _TABLE, "formats": ""},
-        project_sources=ProjectSourcesConfig(
-            sources={"s": {"type": "duckdb", "path": str(tmp_path / "x.duckdb")}}
-        ),
     )
-    assert result.board is not None, result.errors
-    executor = MagicMock()
-    executor.board = result.board
-    executor.base_column_formats.return_value = {"orders": {"amount": "currency"}}
-    executor.execute_query.return_value = [{"month": "2026-01-01", "revenue": 1}]
+    results = MagicMock()
+    results.base_column_formats.return_value = {"orders": {"amount": "currency"}}
+    results.execute_query.return_value = [{"month": "2026-01-01", "revenue": 1}]
 
-    widened = with_dbt_column_formats(result.board, executor, {})
+    gained = dbt_column_formats(planned.compiled, planned.plan, results, {})
 
-    chart = widened.layout.items[0].chart
-    assert isinstance(chart, TableChart)
-    assert chart.query is not None and chart.query.formats == {"revenue": "currency"}
+    assert gained == {"q": {"revenue": "currency"}}
 
 
 _ALIAS_STYLE = "style:\n  formats:\n    arr_money: '$,.1f'\n"
@@ -365,6 +372,67 @@ def test_a_name_only_a_nested_board_defines_fails_the_chart_in_every_placement(
     assert {e.code for e in result.chart_errors} == {"ERR-DBT-COLUMN-FORMAT-UNKNOWN"}
 
 
+def _imported(tmp_path: Path, meta: dict[str, object]) -> tuple[Board, ExecContext]:
+    """A root board whose one chart is imported from another file, which reads a dbt node."""
+    sources = _prepare(tmp_path, meta)
+    (tmp_path / "f.yml").write_text(_BOARD % {"chart": _TABLE, "formats": ""})
+    project = FilesystemProject(tmp_path)
+    root_text = (
+        "style:\n  formats:\n    currency: '$,.0f'\n"
+        "charts:\n  c: f.yml.charts.c\nrows:\n  - c\n"
+    )
+    root = compile_board(
+        root_text, base_dir=project.directory(), project_sources=sources
+    )
+    assert root.board is not None, root.errors
+    env = build_exec_env(project)
+    planned = plan_for_board(
+        InMemoryBoard(root_text, path=project.path("root.yml")),
+        project,
+        None,
+        None,
+        utc_now(),
+        False,
+        False,
+        all_queries=True,
+        sources=env_sources(env),
+    )
+    return root.board, make_context(planned, env)
+
+
+def test_an_imported_charts_dbt_column_prints_in_its_format(tmp_path: Path) -> None:
+    tree, ctx = _imported(tmp_path, {"format": "currency"})
+
+    result = render(tree, ctx, Ledger(), format="svg")
+
+    assert result.output is not None, result.chart_errors
+    assert "$" in result.output
+
+
+def test_an_imported_charts_dbt_column_prints_in_its_format_on_the_legacy_draw(
+    tmp_path: Path,
+) -> None:
+    tree, ctx = _imported(tmp_path, {"format": "currency"})
+    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
+    try:
+        result = render(tree, ctx, Ledger(), format="svg")
+    finally:
+        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+
+    assert result.output is not None, result.chart_errors
+    assert "$" in result.output
+
+
+def test_an_imported_charts_unknown_meta_format_fails_that_chart(
+    tmp_path: Path,
+) -> None:
+    tree, ctx = _imported(tmp_path, {"format": "arr_money"})
+
+    result = render(tree, ctx, Ledger(), format="svg")
+
+    assert {e.code for e in result.chart_errors} == {"ERR-DBT-COLUMN-FORMAT-UNKNOWN"}
+
+
 _GRAIN_BOARD = """
 title: T
 {style}
@@ -381,16 +449,17 @@ rows:
 """
 
 
-def test_the_engine_kind_names_are_known_and_a_grain_name_only_once_redefined() -> None:
-    plain = compile_board(_GRAIN_BOARD.format(style="")).board
-    assert plain is not None
-    names = known_format_names(plain.chart_style_context)
-    assert {"id", "duration", "bytes", "latitude", "longitude", "rating"} <= names
-    assert "date_month" not in names
+def test_the_engine_kind_names_are_known_and_a_grain_name_only_once_redefined(
+    tmp_path: Path,
+) -> None:
+    def names(style: str) -> set[str]:
+        compiled = _planned(tmp_path, _GRAIN_BOARD.format(style=style)).compiled
+        return set(parse_host_facts(compiled.host_facts_json())["format_names"])
 
-    redefined = compile_board(
-        _GRAIN_BOARD.format(style='style:\n  formats:\n    date_month: "%b %Y"')
-    ).board
-    assert redefined is not None
-    assert "date_month" in known_format_names(redefined.chart_style_context)
-    assert "date_week" not in known_format_names(redefined.chart_style_context)
+    plain = names("")
+    assert {"id", "duration", "bytes", "latitude", "longitude", "rating"} <= plain
+    assert "date_month" not in plain
+
+    redefined = names('style:\n  formats:\n    date_month: "%b %Y"')
+    assert "date_month" in redefined
+    assert "date_week" not in redefined

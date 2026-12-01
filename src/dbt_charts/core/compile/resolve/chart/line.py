@@ -311,7 +311,7 @@ def _resolve_line(
             rendered_at,
         )
     )
-    direct_overlay_x, unseen_overlay_x = (
+    direct_overlay_x = (
         resolve_direct_overlay_x(
             chart_local_style_context.key.direct.overlay_x,
             annotation_facts,
@@ -321,7 +321,7 @@ def _resolve_line(
         if rendered_at is not None
         and annotation_facts is not None
         and chart_local_style_context.key.direct.overlay_x
-        else ((), ())
+        else ()
     )
     endpoint_label_has_layers = layered_endpoint_rail_fires(
         layered_endpoint_rail_shape(normalized.x, normalized.y),
@@ -397,7 +397,6 @@ def _resolve_line(
         visible=naming.rail and placement != "overlay",
         overlay=placement == "overlay",
         overlay_x=direct_overlay_x,
-        unseen_overlay_x=unseen_overlay_x,
         label_offset=direct.offset,
     )
     overlay_chart = (

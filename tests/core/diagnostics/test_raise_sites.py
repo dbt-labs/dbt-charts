@@ -218,7 +218,7 @@ class TestRenderMapLookupKeyMismatchCarriesCode:
 
 class TestRenderPublicEntryPointPreservesPerSiteCodes:
     """The broad except in renderer.render() must let DbtChartsError through
-    unwrapped, so per-site ERR-* codes raised inside render_board_svg
+    unwrapped, so per-site ERR-* codes raised inside the board draw
     reach the caller — not re-stamped to ERR_INTERNAL.
 
     Chart-level ChartDataErrors (KPI multirow, column missing) get caught at
@@ -257,7 +257,7 @@ text: "static"
         # core/__init__.py that breaks dotted-path patch().
         from dbt_charts.core.render import renderer as renderer_module
 
-        with patch.object(renderer_module, "render_board_svg", side_effect=injected):
+        with patch.object(renderer_module, "engine_board_svg", side_effect=injected):
             render_result = render(
                 result.board, executor.ctx, executor.ledger, format="svg"
             )
@@ -302,7 +302,7 @@ rows:
 
         with patch.object(
             renderer_module,
-            "render_board_svg",
+            "engine_board_svg",
             side_effect=RuntimeError("simulated bug"),
         ):
             render_result = render(

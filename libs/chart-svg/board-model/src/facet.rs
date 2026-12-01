@@ -517,7 +517,11 @@ fn is_normal_stack(stack: &str) -> bool {
                 i += 1;
                 let start = i;
                 while let Some(c) = at(i).filter(|c| *c != b'\'') {
-                    if matches!(c, b',' | b';' | b'{' | b'}' | b'<' | b'>' | b'"' | b'\\' | b'*') || c.is_ascii_control() {
+                    if matches!(
+                        c,
+                        b',' | b';' | b'{' | b'}' | b'<' | b'>' | b'"' | b'\\' | b'*'
+                    ) || c.is_ascii_control()
+                    {
                         return false;
                     }
                     i += 1;
@@ -682,7 +686,11 @@ mod font_family_tests {
             "_a, _b",
             "'a b'",
         ] {
-            let full = if stack == "auto" { Err(String::new()) } else { normalize_stack(stack) };
+            let full = if stack == "auto" {
+                Err(String::new())
+            } else {
+                normalize_stack(stack)
+            };
             assert_eq!(font_family(stack), full, "{stack:?}");
         }
     }

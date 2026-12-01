@@ -61,8 +61,9 @@ fn only_readers_of_text_no_axis_holds_call_the_parser() {
         ("custom/d3_time.rs", "instant"),
     ];
     const DOMAIN_READS: [&str; 2] = ["Dates::read", "TimeAxis::over"];
-    const DOMAIN_READERS: [(&str, &str); 14] = [
+    const DOMAIN_READERS: [(&str, &str); 15] = [
         ("bind/families/bar.rs", "date_labeled"),
+        ("bind/families/bar.rs", "date_ranks"),
         ("bind/families/bar.rs", "horizontal_heads"),
         ("bind/temporal.rs", "rekey_rows"),
         ("bind/plot/missing_periods.rs", "series_skips"),

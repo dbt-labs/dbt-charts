@@ -1,3 +1,0 @@
-kind: Fixes
-body: "A layer on its own axis is cut at the plot edge where it passes its domain unless it sets `clip: false`, and a horizontal bar's error card keeps its two warnings."
-time: 2026-11-29T11:02:51.292329841Z

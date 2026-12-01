@@ -15,7 +15,7 @@ use board_model::style::font::NamedFont;
 use board_model::style::marks::PointMarkStyleConditional;
 use board_model::style::marks::FontStyleConditional;
 use column_types::Dataset;
-use diagnostic::{diag, Diagnostic};
+use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
@@ -136,34 +136,41 @@ pub fn expand<R: Rule>(family: &'static str, chart: &str, rules: &IndexMap<Strin
 }
 
 /// `resolve_mark_conditional`: the rules after every check production's resolve raises, in its order: the named fonts
-/// (`expand_named_fonts`, which runs first), a rule column the query lacks, a leaf in `unsupported` (one the family
-/// accepts in the rule type and never draws per row) and two columns patching one property, then each rule's aggregate
+/// (`expand_named_fonts`, which runs first), a rule column the query lacks and two columns patching one property, then each rule's aggregate
 /// operands over the column's cells. `measures` is a multi-y `y` list: two of its measures may patch the same mark
 /// leaf, each on its own marks. The errors are production's `ValueError` text. A family that raises its own error
 /// between the checks and the aggregates calls the three stages itself.
-pub fn resolve<R: Rule>(family: &'static str, chart: &str, rules: &IndexMap<String, Vec<R>>, dataset: &Dataset, fonts: &IndexMap<String, NamedFont>, measures: &[String], unsupported: &[&str]) -> Result<MarkRules<R>, Diagnostic> {
+pub fn resolve<R: Rule>(
+    family: &'static str,
+    chart: &str,
+    rules: &IndexMap<String, Vec<R>>,
+    dataset: &Dataset,
+    fonts: &IndexMap<String, NamedFont>,
+    measures: &[String],
+) -> Result<MarkRules<R>, Diagnostic> {
     let expanded = expand(family, chart, rules, fonts)?;
-    expanded.check(&dataset.rows, measures, unsupported)?;
+    expanded.check(&dataset.rows, measures)?;
     expanded.resolve(dataset, measures)
 }
 
 impl<R: Rule> Expanded<R> {
     /// The checks of `resolve_mark_conditional` that read the rows' keys and the rules' leaves, column by column. No row means
     /// no column is missing.
-    pub fn check(&self, rows: &[Map<String, Value>], measures: &[String], unsupported: &[&str]) -> Result<(), Diagnostic> {
+    pub fn check(
+        &self,
+        rows: &[Map<String, Value>],
+        measures: &[String],
+    ) -> Result<(), Diagnostic> {
         let mut owner: HashMap<&str, &str> = HashMap::new();
         for (column, entries) in &self.by_column {
             if let Some(first) = rows.first().filter(|first| !first.contains_key(column.as_str())) {
                 return Err(crate::conditional::missing_column(column, first));
             }
             for leaf in entries.iter().flat_map(Entry::leaves) {
-                if unsupported.iter().any(|prefix| leaf.starts_with(prefix)) {
-                    return Err(diag::err_internal(format!("ValueError: style.conditional.{column} sets {leaf}, which this chart does not draw per row")));
-                }
                 let first = *owner.entry(leaf).or_insert(column.as_str());
                 let shared = !leaf.starts_with("axis_x.") && measures.iter().any(|m| m == first) && measures.iter().any(|m| m == column);
                 if first != column && !shared {
-                    return Err(diag::err_internal(format!("ValueError: style.conditional columns '{first}' and '{column}' both patch {leaf}; rules on two columns may not set the same property")));
+                    return Err(Diagnostic::raised_by_resolve(format!("ValueError: style.conditional columns '{first}' and '{column}' both patch {leaf}; rules on two columns may not set the same property")));
                 }
             }
         }

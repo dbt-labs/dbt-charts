@@ -278,7 +278,7 @@ def test_freezing_more_columns_than_drawn_is_an_error() -> None:
 
 
 @pytest.mark.parametrize("fmt", ["png", "pdf"])
-def test_an_image_or_pdf_export_fits_the_table_instead_of_scrolling(
+def test_an_image_or_pdf_export_keeps_the_authored_scroll_layout(
     fmt: str,
     monkeypatch: pytest.MonkeyPatch,
     local_project: Callable[..., FilesystemProject],
@@ -294,7 +294,6 @@ def test_an_image_or_pdf_export_fits_the_table_instead_of_scrolling(
         return b"bytes"
 
     monkeypatch.setattr(renderer_module, f"to_{fmt}", capture)
-    # A frozen column is part of scrolling; the export drops it with the scroll.
     result = compile_board(_board("      column_layout: {freeze: 1}\n"))
     assert result.board is not None
     env = build_exec_env(local_project(Path.cwd()))
@@ -302,67 +301,16 @@ def test_an_image_or_pdf_export_fits_the_table_instead_of_scrolling(
     rendered = renderer_module.render(result.board, ctx, Ledger(), format=fmt)
     assert not rendered.chart_errors
     (svg,) = converted
-    assert "data-dbt-table-scroll" not in svg
-    # The same board on screen still scrolls.
+    assert "data-dbt-table-scroll" in svg
     screen = renderer_module.render(result.board, ctx, Ledger(), format="svg").output
-    assert "data-dbt-table-scroll" in screen
+    assert isinstance(screen, str)
+    assert _table_geometry(svg) == _table_geometry(screen)
 
 
-def _chart_height(svg: str) -> float:
-    match = re.search(r'data-chart-id="t"[^>]*data-chart-height="([^"]+)"', svg)
-    assert match, "expected chart t"
-    return float(match.group(1))
-
-
-def test_an_export_sizes_the_slot_for_the_fitted_table(
-    monkeypatch: pytest.MonkeyPatch,
-    local_project: Callable[..., FilesystemProject],
-) -> None:
-    """A squeezed table's text wraps taller than the scrolling one: the export's
-    slot is the one an authored `fit` gets, so no row pages out under the footer."""
-    from dbt_charts.core.execute.lookup import Ledger
-    from dbt_charts.core.execute.plan import make_context, utc_now
-    from dbt_charts.core.render import renderer as renderer_module
-
-    converted: list[str] = []
-
-    def capture(svg: str, *_args: object) -> bytes:
-        converted.append(svg)
-        return b"bytes"
-
-    monkeypatch.setattr(renderer_module, "to_png", capture)
-    keys = [f"c{i}" for i in range(20)]
-    rows = "\n".join(
-        "      - {" + ", ".join(f"{k}: value {r}-{k}" for k in keys) + "}"
-        for r in range(3)
+def _table_geometry(svg: str) -> list[str]:
+    """The table's scroll panes, frozen split and slot size: what a second
+    table layout would change."""
+    return re.findall(
+        r'<[^>]*(?:data-dbt-table-scroll|data-dbt-scroll|data-chart-height)="[^"]*"[^>]*>',
+        svg,
     )
-    pins = "      columns:\n" + "".join(
-        f"        {k}:\n          width: 300\n" for k in keys[:2]
-    )
-
-    def board(style: str) -> str:
-        return (
-            "queries:\n  q:\n    type: values\n    rows:\n" + rows + "\n"
-            "charts:\n  t:\n    query: q\n    type: table\n    style:\n"
-            + style
-            + pins
-            + "rows:\n  - t\n"
-        )
-
-    env = build_exec_env(local_project(Path.cwd()))
-
-    def render(yaml_text: str, fmt: str) -> RenderResult:
-        compiled = compile_board(yaml_text)
-        assert compiled.board is not None
-        ctx = make_context(
-            plan_of(compiled.board, env, utc_now(), all_queries=True),
-            env,
-        )
-        return renderer_module.render(compiled.board, ctx, Ledger(), format=fmt)
-
-    exported = render(board(""), "png")
-    (svg,) = converted
-    fitted = render(board("      column_layout:\n        overflow: fit\n"), "svg")
-    assert isinstance(fitted.output, str)
-    assert _chart_height(svg) == _chart_height(fitted.output)
-    assert "WARN-TABLE-PAGE-SQUEEZED" not in _codes(exported)

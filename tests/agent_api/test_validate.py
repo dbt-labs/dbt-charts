@@ -1762,3 +1762,66 @@ rows:
 
         assert result.success is False
         assert "'type: text' takes a text 'format'" in str(result.errors)
+
+
+class TestValidateChecksTheNavOrderServeWouldRefuse:
+    """`server.nav_order` naming a board the project does not hold fails validate, as it fails `dct serve`."""
+
+    @staticmethod
+    def _project(tmp_path: Path) -> None:
+        (tmp_path / "charts").mkdir()
+        (tmp_path / "charts" / "alpha.yml").write_text("title: Alpha\n")
+        (tmp_path / "dbt_charts.yml").write_text(
+            "server:\n  nav_order:\n    .: [alpha, gone]\n"
+        )
+
+    def test_project_wide_validate_reports_it_at_its_line(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        self._project(tmp_path)
+        results = validate_paths(None, project=local_project(tmp_path))
+
+        failed = [r for r in results if not r.success]
+        assert [r.path for r in failed] == ["dbt_charts.yml"]
+        assert [e.code for e in failed[0].errors] == ["ERR-NAV-ORDER-INVALID"]
+        assert "gone" in failed[0].errors[0].message
+
+    def test_validating_the_config_file_reports_it_too(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate
+
+        self._project(tmp_path)
+        result = validate(Path("dbt_charts.yml"), project=local_project(tmp_path))
+
+        assert result.success is False
+        assert [e.code for e in result.errors] == ["ERR-NAV-ORDER-INVALID"]
+
+    def test_a_server_section_that_is_not_a_mapping_is_a_diagnostic_not_a_traceback(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        self._project(tmp_path)
+        (tmp_path / "dbt_charts.yml").write_text("server: 5\n")
+        results = validate_paths(None, project=local_project(tmp_path))
+
+        failed = [r for r in results if not r.success]
+        assert [r.path for r in failed] == ["dbt_charts.yml"]
+        assert failed[0].errors
+
+    def test_a_valid_nav_order_adds_no_result(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        self._project(tmp_path)
+        (tmp_path / "dbt_charts.yml").write_text(
+            "server:\n  nav_order:\n    .: [alpha]\n"
+        )
+        results = validate_paths(None, project=local_project(tmp_path))
+
+        assert [r.path for r in results] == ["charts/alpha.yml"]
+        assert all(r.success for r in results)

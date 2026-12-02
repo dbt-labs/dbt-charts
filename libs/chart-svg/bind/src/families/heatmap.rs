@@ -2,7 +2,7 @@
 //! (`chart-renderer/src/families/heatmap/bind.rs::bind`): both axes are bands in first-appearance order, and a
 //! cell's hover is its two headers over `color title: value` (`heatmap_aria_label`). A numeric color paints a
 //! gradient: a row whose color is no finite number leaves the grid (`drop_invalid_color_rows`: Vega-Lite filters
-//! it before any scale reads it), and the color scale and its legend ladder come from `color_scale::heatmap_ladder`.
+//! it before any scale reads it; a null one stays when the scale authors a `null_color`, and is painted in it), and the color scale and its legend ladder come from `color_scale::heatmap_ladder`.
 //! A text color is a category (`color_categories`): Vega's ascending domain (`rows::category_domain`), each entry
 //! the fill [`series_colors`] gives it, a board category-color scale's slot where the board seats the field.
 //! A cell's link is the chart's `link` (or the host's automatic one) with `{{ x }}`, `{{ y }}` and `{{ color }}` read
@@ -91,9 +91,10 @@ fn fold_wide(chart: &str, source: &Dataset, measures: &[String], field_labels: &
     Ok(folded)
 }
 
-/// `drop_invalid_color_rows`: whether the row's color is a finite number, a row Vega-Lite keeps.
-pub fn has_finite_color(row: &Map<String, Value>, field: &str) -> bool {
-    row_num(row, field).is_some_and(f64::is_finite)
+/// `drop_invalid_color_rows`: whether a gradient row stays on the grid. Its color is a finite number, a row Vega-Lite keeps, or
+/// a null the scale paints (`null_painted`: the author gave it a `null_color`).
+pub fn keeps_gradient_row(row: &Map<String, Value>, field: &str, null_painted: bool) -> bool {
+    row_num(row, field).is_some_and(f64::is_finite) || (null_painted && row.get(field).is_none_or(Value::is_null))
 }
 
 impl Rule for HeatmapChartStyleConditional {
@@ -264,8 +265,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         _ => None,
     };
     let mut p = match &measures {
-        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, measures, placed)?,
-        None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, false, Gated::No, placed)?,
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, true, Gated::No, measures, placed)?,
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, true, Gated::No, placed)?,
     };
     let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) };
     let (tints, strip_key, label_divides) = (chart.style.tints == Some(true), chart.style.strip_key == Some(true), chart.style.label_divides == Some(true));
@@ -455,14 +456,18 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         }
     }
     let panel_of: Vec<PanelId> = source_of.iter().map(|&row| query_panel[row]).collect();
-    // Every row paints a category; a numeric color keeps the rows whose number is finite.
+    // The scale's `null_color`: a gradient cell with no value is drawn in it, and with none authored leaves the grid.
+    let null_fill: Option<String> = (vega_type == VegaType::Quantitative)
+        .then(|| chart.style.cartesian.painted.color.base.gradient.as_ref().and_then(|config| config.rest.null_color.as_ref()).map(|color| color.as_str().to_string()))
+        .flatten();
+    // Every row paints a category; a numeric color keeps the rows whose number is finite, and the null ones when the scale paints them.
     let kept: Vec<(usize, &Map<String, Value>)> = source
         .iter()
         .enumerate()
         .filter(|(_, row)| match vega_type {
             VegaType::Nominal | VegaType::Ordinal => true,
             VegaType::Temporal => row.get(color_field).and_then(date_cell_day).is_some(),
-            VegaType::Quantitative => has_finite_color(row, color_field),
+            VegaType::Quantitative => keeps_gradient_row(row, color_field, null_fill.is_some()),
         })
         .collect();
     let rows: Vec<&Map<String, Value>> = kept.iter().map(|&(_, row)| row).collect();
@@ -657,6 +662,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         .map(|&(at, row)| {
             let (x_band, y_band) = (row_str(row, p.x_field), row_str(row, p.y_field));
             let (fill, value, shown) = match &coloring {
+                // A kept row with no number is a null the scale paints (`null_fill`), which Vega prints as the text `null`.
+                HeatColoring::Gradient { .. } if row_num(row, color_field).is_none() => (null_fill.clone(), "null".to_string(), None),
                 HeatColoring::Gradient { min, max, colors, .. } => {
                     let value = row_num(row, color_field).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color number"))?;
                     let shown = label_format.as_ref().map(|format| format.paint_house(&locale, value).map(LabelText::Text)).transpose()?;
@@ -767,6 +774,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         wrap_entries,
         diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id)
             .into_iter()
+            .chain(crate::restated::hidden_titles(&p, "heatmap", false))
             .chain(unresolved)
             .chain(crate::checks::too_many_color_categories(
                 placed.public_id,

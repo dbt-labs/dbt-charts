@@ -1,0 +1,292 @@
+# Theme: inkwell
+# One ink on one canvas: text, chrome and pattern fills are the `ink` role, so
+# a board that sets `style.roles.ink` recolors them. The series color lists name
+# no role and hold the ink itself. Series are told apart by fill pattern and
+# line style, not hue. No scale at rest: values sit on the marks. Hidden from
+# every theme list; a board reaches it with `extends: inkwell`.
+
+extends: _base
+notes: one ink on cream, series told apart by pattern and line style, values on the marks
+style:
+  roles:
+    ink: "#2A2A2A"
+    muted: ink
+    accent: ink
+  background: "#FEFCF9"
+  palettes:
+    sequence: dbt-seq-gray
+    fill_category: pattern-one-ink
+    line_category: line-one-ink
+
+  font:
+    color: &ink ink
+  fonts:
+    caption:
+      color: *ink
+    label:
+      weight: 500
+  border:
+    color: *ink
+  frame:
+    card_gap: 48
+  footer:
+    divider:
+      color: *ink
+  text:
+    code:
+      font:
+        color: *ink
+      background: theme.background
+      border:
+        color: *ink
+    blockquote:
+      font:
+        color: *ink
+      border:
+        color: *ink
+    divider:
+      color: *ink
+    column:
+      divider:
+        color: *ink
+  layout:
+    tabs:
+      border:
+        color: *ink
+  comments:
+    highlight: ink.pale
+    highlight_new: ink.light
+  placeholder:
+    overlay:
+      font:
+        color: *ink
+
+  title:
+    subtitle:
+      font:
+        color: *ink
+
+  annotations:
+    rule:
+      marks:
+        rule:
+          stroke:
+            color: *ink
+
+  charts:
+    title:
+      font:
+        size: 14
+        weight: 600
+    color:
+      categorical:
+        palette: &series_ink ["#2A2A2A"]
+        single_series_palette: *series_ink
+    axis:
+      line:
+        color: *ink
+      ticks:
+        color: *ink
+        visible: false
+      grid:
+        visible: false
+        color: *ink
+        threshold:
+          color: *ink
+      labels:
+        font:
+          color: *ink
+      title:
+        font:
+          color: *ink
+          weight: 400
+
+    key:
+      direct:
+        font:
+          color: *ink
+          size: 11
+          weight: 500
+          compact_size: 11
+          compact_weight: 500
+      legend:
+        border:
+          color: *ink
+        label:
+          font:
+            color: *ink
+        title:
+          font:
+            color: *ink
+
+    table:
+      header:
+        divider:
+          color: *ink
+        font:
+          color: *ink
+      row:
+        divider:
+          color: *ink
+        roles:
+          summary:
+            divider:
+              color: *ink
+          total:
+            divider:
+              color: *ink
+
+    marks:
+      text:
+        font:
+          color: *ink
+      rule:
+        stroke:
+          color: *ink
+      bar:
+        border:
+          radius: 0
+          width: 1
+        labels:
+          visible: true
+          stacked: false
+          font:
+            weight: 500
+        total_label:
+          visible: true
+          font:
+            weight: 500
+      line:
+        labels:
+          visible: [first, last]
+          font:
+            color: *ink
+            weight: 500
+      point:
+        labels:
+          font:
+            color: *ink
+      geoshape:
+        fill: theme.background
+
+    tooltip:
+      background: theme.background
+      label:
+        font:
+          color: *ink
+      value:
+        font:
+          color: *ink
+      border:
+        color: *ink
+
+    hover_emphasis:
+      drop_line_color: *ink
+
+    support_table:
+      neutral_color: *ink
+      ribbon_color: *ink
+      divider:
+        color: *ink
+      row:
+        divider:
+          color: *ink
+      label:
+        font:
+          color: *ink
+
+    bar:
+      max_thickness:
+        horizontal: 64
+        vertical: 33.33%
+      labels_above:
+        max_share: 0.45
+      pattern:
+        color: *ink
+      axis_quantitative:
+        labels:
+          visible: false
+    line:
+      axis_quantitative:
+        labels:
+          visible: false
+    area:
+      pattern:
+        color: *ink
+      axis_quantitative:
+        labels:
+          visible: false
+    pie:
+      pattern:
+        color: *ink
+      total:
+        value:
+          font:
+            color: *ink
+        label:
+          font:
+            color: *ink
+
+    scatter:
+      frame: range
+      axis:
+        line:
+          visible: true
+        ticks:
+          visible: true
+          width: 1
+      axis_x:
+        ticks:
+          visible: true
+      axis_y:
+        position: left
+        scale:
+          headroom: 0
+      key:
+        legend:
+          position:
+            edge: top
+      series_symbols: [hollow_circle, plus, open_triangle, cross, diamond, tripod, square, asterisk]
+      marks:
+        point:
+          halo: 1
+    heatmap:
+      color:
+        gradient:
+          palette: sequence
+      pattern:
+        color: *ink
+      tints: true
+      label_divides: true
+      strip_key: true
+    geoshape:
+      color:
+        gradient:
+          palette: sequence
+      tints: &tints
+        color: *ink
+        ground: background
+        inverse: false
+        steps: 5
+      no_data_dash: [2, 2]
+      strip_key: true
+    point_map:
+      tints: *tints
+      named: 3
+      size_key: baseline
+      marks:
+        point:
+          halo: 1
+
+  variables:
+    font:
+      color: *ink
+    placeholder:
+      font:
+        color: *ink
+    border:
+      color: *ink
+    input:
+      focus_color: *ink
+      selected_background: *ink
+      selected_color: theme.background

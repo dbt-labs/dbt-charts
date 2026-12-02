@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`dct validate --strict` no longer reports a `style.formats` name as unused when the board picks formats by name with `format(row.name)`.'
+time: 2026-12-01T01:12:44.342447668Z
+custom:
+    DbtChartsIssue: "167"

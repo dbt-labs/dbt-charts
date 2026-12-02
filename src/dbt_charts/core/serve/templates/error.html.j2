@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ favicon_href }}">
     <title>
       {%- if result.board_error -%}
         [{{ result.board_error.code }}] {{ result.board_error.message | truncate(60) }}

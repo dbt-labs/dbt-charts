@@ -430,6 +430,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         labels: parts.labels.clone(),
         label_inks: label_inks.to_vec(),
         names: None,
+        rows_down: false,
         title: parts.title.clone(),
         placement,
         caption: axis_description(channel, parts.title_text.as_deref().map(crate::chrome::axis_caption::caption_title).as_deref(), "discrete", &discrete_description(text.len(), text)),

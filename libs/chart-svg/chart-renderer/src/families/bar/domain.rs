@@ -1150,23 +1150,6 @@ pub(super) fn warn_floor_above_own_cap(r: &BarResolved, n_categories: usize, min
     }
 }
 
-/// The plot extent along the category axis at which a bar is exactly `cap` thick, or `extent`
-/// when it is already no thicker (`style.charts.bar.max_thickness`). A band bar's thickness is `extent`
-/// times a constant, so one proportion reaches the cap; the width law of a bar on a date axis has a
-/// ceiling or an offset, so the proportion is repeated until it settles. A thickness that does not
-/// follow the extent (an authored size, a ceiling or floor) never reaches the cap by shrinking, so
-/// the plot keeps its extent. `thickness_at` reads it through the code the draw path uses. The only
-/// place the cap shrinks a plot; the card's height floor (`horizontal_min_height`) is a floor the cap
-/// never lowers.
-pub(super) fn capped_category_extent(extent: f64, thickness_at: impl Fn(f64) -> f64, cap: f64) -> f64 {
-    if thickness_at(extent) <= cap {
-        return extent;
-    }
-    let capped = (0..4).fold(extent, |capped, _| (capped * cap / thickness_at(capped)).min(extent));
-    // Half a pixel is the settling the repeated proportion leaves on a width law with an offset.
-    if thickness_at(capped) <= cap + 0.5 { capped } else { extent }
-}
-
 /// A bar segment's place on the measure axis, shared by its drawn bar and its
 /// value label.
 #[derive(Clone, Copy)]

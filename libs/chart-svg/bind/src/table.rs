@@ -231,6 +231,14 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         authored.get(name).map_or(materialized(key) && ((style.hide_underscore_columns && key.starts_with('_')) || inputs.contains(key)), |c| c.visible == Some(false))
     };
     let shown: Vec<&str> = first.map_or_else(Vec::new, |first| first.keys().map(String::as_str).filter(|name| !is_hidden(name) && Some(*name) != row_role).collect());
+    // The chart's own `style.columns` styles the columns it names and never moves them: a table draws them in the query's order.
+    let column_order = if source.authored.is_none() && chart.is_some() && pivot.is_none() && !transposed {
+        let styled: Vec<String> = style.columns.keys().filter(|name| shown.contains(&name.as_str())).cloned().collect();
+        let in_drawn_order: Vec<&str> = shown.iter().copied().filter(|name| style.columns.contains_key(*name)).collect();
+        (styled != in_drawn_order).then(|| (styled, shown.iter().map(|name| name.to_string()).collect()))
+    } else {
+        None
+    };
     // A row rule production rejects is its `ValueError`, reported on this chart, rows or none.
     match table_conditional::check(&raw_style.row.conditional, first, &shown, transposed) {
         Err(error) if error.code == codes::ERR_INTERNAL.id => return Ok(Err(raised(id, error))),
@@ -259,7 +267,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             if style.row_numbers.visible && !pivoted {
                 return Err(Diagnostic::refused("table: no visible columns"));
             }
-            return Ok(Ok(Family::Table(Table { columns: Vec::new(), empty: Some(Empty { filters: run.empty_filters_line(placed.public_id) }), header_spans: Vec::new(), links: None, page: 1, page_runtime: run.env.page_runtime, row_roles: Vec::new(), pins: Default::default(), truncation: None })));
+            return Ok(Ok(Family::Table(Table { columns: Vec::new(), empty: Some(Empty { filters: run.empty_filters_line(placed.public_id) }), header_spans: Vec::new(), links: None, page: 1, page_runtime: run.env.page_runtime, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None })));
         }
         None => &no_columns,
     };
@@ -715,7 +723,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let table = Table { columns, empty: no_rows.then(|| Empty {
             filters: run.empty_filters_line(placed.public_id),
         }), header_spans, links, page, page_runtime: run.env.page_runtime, row_roles: roles,
-        pins, truncation: dataset.truncation };
+        pins, truncation: dataset.truncation, column_order };
     // A check only the draw raises (`slot::table_hug`) leaves the table bound: production hugs its slot before the card.
     Ok(match deferred {
         Some(failure) => Err(Failure { table: Some(Box::new(table)), ..failure }),

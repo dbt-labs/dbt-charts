@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'dct accepts cloud: read_only in dbt_charts.yml, which makes dbt Charts Platform read the project and never write to its repository.'
+time: 2026-11-25T13:44:34.174514-06:00

@@ -1021,7 +1021,8 @@ def record_engine_warnings(
                 RelayedWarning(
                     code=warning["code"],
                     chart=chart_id,
-                    params=warning["params"],
+                    # The sinks file a warning under the public id, so its message names the chart by that.
+                    params={**warning["params"], "chart_id": chart_id},
                     path=anchor_text(warning.get("path")),
                     field=warning.get("field"),
                 )

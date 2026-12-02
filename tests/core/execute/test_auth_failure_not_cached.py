@@ -1,4 +1,5 @@
-"""A failure fixed outside the board is never cached: fixing it must take effect."""
+"""Only a failure that is the warehouse's verdict on the statement is cached; any other
+failure is fixed outside the board, so fixing it must take effect on the next render."""
 
 from __future__ import annotations
 
@@ -9,13 +10,17 @@ from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.models.source import DuckDBSourceConfig
 from dbt_charts.core.diagnostics.codes_execute import (
+    ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
     ERR_BINDER_UNKNOWN_COLUMN,
     ERR_BINDER_UNKNOWN_RELATION,
+    ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_AUTH,
+    ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
     ERR_WAREHOUSE_CONNECTION,
     ERR_WAREHOUSE_PERMISSION,
     ERR_WAREHOUSE_RUNTIME,
 )
+from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
@@ -91,6 +96,28 @@ def _failure(text: str, dialect: str) -> QueryResult:
             ),
             ERR_BINDER_UNKNOWN_COLUMN,
         ),
+        (
+            QueryResult(
+                data=[],
+                error=QueryError.from_code(
+                    ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
+                    field="attach",
+                    reason="unable to open database file",
+                ),
+            ),
+            ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
+        ),
+        (
+            QueryResult(
+                data=[],
+                error=QueryError("bytes cap", code=ERR_WAREHOUSE_BYTES_CAP_EXCEEDED),
+            ),
+            ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
+        ),
+        (
+            QueryResult(data=[], error=QueryError("a failure with no code")),
+            ERR_INTERNAL,
+        ),
     ],
 )
 def test_failure_fixed_outside_the_board_does_not_replay_once_fixed(
@@ -109,21 +136,37 @@ def test_failure_fixed_outside_the_board_does_not_replay_once_fixed(
     assert backend.execute.call_count == 2
 
 
-def test_ordinary_query_failure_is_still_cached() -> None:
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (
+            _failure("Resources exceeded during query execution", "bigquery"),
+            ERR_WAREHOUSE_RUNTIME,
+        ),
+        (
+            QueryResult(
+                data=[],
+                error=QueryError("too slow", code=ERR_QUERY_DURATION_EXCEEDED),
+            ),
+            ERR_QUERY_DURATION_EXCEEDED,
+        ),
+    ],
+)
+def test_the_warehouses_verdict_on_the_statement_is_cached(
+    failure: QueryResult, code: ErrorCode
+) -> None:
     cache = TrivialDuckDBCache()
     backend = _scripted(
-        _failure("Resources exceeded during query execution", "bigquery"),
-        QueryResult(data=[{"v": 1}], schema=literal_schema([{"v": 1}])),
+        failure, QueryResult(data=[{"v": 1}], schema=literal_schema([{"v": 1}]))
     )
 
-    with pytest.raises(QueryError) as raised:
+    with pytest.raises(QueryError):
         _executor(backend, cache).execute_query("q")
-    assert raised.value.code is ERR_WAREHOUSE_RUNTIME
 
-    with pytest.raises(QueryError, match="Resources exceeded") as replayed:
+    with pytest.raises(QueryError) as replayed:
         _executor(backend, cache).execute_query("q")
     assert isinstance(replayed.value.__cause__, CachedQueryFailure)
-    assert replayed.value.code is ERR_WAREHOUSE_RUNTIME
+    assert replayed.value.code is code
     assert backend.execute.call_count == 1
 
 

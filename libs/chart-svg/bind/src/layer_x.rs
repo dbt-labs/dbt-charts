@@ -132,6 +132,9 @@ pub struct Slots {
     unplaced: HashSet<String>,
 }
 
+/// How a numeric x's hover header is formatted, voted by the scale's numbers: `None` leaves the cell as it was written.
+pub type HeaderFormat<'a> = &'a dyn Fn(&[f64]) -> Result<Option<crate::formats::ResolvedFormat>, Diagnostic>;
+
 impl Slots {
     pub fn band(domain: &BandDomain) -> Self {
         Self { at: domain.listed().into_iter().enumerate().map(|(slot, text)| (text, (slot, Pos::Band(slot)))).collect(), header: HashMap::new(), unplaced: HashSet::new() }
@@ -195,7 +198,7 @@ impl Slots {
 
     /// A padded numeric scale: each x text at its number, in the slot of its rank among the scale's distinct numbers. The bars'
     /// own x (`bars`, every row with a number) and every layer's x name the scale.
-    pub fn numeric(bars: &[String], layers: &[String]) -> Result<Self, Diagnostic> {
+    pub fn numeric(bars: &[String], layers: &[String], header_format: HeaderFormat<'_>) -> Result<Self, Diagnostic> {
         let number = |text: &String| text.parse::<f64>().map(|at| (text.clone(), at)).map_err(|_| diag::err_internal(format!("a numeric x text {text:?} reads as a number")));
         let mut numbers: Vec<(String, f64)> = bars.iter().map(number).collect::<Result<_, _>>()?;
         for text in layers {
@@ -204,7 +207,14 @@ impl Slots {
         let mut ranks: Vec<f64> = numbers.iter().map(|(_, at)| *at).collect();
         ranks.sort_by(f64::total_cmp);
         ranks.dedup();
-        let header = numbers.iter().map(|(text, _)| (text.clone(), text.clone())).collect();
+        // A number x the query declares a format for heads its hover in that format, else as the cell was written.
+        let header = match header_format(&ranks)? {
+            Some(own) => {
+                let locale = crate::formats::locale::active_number_locale();
+                numbers.iter().map(|(text, at)| Ok((text.clone(), own.paint(&locale, *at)?))).collect::<Result<_, Diagnostic>>()?
+            }
+            None => numbers.iter().map(|(text, _)| (text.clone(), text.clone())).collect(),
+        };
         let at = numbers.into_iter().map(|(text, number)| (text, (ranks.binary_search_by(|rank| rank.total_cmp(&number)).expect("a number is its own rank"), Pos::Num(number)))).collect();
         Ok(Self { at, header, unplaced: HashSet::new() })
     }

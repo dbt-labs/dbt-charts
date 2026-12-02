@@ -13,12 +13,23 @@ This is acceptable for single-threaded use. In multi-threaded contexts
 
 from __future__ import annotations
 
+import base64
+import functools
+from importlib.resources import files
 from typing import Any
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
 # Lazy-initialized Jinja environment (not thread-safe, but acceptable)
 _jinja_env: Environment | None = None
+
+
+@functools.cache
+def favicon_href() -> str:
+    """The dbt Charts icon as a ``data:`` URI: every page names an icon, so no
+    browser probes ``/favicon.ico``, and a board saved to disk keeps its icon."""
+    png = files("dbt_charts.core.render").joinpath("templates/favicon.png")
+    return "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
 
 
 def _get_jinja_env() -> Environment:
@@ -37,6 +48,7 @@ def _get_jinja_env() -> Environment:
             loader=PackageLoader("dbt_charts.core.render", "templates"),
             autoescape=select_autoescape(["html", "xml", "svg"]),
         )
+        _jinja_env.globals["favicon_href"] = favicon_href()
 
     return _jinja_env
 

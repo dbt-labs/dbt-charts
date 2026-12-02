@@ -83,7 +83,8 @@ impl<'a> Measured<'a> {
     /// instead of on a rail (`_series_label_layout_for_width`), on the plane `legend::plane` hands over.
     pub fn of(plane: &'a Plane, width: f64, book: &FontBook) -> Result<Option<Self>, Diagnostic> {
         let Some(rail) = &plane.naming().rail else { return Ok(None) };
-        let face = Face::of(rail, width)?;
+        // The face is the tier of the width the plot is sized at; the labels fit the card's own, which may be none.
+        let face = Face::of(rail, plane.tier_width(width))?;
         let names: Vec<&str> = rail.ends.iter().map(|end| plane.series()[end.series].display.as_str()).collect();
         let keys: Vec<&str> = rail.ends.iter().map(|end| plane.rail_key(end.series)).collect();
         let entries: Vec<(String, Option<String>, String)> = rail

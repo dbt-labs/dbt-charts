@@ -3,7 +3,7 @@
 //! never renders it; rendering stays where the values are.
 
 mod deps;
-pub use deps::{AttrSite, OperatorSite};
+pub use deps::{AttrSite, OperatorSite, SeqSite};
 pub mod environment;
 pub mod mask;
 
@@ -29,6 +29,8 @@ pub struct FilterCall {
     pub function: String,
     /// The column when it is a string literal.
     pub column: Option<String>,
+    /// How many arguments are passed by position (a keyword is not counted).
+    pub positional: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -68,8 +70,10 @@ pub struct TemplateInfo {
     pub orderings: Vec<OperatorSite>,
     /// Each `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one).
     pub equalities: Vec<OperatorSite>,
-    /// Each `base._name` attribute read with an underscore name that is no dunder, in walk order.
+    /// Each `base._name` attribute read with a name that starts with an underscore, in walk order.
     pub underscore_attrs: Vec<AttrSite>,
+    /// Each list or tuple literal's byte range (its brackets or parentheses included), in walk order.
+    pub sequences: Vec<SeqSite>,
     /// The name of every test (`is <name>`) applied.
     pub tests: BTreeSet<String>,
     /// The name of every filter (`| <name>`) applied.
@@ -78,6 +82,76 @@ pub struct TemplateInfo {
     pub emitted: usize,
     /// Each constant spec a `format` filter is given, in source order.
     pub format_specs: Vec<String>,
+}
+
+/// Whether the literal at `site` is written with its own brackets or parentheses, the first one closing at the literal's last
+/// character: a tuple with none (`{% set x = 1, 2 %}`) and one that only starts and ends with a delimiter (`(1), (2)`) are not.
+fn delimited(source: &str, site: &SeqSite) -> bool {
+    let Some(text) = source.get(site.start as usize..site.end as usize) else { return false };
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        if let Some(open) = quote {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, c) if c == open => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at + c.len_utf8() == text.len() && text.starts_with(['(', '[']);
+                }
+            }
+            _ if at == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `site` as a caller rewrites it: a delimited literal as parsed, a bare tuple widened to the parentheses its end items lose to
+/// the parser (`(1), (2)` parses to the range `1), (2`).
+fn sited(source: &str, site: SeqSite) -> SeqSite {
+    if delimited(source, &site) {
+        return site;
+    }
+    let bare = SeqSite { bare: true, ..site };
+    let Some(text) = source.get(bare.start as usize..bare.end as usize) else { return bare };
+    let (mut depth, mut closing, mut quote, mut escaped) = (0usize, 0usize, None::<char>, false);
+    for c in text.chars() {
+        if let Some(open) = quote {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, c) if c == open => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => closing += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    let (mut start, mut end) = (bare.start as usize, bare.end as usize);
+    for _ in 0..closing {
+        start = source[..start].trim_end().len().saturating_sub(1);
+    }
+    for _ in 0..depth {
+        end += source[end..].len() - source[end..].trim_start().len() + 1;
+    }
+    SeqSite { start: start as u32, end: end as u32, bare: true }
 }
 
 fn diagnostic(e: &minijinja::Error, offset: usize, source: &str) -> Diagnostic {
@@ -150,6 +224,7 @@ pub fn parse(source: &str, kind: Kind) -> Result<TemplateInfo, Vec<Diagnostic>> 
         orderings: d.orderings,
         equalities: d.equalities,
         underscore_attrs: d.underscore_attrs,
+        sequences: d.sequences.into_iter().map(|site| sited(source, site)).collect(),
         tests: d.tests,
         filters: d.filters,
         emitted: d.emitted,

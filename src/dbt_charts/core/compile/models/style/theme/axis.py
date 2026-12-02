@@ -39,7 +39,7 @@ from dbt_charts.core.compile.models.markers import (
     NullHint,
     SkipInheritSlots,
 )
-from dbt_charts.core.compile.models.schema_names import FormatAlias
+from dbt_charts.core.compile.models.schema_names import NumberTimeFormatAlias
 
 _TIME_UNIT_LITERAL = Literal[
     "auto",
@@ -492,7 +492,7 @@ class AxisLabelStyle(BaseModel):
         description="Pixel offset of the label from its tick anchor; 'auto' uses the engine's default.",
     )
     format: Annotated[
-        FormatAlias | str | FormatConfig | None,
+        NumberTimeFormatAlias | str | FormatConfig | None,
         Format(),
         Absent("no format emitted"),
     ] = Field(
@@ -962,7 +962,7 @@ class TooltipStyle(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    format: Annotated[FormatAlias | str, Format()] = Field(
+    format: Annotated[NumberTimeFormatAlias | str, Format()] = Field(
         description="Default tooltip value format string; theme always provides this."
     )
     background: Annotated[str, Color()] = Field(
@@ -1049,7 +1049,7 @@ class AxisMirrorStyle(ConstrainedModel):
     )
 
     format: Annotated[
-        FormatAlias | str | FormatConfig | None,
+        NumberTimeFormatAlias | str | FormatConfig | None,
         Format(),
     ] = Field(
         default=None,

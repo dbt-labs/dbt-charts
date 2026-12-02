@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
+from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.chart.authored import GEO_CHART_TYPES
 from dbt_charts.core.compile.models.chart.normalized import Chart
@@ -34,6 +35,7 @@ from dbt_charts.core.compile.resolve.style.chart_context import (
 from dbt_charts.core.compile.resolve.style.inherit_resolver import merge_unset
 from dbt_charts.core.compile.resolve.style.palette import UnknownColorError
 from dbt_charts.core.compile.sizing import table_width_is_pinned
+from dbt_charts.core.diagnostics.codes_compile import ERR_VALIDATION_FIELD
 
 _MERGED_STYLE = TypeAdapter(MergedChartStyle)
 
@@ -42,10 +44,15 @@ _MERGED_STYLE = TypeAdapter(MergedChartStyle)
 _FROM_CHART_CONTEXT = frozenset({"bar", "line", "area", "kpi"})
 
 
-def _color_gradient(chart: Chart) -> ScaleTargetConfig | None:
+def _color_gradient(
+    board_context: ChartStyleContext, chart: Chart
+) -> ScaleTargetConfig | None:
     """The gradient the chart's own `style.color` sets, as `normalize_chart_channels`
     reads it. Geo charts ignore it: their channel only names the field. A family
-    without a `color` style (kpi, callout, spark_bar) sets none."""
+    without a `color` style (kpi, callout, spark_bar) sets none.
+
+    A heatmap's own gradient takes the palette it leaves out from its family's;
+    any other family has none, so a gradient without a palette is refused."""
     style = chart.style
     if (
         style is None
@@ -58,9 +65,22 @@ def _color_gradient(chart: Chart) -> ScaleTargetConfig | None:
     color = style.color
     if color is None or color.gradient is None:
         return None
-    return ScaleTargetConfig.model_validate(
-        color.gradient.model_dump(exclude_none=True)
-    )
+    own = color.gradient.model_dump(exclude_none=True)
+    if "palette" not in own and chart.type == "heatmap":
+        family = board_context.heatmap.color
+        if family is not None and family.gradient is not None:
+            own = {**family.gradient.model_dump(exclude_none=True), **own}
+    try:
+        return ScaleTargetConfig.model_validate(own)
+    except ValidationError as exc:
+        raise CompilationError.from_code(
+            ERR_VALIDATION_FIELD,
+            field_path="style.color.gradient",
+            pydantic_msg="; ".join(
+                f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+                for e in exc.errors()
+            ),
+        ) from None
 
 
 def merged_chart_style(
@@ -87,7 +107,7 @@ def merged_chart_style(
         "legend": context.legend,
         "title": context.title,
         "pagination": context.pagination,
-        "gradient": _color_gradient(chart),
+        "gradient": _color_gradient(board_context, chart),
         "axis": context.axis_overrides_global,
         "axis_x": context.axis_overrides_x,
         "axis_y": context.axis_overrides_y,

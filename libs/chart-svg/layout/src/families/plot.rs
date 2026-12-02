@@ -22,7 +22,6 @@ use diagnostic::{diag, refuse, Diagnostic};
 use measure::shaped::FontBook;
 use scene::Extent;
 
-use crate::board::band::TitleShift;
 use crate::facet::solve::fit_box;
 use crate::families::Decisions;
 use crate::family::{card_extent, Constraints, Family, Height, Layout};
@@ -74,15 +73,27 @@ impl PlotCard<'_> {
     /// [`Family::layout`], and whether the strip hid itself. A strip whose cells crowd their columns is hidden whole, and
     /// production then draws the chart exactly as authored without one: the plot is planned again with its strip off.
     pub fn layout_hiding(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<(Layout<Decisions>, bool), Diagnostic> {
-        match self.laid(c, book, false).map(|(laid, _)| laid) {
+        let (first, warned) = diagnostic::collect(|| self.laid(c, book, false).map(|(laid, _)| laid));
+        match first {
             Err(hidden) if is_hidden(&hidden) => {
-                // The bound chart dropped its series legend for the strip's rows, which the plot without one would need back.
-                if matches!(&self.chart.family, Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) if plane.has_support_naming_series()) {
-                    return Err(Diagnostic::refused(refuse!("a support table that names its series, whose cells crowd their columns, is not supported")));
-                }
-                Ok((self.laid(c, book, true)?.0, true))
+                // The bound chart dropped its series legend for the strip's rows, which the plot without a strip draws again.
+                let restored;
+                let card = match &self.chart.family {
+                    Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) if plane.has_support_naming_series() => {
+                        restored = bound::Chart { family: Ok(BoundFamily::Cartesian(Cartesian::Plane(Box::new(plane.with_retired_legends())))), title: self.chart.title.clone(), subtitle: self.chart.subtitle.clone(), frame: self.chart.frame.clone() };
+                        PlotCard { chart: &restored, draws: None, ..*self }
+                    }
+                    _ => *self,
+                };
+                // The crowded strip's warning was raised by the pass that hid it, which the plot drawn without one never reaches.
+                let mut laid = card.laid(c, book, true)?.0;
+                laid.diagnostics.extend(warned.into_iter().filter(is_hidden));
+                Ok((laid, true))
             }
-            laid => Ok((laid?, false)),
+            laid => {
+                warned.into_iter().for_each(diagnostic::warn);
+                Ok((laid?, false))
+            }
         }
     }
 }
@@ -128,7 +139,7 @@ impl PlotCard<'_> {
         // A view that hides rows draws its plot where the chart with no view puts it: the card's padding gives up what the
         // refit value axis's labels gain (`pin_plot_box`), in a cell the unviewed chart's height fixes.
         // A tiny card draws the plane with its rail off, and that plane holds the view's own unviewed chart.
-        let drawn = crate::plot::legend::plane(plane, c.width, &env(Strip::Decide))?;
+        let drawn = crate::plot::legend::plane(plane, plane.tier_width(c.width), &env(Strip::Decide))?;
         // A tiny card draws a plane of its own (its rail gone, its series in a legend), whose legend warning the bind leaves to it: the bind
         // speaks for the plane the rail stands on, and a mirrored plane that errors above the tiny width has no warning beside that error.
         let tiny_values: Vec<Diagnostic> = if !std::ptr::eq(drawn, &**plane) || plane.wide_error().is_some_and(bind::mirror::is_render_error) {
@@ -174,15 +185,10 @@ impl PlotCard<'_> {
         let cell = Size { width: c.width, height };
         // A point, line, area or bar layer's panels are composed; every other plot of panels is refused by its plan.
         if plane.panels() != &Panels::Single && matches!(layer.mark, Mark::Points { .. } | Mark::Bars | Mark::Lines(_) | Mark::Areas(_)) {
-            if band != TitleShift::default() {
-                return Err(Diagnostic::refused(refuse!("a plot of facet panels given a title shift in a `cols` row is not supported")));
-            }
-            let padding = Insets {
-                top: frame.padding.top + self.card_padding,
-                right: frame.padding.right + self.card_padding,
-                bottom: frame.padding.bottom + self.card_padding,
-                left: frame.padding.left + self.card_padding,
-            };
+            // `title_shift.rs::shift_vega_payload`: the padding carries the shift less the whole pixels the title's offset takes back
+            // (`facet::draw` adds them there), so the title lands near its own shift and the plot a body shift lower.
+            let ((left, right, top, bottom), lift) = band.padded((frame.padding.left, frame.padding.right, frame.padding.top, frame.padding.bottom));
+            let padding = Insets { top: top - lift + self.card_padding, right: right + self.card_padding, bottom: bottom + self.card_padding, left: left + self.card_padding };
             // Production's sizing render at the estimate is kept as the card's box once it overshoots by more than
             // `SIZING_CLAMP_PX`, and the box is then the canvas of the render at that height (`_fix_slot_heights_in_tree`).
             // A card still at that box keeps the render; one moved away from it draws again at its own height.
@@ -215,6 +221,21 @@ impl PlotCard<'_> {
         // The plan refuses a legend taller than its cell by name; the contract's error is for the cell
         // it accepts and the floor still rules out (no legend: a caller's bug).
         let mut planned = plan_strip(self.chart, heading.as_ref(), cell, held_width, &env(strip))?;
+        // Names above their bars give each category a row of its own, which the card grows to hold (`horizontal.rs`: `h` is the payload's
+        // height raised to `horizontal_min_height`).
+        let (cell, planned) = match plane.names_above().filter(|_| planned.names_above()).map(|(_, above)| above) {
+            Some(above) => {
+                let derived = horizontal_floor(above?)?.unwrap_or(0.0);
+                if derived > cell.height {
+                    let cell = Size { height: derived, ..cell };
+                    (cell, plan_strip(self.chart, heading.as_ref(), cell, held_width, &env(strip))?)
+                } else {
+                    (cell, planned)
+                }
+            }
+            None => (cell, planned),
+        };
+        let mut planned = planned;
         // A rail concat's sizing render (the natural pass) is taller than its estimate by the title lines its wide probe wrap missed, and
         // its plot is as much taller: the pane's shrink never saw them.
         if matches!((c.height, plane.support()), (Height::Natural, None)) {
@@ -225,14 +246,13 @@ impl PlotCard<'_> {
         }
         c.height.resolve(self.id, natural, min_height)?;
         crate::observed::y_rungs(self.id, planned.y.placement.rungs.iter().filter(|rung| rung.visible).map(|rung| rung.value).collect());
-        // A single bar plot with no length along the measure draws nothing (`collapsed_bars`). A vertical one is refused by name rather
-        // than raised: production sizes its plot to a floor and judges its own, which a card pinned below its chrome does not reach here.
+        // A single bar plot with no length along the measure draws nothing (`collapsed_bars`).
         if layer.mark == Mark::Bars && line.is_none() && plane.panels() == &Panels::Single {
             let horizontal = plane.orient() == bind::bound::Orient::Horizontal;
             let stroked = plane.layers().iter().any(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Dots(_)));
             let holds_value = layer.panels.iter().flatten().any(|datum| datum.y1 != datum.y0);
             if let Err(collapsed) = crate::plot::bars::collapsed_bars(horizontal, (planned.plot.width, planned.plot.height), stroked, (self.id, cell.width), plane.rows(), holds_value) {
-                return Err(if horizontal { collapsed } else { Diagnostic::refused(refuse!("a vertical bar whose plot has no height is not supported")) });
+                return Err(collapsed);
             }
         }
         let decisions = Decisions { legend: planned.legend_side() };
@@ -284,6 +304,8 @@ impl PlotCard<'_> {
                 Ok(painted)
             }
             None if matches!(layer.mark, Mark::Points { .. }) => {
+                // The plot's own base layer: a padded y domain has cut its points at the height it settled on.
+                let layer = &plot.layers()[0];
                 let mut marks = points(plot, (0, 0), layer, &layer.panels[0], size, &points_group(plot))?;
                 let base_marks = marks.len();
                 let (mut undercoat, mut bar_layers, mut clip_defined) = (Vec::new(), 0, false);

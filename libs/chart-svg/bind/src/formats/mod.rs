@@ -127,11 +127,10 @@ impl AuthoredFormat {
 /// One leaf of a block format as one layer states it. A block merges field by field over the blocks
 /// below it (`merge_onto_base` recurses into models); a name or a `null` ends every leaf, since a block
 /// laid over a bare name replaces it whole and a name over a block replaces the block.
-pub fn block_leaf<'a, T>(format: model_core::Tri<&'a board_model::primitives::FormatSpec>, select: impl FnOnce(&'a Whole) -> &'a model_core::Tri<T>) -> model_core::Tri<&'a T> {
-    use board_model::primitives::FormatSpec;
+pub fn block_leaf<'a, F: board_model::primitives::FormatUnion, T>(format: model_core::Tri<&'a F>, select: impl FnOnce(&'a Whole) -> &'a model_core::Tri<T>) -> model_core::Tri<&'a T> {
     match format {
-        model_core::Tri::Value(FormatSpec::Block(block)) => select(block).as_ref(),
-        model_core::Tri::Value(FormatSpec::Name(_)) | model_core::Tri::Null => model_core::Tri::Null,
+        model_core::Tri::Value(spec) => spec.block().map_or(model_core::Tri::Null, |block| select(block).as_ref()),
+        model_core::Tri::Null => model_core::Tri::Null,
         model_core::Tri::Unset => model_core::Tri::Unset,
     }
 }
@@ -140,10 +139,9 @@ pub fn block_leaf<'a, T>(format: model_core::Tri<&'a board_model::primitives::Fo
 /// then the pie's): the strongest layer that sets it decides. A name is the whole format, a block
 /// merges leaf by leaf over the blocks below it ([`block_leaf`]) and a `null` leaf clears one. The
 /// board's family tiers are overlays rebuilt without their nulls, so a `null` format inherits.
-pub fn authored_over(layers: &[model_core::Tri<&board_model::primitives::FormatSpec>]) -> Option<AuthoredFormat> {
-    use board_model::primitives::FormatSpec;
+pub fn authored_over<F: board_model::primitives::FormatUnion>(layers: &[model_core::Tri<&F>]) -> Option<AuthoredFormat> {
     use model_core::Tri;
-    fn walk<'a, T>(layers: &[Tri<&'a FormatSpec>], select: impl Fn(&'a Whole) -> &'a Tri<T>) -> Option<&'a T> {
+    fn walk<'a, F: board_model::primitives::FormatUnion, T>(layers: &[Tri<&'a F>], select: impl Fn(&'a Whole) -> &'a Tri<T>) -> Option<&'a T> {
         layers.iter().find_map(|layer| match block_leaf(layer.clone(), &select) {
             Tri::Value(leaf) => Some(Some(leaf)),
             Tri::Null => Some(None),
@@ -152,8 +150,8 @@ pub fn authored_over(layers: &[model_core::Tri<&board_model::primitives::FormatS
     }
     let at = layers.iter().position(|layer| matches!(layer, Tri::Value(_)))?;
     let layers = &layers[at..];
-    if let Tri::Value(FormatSpec::Name(name)) = layers[0] {
-        return Some(AuthoredFormat::named(name.as_str()));
+    if let Some(name) = match layers[0] { Tri::Value(spec) => spec.name(), _ => None } {
+        return Some(AuthoredFormat::named(name));
     }
     Some(AuthoredFormat {
         spec: walk(layers, |block| &block.spec).filter(|spec| !spec.is_empty()).cloned(),

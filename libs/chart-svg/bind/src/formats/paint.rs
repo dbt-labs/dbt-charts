@@ -7,7 +7,7 @@ use diagnostic::Diagnostic;
 
 use super::locale::NumberLocale;
 use super::{BareRun, Notation, ResolvedFormat, SignPlacement};
-use crate::bound::{AxisLabeling, Rung, Spelling};
+use crate::bound::{AxisLabeling, LabelRun, Rung, Spelling};
 
 impl ResolvedFormat {
     /// `ResolvedFormat.has_affix`.
@@ -96,6 +96,45 @@ impl ResolvedFormat {
             .then(|| ResolvedFormat { spec: self.spec.replace('%', "~%"), ..self.clone() })
     }
 
+    /// The format value labels with none of their own take from this, their value axis's (`_label_format_fallback`). A
+    /// `run` (the values of labels on every mark beside a visible axis) under a house percent axis prints bare percent
+    /// digits (`percent_run_format`); an axis that is not a house SI one lends its format, a house `percent` trimmed;
+    /// a house SI axis lends its own, painted in the narrative register.
+    /// The run, beside a house SI axis, is the second element: layout decides it once it draws the axis's ladder.
+    pub fn label_fallback(&self, run: Option<&[f64]>) -> Result<(ResolvedFormat, Option<LabelRun>), Diagnostic> {
+        if let Some(values) = run.filter(|_| self.is_house() && self.spec.ends_with('%')) {
+            let precision = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
+            if let Some(decimals) = d3rs::numeral_scale::percent_run_decimals(values, precision) {
+                let (ordinary_digits, pad) = d3rs::numeral_scale::bare_run_grid(values, -2, decimals, false);
+                return Ok((self.bare_run(Some(BareRun { exponent: -2, decimals, ordinary_digits, pad }))?, None));
+            }
+            return Ok((self.clone(), None));
+        }
+        if self.is_house_si() {
+            return Ok((self.clone(), run.map(|values| LabelRun { format: self.clone(), values: values.to_vec() })));
+        }
+        Ok((self.trimmed_house_percent().unwrap_or_else(|| self.clone()), None))
+    }
+
+    /// `run_label_format`: the format a run of labels beside a value axis whose ruler is at `10^exponent` prints in,
+    /// without the symbol the axis declares: bare digits in the axis's magnitude at shared decimals when the run joins
+    /// it (`run_joins_axis`), else each label with its own letter.
+    pub fn si_run(&self, values: &[f64], exponent: i32) -> Result<ResolvedFormat, Diagnostic> {
+        if !d3rs::numeral_scale::run_joins_axis(values, exponent) {
+            return self.bare_run(None);
+        }
+        let sig_figs = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
+        let decimals = d3rs::numeral_scale::bare_run_decimals(values, exponent, sig_figs).map_err(Diagnostic::refused)?;
+        let (ordinary_digits, pad) = d3rs::numeral_scale::bare_run_grid(values, exponent, decimals, true);
+        self.bare_run(Some(BareRun { exponent, decimals, ordinary_digits, pad }))
+    }
+
+    /// `_bare_run_format`: this format without the symbol or prefix its axis declares, painting `run`'s bare digits or,
+    /// when `None`, its own letter.
+    fn bare_run(&self, run: Option<BareRun>) -> Result<ResolvedFormat, Diagnostic> {
+        Ok(ResolvedFormat { spec: d3rs::format::without_symbol(&self.spec).map_err(Diagnostic::refused)?, prefix: String::new(), bare: run, ..self.clone() })
+    }
+
     /// `format_d3(value, spec, prefix, suffix, notation, placement)`.
     pub fn paint(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
         self.paint_as(locale, &self.spec, self.notation, value)
@@ -106,6 +145,9 @@ impl ResolvedFormat {
     /// significant-digit sibling, or its exponential one below `SUB_UNIT_SCIENTIFIC_FLOOR`, and
     /// from 1 up at its notation, else the narrative register. Any other format is [`Self::paint`].
     pub fn paint_house(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        if let Some(run) = self.bare {
+            return self.paint_bare(value, run).map_err(Diagnostic::refused);
+        }
         if !self.is_house_si() {
             return self.paint(locale, value);
         }
@@ -223,14 +265,13 @@ impl ResolvedFormat {
         self.label_unbaked(locale, ticks, labeling, top_baked)
     }
 
-    /// The rungs of a numeric x whose domain depends on the plot's width: d3's ticks at Vega's count for `target`, each
+    /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target), each
     /// painted alone (`format_only_label`). Production bakes such an axis a `tick_label` when its house format is
     /// ladderless and no `labels.expr` is authored, and Vega then paints the bare spec per tick (`2k`, not a shared
     /// tier); any other axis paints [`Self::paint_tick`].
-    pub fn counted_rungs(&self, locale: &NumberLocale, (start, stop): (f64, f64), target: usize, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
-        let count = d3rs::ticks::vega_tick_count(start, stop, target, None);
+    pub fn counted_rungs(&self, locale: &NumberLocale, ticks: Vec<f64>, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
         let bare = self.is_house_si() && !labeling.label_expr;
-        d3rs::ticks::d3_ticks(start, stop, count)
+        ticks
             .into_iter()
             .map(|value| {
                 let text = if bare { crate::formats::locale::d3_format(&self.spec, value).map_err(diagnostic::diag::err_internal)? } else { self.paint_tick(locale, value)? };

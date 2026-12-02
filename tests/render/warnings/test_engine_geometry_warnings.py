@@ -115,6 +115,7 @@ def test_band_too_narrow_words_the_categorical_message_and_anchors_on_x() -> Non
         "min_band_width": 4.0,
         "render_width": 600.0,
         "series": 1,
+        "wording": "has 240 bands x 1 series across 600px (~2.50px per bar); 4px is the threshold this configuration crosses.",
     }
     diagnostic = _only(
         bar_band_width_too_narrow.detect(_ctx(WARN_BAR_BAND_WIDTH_TOO_NARROW, params))
@@ -133,6 +134,7 @@ def test_band_too_narrow_over_a_numeric_x_words_the_overlap_message() -> None:
         "render_width": 600.0,
         "series": 1,
         "continuous": True,
+        "wording": "draws 12 bars ~9.00px wide across 600px, but the closest two x values are only ~6.50px apart \u2014 bars will overlap their neighbors.",
     }
     diagnostic = _only(
         bar_band_width_too_narrow.detect(_ctx(WARN_BAR_BAND_WIDTH_TOO_NARROW, params))

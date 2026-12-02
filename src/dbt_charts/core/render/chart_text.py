@@ -19,9 +19,13 @@ class TableColumnText(TypedDict):
     format: str | None
 
 
-class TableText(TypedDict):
+class _TableRows(TypedDict):
     columns: list[TableColumnText]
     rows: list[dict[str, str]]
+
+
+class TableText(_TableRows, total=False):
+    last: dict[str, str]
 
 
 class ErrorText(TypedDict):
@@ -48,3 +52,5 @@ class ChartText(TypedDict, total=False):
     columns: Any  # type-state: explicit_any — authored JSON
     kinds: dict[str, str]
     chart_type: str
+    drawn: str
+    placed: str

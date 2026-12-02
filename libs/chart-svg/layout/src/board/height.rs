@@ -472,9 +472,11 @@ fn held_shift(item: &Item, slot: &Slot) -> f64 {
 }
 
 /// How much a chart's cell grows by its `cols` row's title shift: its body's `body_dy`, less the `title_dy` a plot takes inside its own
-/// height, where production draws the plot's title lower and its body shorter in the same cell.
+/// height, where production draws the plot's title lower and its body shorter in the same cell; a plot of facet panels grows its cell by
+/// nothing, its panels giving up the whole shift.
 fn grown_by_shift(item: &Item, slot: &Slot) -> f64 {
     match &item.content {
+        Content::Chart(chart) if chart.pinned => 0.0,
         Content::Chart(chart) if chart.absorbs => slot.shift.body_dy - slot.shift.title_dy,
         _ => slot.shift.body_dy,
     }

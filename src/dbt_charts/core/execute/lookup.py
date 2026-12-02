@@ -29,12 +29,8 @@ from dbt_charts.core.column_types import TruncatedReason
 from dbt_charts.core.compile.models.cache import CachePolicy
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes_execute import (
-    ERR_BINDER_UNKNOWN_COLUMN,
-    ERR_BINDER_UNKNOWN_RELATION,
-    ERR_QUERY_INTERRUPTED,
-    ERR_WAREHOUSE_AUTH,
-    ERR_WAREHOUSE_CONNECTION,
-    ERR_WAREHOUSE_PERMISSION,
+    ERR_QUERY_DURATION_EXCEEDED,
+    ERR_WAREHOUSE_RUNTIME,
 )
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.diagnostics.registry import REGISTRY, ErrorCode
@@ -65,6 +61,15 @@ from dbt_charts.core.execute.query_result import (
 from dbt_charts.core.execute.rows_wire import JsonDict
 
 _logger = logging.getLogger(__name__)
+
+# The failures worth replaying: the warehouse's own verdict on this statement
+# (``ERR_WAREHOUSE_RUNTIME``), or a run cut off at the time limit, which costs
+# the warehouse the whole limit again on every render
+# (``ERR_QUERY_DURATION_EXCEEDED``). Any other failure is fixed outside the
+# board (a credential, a source's config, a missing relation, a dbt run) or is
+# cheap to re-derive, so replaying it would hide the fix. A new code is
+# therefore uncached until it is listed here.
+_CACHED_FAILURE_CODES = (ERR_WAREHOUSE_RUNTIME, ERR_QUERY_DURATION_EXCEEDED)
 
 MemoKey = tuple[str, str, str, str]
 # (query name, data_as_of, policy, served by the persistent cache).
@@ -620,32 +625,16 @@ def cache_failure(
 ) -> None:
     """Cache a query failure (if a backend is configured). Never raises.
 
-    DbtChartsError (policy / compile errors) are not cached: they are fast
-    to re-derive, always deterministic, and caching them would discard the
-    structured error code and message that callers check.
+    Only a ``DbtChartsError`` whose code is in ``_CACHED_FAILURE_CODES`` is
+    cached; a failure with any other code, or none, is not.
 
     A cache write that fails must not replace the real query error the
     caller is about to raise — hence the swallow, which the rows path
     (whose failures the parallel prefetch records) deliberately lacks.
     """
-    if isinstance(exception, DbtChartsError) and not isinstance(
-        exception, ExecutionError
-    ):
-        return
-    # Says nothing about the query: it was stopped, not answered.
-    # Credential, connection, permission, and missing-relation or -column failures are
-    # fixed outside the board (re-auth, `dbt run`, a migration), so the next
-    # render must run the query again rather than replay them.
-    if isinstance(exception, DbtChartsError) and (
-        exception.code
-        in (
-            ERR_QUERY_INTERRUPTED,
-            ERR_WAREHOUSE_AUTH,
-            ERR_WAREHOUSE_CONNECTION,
-            ERR_WAREHOUSE_PERMISSION,
-            ERR_BINDER_UNKNOWN_RELATION,
-            ERR_BINDER_UNKNOWN_COLUMN,
-        )
+    if (
+        not isinstance(exception, DbtChartsError)
+        or exception.code not in _CACHED_FAILURE_CODES
     ):
         return
     try:

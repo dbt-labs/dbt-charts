@@ -527,6 +527,8 @@ def test_warning_code_redundant_flag_exists() -> None:
         "WARN-RESTATED-STYLE",
         "WARN-RESTATED-INFERRED",
         "WARN-RESTATED-FORMAT",
+        "WARN-AXIS-TITLE-ALREADY-HIDDEN",
+        "WARN-LABEL-STYLE-WITHOUT-LABELS",
     }
     for code in REDUNDANT_CODES:
         dc = REGISTRY.get(code)

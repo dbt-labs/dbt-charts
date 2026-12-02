@@ -1686,12 +1686,16 @@ pub fn warn_axis_position_not_applied(chart_id: impl Into<Value>, key: impl Into
     Diagnostic::new(&codes::WARN_AXIS_POSITION_NOT_APPLIED, [("chart_id", chart_id.into()), ("key", key.into()), ("instead", instead.into())])
 }
 
+pub fn warn_axis_title_already_hidden(path: impl Into<Value>, value: impl Into<Value>, chart_type: impl Into<Value>, titles: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_AXIS_TITLE_ALREADY_HIDDEN, [("path", path.into()), ("value", value.into()), ("chart_type", chart_type.into()), ("titles", titles.into()), ("reason", reason.into())])
+}
+
 pub fn warn_axis_title_truncated(chart_id: impl Into<Value>, authored_field: impl Into<Value>, authored_text: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_AXIS_TITLE_TRUNCATED, [("chart_id", chart_id.into()), ("authored_field", authored_field.into()), ("authored_text", authored_text.into())])
 }
 
-pub fn warn_bar_band_width_too_narrow(chart_id: impl Into<Value>, distinct: impl Into<Value>, series: impl Into<Value>, render_width: impl Into<Value>, bar_width: impl Into<Value>, min_band_width: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_BAR_BAND_WIDTH_TOO_NARROW, [("chart_id", chart_id.into()), ("distinct", distinct.into()), ("series", series.into()), ("render_width", render_width.into()), ("bar_width", bar_width.into()), ("min_band_width", min_band_width.into())])
+pub fn warn_bar_band_width_too_narrow(chart_id: impl Into<Value>, wording: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_BAR_BAND_WIDTH_TOO_NARROW, [("chart_id", chart_id.into()), ("wording", wording.into())])
 }
 
 pub fn warn_bar_category_ticks() -> Diagnostic {
@@ -1732,6 +1736,10 @@ pub fn warn_chart_title_truncated(chart_id: impl Into<Value>, authored_field: im
 
 pub fn warn_column_check_unavailable(adapter_type: impl Into<Value>, mechanism: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_COLUMN_CHECK_UNAVAILABLE, [("adapter_type", adapter_type.into()), ("mechanism", mechanism.into())])
+}
+
+pub fn warn_custom_color_mismatch(chart_id: impl Into<Value>, values: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_CUSTOM_COLOR_MISMATCH, [("chart_id", chart_id.into()), ("values", values.into())])
 }
 
 pub fn warn_date_as_text(query_name: impl Into<Value>, message: impl Into<Value>) -> Diagnostic {
@@ -1790,6 +1798,10 @@ pub fn warn_flat_cols_unsized_overflow(growable_count: impl Into<Value>, max_uns
     Diagnostic::new(&codes::WARN_FLAT_COLS_UNSIZED_OVERFLOW, [("growable_count", growable_count.into()), ("max_unsized", max_unsized.into())])
 }
 
+pub fn warn_format_no_precision(path: impl Into<Value>, spec: impl Into<Value>, example: impl Into<Value>, suggestion: impl Into<Value>, fixed: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_FORMAT_NO_PRECISION, [("path", path.into()), ("spec", spec.into()), ("example", example.into()), ("suggestion", suggestion.into()), ("fixed", fixed.into())])
+}
+
 pub fn warn_format_unused_name(name: impl Into<Value>, did_you_mean: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_FORMAT_UNUSED_NAME, [("name", name.into()), ("did_you_mean", did_you_mean.into())])
 }
@@ -1828,6 +1840,14 @@ pub fn warn_kpi_label_truncated(chart_id: impl Into<Value>, authored_text: impl 
 
 pub fn warn_kpi_support_truncated(chart_id: impl Into<Value>, authored_text: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_KPI_SUPPORT_TRUNCATED, [("chart_id", chart_id.into()), ("authored_text", authored_text.into())])
+}
+
+pub fn warn_kpi_value_null(chart_id: impl Into<Value>, field: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_KPI_VALUE_NULL, [("chart_id", chart_id.into()), ("field", field.into())])
+}
+
+pub fn warn_label_style_without_labels(path: impl Into<Value>, value: impl Into<Value>, chart_type: impl Into<Value>, visible_path: impl Into<Value>, visible: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LABEL_STYLE_WITHOUT_LABELS, [("path", path.into()), ("value", value.into()), ("chart_type", chart_type.into()), ("visible_path", visible_path.into()), ("visible", visible.into())])
 }
 
 pub fn warn_label_title_case(text: impl Into<Value>) -> Diagnostic {
@@ -1994,6 +2014,10 @@ pub fn warn_single_chart_redundant_title(title: impl Into<Value>, chart_title: i
     Diagnostic::new(&codes::WARN_SINGLE_CHART_REDUNDANT_TITLE, [("title", title.into()), ("chart_title", chart_title.into())])
 }
 
+pub fn warn_single_series_palette_extra_colors(path: impl Into<Value>, count: impl Into<Value>, chart_type: impl Into<Value>, drawn: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_SINGLE_SERIES_PALETTE_EXTRA_COLORS, [("path", path.into()), ("count", count.into()), ("chart_type", chart_type.into()), ("drawn", drawn.into())])
+}
+
 pub fn warn_source_time_zone_overridden(source: impl Into<Value>, source_zone: impl Into<Value>, time_zone: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_SOURCE_TIME_ZONE_OVERRIDDEN, [("source", source.into()), ("source_zone", source_zone.into()), ("time_zone", time_zone.into())])
 }
@@ -2032,6 +2056,10 @@ pub fn warn_table_page_squeezed(chart_id: impl Into<Value>, drawn_rows: impl Int
 
 pub fn warn_table_scroll_rows_capped(chart_id: impl Into<Value>, total_rows: impl Into<Value>, max_rows: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_TABLE_SCROLL_ROWS_CAPPED, [("chart_id", chart_id.into()), ("total_rows", total_rows.into()), ("max_rows", max_rows.into())])
+}
+
+pub fn warn_table_style_column_order(chart_id: impl Into<Value>, authored: impl Into<Value>, drawn: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_TABLE_STYLE_COLUMN_ORDER, [("chart_id", chart_id.into()), ("authored", authored.into()), ("drawn", drawn.into())])
 }
 
 pub fn warn_table_text_truncated(chart_id: impl Into<Value>, authored_field: impl Into<Value>, truncation_count: impl Into<Value>) -> Diagnostic {

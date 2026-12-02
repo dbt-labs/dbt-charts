@@ -117,12 +117,16 @@ def test_cloud_block_defaults_to_absent() -> None:
 @pytest.mark.parametrize("value", [True, False, None])
 def test_cloud_block_accepts_a_boolean_or_unset_switch(value: bool | None) -> None:
     compiled = get_config().to_plain_dict(exclude_none=False)
-    compiled["cloud"] = {"allow_public": value, "honor_agent_instructions": value}
+    compiled["cloud"] = {
+        "allow_public": value,
+        "honor_agent_instructions": value,
+        "read_only": value,
+    }
 
     config = Config.model_validate(compiled)
 
     assert config.cloud == CloudConfig(
-        allow_public=value, honor_agent_instructions=value
+        allow_public=value, honor_agent_instructions=value, read_only=value
     )
 
 
@@ -300,3 +304,22 @@ def test_inspector_tree_max_depth_override(
     (path / "dbt_charts.yml").write_text("inspector:\n  tree_max_depth: 2\n")
     load_config(local_project(path))
     assert get_config().inspector.tree_max_depth == 2
+
+
+def test_a_projects_server_config_does_not_carry_another_projects_nav_order(
+    tmp_path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    """`load_config` keeps the last project's `server:` section process-wide; a read
+    of another project's server config starts from the shipped defaults, not from it."""
+    from dbt_charts.core.compile.config import get_project_nav_order
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        root.mkdir()
+    (first / "dbt_charts.yml").write_text("server:\n  nav_order:\n    .: [alpha]\n")
+    (second / "dbt_charts.yml").write_text("sources: {}\n")
+
+    load_config(local_project(first))
+
+    assert list(get_project_nav_order(local_project(first))) == ["."]
+    assert get_project_nav_order(local_project(second)) == {}

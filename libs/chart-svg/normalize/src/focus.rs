@@ -130,6 +130,13 @@ fn placed_charts_of_item(item: &LayoutItemAuthored, out: &mut Vec<String>) {
     }
 }
 
+/// The keys of the charts `layout` places, a nested board's and a tab's included.
+pub fn placed_in(layout: &LayoutAuthored) -> Vec<String> {
+    let mut out = Vec::new();
+    placed_charts_of_layout(layout, &mut out);
+    out
+}
+
 fn placed_charts_of_layout(layout: &LayoutAuthored, out: &mut Vec<String>) {
     match layout {
         LayoutAuthored::Rows(items) | LayoutAuthored::Cols(items) => items.iter().for_each(|i| placed_charts_of_item(i, out)),

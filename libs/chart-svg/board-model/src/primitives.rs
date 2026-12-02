@@ -1,7 +1,9 @@
 //! The `models/primitives.py` models the theme files embed, other than the font
 //! slot (`style::font`): strokes, borders and their closed vocabularies.
 
-use crate::facet::{facet, BorderColor, Color, Facet, FormatName, Palette, SchemeName, Url};
+use crate::facet::{
+    facet, BorderColor, Color, Facet, FormatName, Palette, SchemeName, Url, NumberTimeFormatName,
+};
 use crate::rule::Auto;
 use crate::string_enum;
 use crate::unit::Px;
@@ -638,7 +640,7 @@ pub struct ScaleTargetRest {
 /// Scale configuration for a single style target (background or color).
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct ScaleTargetConfig {
-    /// Which colors the scale draws from: a built-in palette name or Vega scheme, a CSS color list for categorical, or a float list for relative stops.
+    /// Which colors the scale draws from: a built-in palette name or Vega color-scheme name, a CSS color list (categorical colors, or gradient stops, first color at the minimum and last at the maximum), or a float list for relative stops.
     pub palette: ScalePalette,
     #[flatten]
     pub rest: ScaleTargetRest,
@@ -969,55 +971,83 @@ string_enum!(
     LinkOpen { Page = "page", Modal = "modal", Preview = "preview", NewTab = "new_tab" }
 );
 
+/// A `format:` value read without knowing which names its slot takes.
+pub trait FormatUnion {
+    fn name(&self) -> Option<&str>;
+    fn block(&self) -> Option<&<FormatConfig as Leaf>::Whole>;
+}
+
 /// A `format:` value: a name or spec alone, or a block. A layer replaces it whole, so it is a
-/// union leaf, not a model that merges key by key.
-#[derive(Debug, Clone, PartialEq)]
-pub enum FormatSpec {
-    Name(FormatName),
-    Block(<FormatConfig as Leaf>::Whole),
-}
-
-impl ReadScalar for FormatSpec {
-    fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
-        if matches!(node.kind, model_core::Kind::Map(_)) {
-            return FormatConfig::whole(node, cx).map(Self::Block);
+/// union leaf, not a model that merges key by key. `FormatSpec` takes every name;
+/// `NumberTimeFormatSpec` omits the text names, for number and date slots.
+macro_rules! format_spec {
+    ($spec:ident, $name:ident) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum $spec {
+            Name($name),
+            Block(<FormatConfig as Leaf>::Whole),
         }
-        FormatName::read(node, cx).map(Self::Name)
-    }
-}
 
-impl Spell for FormatSpec {
-    fn spell(&self) -> Value {
-        match self {
-            Self::Name(n) => n.spell(),
-            Self::Block(b) => b.spell(),
+        impl FormatUnion for $spec {
+            fn name(&self) -> Option<&str> {
+                match self {
+                    Self::Name(name) => Some(name.as_str()),
+                    Self::Block(_) => None,
+                }
+            }
+            fn block(&self) -> Option<&<FormatConfig as Leaf>::Whole> {
+                match self {
+                    Self::Name(_) => None,
+                    Self::Block(block) => Some(block),
+                }
+            }
         }
-    }
-}
 
-impl FromNode for FormatSpec {
-    fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
-        Self::read(node, cx)
-    }
-    fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
-        Self::read(node, cx)
-    }
-    fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole> {
-        Self::read(node, cx)
-    }
-}
+        impl ReadScalar for $spec {
+            fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
+                if matches!(node.kind, model_core::Kind::Map(_)) {
+                    return FormatConfig::whole(node, cx).map(Self::Block);
+                }
+                $name::read(node, cx).map(Self::Name)
+            }
+        }
 
-impl Leaf for FormatSpec {
-    type Whole = FormatSpec;
-    type Authored = Option<FormatSpec>;
-    type Patch = Option<FormatSpec>;
-    const MERGE: Merge = Merge::Override;
-    const EXPR: TypeExpr = TypeExpr::Either(
-        &TypeExpr::Ref("FormatConfig", <FormatConfig as model_core::Model>::info),
-        &<FormatName as Leaf>::EXPR,
-    );
+        impl Spell for $spec {
+            fn spell(&self) -> Value {
+                match self {
+                    Self::Name(n) => n.spell(),
+                    Self::Block(b) => b.spell(),
+                }
+            }
+        }
+
+        impl FromNode for $spec {
+            fn authored(node: &Node, cx: &mut Cx) -> Self::Authored {
+                Self::read(node, cx)
+            }
+            fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
+                Self::read(node, cx)
+            }
+            fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole> {
+                Self::read(node, cx)
+            }
+        }
+
+        impl Leaf for $spec {
+            type Whole = $spec;
+            type Authored = Option<$spec>;
+            type Patch = Option<$spec>;
+            const MERGE: Merge = Merge::Override;
+            const EXPR: TypeExpr = TypeExpr::Either(
+                &TypeExpr::Ref("FormatConfig", <FormatConfig as model_core::Model>::info),
+                &<$name as Leaf>::EXPR,
+            );
+        }
+        model_core::build_leaf!($spec);
+    };
 }
-model_core::build_leaf!(FormatSpec);
+format_spec!(FormatSpec, FormatName);
+format_spec!(NumberTimeFormatSpec, NumberTimeFormatName);
 
 /// A `link:` value: a URL alone, or an object that also chooses how a click opens. A layer
 /// replaces it whole.

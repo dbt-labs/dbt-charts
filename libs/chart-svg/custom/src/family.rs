@@ -249,12 +249,12 @@ impl CustomCard<'_> {
             sub_unit_specs: run.sub_unit_specs,
             board_ink: run.board_ink,
         };
-        let content = template::render(&chart, &job, fonts).map_err(|failure| match failure {
+        let rendered = template::render(&chart, &job, fonts).map_err(|failure| match failure {
             template::RenderError::Failed(reason) => Box::<DrawError>::from(fail(diag::err_custom_render(id, reason))),
             template::RenderError::Budget(reason) => Box::new(DrawError { diagnostic: fail(diag::err_custom_render(id, reason)), over_budget: true }),
         })?;
         // The template's elements keep their authored attribute text; only the chrome around them is typed.
-        let content: Vec<Node> = checked_svg_content(&content)
+        let content: Vec<Node> = checked_svg_content(&rendered.svg)
             .map_err(|reason| fail(diag::err_custom_svg(id, reason)))?
             .into_iter()
             .map(|child| match child {
@@ -285,6 +285,31 @@ impl CustomCard<'_> {
         };
         let nodes = std::iter::once(clip).chain(title.nodes(m.title_pos, origin)).chain([body]).collect();
         let data_box = Rect { x: origin.0, y: origin.1, width: m.plot_w, height: m.plot_h };
+        let mut warnings = warnings;
+        warnings.extend(color_mismatch(custom, &rendered.color_for));
+        note_color_for(id, &rendered.color_for);
         Layout::boxed(vec![frame.svg(nodes)], |_| data_box, min_height, None, (), warnings).map_err(Into::into)
     }
+}
+
+/// `WARN-CUSTOM-COLOR-MISMATCH` naming each `color_for(value, column)` call whose color differs from the one the board's category
+/// plan paints that value of that column with; `None` when every call agrees, or names no column the plan seats.
+fn color_mismatch(custom: &Custom, calls: &[template::ColorFor]) -> Option<Diagnostic> {
+    let values: Vec<String> = calls
+        .iter()
+        .filter_map(|call| {
+            let board = custom.board_colors.get(call.column.as_ref()?)?.get(&call.value)?;
+            (!board.eq_ignore_ascii_case(&call.color)).then(|| format!("`{}` {} (the board's charts: {board})", call.value, call.color))
+        })
+        .collect();
+    (!values.is_empty()).then(|| diag::warn_custom_color_mismatch(custom.id.as_str(), values.join(", ")))
+}
+
+/// The chart's `color_for` calls, noted for the text document's record of what it drew (`layout::observed`).
+fn note_color_for(chart: &str, calls: &[template::ColorFor]) {
+    if calls.is_empty() {
+        return;
+    }
+    let calls = calls.iter().map(|c| serde_json::json!({"column": c.column, "value": c.value, "color": c.color})).collect();
+    layout::observed::note(chart, "color_for", Json::Array(calls));
 }

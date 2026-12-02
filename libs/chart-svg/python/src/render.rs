@@ -463,7 +463,7 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
     }
     let (compiled_board, run_facts) = (request.board.bind(py), request.run.get());
     let compiled = &compiled_board.get().0;
-    let documents = request.formats.iter().map(|format| py.detach(|| document(compiled, run_facts.facts(), format, &rendered.y_rungs)).map_err(|d| coded_error(py, &d))).collect::<PyResult<Vec<_>>>()?;
+    let documents = request.formats.iter().map(|format| py.detach(|| document(compiled, run_facts.facts(), format, Some(&rendered))).map_err(|d| coded_error(py, &d))).collect::<PyResult<Vec<_>>>()?;
     Ok(RenderedBoard {
         chart_facts: Value::Object(chart_facts),
         documents,
@@ -504,15 +504,19 @@ pub enum Format {
 fn render_documents(py: Python<'_>, board: &Bound<'_, CompiledBoard>, run: &Bound<'_, RunFacts>, format: Format) -> PyResult<String> {
     let compiled = &board.get().0;
     let facts = run.get().facts();
-    py.detach(|| document(compiled, facts, &format, &Default::default())).map_err(|d| coded_error(py, &d))
+    py.detach(|| document(compiled, facts, &format, None)).map_err(|d| coded_error(py, &d))
 }
 
-/// The document `format` names, `y_rungs` being what a layout drew (none for a board that was not drawn).
-fn document(compiled: &normalize::CompiledBoard, facts: engine::host::RunFacts, format: &Format, y_rungs: &std::collections::BTreeMap<String, Vec<f64>>) -> Result<String, diagnostic::Diagnostic> {
+/// The document `format` names over what a layout drew (`None` for a board that was not drawn). Only a text document reads
+/// the painted nodes back, so a picture render never depends on that read.
+fn document(compiled: &normalize::CompiledBoard, facts: engine::host::RunFacts, format: &Format, rendered: Option<&engine::Rendered>) -> Result<String, diagnostic::Diagnostic> {
     match *format {
         Format::Json { max_rows_per_query } | Format::Yaml { max_rows_per_query } => engine::documents::board(compiled, facts, max_rows_per_query),
         Format::Data { max_rows_per_query } => engine::documents::data(compiled, facts, max_rows_per_query),
-        Format::Text { max_rows_per_query } => engine::documents::text(compiled, facts, max_rows_per_query, y_rungs),
+        Format::Text { max_rows_per_query } => match rendered {
+            Some(rendered) => engine::documents::text(compiled, facts, max_rows_per_query, &rendered.y_rungs, &engine::drawn::records(&rendered.nodes, &rendered.notes)?),
+            None => engine::documents::text(compiled, facts, max_rows_per_query, &Default::default(), &Default::default()),
+        },
     }
 }
 

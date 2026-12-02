@@ -1,0 +1,3 @@
+kind: Fixes
+body: A KPI whose query returns a row with a NULL value now warns, instead of drawing "No results" with no diagnostic.
+time: 2026-11-27T19:08:00.284316-06:00

@@ -119,7 +119,7 @@ pub enum Invalid {
     },
     /// A failed chart's failure names another chart than the one placed where it is bound.
     FailureChart { key: ItemId, chart: ChartId },
-    /// A chart's frame is present exactly when its family is a [`Family::Cartesian`] or a [`Family::Heatmap`].
+    /// At bind, a chart's frame is present exactly when its family is a [`Family::Cartesian`] or a [`Family::Heatmap`].
     ChartFrame(ItemId),
     /// A drawn placement with no bound chart.
     DrawnUnbound(ItemId),
@@ -209,7 +209,8 @@ impl Board {
     /// A failure raised at render keeps the title the chart resolved (`_render_stage_title`).
     pub fn fail(&mut self, at: &ItemId, failure: Failure) -> Result<(), Invalid> {
         let chart = self.charts.get_mut(at).ok_or_else(|| Invalid::DrawnUnbound(at.clone()))?;
-        let title = if crate::checks::raised_at_render(&failure.diagnostic) { chart.title.take() } else { None };
+        // A chart that fails while it draws keeps its title block, which bands its error card.
+        let (title, subtitle, frame) = if crate::checks::raised_at_render(&failure.diagnostic) { (chart.title.take(), chart.subtitle.take(), chart.frame.take()) } else { (None, None, None) };
         // A table the draw fails (a freeze past its columns) keeps what it bound: production hugged its slot before the error.
         let mut failure = failure;
         if let (Ok(Family::Table(table)), None) = (&chart.family, &failure.table) {
@@ -217,7 +218,7 @@ impl Board {
                 failure.table = Some(Box::new(table.clone()));
             }
         }
-        *chart = Chart { title, subtitle: None, frame: None, family: Err(failure) };
+        *chart = Chart { title, subtitle, frame, family: Err(failure) };
         Ok(())
     }
 }
@@ -306,9 +307,10 @@ pub struct Chart {
     /// ([`crate::failed::title`]).
     pub title: Option<String>,
     pub subtitle: Option<String>,
-    /// `Some` for a [`Family::Cartesian`] or a [`Family::Heatmap`], `None` otherwise: the error card draws
-    /// from the error tile and a KPI or callout card from the style its caller resolves, not
-    /// from a chart frame. [`Board::new`] checks it.
+    /// At bind, `Some` for a [`Family::Cartesian`] or a [`Family::Heatmap`], `None` otherwise: a KPI or
+    /// callout card draws from the style its caller resolves, not from a chart frame. [`Board::new`]
+    /// checks it. A plot that fails while it draws ([`Board::fail`]) keeps its frame, which bands its
+    /// error card's title; the card itself draws from the error tile.
     pub frame: Option<Frame>,
     /// What the family bound, or the error card the chart draws instead.
     pub family: Result<Family, Failure>,
@@ -346,6 +348,8 @@ pub struct Sizing {
     pub max_height: f64,
     /// The `max_height` the chart itself wrote, which `max_height` takes over the board's.
     pub own_max_height: Option<f64>,
+    /// `charts.default_chart_height`: the content height where the card leaves the chart no width.
+    pub default_height: f64,
 }
 
 impl Sizing {
@@ -354,6 +358,9 @@ impl Sizing {
     pub fn content_height(&self, width: f64) -> Result<f64, Diagnostic> {
         if let Some(height) = self.height {
             return Ok(height);
+        }
+        if width <= 0.0 {
+            return Ok(self.default_height);
         }
         if self.aspect_ratio <= 0.0 {
             return Err(diag::err_internal("a plot's aspect ratio is positive"));
@@ -601,6 +608,8 @@ pub struct Kpi {
     /// The color scale on the card's background reads its hinge off the data or palette: the column it reads
     /// and what is wrong, for `WARN-GRADIENT-HINGE-MISMATCH`.
     pub hinge_mismatch: Option<(String, String)>,
+    /// The value column, when the query's one row holds NULL there and the card draws the empty state: `WARN-KPI-VALUE-NULL`.
+    pub null_value: Option<String>,
 }
 
 /// A KPI's support row: a glyph, the support value as one string, and an explainer, each with the
@@ -1075,6 +1084,9 @@ pub struct Table {
     pub pins: FacePins,
     /// The limit that cut the query's result short, which the pager says: its total reads with a trailing `+`.
     pub truncation: Option<column_types::Truncation>,
+    /// The chart's own `style.columns` keys in their authored order and the columns as drawn, where the keys name drawn
+    /// columns in another order: `WARN-TABLE-STYLE-COLUMN-ORDER`.
+    pub column_order: Option<(Vec<String>, Vec<String>)>,
 }
 
 /// The faces' leaves that read off the chart rather than the resolved style.
@@ -1262,8 +1274,17 @@ pub struct Spark {
     pub column: bool,
     /// `type: bar` or `bar-normalize`: the column asks for the mark's width (`spark.width`, else the theme's bar width) on top of its padding.
     pub bar: bool,
+    /// `spark.value`: the cell's value in its own lane beside the mark.
+    pub value_lane: Option<ValueLane>,
     /// One per row; `None` is a cell with no mark, which draws its text (a null, or a `bar` over a non-number).
     pub marks: Vec<Option<SparkMark>>,
+}
+
+/// A spark's value lane: the side of the mark it sits on and the gap between them (`SparkConfig.value_lane`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ValueLane {
+    pub right: bool,
+    pub gap: f64,
 }
 
 /// One cell's mark.
@@ -1459,6 +1480,8 @@ pub struct Custom {
     pub column_formats: BTreeMap<String, ResolvedFormat>,
     /// The board's category color pins: column to value to color.
     pub category_pins: BTreeMap<String, BTreeMap<String, String>>,
+    /// The color the board's category plan paints each value of each column it seats, in this chart's palette.
+    pub board_colors: BTreeMap<String, BTreeMap<String, String>>,
     /// The scope's categorical palette.
     pub palette: Vec<String>,
     /// The chart's opaque composited canvas, which `label_ink` reads against.
@@ -1587,6 +1610,7 @@ pub struct Plane {
     layers: Vec<MarkLayer>,
     naming: Naming,
     legends: Vec<Legend>,
+    retired_legends: Vec<Legend>,
     support: Option<SupportStrip>,
     baselines: Baselines,
     axis_styles: AxisStyles,
@@ -1601,7 +1625,14 @@ pub struct Plane {
     /// The day (0 = Sunday) the plot's weekly buckets, ticks and labels stand on, as bound: layout draws under it.
     week_start: u8,
     view: Option<Box<PlaneView>>,
+    /// The width a one-panel plot takes in a card that leaves it none (a grid's is [`Grid::view`]); unset where the family never asks.
+    view_width: Option<ViewWidth>,
+    /// `charts.preferred_width`: the width production's resolver reads its width tier off where the card leaves the plot none.
+    preferred_width: f64,
     tiny: Option<Box<Result<Plane, Diagnostic>>>,
+    /// The plane as it draws a horizontal bar's names above their bars, and the largest share of the card's width the names may take
+    /// beside the bars (`style.charts.bar.labels_above.max_share`) before layout draws it.
+    names_above: Option<Box<(f64, Result<Plane, Diagnostic>)>>,
     wide: Option<Diagnostic>,
     direct: DirectPlacement,
     attempt: Option<Box<Result<Plane, Diagnostic>>>,
@@ -1705,6 +1736,8 @@ pub struct PlaneParts {
     pub layers: Vec<MarkLayer>,
     pub naming: Naming,
     pub legends: Vec<Legend>,
+    /// The series legend bind dropped for a strip whose rows name the series: the plot draws it again when that strip is hidden.
+    pub retired_legends: Vec<Legend>,
     pub support: Option<SupportStrip>,
     pub baselines: Baselines,
     pub axis_styles: AxisStyles,
@@ -1766,6 +1799,7 @@ impl Plane {
             layers,
             naming,
             legends,
+            retired_legends,
             support,
             baselines,
             axis_styles,
@@ -1847,7 +1881,7 @@ impl Plane {
             }
         }
         // A scale no datum feeds has no value to place: the plot is its empty axes alone.
-        let unfed = matches!(&x.kind, ScaleKind::Point { domain, .. } if domain.keys().is_empty());
+        let unfed = matches!(&x.kind, ScaleKind::NoNumbers) || matches!(&x.kind, ScaleKind::Point { domain, .. } if domain.keys().is_empty());
         // A bar or a scatter a held legend view leaves no row keeps its axes, as production draws them.
         let bars = layers.iter().any(|layer| matches!(layer.mark, Mark::Bars | Mark::Points { .. }));
         if !unfed && !bars && layers.iter().all(|layer| layer.panels.iter().all(Vec::is_empty)) {
@@ -1918,6 +1952,7 @@ impl Plane {
             layers,
             naming,
             legends,
+            retired_legends,
             support,
             baselines,
             axis_styles,
@@ -1931,7 +1966,10 @@ impl Plane {
             rows,
             week_start: crate::time_locale::active_week_start(),
             view,
+            view_width: None,
+            preferred_width: 0.0,
             tiny: None,
+            names_above: None,
             wide: None,
             export: Export::default(),
             direct: DirectPlacement::End,
@@ -2051,9 +2089,43 @@ impl Plane {
         Plane { direct, attempt: attempt.map(Box::new), ..self }
     }
 
+    /// The plane with `found` raised beside the warnings its bind raised.
+    pub fn with_diagnostics(mut self, found: impl IntoIterator<Item = Diagnostic>) -> Self {
+        self.diagnostics.extend(found);
+        self
+    }
+
     /// The plane drawing its lines in `styles`, a line palette's strokes in slot order.
     pub fn with_line_palette(self, styles: Vec<board_model::palette::LineStyle>) -> Self {
         Plane { line_palette: styles, ..self }
+    }
+
+    /// The plane with the width its plot takes where the card leaves it none.
+    pub fn with_view_width(self, view_width: ViewWidth, preferred_width: f64) -> Self {
+        Plane { view_width: Some(view_width), preferred_width, ..self }
+    }
+
+    /// The width the plot takes where the card leaves it none: the grid's, or the one a single-panel line set.
+    pub fn view_width(&self) -> Option<ViewWidth> {
+        match &self.panels {
+            Panels::Grid(grid) => Some(grid.view()),
+            Panels::Single => self.view_width,
+        }
+    }
+
+    /// The width a card of `card` px leaves the plot to be sized at: the card's, or the theme's view width where the card leaves a
+    /// line none (a railed one's rail concat keeps its `uncorrected_w` with no target, `rail_concat`).
+    pub fn sized_width(&self, card: f64) -> f64 {
+        match self.view_width().and_then(|view| view.width) {
+            Some(view) if card <= 0.0 => view,
+            _ => card,
+        }
+    }
+
+    /// The width a card of `card` px takes its width tier from: the card's, or `charts.preferred_width` where the card leaves a
+    /// plot none (`_dispatch.py`'s `effective_width`).
+    pub fn tier_width(&self, card: f64) -> f64 {
+        if card <= 0.0 && self.view_width.is_some() { self.preferred_width } else { card }
     }
 
     /// The line palette's strokes in slot order; empty where the plane draws its lines as the theme's mark does.
@@ -2127,6 +2199,17 @@ impl Plane {
         Plane { tiny: Some(Box::new(tiny)), ..self }
     }
 
+    /// The plane as it draws a horizontal bar's names above their bars, with the share of the card's width the names beside may take
+    /// before layout draws it.
+    pub fn with_names_above(self, share: f64, above: Result<Plane, Diagnostic>) -> Self {
+        Plane { names_above: Some(Box::new((share, above))), ..self }
+    }
+
+    /// The share of the card's width a horizontal bar's names may take beside the bars, and the plane that draws them above instead.
+    pub fn names_above(&self) -> Option<(f64, Result<&Plane, Diagnostic>)> {
+        self.names_above.as_deref().map(|(share, plane)| (*share, plane.as_ref().map_err(Clone::clone)))
+    }
+
     /// The plane under the view the board holds on its legend, with the plane as it draws with no view beside it where the view
     /// hides rows (`PlaneView`).
     pub fn with_view(self, view: PlaneView) -> Self {
@@ -2152,6 +2235,78 @@ impl Plane {
         }
     }
 
+    /// Whether a measure scale's domain waits on the plot's height ([`ScaleKind::Padded`]).
+    pub fn pads_y(&self) -> bool {
+        self.y.iter().any(|scale| matches!(scale.kind, ScaleKind::Padded(_)))
+    }
+
+    /// This plane with each padded measure scale resolved on a plot `height` px tall, the plane layout draws and its marks stand
+    /// on, with the warnings of the points its padded authored domain cuts; `None` where no y scale is padded.
+    pub fn y_at(&self, height: f64) -> Result<Option<(Plane, Vec<Diagnostic>)>, Diagnostic> {
+        if !self.pads_y() {
+            return Ok(None);
+        }
+        let mut plane = self.clone();
+        let mut cuts = Vec::new();
+        for (at, scale) in plane.y.iter_mut().enumerate() {
+            if let ScaleKind::Padded(padded) = &scale.kind {
+                let axis = padded.at(height)?;
+                if let Some(cut) = &padded.cut {
+                    cuts.push((at, (**cut).clone(), axis.domain.bounds.extent));
+                }
+                scale.kind = ScaleKind::Linear(axis);
+            }
+        }
+        let mut found = Vec::new();
+        for (at, cut, extent) in cuts {
+            for (panel, data) in &cut.panels {
+                if plane.y_scale(&plane.layers[0], *panel) == at && plane.cut_points(*panel, extent) {
+                    found.push(crate::layer_axis::cut_warning(&cut.chart_id, &cut.column, *data, (extent.lo(), extent.hi()), None));
+                }
+            }
+        }
+        crate::layer_axis::merge_cuts(&mut found);
+        Ok(Some((plane, found)))
+    }
+
+    /// Drops the base layer's datums of `panel` that stand outside `extent`, and the labels on them: whether any went.
+    fn cut_points(&mut self, panel: usize, extent: Extent) -> bool {
+        let Some(layer) = self.layers.first_mut() else { return false };
+        let datums = &mut layer.panels[panel];
+        let mut next = 0;
+        let moved: Vec<Option<usize>> = datums
+            .iter()
+            .map(|datum| {
+                (extent.lo()..=extent.hi()).contains(&datum.y1).then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        if moved.iter().all(Option::is_some) {
+            return false;
+        }
+        let mut at = 0;
+        datums.retain(|_| {
+            at += 1;
+            moved[at - 1].is_some()
+        });
+        if let Some(labels) = self.mark_style.points.as_mut().and_then(|points| points.labels.as_mut()) {
+            labels.sites.retain_mut(|site| match (site.panel == panel).then(|| moved[site.datum]) {
+                Some(Some(to)) => {
+                    site.datum = to;
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            });
+            if let Some(anchored) = labels.anchored_only.as_mut() {
+                *anchored = anchored.iter().filter_map(|&(on, datum)| if on == panel { moved[datum].map(|to| (on, to)) } else { Some((on, datum)) }).collect();
+            }
+        }
+        true
+    }
+
     /// The plot taken apart, for a test to change what a family never binds and build it again.
     #[cfg(feature = "test-support")]
     pub fn into_parts(self) -> PlaneParts {
@@ -2166,6 +2321,7 @@ impl Plane {
             layers: self.layers,
             naming: self.naming,
             legends: self.legends,
+            retired_legends: self.retired_legends,
             support: self.support,
             baselines: self.baselines,
             axis_styles: self.axis_styles,
@@ -2243,8 +2399,8 @@ impl Plane {
         let mut seen: Vec<Option<&str>> = Vec::new();
         let mut template = None;
         for scale in &self.y {
-            let ScaleKind::Point { domain, padding, field, as_band } = &scale.kind else { return Ok(self.clone()) };
-            template.get_or_insert((*padding, field, *as_band));
+            let ScaleKind::Point { domain, padding, field, as_band, round, inset } = &scale.kind else { return Ok(self.clone()) };
+            template.get_or_insert((*padding, field, *as_band, *round, *inset));
             for key in domain.keys() {
                 let text = match key {
                     Key::Text(text) => Some(text.as_str()),
@@ -2255,7 +2411,7 @@ impl Plane {
                 }
             }
         }
-        let Some((padding, field, as_band)) = template else { return Ok(self.clone()) };
+        let Some((padding, field, as_band, round, inset)) = template else { return Ok(self.clone()) };
         let shared = crate::plot::band::ascending_domain(&seen)?;
         let mut plane = self.clone();
         for layer in &mut plane.layers {
@@ -2267,7 +2423,7 @@ impl Plane {
             }
             layer.y_scale = 0;
         }
-        plane.y = vec![Scale { kind: ScaleKind::Point { domain: shared, padding, field: field.clone(), as_band }, title: self.y[0].title.clone() }];
+        plane.y = vec![Scale { kind: ScaleKind::Point { domain: shared, padding, field: field.clone(), as_band, round, inset }, title: self.y[0].title.clone() }];
         plane.axis_styles.y.truncate(1);
         plane.panels = match &self.panels {
             Panels::Grid(grid) => Panels::Grid(grid.clone().with_y(Sharing::Shared)),
@@ -2373,6 +2529,12 @@ impl Plane {
     /// Whether the authored strip's rows name the series, standing in for the legend bind dropped.
     pub fn has_support_naming_series(&self) -> bool {
         self.support.as_ref().is_some_and(|support| support.body.retires_series_legend)
+    }
+
+    /// The plot as authored with no strip: the series legend a strip naming the series retired is drawn again.
+    pub fn with_retired_legends(&self) -> Plane {
+        let tiny = self.tiny.as_deref().map(|tiny| Box::new(tiny.as_ref().map(Plane::with_retired_legends).map_err(Clone::clone)));
+        Plane { legends: self.legends.iter().chain(&self.retired_legends).cloned().collect(), retired_legends: Vec::new(), tiny, ..self.clone() }
     }
 
     pub fn baselines(&self) -> &Baselines {
@@ -3186,6 +3348,36 @@ pub struct BarStyle {
     pub height: Option<Box<PlotHeight>>,
     /// The ribbons joining the bars of adjacent categories; `None` where `ribbons.visible` is off.
     pub ribbons: Option<Box<Ribbons>>,
+    /// A horizontal bar's names stand one line above their bars, the plane's rows a name row tall (`style.charts.bar.labels_above`).
+    pub names_above: bool,
+    /// The theme's ceiling on a category bar's thickness; `None` where none is authored or the bar's own `size` or `max_size`, or a
+    /// facet, sets the thickness (production reads it only for a lone plot of bars it sizes itself).
+    pub max_thickness: Option<MaxThickness>,
+}
+
+/// A ceiling on the thickness of a category bar, in pixels or as a percent of the plot's extent across the bars (`style.charts.bar.max_thickness`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cap {
+    Px(f64),
+    Percent(f64),
+}
+
+impl Cap {
+    /// The cap in pixels on a plot whose extent across the bars is `plot_extent`.
+    pub fn px(self, plot_extent: f64) -> f64 {
+        match self {
+            Self::Px(px) => px,
+            Self::Percent(percent) => percent / 100.0 * plot_extent,
+        }
+    }
+}
+
+/// The plot shrinks along the category axis until a bar is this thick (`style.charts.bar.max_thickness`): a horizontal bar's cap is a
+/// share of the plot's width, a column's of its height, and `None` leaves columns uncapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaxThickness {
+    pub horizontal: Cap,
+    pub vertical: Option<Cap>,
 }
 
 /// The facts of a bar `bar.py` reads for its plot-height floor (`WARN-PLOT-HEIGHT-BELOW-MINIMUM`) and for
@@ -3376,6 +3568,18 @@ pub struct BarLabels {
     pub funnel: bool,
     /// The labels in the order production paints them.
     pub sites: Vec<LabelSite>,
+    /// The labels are a run beside a house SI value axis, which layout repaints once it draws the axis's ladder.
+    pub run: Option<LabelRun>,
+}
+
+/// A run of value labels on every mark, with no format of their own, beside a value axis whose house SI format declares
+/// the unit: once layout draws the axis's ladder, a ruler on it decides whether the run joins its magnitude
+/// (`run_label_format`). Until then the labels print in `format`, the axis's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelRun {
+    pub format: crate::formats::ResolvedFormat,
+    /// What every label of the run prints, which votes its digits.
+    pub values: Vec<f64>,
 }
 
 /// The ribbons joining each bar to the next category's (`style.marks.bar.ribbons`), which paint under the bars.
@@ -3628,6 +3832,8 @@ pub struct LineLabels {
     pub slant: Option<board_model::style::font::FontSlant>,
     /// The labels in production's order, each on a datum of the layer.
     pub sites: Vec<LineLabelSite>,
+    /// The labels are a run beside a house SI value axis, which layout repaints once it draws the axis's ladder.
+    pub run: Option<LabelRun>,
     /// Labels on anchors draw the line's points at the anchored datums alone, sized by the stroke (`anchored_only`): the
     /// layer's datums that keep one.
     pub anchored_only: Option<std::collections::HashSet<(usize, usize)>>,
@@ -3726,7 +3932,8 @@ pub enum ScaleKind {
     /// the axis reads, which a collision warning names. `as_band` is production's `mirror_wants_band`: a line's
     /// mirrored text x compiles as a band scale, laid out with no padding (its centers, floor-snapped ticks and exact
     /// labels are a band's), where every other point scale is d3's point formula.
-    Point { domain: BandDomain, padding: f64, field: String, as_band: bool },
+    /// `inset` is a line's authored `scale.padding`, pixels the range keeps off each end (Vega's point `range` `[pad, width - pad]`); 0 for every other point scale.
+    Point { domain: BandDomain, padding: f64, field: String, as_band: bool, round: bool, inset: f64 },
     /// A step line's band axis (`step_band.apply_step_band`): one unpadded band per category or calendar bucket,
     /// each datum standing as a plateau across its band, so layout draws it as the pair of points on the band's
     /// two edges. `field` is the column the axis reads.
@@ -3738,6 +3945,9 @@ pub enum ScaleKind {
     /// ([`PaddedAxis::at`]); no domain is known before.
     Padded(PaddedAxis),
     Time(TimeDomain),
+    /// A histogram's x axis over a column holding no number: Vega's linear scale over a NaN domain, which bins nothing and ticks nothing.
+    /// It has no extent; its description reads "values from NaN to NaN".
+    NoNumbers,
 }
 
 impl ScaleKind {
@@ -3904,24 +4114,60 @@ pub struct PaddedAxis {
     /// The pixels the range keeps off each plot edge.
     pub pad: f64,
     pub rounding: PaddedRounding,
+    /// The deepest bite of a torn baseline over this axis: the domain's end nearest zero, if the domain leaves zero out, is
+    /// widened past by the bite and its clearance so that end draws as a rung of its own above the paper.
+    pub tear: Option<f64>,
+    /// A measure axis under an authored domain draws no point outside its padded pair, which the plot's height decides.
+    pub cut: Option<Box<PadCut>>,
+}
+
+/// What the cut of a padded authored domain warns by: the chart and column it names and, per panel, the range of the rows it holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadCut {
+    pub chart_id: String,
+    pub column: String,
+    pub panels: Vec<(usize, (f64, f64))>,
 }
 
 /// What a padded domain does after Vega's `padLinear` has widened it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PaddedRounding {
     /// d3's nice at count 10 (a bar's numeric x): the ladder stays a count target.
     Niced,
+    /// The same widening and nice, its ladder re-ticked at Vega's count `target` (a scatter's x, which production leaves unbaked).
+    NicedAt { target: usize, min_step: Option<f64> },
     /// No rounding (a scatter x with `scale.nice: false`): the domain is the widened extent and its ladder is the
     /// unbaked rungs d3 ticks at Vega's count `target`, printed as Vega prints them.
-    Unrounded { target: usize },
+    Unrounded { target: usize, min_step: Option<f64> },
+    /// `axis`'s domain and ladder as bound: a torn scatter x, which only the tear widens.
+    Fitted,
+    /// A measure axis' pad over its [`ValueDomain::unrounded`] extent (`unauthored_measure_domain`): the pad alone, the ladder as bound.
+    Widened,
+    /// [`PaddedRounding::Widened`], then d3's nice at count 10.
+    Rounded,
+    /// [`PaddedRounding::Widened`], then rounded clear of the data's own ends (`nice_clear_of_data`).
+    Cleared,
+    /// A log axis: the domain and ladder of its own law over the data, the pair widened by the pad first (`LogAxis::new`).
+    Logged(Box<LogSpec>),
+}
+
+/// What a log axis' domain is made of, which a padded one makes again at each plot length.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogSpec {
+    pub base: f64,
+    pub count: usize,
+    pub authored: Option<(f64, f64)>,
+    pub nice: Option<bool>,
+    pub rungs: Option<Vec<f64>>,
+    pub format: ResolvedFormat,
 }
 
 impl PaddedAxis {
-    /// The domain on a plot `width` px across, with the ladder the axis was bound with: what places a value on the plot.
+    /// The domain on a plot `width` px across, the tear's widening included: what places a value on the plot.
     pub fn domain_at(&self, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
         let raw = self.axis.domain.bounds.extent;
-        let (lo, hi, reason) = match self.rounding {
-            PaddedRounding::Niced => {
+        let (lo, hi, reason) = match &self.rounding {
+            PaddedRounding::Niced | PaddedRounding::NicedAt { .. } => {
                 let (lo, hi) = crate::plot::bar_width::padded_domain((raw.lo(), raw.hi()), self.pad, width);
                 (lo, hi, BoundsReason::Niced)
             }
@@ -3929,16 +4175,50 @@ impl PaddedAxis {
                 let (lo, hi) = d3rs::zoom::pad_domain((raw.lo(), raw.hi()), width, self.pad, self.axis.domain.scale.transform());
                 (lo, hi, BoundsReason::Fitted)
             }
+            PaddedRounding::Fitted => (raw.lo(), raw.hi(), self.axis.domain.bounds.reason),
+            PaddedRounding::Logged(spec) => {
+                let data = self.axis.domain.extent;
+                let mut domain = crate::families::cartesian::log_domain(spec.base, spec.count, spec.authored, crate::families::cartesian::LogLaw { nice: spec.nice, rungs: spec.rungs.clone(), pad: Some((self.pad, width)) }, &[data.lo(), data.hi()], &spec.format, "padded log domain")?;
+                domain.gutter = self.axis.domain.gutter.clone();
+                return Ok(domain);
+            }
+            PaddedRounding::Widened | PaddedRounding::Rounded | PaddedRounding::Cleared => {
+                let raw = self.axis.domain.unrounded().map_err(|invalid| diagnostic::diag::err_internal(format!("a padded x resolved to {invalid:?}")))?;
+                let (lo, hi) = d3rs::zoom::pad_domain((raw.lo(), raw.hi()), width, self.pad, self.axis.domain.scale.transform());
+                // A flat or unreadable pair has nothing to round.
+                let rounds = lo < hi;
+                match &self.rounding {
+                    PaddedRounding::Rounded if rounds => {
+                        let (lo, hi) = d3rs::ticks::d3_nice(lo, hi, 10);
+                        (lo, hi, BoundsReason::Niced)
+                    }
+                    PaddedRounding::Cleared if rounds => {
+                        let data = self.axis.domain.extent;
+                        let (lo, hi) = crate::plot::domain::nice_clear_of_data(lo, hi, (data.lo(), data.hi()), 10, None);
+                        (lo, hi, BoundsReason::ClearOfData)
+                    }
+                    _ => (lo, hi, self.axis.domain.bounds.reason),
+                }
+            }
+        };
+        let (lo, hi) = match self.tear.zip(crate::plot::tear::torn_edge_value(lo, hi)) {
+            Some((amplitude, edge)) => crate::plot::tear::widen_past(self.axis.domain.scale.transform(), (lo, hi), edge, crate::plot::tear::pad(amplitude) / width),
+            None => (lo, hi),
         };
         let extent = Extent::new(lo, hi).map_err(|invalid| diagnostic::diag::err_internal(format!("a padded x resolved to {invalid:?}")))?;
         Ok(ValueDomain { bounds: Bounds { extent, reason }, ..self.axis.domain.clone() })
     }
 
-    /// The axis on a plot `width` px across.
+    /// [`PaddedAxis::domain_at`] before a tear widens it: the domain the ladder is chosen over.
+    pub fn fitted_at(&self, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
+        Self { tear: None, ..self.clone() }.domain_at(width)
+    }
+
+    /// The axis on a plot `width` px across. The ladder is the fitted domain's: a tear adds room, not rungs.
     pub fn at(&self, width: f64) -> Result<ValueAxis, diagnostic::Diagnostic> {
         let mut domain = self.domain_at(width)?;
-        if let PaddedRounding::Unrounded { target } = self.rounding {
-            domain.ladder = crate::families::scatter::x_ladder(target, &domain, &self.axis.format, &self.axis.labeling)?;
+        if let PaddedRounding::Unrounded { target, min_step } | PaddedRounding::NicedAt { target, min_step } = &self.rounding {
+            domain.ladder = crate::families::scatter::x_ladder((*target, *min_step), &self.fitted_at(width)?, &self.axis.format, &self.axis.labeling)?;
         }
         Ok(ValueAxis { domain, ..self.axis.clone() })
     }
@@ -4088,6 +4368,17 @@ pub struct Gutter {
 }
 
 impl ValueDomain {
+    /// The extent the scale rounds outward from: the authored domain, else the data's with zero joined when the axis anchors it,
+    /// each end a pin overwrites (`unauthored_measure_domain`).
+    pub fn unrounded(&self) -> Result<Extent, Invalid> {
+        if let Some(authored) = self.authored {
+            return Ok(authored.extent);
+        }
+        let (lo, hi) = (self.extent.lo, self.extent.hi);
+        let (near, far) = if matches!(self.zero, Zero::Anchored | Zero::Pinned(true)) { (lo.min(0.0), hi.max(0.0)) } else { (lo, hi) };
+        Extent::new(self.min.map_or(near, |pin| pin.value), self.max.map_or(far, |pin| pin.value))
+    }
+
     /// The gutter ladder of this domain when `exact`, the same scale before its layers re-niced it, ends elsewhere.
     pub fn gutter_of(&self, exact: &ValueDomain) -> Result<Option<Gutter>, Diagnostic> {
         let bounds = exact.bounds.extent;
@@ -4133,6 +4424,7 @@ pub enum BoundsReason {
 }
 
 /// An authored `scale.domain`. `extent` is sorted; `reversed` keeps the author's direction.
+/// A line's held view of one negative value off zero also sets it: production's scale descends from the value to its headroom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Authored {
     pub extent: Extent,
@@ -4326,6 +4618,8 @@ pub struct TimeDomain {
     /// The extent in days the axis is pinned to instead of the data's own: an authored `scale.continuous.domain` sets it, and
     /// any other law that fixes the ends can.
     pub pinned: Option<(f64, f64)>,
+    /// The pixels an authored `scale.padding` keeps off each plot edge (a scatter's), in place of the points' own edge pad.
+    pub pad: Option<f64>,
 }
 
 /// The x column's conditional rules as a time axis' labels read them: the later match's color wins.

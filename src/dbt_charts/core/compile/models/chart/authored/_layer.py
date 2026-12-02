@@ -34,7 +34,7 @@ from dbt_charts.core.compile.models.primitives import (
     StrictNumber,
     domain_shorthand,
 )
-from dbt_charts.core.compile.models.schema_names import FormatAlias
+from dbt_charts.core.compile.models.schema_names import NumberTimeFormatAlias
 
 
 class LayerScaleDomain(BaseModel):
@@ -110,9 +110,11 @@ class LayerAxisYLabels(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="d3 format string for this layer's y-axis tick labels.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="d3 format string for this layer's y-axis tick labels.",
+        )
     )
 
 

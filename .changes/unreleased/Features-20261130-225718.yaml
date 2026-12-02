@@ -1,0 +1,3 @@
+kind: Features
+body: 'The text render''s `drawn:` line states what each chart''s picture shows: titles, axes by side, legends, colors by name, marks, labels and table layout, and for a chart rendered alone its place on the board.'
+time: 2026-11-30T22:57:18.818326-08:00

@@ -121,7 +121,7 @@ pub fn time_domain(x: &[String], input: &TimeInput) -> Result<Option<TimeDomain>
         }
     };
     let buckets = keys.iter().map(|key| axis.read(key).cloned().map_err(unreadable)).collect::<Result<_, _>>()?;
-    Ok(Some(TimeDomain { field: input.x_field.to_string(), axis, unit, grain_drop: input.grain_drop.filter(|_| unit.is_some()), buckets, fiscal_start: input.fiscal_start, label_format: None, header_format: None, label_rules: None, anchored: Vec::new(), reach: Vec::new(), header_unit: None, pinned: None }))
+    Ok(Some(TimeDomain { field: input.x_field.to_string(), axis, unit, grain_drop: input.grain_drop.filter(|_| unit.is_some()), buckets, fiscal_start: input.fiscal_start, label_format: None, header_format: None, label_rules: None, anchored: Vec::new(), reach: Vec::new(), header_unit: None, pinned: None, pad: None }))
 }
 
 /// The x-type law's verdict and the year or labeled-bucket rewrite it was read with (raw text to ISO start).
@@ -482,6 +482,8 @@ pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: 
     let grain_drop = (law.grain == XGrain::None).then_some(if x_ladder.time_unit_none() { GrainDrop::AuthoredNone } else { GrainDrop::ScaffoldBudget });
     let input = TimeInput { chart_id, family, x_field, time_unit, grain_drop, fill_gaps: false, fiscal_start: x_ladder.fiscal_start(), rewritten: rewritten.clone() };
     let mut domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
+    // An authored `scale.continuous.domain` pins the extent the scale spans (`authored_day_domain`).
+    domain.pinned = x_ladder.day_domain(family)?;
     // A bar's tooltip detects its own grain over the rows' dates, which an authored `time_unit` does not change.
     // A time part's tooltip names the grain it detects over the rows' dates (`header_tu`, `line/layout.rs`).
     if matches!(law.grain, XGrain::Part(_)) || family == "bar" && x_ladder.time_unit().is_some_and(|unit| unit != "none") {

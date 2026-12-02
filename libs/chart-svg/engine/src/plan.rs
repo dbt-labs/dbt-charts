@@ -634,6 +634,31 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// The variables the tabs of `layout` (owned by `at`) declare, nested tabs included, those `needed` names or all
+    /// when it is `None`. A tab is a board of its own and names are board-global, so they resolve wherever a query
+    /// reads them; a hidden tab's still resolve, and show in `variable_queries` only while their tab does.
+    fn tab_variables(
+        &mut self,
+        layout: &Layout,
+        at: &ItemId,
+        needed: Option<&std::collections::BTreeSet<String>>,
+    ) -> Result<(), Diagnostic> {
+        if let Layout::Tabs(tabs) = layout {
+            let outer = self.live;
+            for (i, tab) in tabs.values().enumerate() {
+                self.live = outer && self.shows(at, i)?;
+                for (name, var) in &tab.body.variables {
+                    if needed.is_none_or(|names| names.contains(name)) {
+                        self.variable(name, var)?;
+                    }
+                }
+                self.tab_variables(&tab.body.layout, &at.key("tabs").index(i), needed)?;
+            }
+            self.live = outer;
+        }
+        Ok(())
+    }
+
     fn visible(&mut self, visible: Option<&Visible>) {
         if let Some(Visible::Probe(probe)) = visible {
             self.want_name(&probe.query);
@@ -818,7 +843,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The variables of `body` and of the boards nested in it that `needed` names: names are
+    /// The variables of `body`, of its tabs and of the boards nested in it that `needed` names: names are
     /// board-global, and Python's focus keeps a nested board's variables with the board.
     fn needed_variables(
         &mut self,
@@ -831,6 +856,7 @@ impl Walk<'_> {
                 self.variable(name, var)?;
             }
         }
+        self.tab_variables(&body.layout, at, Some(needed))?;
         for placement in items(body, at) {
             if let LayoutItem::Board(nested) = placement.item {
                 self.needed_variables(&nested.body, &placement.id, needed)?;
@@ -852,6 +878,7 @@ impl Walk<'_> {
         for (name, var) in &body.variables {
             self.variable(name, var)?;
         }
+        self.tab_variables(&body.layout, at, None)?;
         self.tabs(&body.layout, at)?;
         let outer = self.live;
         for placement in items(body, at) {

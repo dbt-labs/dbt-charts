@@ -12,8 +12,8 @@ fn python_float(token: &str) -> Option<f64> {
     token.replace('_', "").parse().ok()
 }
 
-/// The authored list: whitespace-separated Python floats, as `_dasharray_to_vl`
-/// reads it. A token Python cannot read raises there, as does a plateau fit
+/// The authored list: Python floats separated by spaces or commas, as the `Dasharray` grammar of the other
+/// dash fields admits. A line's own `stroke.dasharray` is a plain string, so this reader is what holds it to a list. A token Python cannot read raises there, as does a plateau fit
 /// (`fit`) whose expression production cannot compile: a non-finite length or
 /// period (`inf`, `nan` print into it as unknown signals), or a negative last
 /// entry (it prints `--3.0`, a decrement).
@@ -24,7 +24,7 @@ pub fn parse(family: &str, raw: &str, fit: bool) -> Result<Vec<f64>, String> {
              finite lengths, is not supported"
         )
     };
-    let lengths = raw
+    let lengths = d3rs::py_str::dash_pattern_separated(raw)
         .split_whitespace()
         .map(|part| python_float(part).ok_or_else(unreadable))
         .collect::<Result<Vec<f64>, String>>()?;

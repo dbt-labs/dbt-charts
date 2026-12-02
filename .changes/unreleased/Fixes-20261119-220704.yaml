@@ -1,0 +1,3 @@
+kind: Fixes
+body: The board schema no longer suggests the `email` or `url` format in tooltip, axis, label, total, or support table slots, where they don't compile.
+time: 2026-11-19T22:07:04.6824-08:00

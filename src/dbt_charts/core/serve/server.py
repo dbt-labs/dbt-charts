@@ -114,6 +114,7 @@ from dbt_charts.core.registered_views.loader import load_builtin_registry
 from dbt_charts.core.registered_views.router import RouteRouter
 from dbt_charts.core.render.dir_context import directory_listing
 from dbt_charts.core.render.nav import render_nav_html
+from dbt_charts.core.render.template_loader import favicon_href
 from dbt_charts.core.serve.alias_index import AliasIndex, board_file_candidates
 from dbt_charts.core.serve.watcher import FileWatcher
 
@@ -328,6 +329,7 @@ def _serve_template(name: str) -> Template:
         .read_text(encoding="utf-8")
     )
     env = Environment(autoescape=select_autoescape(["html", "j2"]))
+    env.globals["favicon_href"] = favicon_href()
     env.globals["doc_url"] = _doc_url_for_code
     env.globals["code_title"] = _title_for_code
     return env.from_string(raw)

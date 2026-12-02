@@ -249,8 +249,8 @@ def build_wheel(
 def _editable_from_prebuilt(
     engine: Path, wheel_directory: Path, config_settings: dict[str, str] | None
 ) -> str:
-    """Install a prebuilt `_engine` where maturin's editable build puts it, and
-    wrap maturin's metadata-only dist-info in an editable wheel: no cargo."""
+    """Install a prebuilt `_engine` where maturin's editable build puts it, then
+    build the editable wheel around it: no cargo."""
     if not engine.name.startswith("_engine."):
         raise ValueError(f"DCT_PREBUILT_ENGINE must name an _engine.* file: {engine}")
     if not engine.is_file():
@@ -263,6 +263,13 @@ def _editable_from_prebuilt(
     shutil.copy(engine, staged.name)
     # Swap in a new inode: rewriting a loaded .so in place gets it killed on macOS.
     Path(staged.name).replace(destination)
+    return _editable_without_engine(wheel_directory, config_settings)
+
+
+def _editable_without_engine(
+    wheel_directory: Path, config_settings: dict[str, str] | None
+) -> str:
+    """Wrap maturin's metadata-only dist-info in an editable wheel: no cargo."""
     with tempfile.TemporaryDirectory() as metadata_directory:
         dist_info = maturin.prepare_metadata_for_build_editable(
             metadata_directory, config_settings
@@ -408,7 +415,9 @@ def build_editable(
     config_settings: dict[str, str] | None = None,
     metadata_directory: str | None = None,
 ) -> str:
-    if prebuilt := os.environ.get("DCT_PREBUILT_ENGINE"):
+    if os.environ.get("DCT_NO_ENGINE") == "1":
+        name = _editable_without_engine(Path(wheel_directory), config_settings)
+    elif prebuilt := os.environ.get("DCT_PREBUILT_ENGINE"):
         name = _editable_from_prebuilt(
             Path(prebuilt), Path(wheel_directory), config_settings
         )

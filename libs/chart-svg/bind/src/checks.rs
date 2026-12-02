@@ -858,7 +858,7 @@ pub fn keeps(code: &str, detector: Detector) -> bool {
 /// template fails the same way: its card takes the slot of the chart's aspect-ratio box.
 pub fn raised_at_render(error: &Diagnostic) -> bool {
     use diagnostic::codes;
-    [&codes::ERR_CHART_MEASURE_IS_TEXT, &codes::ERR_BAR_DUPLICATE_ROWS, &codes::ERR_BAR_NORMALIZE_NEEDS_COLOR, &codes::ERR_BAR_NORMALIZE_NO_SHARE, &codes::ERR_BAR_NORMALIZE_TOTAL_LABELS, &codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, &codes::ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO, &codes::ERR_HISTOGRAM_PREAGGREGATED, &codes::ERR_STEP_BAND_MULTI_SERIES, &codes::ERR_BAND_STEP_MULTI_METRIC, &codes::ERR_CUSTOM_RENDER, &codes::ERR_CUSTOM_SVG, &codes::ERR_COLOR_NULL_SERIES, &codes::ERR_LEGEND_ALIGN_UNSUPPORTED, &codes::ERR_CHART_PAINTED_NO_MARKS, &codes::ERR_LABELS_FIELD_NOT_FOUND, &codes::ERR_SPAN_MIDDLE_ALIGNED_LABELS, &codes::ERR_STACKED_MIDDLE_ALIGNED_LABELS, &codes::ERR_ANNOTATION_UNSUPPORTED].iter().any(|code| error.code == code.id) || crate::x_errors::is_x_error(error) || crate::mirror::is_render_error(error) || crate::layer_checks::is_render_error(error)
+    [&codes::ERR_CHART_MEASURE_IS_TEXT, &codes::ERR_BAR_DUPLICATE_ROWS, &codes::ERR_BAR_NORMALIZE_NEEDS_COLOR, &codes::ERR_BAR_NORMALIZE_NO_SHARE, &codes::ERR_BAR_NORMALIZE_TOTAL_LABELS, &codes::ERR_BAR_GROUPED_TIME_SUPPORT_TABLE, &codes::ERR_BAR_HORIZONTAL_TOP_AXIS_COMBO, &codes::ERR_HISTOGRAM_PREAGGREGATED, &codes::ERR_STEP_BAND_MULTI_SERIES, &codes::ERR_BAND_STEP_MULTI_METRIC, &codes::ERR_CUSTOM_RENDER, &codes::ERR_CUSTOM_SVG, &codes::ERR_COLOR_NULL_SERIES, &codes::ERR_LEGEND_ALIGN_UNSUPPORTED, &codes::ERR_CHART_PAINTED_NO_MARKS, &codes::ERR_LABELS_FIELD_NOT_FOUND, &codes::ERR_SPAN_MIDDLE_ALIGNED_LABELS, &codes::ERR_STACKED_MIDDLE_ALIGNED_LABELS, &codes::ERR_ANNOTATION_UNSUPPORTED, &codes::ERR_PATTERN_FALLBACK_FLAT].iter().any(|code| error.code == code.id) || crate::x_errors::is_x_error(error) || crate::mirror::is_render_error(error) || crate::layer_checks::is_render_error(error)
 }
 
 /// How far a stack group's total may sit from 1 and still read as a share (`_SUMS_TO_ONE_TOLERANCE`): a share rounded for display
@@ -923,4 +923,62 @@ pub fn refused_error(chart: &Chart, dataset: &Dataset) -> Option<&'static str> {
         plot_key_fields("bar", &dataset.schema, &dataset.rows, x.as_str(), &[y.as_str()], fields.color.as_ref().map(|color| color.as_str())).and_then(|key| duplicate_rows("", "Bar", &key, &dataset.rows)).err().filter(raised_after_detectors)
     };
     text.or_else(repeated).map(|error| error.code)
+}
+
+/// WARN-SINGLE-SERIES-PALETTE-EXTRA-COLORS: the chart's own `single_series_palette` lists several colors on a bar, line,
+/// area or scatter chart with no `color:`, one y column and no layers, which paints every mark in one color.
+pub fn one_color_palette(placed: &crate::derived::Placed<'_>, chart_type: &str) -> Result<Option<Diagnostic>, Diagnostic> {
+    let one_color = match placed.chart {
+        Chart::Bar(c) => c.layers.is_empty() && single_series(&c.cartesian),
+        Chart::Line(c) => c.layers.is_empty() && single_series(&c.cartesian),
+        Chart::Area(c) => c.layers.is_empty() && single_series(&c.cartesian),
+        Chart::Scatter(c) => c.layers.is_empty() && single_series(&c.cartesian),
+        _ => false,
+    };
+    let count = if one_color { placed.own_single_series_colors()? } else { 0 };
+    if count < 2 {
+        return Ok(None);
+    }
+    let path = format!("charts.{}.style.color.categorical.single_series_palette", placed.public_id);
+    Ok(Some(diag::warn_single_series_palette_extra_colors(path, count, chart_type, placed.single_series_ink()?)))
+}
+
+fn single_series(fields: &CartesianChartFields) -> bool {
+    fields.color.is_none() && !matches!(fields.y, Some(Columns::Many(_)))
+}
+
+/// WARN-LABEL-STYLE-WITHOUT-LABELS: the chart's own value-label styling (a leaf under `marks.<mark>.labels` other than
+/// `visible`, or under `marks.text` on a chart with no annotations, which it also styles) on a bar, line or scatter chart
+/// that draws no value labels. `drawn` is the family's own verdict: a line's counts the last-value labels its names inside the
+/// plot add (`line::attempt_labels`), which `marks.line.labels` styles.
+pub fn label_style_without_labels(placed: &crate::derived::Placed<'_>, drawn: bool) -> Vec<Diagnostic> {
+    use model_core::{LeafValues, Spell};
+    let own = &placed.own.charts;
+    let (chart_type, mark, visible, annotated, own): (_, _, _, _, &dyn LeafValues) = match placed.chart {
+        Chart::Bar(c) => ("bar", "bar", &c.style.marks.bar.labels.labels.base.visible, !c.annotations.is_empty(), &own.bar),
+        Chart::Line(c) => ("line", "line", &c.style.marks.line.labels.base.visible, !c.annotations.is_empty(), &own.line),
+        Chart::Scatter(c) => ("scatter", "point", &c.style.marks.point.point.labels.base.visible, !c.annotations.is_empty(), &own.scatter),
+        _ => return Vec::new(),
+    };
+    if drawn {
+        return Vec::new();
+    }
+    let labels = format!("marks.{mark}.labels.");
+    let visible_leaf = format!("{labels}visible");
+    let mut leaves: Vec<(String, Value)> = Vec::new();
+    own.leaf_values("", &mut |path, value| {
+        if (path.starts_with(&labels) && path != visible_leaf) || (!annotated && path.starts_with("marks.text.")) {
+            leaves.push((path.to_string(), value.spell()));
+        }
+    });
+    // A model reports its own path beside its leaves: the deepest ones are the authored keys.
+    let deepest = |path: &str| !leaves.iter().any(|(other, _)| other.len() > path.len() && other.starts_with(path) && other.as_bytes()[path.len()] == b'.');
+    let base = format!("charts.{}.style", placed.public_id);
+    let visible_path = format!("{base}.{visible_leaf}");
+    let visible = format!("`{}`", visible.spell());
+    leaves
+        .iter()
+        .filter(|(path, _)| deepest(path))
+        .map(|(path, value)| diag::warn_label_style_without_labels(format!("{base}.{path}"), value.to_string(), chart_type, visible_path.as_str(), visible.as_str()))
+        .collect()
 }

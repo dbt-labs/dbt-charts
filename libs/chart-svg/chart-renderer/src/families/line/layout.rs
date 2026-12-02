@@ -7302,7 +7302,7 @@ pub(super) fn fit(
                 ink
             };
             let fill = crate::selected::ink(selection.recede_of_series(series), &ink);
-            let attrs = Attrs::new().set(::layout::contract::SERIES_KEY, text.as_str());
+            let attrs = crate::legend_view::direct_label(r.legend_view.as_ref(), Attrs::new().set(::layout::contract::SERIES_KEY, text.as_str()), series);
             let above = vega_fit::baseline_rise(sl.font_size, "alphabetic");
             let label = |x: f64, y: f64, align: &str, aria: Attrs, text: &str| {
                 crate::common::value_label(x, y, align, &sl.font_family, sl.font_size, &sl.font_weight, Some(sl.font_style.as_str()), &fill, aria, text)

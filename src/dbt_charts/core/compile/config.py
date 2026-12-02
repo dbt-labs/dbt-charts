@@ -701,6 +701,12 @@ def shipped_cache_root() -> ProjectCacheConfig:
     return _shipped_cache_root
 
 
+@cache
+def _shipped_server_config() -> ServerConfig:
+    """The ``server:`` defaults the package ships: the same for every caller."""
+    return Config.model_validate(_load_defaults()).server
+
+
 def get_project_server_config(project: Project) -> ServerConfig:
     """Read project-level ``server:`` config from dbt_charts.yml/yaml.
 
@@ -708,7 +714,9 @@ def get_project_server_config(project: Project) -> ServerConfig:
     as a lightweight project marker in tests and examples, so unrelated top-level
     keys must not make serve startup fail.
     """
-    base = get_config().server.to_plain_dict(exclude_none=False)
+    # The shipped defaults, not `get_config()`: `load_config` keeps the last
+    # project's `server:` section there, which another project must not inherit.
+    base = _shipped_server_config().to_plain_dict(exclude_none=False)
     _, server_section = _dbt_charts_yml_mapping_section(project, "server")
     if server_section is None:
         return ServerConfig.model_validate(base)
@@ -800,7 +808,7 @@ def user_facing_theme_names() -> list[str]:
     VS Code/engine-shipped JSON Schema's `theme`/`extends` enum arms arrive
     separately, via the SchemaSugar marker on AuthoredBoardInput in
     authored.py — not through this function.) Backed by the ThemeName
-    Literal (private `_base` and diagnostic-only themes already excluded),
+    Literal (private `_base`, diagnostic-only and hidden themes already excluded),
     not a second hand-maintained filter.
     """
     return sorted(get_args(ThemeName))
@@ -936,7 +944,7 @@ def get_theme_style(
 
     style_obj = built_in_theme_style(name)
     if style_obj is None:
-        available = list_built_in_themes()
+        available = user_facing_theme_names()
         raise ValueError(
             f"Theme '{name}' produced no style data. Available themes: {available}"
         )

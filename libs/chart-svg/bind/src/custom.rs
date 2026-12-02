@@ -4,10 +4,12 @@
 //! What it reads: the template and its checked fields from normalize (`ChartStyles::templates`),
 //! each color option resolved as a token against the scope's palettes and roles, the format every
 //! returned column prints with on a built-in chart, the board's category pins and categorical
-//! palette, the canvas, and the `style` tree (`style_tree`). Layout decides the width-tiered title
-//! font and the frame; none of it is bound here.
+//! palette, the canvas, and the `style` tree (`style_tree`). Also the color the board's category
+//! plan paints each value of each column it seats, which `color_for` is checked against. Layout
+//! decides the width-tiered title font and the frame; none of it is bound here.
 
 use crate::board::ChartStyles;
+use crate::category_colors::{color_at, scale_for, CategoryColorScale};
 use crate::bound::{Chart, Custom, CustomLink, Failure, Family};
 use crate::derived::Placed;
 use crate::formats::{column_format, Formats, Kind, Tiers};
@@ -24,7 +26,7 @@ use model_core::Tri;
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 
-pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<Chart, Diagnostic> {
+pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &Board, styles: &ChartStyles, run: &RunResult, scales: &[CategoryColorScale]) -> Result<Chart, Diagnostic> {
     let template: &CustomTemplate = styles.templates.get(id).ok_or_else(|| diag::err_internal(format!("the compiled board holds no template for the custom chart {id}")))?;
     let scope = placed.scope();
     let query = crate::hoisted(chart.shared.base.query.as_ref())?;
@@ -63,6 +65,14 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         .iter()
         .map(|(column, binding)| (column.clone(), binding.values.iter().map(|(value, color)| (value.clone(), color.as_str().to_string())).collect()))
         .collect();
+    let mut board_colors = BTreeMap::new();
+    for scale in scales {
+        if scale_for(scales, &scale.field, &palette).is_none() {
+            continue;
+        }
+        let colors = scale.slots.keys().map(|value| Ok((value.clone(), color_at(scale, value, &palette)?))).collect::<Result<BTreeMap<_, _>, String>>().map_err(diag::err_internal)?;
+        board_colors.insert(scale.field.clone(), colors);
+    }
     // A per-row link (one that names placeholders) is the template's own `<a>`, which always navigates the page: the
     // board's default `links.open` never reaches it, only an `open` the chart authors.
     let per_row_open = |template: &str, open| if template.contains("{{") { links::authored_open(chart.shared.base.link.as_ref()).unwrap_or(board_model::primitives::LinkOpen::Page) } else { open };
@@ -79,6 +89,7 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         column_options: template.header.options.iter().filter(|(_, spec)| matches!(spec.kind.as_str(), "column" | "columns")).map(|(name, _)| name.clone()).collect(),
         column_formats,
         category_pins,
+        board_colors,
         palette,
         canvas: placed.canvas(&Tri::Unset, scope)?,
         card: placed.card(&Tri::Unset, scope)?,

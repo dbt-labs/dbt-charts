@@ -15,8 +15,10 @@
 //! ranged bar with numeric ends does) and which [`Law`] it draws by.
 
 use bind::bound::{Ladder, Mark, Plane, ScaleKind, TornBaseline, ValueDomain};
-use d3rs::scale::{Continuous, Transform};
+pub use bind::plot::tear::{pad, torn_edge_value, widen_past, RUNG_CLEARANCE};
 use scene::{Attrs, Node, PathCommand, PathData, Role};
+
+use diagnostic::Diagnostic;
 
 use crate::geom::Size;
 use crate::plot::value_axis::fraction;
@@ -71,7 +73,7 @@ impl LineTear {
     /// each on its own domain.
     pub fn of(plot: &Plane, panel: usize) -> Option<Self> {
         let first = plot.layers().first()?;
-        if !matches!(first.mark, Mark::Lines(_)) {
+        if !matches!(first.mark, Mark::Lines(_) | Mark::Points { .. }) {
             return None;
         }
         let baseline = plot.axis_styles().y.first()?.torn_baseline.as_ref()?;
@@ -97,6 +99,22 @@ impl LineTear {
         let domain = &value.domain;
         let edge = torn_edge_value(domain.bounds.extent.lo(), domain.bounds.extent.hi())?;
         Some(Self { scale: 0, amplitude: baseline.amplitude, edge, padded: None, down: 1.0 - fraction(domain, edge) })
+    }
+
+    /// The tear of a scatter's x axis under an authored domain, which tears on its own end and leaves that rung unlabeled. An
+    /// engine-chosen domain is widened past its end by [`bind::bound::PaddedAxis`] and keeps the label.
+    pub fn scatter_x(plot: &Plane) -> Option<Self> {
+        if !matches!(plot.layers().first()?.mark, Mark::Points { .. }) {
+            return None;
+        }
+        let baseline = plot.axis_styles().x.torn_baseline.as_ref()?;
+        let ScaleKind::Linear(value) = &plot.x().kind else { return None };
+        let domain = &value.domain;
+        if domain.authored.is_none() || domain.scale.is_log() {
+            return None;
+        }
+        let edge = torn_edge_value(domain.bounds.extent.lo(), domain.bounds.extent.hi())?;
+        Some(Self { scale: 0, amplitude: baseline.amplitude, edge, padded: None, down: 0.0 })
     }
 
     /// The tear of the y scale `scale`: the base axis tears, and so does each panel's own scale; a layer on a scale of its own
@@ -173,12 +191,16 @@ impl Tear {
     /// [`Tear::new`] under a line chart's padded range: `padded` is whether the paper stands on the plot's floor
     /// ([`LineTear::paper`]), `None` for a range that fills the plot.
     fn padded(baseline: &TornBaseline, domain: &ValueDomain, law: Law, plot: Size, padded: Option<bool>) -> Option<Self> {
-        let bounds = domain.bounds.extent;
-        let value = torn_edge_value(bounds.lo(), bounds.hi())?;
-        let (edge, crisp) = match law {
+        let shape = match law {
             Law::Bar(edge) => (edge, false),
             Law::Line => (Edge::Horizontal, true),
         };
+        Self::on(baseline, domain, shape, plot, padded)
+    }
+
+    fn on(baseline: &TornBaseline, domain: &ValueDomain, (edge, crisp): (Edge, bool), plot: Size, padded: Option<bool>) -> Option<Self> {
+        let bounds = domain.bounds.extent;
+        let value = torn_edge_value(bounds.lo(), bounds.hi())?;
         let (along, across) = match edge {
             Edge::Horizontal => (plot.width, plot.height),
             Edge::Vertical => (plot.height, plot.width),
@@ -187,6 +209,7 @@ impl Tear {
         let position = match (edge, padded) {
             (Edge::Horizontal, Some(bottom)) => if bottom { across } else { 0.0 },
             (Edge::Horizontal, None) => across * (1.0 - frac),
+            (Edge::Vertical, Some(far)) if crisp => if far { across } else { 0.0 },
             (Edge::Vertical, _) => across * frac,
         };
         let (origin, at) = if crisp { (CRISP, snap(position)) } else { (0.0, position) };
@@ -221,13 +244,52 @@ impl Tear {
     /// the across axis, from the far side of the plot onto the paper. `None` for a bar, which draws
     /// no such gridline.
     pub fn crossing(&self, along: f64) -> Option<(f64, f64)> {
+        self.clip(along, (CRISP, CRISP + self.across))
+    }
+
+    /// `span`, the stretch across the plot a rule at `along` covers, with its torn end moved onto the paper. `None` for a bar.
+    pub fn clip(&self, along: f64, (start, end): (f64, f64)) -> Option<(f64, f64)> {
         if !self.crisp {
             return None;
         }
-        let origin = self.cubics[0][0].0;
         let paper = torn_across_at(&self.cubics, along);
-        Some(if self.inward < 0.0 { (origin, paper) } else { (paper, origin + self.across) })
+        Some(if self.inward < 0.0 { (start, paper) } else { (paper, end) })
     }
+
+    /// A scatter's tear on each axis where both tear: each stops at the other's paper, so neither overshoots into paper the
+    /// other has torn away. `other` rests on the plot's other axis; the tears' own cubics, uncut, are what each is cut against.
+    pub fn cut_by(&self, other: &Tear) -> Tear {
+        let paper = torn_across_at(&other.cubics, self.at);
+        let (first, last) = (self.cubics[0][0].0, self.cubics[self.cubics.len() - 1][3].0);
+        let (from, to) = if other.inward > 0.0 { (paper, last) } else { (first, paper) };
+        Tear { cubics: torn_slice(&self.cubics, from, to, 0.0), ..self.clone() }
+    }
+
+    /// A scatter's x axis torn over a plot of `plot`: `domain` is the fitted one, and `padded` is whether the paper stands on
+    /// the plot's right edge past an engine-chosen domain (`None` under an authored one, which tears on its own end).
+    pub fn scatter_x(baseline: &TornBaseline, domain: &ValueDomain, padded: Option<bool>, plot: Size) -> Option<Self> {
+        Self::on(baseline, domain, (Edge::Vertical, true), plot, padded)
+    }
+}
+
+/// The paper of a scatter's x axis over a plot of `size`, `None` where it does not tear: the domain holds zero, or the axis is
+/// a log or a category axis.
+pub fn scatter_x(plot: &Plane, size: Size) -> Result<Option<Tear>, Diagnostic> {
+    if !matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. })) {
+        return Ok(None);
+    }
+    let Some(baseline) = plot.axis_styles().x.torn_baseline.as_ref() else { return Ok(None) };
+    let (fitted, padded) = match &plot.x().kind {
+        ScaleKind::Linear(value) if value.domain.authored.is_some() => (value.domain.clone(), None),
+        ScaleKind::Padded(padded) => {
+            let fitted = padded.fitted_at(size.width)?;
+            let bounds = fitted.bounds.extent;
+            let far = torn_edge_value(bounds.lo(), bounds.hi()).is_some_and(|edge| fraction(&fitted, edge) >= 0.5);
+            (fitted, Some(far))
+        }
+        _ => return Ok(None),
+    };
+    Ok(if fitted.scale.is_log() { None } else { Tear::scatter_x(baseline, &fitted, padded, size) })
 }
 
 /// The tear a ranged bar's value axis draws, `None` where it states none.
@@ -262,25 +324,6 @@ pub fn torn_node(cubics: &[Cubic], vertical: bool, ink: &str, width: f64) -> Nod
 pub fn same_value(value: f64, edge: f64) -> bool {
     (value - edge).abs() <= 1e-9 * edge.abs().max(1.0)
 }
-
-/// `domain`, ascending, widened past its end `edge` so that end sits `pad` of the span in from
-/// the plot edge.
-pub fn widen_past(transform: Transform, (lo, hi): (f64, f64), edge: f64, pad: f64) -> (f64, f64) {
-    if edge == lo {
-        (Continuous::new(transform, [lo, hi], [pad, 1.0]).invert(0.0), hi)
-    } else {
-        (lo, Continuous::new(transform, [lo, hi], [0.0, 1.0 - pad]).invert(1.0))
-    }
-}
-
-/// How far past the domain's end the torn edge sits: the bite plus its clearance, so the end draws
-/// as a rung of its own above the paper.
-pub fn pad(amplitude: f64) -> f64 {
-    amplitude + RUNG_CLEARANCE
-}
-
-/// The gap between a torn baseline's deepest bite and the lowest rung it sits below, in px.
-pub const RUNG_CLEARANCE: f64 = 4.0;
 
 /// A torn edge across `along` as (along, across) points: paper torn at two scales, a slow wander
 /// and fine fibers, sized to `thickness` (the torn bar's), its highest points on `edge` and its
@@ -373,18 +416,6 @@ pub fn torn_fill(cubics: &[Cubic], far: f64, vertical: bool) -> PathData {
     let (sx, sy) = at((cubics[0][0].0, far));
     commands.extend([PathCommand::L(ex, ey), PathCommand::L(sx, sy), PathCommand::Z]);
     PathData(commands)
-}
-
-/// The domain end that tears: the one nearest the off-screen zero. `None` when the domain holds
-/// zero, where the axis has a real floor to draw.
-pub fn torn_edge_value(lo: f64, hi: f64) -> Option<f64> {
-    if lo > 0.0 {
-        Some(lo)
-    } else if hi < 0.0 {
-        Some(hi)
-    } else {
-        None
-    }
 }
 
 /// Which way the bites run from an edge at `edge` on a span of `extent` starting at `start`:

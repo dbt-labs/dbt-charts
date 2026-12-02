@@ -1,7 +1,7 @@
 {
  "a near miss names the spelling it likely meant": [
   {
-   "chart": null,
+   "chart": "c",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -11,7 +11,7 @@
  ],
  "a pin no row draws": [
   {
-   "chart": null,
+   "chart": "c",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -22,7 +22,7 @@
  "a variable-filtered chart with a far pin is silent": [],
  "a variable-filtered chart with a near miss fires": [
   {
-   "chart": null,
+   "chart": "c",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -34,7 +34,7 @@
  "no pin at all": [],
  "one variable-free chart makes the absence definite": [
   {
-   "chart": null,
+   "chart": "c1",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -44,7 +44,7 @@
  ],
  "ten drawn values": [
   {
-   "chart": null,
+   "chart": "c",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -54,7 +54,7 @@
  ],
  "the same pin with no variable dependency fires": [
   {
-   "chart": null,
+   "chart": "c",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -64,7 +64,7 @@
  ],
  "two charts on one field fire once": [
   {
-   "chart": null,
+   "chart": "c1",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -74,7 +74,7 @@
  ],
  "two fields each get their own": [
   {
-   "chart": null,
+   "chart": "c1",
    "field": "category",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",
@@ -82,7 +82,7 @@
    "path": "style.charts.category_colors.category"
   },
   {
-   "chart": null,
+   "chart": "c2",
    "field": "region",
    "fields": {},
    "fix": "Write the pin exactly as one of the drawn values is spelled, or remove the pin if no chart draws that value. A narrowed `--chart` layout can also leave a pinned value undrawn.",

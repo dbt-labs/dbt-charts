@@ -31,6 +31,9 @@ const FAMILIES: [&str; 7] = [
     "pattern",
     "line",
 ];
+/// Themes `extends:` resolves that no enum, list or error offers; the same names as `HIDDEN_THEME_NAMES` in
+/// `schema_names.py`.
+const HIDDEN_THEMES: &[&str] = &["inkwell"];
 /// `colors.VARIANT_WORDS`.
 const VARIANT_WORDS: &[&str] = &["dark", "light", "pale", "deep"];
 /// `schema_names._pattern_roles`.
@@ -167,7 +170,11 @@ fn main() {
 
     let themes: Vec<String> = stems(&defaults.join("themes"))
         .into_iter()
-        .filter(|n| !n.starts_with('_') && !n.starts_with("diagnostics-"))
+        .filter(|n| {
+            !n.starts_with('_')
+                && !n.starts_with("diagnostics-")
+                && !HIDDEN_THEMES.contains(&n.as_str())
+        })
         .collect();
     let mut palette_names: BTreeSet<String> = palettes.keys().cloned().collect();
     for name in &categorical {

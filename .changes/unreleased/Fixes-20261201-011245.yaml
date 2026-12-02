@@ -1,0 +1,5 @@
+kind: Fixes
+body: A heatmap now draws a null cell in the gradient's `null_color`.
+time: 2026-12-01T01:12:45.57163432Z
+custom:
+    DbtChartsIssue: "177"

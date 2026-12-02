@@ -263,8 +263,8 @@ beyond that starts from the dbt Charts default.
 Render after every tile (`{{ s_skill_chart }}` owns the build-validate loop —
 one tile at a time, never one-shot). Then render the whole board{{#if_surface cli}}
 to PNG, every tab, and put each next to its `png/` page. A render shows one
-tab: pass each tab's slug (its label, lowercased, punctuation dropped, spaces and
-hyphens as `_`) as the board's `_tab_<board id>` variable (the board's `id:`, else
+tab: pass each tab's slug (its `id` when it has one, else its label, lowercased,
+punctuation dropped, spaces and hyphens as `_`) as the board's `_tab_<board id>` variable (the board's `id:`, else
 its title slug), and fix every error on every tab:
 
 {{ s_render_png_example }}{{/if_surface}}{{#if_surface tool}} with
@@ -278,12 +278,30 @@ board-wide variables first, and render once so the shared parts are known
 good. Give each sub-agent its tab's tiles, the bundle files for its page, the
 `source:` and base query names, and the instruction to read `{{ s_skill_chart }}`
 first. It returns its tab's YAML plus one line per tile: matched, approximated,
-or blocked and why. Sub-agents never edit the board file; a tab item rejects
-`extends`, so every tab lives in that one file and only you write to it. Paste
-the tabs in, validate, read across tabs for drift (chart names, formats,
-sizes), and render every tab. Wait for every sub-agent and assemble its work
-before you finish; a session that ends with work pending leaves an unfinished
-board.
+or blocked and why. Only you edit the parent board. Wait for every sub-agent
+and assemble its work before you finish; a session that ends with work
+pending leaves an unfinished board.
+
+**Tab files.** Keep one parent board with `tabs:` for the source's pages.
+If you split tab content into separate board
+files, prefix every partial's filename with `_` (for example, `_daily.yml`
+and `_weekly.yml`), so it stays hidden from the board listing. Keep the parent
+filename without a leading underscore, and include each partial as a layout
+item inside its tab's `rows:`; a tab item rejects `extends`. For example:
+
+```text
+charts/
+  incident_management.yml
+  incident_management/
+    _daily.yml
+    _weekly.yml
+```
+
+The parent's Daily tab includes `incident_management/_daily.yml` in its
+`rows:` list; the Weekly tab includes `incident_management/_weekly.yml`.
+When renaming existing tab files,
+update every include to match. Validate, read across tabs for drift (chart
+names, formats, sizes), and render every tab through the parent board.
 
 Close phase 1 with a tally: "8 sections, 41 tiles — 41 rebuilt." A tile you
 cannot represent is **flagged to the user now, never silently dropped**.

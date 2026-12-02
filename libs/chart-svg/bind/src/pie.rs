@@ -166,7 +166,7 @@ pub fn bind_pie(
         let headline = placed.style.charts.key.legend.base.label.element.font.clone();
         let empty = Some(EmptyCard { empty: Empty { filters: run.empty_filters_line(placed.public_id) }, headline });
         // No slice, so no table: layout draws the card and never reads these.
-        let full = Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None }, value_widths: Vec::new() });
+        let full = Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
         return Ok(Ok(Family::Pie(Box::new(Pie { canvas, background, title, subtitle, hole, pattern: None, slices: Vec::new(), link_open, link: None, total: 0.0, center: None, held_view, table_position: table_position(placed, style), labeled: PieLabeled::Direct, full, excess_categories: None, dominant: None, magnitude_colored: false, empty, faded: run.env.is_placeholder }))));
     }
     let Some(theta) = theta else {
@@ -847,7 +847,7 @@ fn center(
 ) -> Result<PieCenter, Diagnostic> {
     // `chart_total_format`: the chart's own `total.value.format`, its strongest layer.
     let own = match &placed.own.charts.pie.total.value.format {
-        Tri::Value(format) => Some(crate::kpi::authored_format(format)),
+        Tri::Value(format) => Some(crate::kpi::authored_number_time_format(format)),
         Tri::Unset | Tri::Null => None,
     };
     // `board_total_format`: the board's family tier, where a donut reads `charts.donut` over
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn the_shares_alone_decide_the_labeled_mode() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
         assert_eq!(labeled_mode(&[0.5, 0.3, 0.2], AUTO, small), PieLabeled::Direct);
         assert!(matches!(labeled_mode(&[0.6, 0.25, 0.14, 0.01], AUTO, small), PieLabeled::Hybrid(_)));
         assert_eq!(labeled_mode(&[1.0 / 14.0; 14], AUTO, small), PieLabeled::None);
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn a_legend_key_is_the_full_table_alone_whatever_the_shares() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
         let legend = KeyForm { visible: true, kind: KeyKind::Legend };
         assert_eq!(labeled_mode(&[0.5, 0.3, 0.2], legend, small), PieLabeled::None);
         assert_eq!(labeled_mode(&[0.6, 0.25, 0.14, 0.01], legend, small), PieLabeled::None);
@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn a_direct_key_labels_the_wedges_and_never_reaches_the_full_table() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
         let direct = KeyForm { visible: true, kind: KeyKind::Direct };
         assert_eq!(labeled_mode(&[1.0 / 14.0; 14], AUTO, small), PieLabeled::None);
         assert!(matches!(labeled_mode(&[1.0 / 14.0; 14], direct, small), PieLabeled::Hybrid(_)));
@@ -899,7 +899,7 @@ mod tests {
 
     #[test]
     fn a_hidden_key_is_the_bare_wheel_whatever_its_type() {
-        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None }, value_widths: Vec::new() });
+        let small = || Ok(PieTable { heading: None, table: Table { columns: Vec::new(), empty: None, header_spans: Vec::new(), links: None, page: 1, page_runtime: false, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None }, value_widths: Vec::new() });
         for kind in [KeyKind::Auto, KeyKind::Legend, KeyKind::Direct] {
             let hidden = KeyForm { visible: false, kind };
             assert_eq!(labeled_mode(&[1.0 / 14.0; 14], hidden, small), PieLabeled::Bare);

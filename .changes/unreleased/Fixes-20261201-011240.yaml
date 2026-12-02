@@ -1,0 +1,5 @@
+kind: Fixes
+body: A query at the board root can read a variable declared in a tab's `variables:` instead of failing at render.
+time: 2026-12-01T01:12:40.662004686Z
+custom:
+    DbtChartsIssue: "164"

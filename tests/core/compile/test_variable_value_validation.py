@@ -31,6 +31,8 @@ class TestValidateVariableValue:
             ("checkbox", False),
             ("multiselect", ["a", "b"]),
             ("multiselect", []),
+            # `auto` settles to multiselect on a list default, so no list is wrong for it.
+            ("auto", ["a"]),
             ("date", "2024-01-15"),
             ("datepicker", "2024-01-15"),
             ("text", "hello"),
@@ -56,7 +58,7 @@ class TestValidateVariableValue:
             ("daterange", ["a", "b", "c"], "must be [start, end]"),
             ("daterange", [20240101, 20241231], "must be string"),
             ("number", "42", "must be a number"),
-            ("number", [1, 2], "must be a number"),
+            ("number", [1, 2], "a list default needs input: multiselect"),
             ("slider", "50", "must be a number"),
             ("checkbox", "true", "must be a boolean"),
             ("checkbox", 1, "must be a boolean"),
@@ -65,9 +67,13 @@ class TestValidateVariableValue:
             # and silently stringify a Python repr at render instead — reject
             # it at the boundary that already type-checks every other input's
             # default, with a variable name to point at.
-            ("select", ["a", "b"], "must be a scalar"),
-            ("radio", ["a", "b"], "must be a scalar"),
-            ("date", ["2024-01-01", "2024-12-31"], "must be a string"),
+            ("select", ["a", "b"], "a list default needs input: multiselect"),
+            ("radio", ["a", "b"], "a list default needs input: multiselect"),
+            (
+                "date",
+                ["2024-01-01", "2024-12-31"],
+                "a list default needs input: multiselect",
+            ),
             ("datepicker", 20240115, "must be a string"),
             # A date string that isn't a real date fails at compile, not at query time.
             ("date", "not-a-date", "must be an ISO date"),
@@ -98,27 +104,55 @@ class TestValidateVariableValue:
         # squiggle, and nothing else asserts it.
         assert exc.value.to_diagnostic().path == "variables.my_var.default"
 
+    def test_a_non_text_daterange_end_carries_the_registered_code(self):
+        """Non-text daterange ends are an authoring mistake: they carry
+        `ERR-VALIDATION-FIELD` and a field path, not ERR-INTERNAL."""
+        var = Variable(input="daterange")
+        with pytest.raises(CompilationError) as exc:
+            validate_variable_value("my_var", var, [1, 2])
+
+        assert exc.value.code is not None
+        assert exc.value.code.code == "ERR-VALIDATION-FIELD"
+        assert exc.value.to_diagnostic().path == "variables.my_var.default"
+
     @pytest.mark.parametrize(
         ("input_type", "value"),
         [
-            ("daterange", [1, 2]),
+            ("slider", [10, 40]),
             ("select", ["a"]),
             ("radio", ["a"]),
+            ("number", [1, 2]),
+            ("number", "42"),
+            ("slider", "50"),
+            ("checkbox", "true"),
+            ("multiselect", "option1"),
+            ("date", "not-a-date"),
+            ("datepicker", 20240115),
         ],
     )
-    def test_wrong_shape_default_carries_the_registered_code(
+    def test_a_default_that_is_not_a_value_of_its_input_carries_the_registered_code(
         self, input_type: str, value
     ):
-        """Non-text daterange ends and a list on a scalar input are authoring
-        mistakes: they carry `ERR-VALIDATION-FIELD` and a field path, not
-        ERR-INTERNAL."""
+        """`dct validate` says ERR-VARIABLE-DEFAULT-INVALID for such a default, so
+        render says it too, never an uncoded ERR-INTERNAL."""
         var = Variable(input=input_type)
         with pytest.raises(CompilationError) as exc:
             validate_variable_value("my_var", var, value)
 
         assert exc.value.code is not None
-        assert exc.value.code.code == "ERR-VALIDATION-FIELD"
-        assert exc.value.to_diagnostic().path == "variables.my_var.default"
+        assert exc.value.code.code == "ERR-VARIABLE-DEFAULT-INVALID"
+
+    @pytest.mark.parametrize(("value", "bound"), [(5, "< min"), (150, "> max")])
+    def test_a_slider_default_outside_its_bounds_carries_the_registered_code(
+        self, value, bound
+    ):
+        var = Variable(input="slider", min=10, max=100)
+        with pytest.raises(CompilationError) as exc:
+            validate_variable_value("volume", var, value)
+
+        assert exc.value.code is not None
+        assert exc.value.code.code == "ERR-VARIABLE-DEFAULT-INVALID"
+        assert bound in str(exc.value)
 
     # Slider/range min/max bounds
     @pytest.mark.parametrize(

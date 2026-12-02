@@ -11,10 +11,12 @@ from dbt_charts.core.compile.models.palette import (
     PALETTE_WARN_RECOMMENDATIONS,
 )
 from dbt_charts.core.compile.models.schema_names import (
+    HIDDEN_THEME_NAMES,
     VEGA_SCHEME_NAMES,
     CategorySlotToken,
     ChartWarningCode,
     FormatAlias,
+    NumberTimeFormatAlias,
     PaletteName,
     ScalePaletteName,
     StopsPaletteName,
@@ -35,11 +37,11 @@ def _names(alias: object) -> list[str]:
     return list(typing.get_args(alias))
 
 
-def test_theme_name_is_built_in_themes_minus_private_and_diagnostics():
+def test_theme_name_is_built_in_themes_minus_private_diagnostics_and_hidden():
     expected = [
         n
         for n in list_built_in_themes()
-        if not n.startswith("_") and not n.startswith("diagnostics-")
+        if not n.startswith(("_", "diagnostics-")) and n not in HIDDEN_THEME_NAMES
     ]
     assert _names(ThemeName) == expected
     assert "clarity" in expected
@@ -96,6 +98,12 @@ def test_format_aliases_are_the_predefined_spec_and_text_names():
     assert {type(n) for n in _names(FormatAlias)} == {str}
     assert _names(FormatAlias) == sorted(
         {*PREDEFINED_SPECS, *PREDEFINED_TIME_SPECS, *PREDEFINED_TEXT_NAMES}
+    )
+
+
+def test_number_time_format_alias_is_the_format_alias_minus_text_names():
+    assert _names(NumberTimeFormatAlias) == sorted(
+        set(_names(FormatAlias)) - PREDEFINED_TEXT_NAMES
     )
 
 

@@ -1,0 +1,5 @@
+kind: Fixes
+body: A misspelled column in a query that filters with `filter()` or `filter_date_range()` is now caught by the dbt model column check instead of only warning that the columns are indeterminate.
+time: 2026-12-01T21:27:58.616572046Z
+custom:
+    DbtChartsIssue: "172"

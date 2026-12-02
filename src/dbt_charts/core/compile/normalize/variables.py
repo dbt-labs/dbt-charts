@@ -53,6 +53,7 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_VALIDATION_FIELD,
     ERR_VARIABLE_COLUMN_INVALID,
     ERR_VARIABLE_CYCLE,
+    ERR_VARIABLE_DEFAULT_INVALID,
     ERR_VARIABLE_TABLE_INVALID,
 )
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
@@ -675,14 +676,20 @@ _TYPE_VALIDATORS: dict[str, tuple[type | tuple[type, ...], str]] = {
 }
 
 
+def _default_invalid(var_name: str, reason: str) -> CompilationError:
+    """The registered error `dct validate` also reports for an unreadable default."""
+    return CompilationError.from_code(
+        ERR_VARIABLE_DEFAULT_INVALID, name=var_name, reason=reason
+    )
+
+
 def _validate_date_string(var_name: str, label: str, value: str) -> None:
     """Raise CompilationError if *value* is not a parseable ISO date."""
     try:
         parse_iso_date(value)
     except ValueError:
-        raise CompilationError(
-            f"Variable '{var_name}': {label} must be an ISO date (YYYY-MM-DD), "
-            f"got {value!r}"
+        raise _default_invalid(
+            var_name, f"{label} must be an ISO date (YYYY-MM-DD), got {value!r}"
         ) from None
 
 
@@ -743,9 +750,9 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
             if v is None:
                 continue
             if isinstance(v, datetime):
-                raise CompilationError(
-                    f"Variable '{var_name}': daterange[{i}] must be a calendar date, "
-                    f"not a datetime, got {v!r}"
+                raise _default_invalid(
+                    var_name,
+                    f"daterange[{i}] must be a calendar date, not a datetime, got {v!r}",
                 )
             if isinstance(v, date):
                 continue
@@ -761,40 +768,29 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
             _validate_date_string(var_name, f"daterange[{i}]", v)
         return
 
-    # select/radio accept any scalar (see the comment on _TYPE_VALIDATORS
-    # above) but must reject a list/tuple outright — that shape belongs to
-    # multiselect/daterange, and letting it through here means it passes
-    # `dct validate` only to abort the whole board at render time, where
-    # format_variable_display_value raises for the same reason without a
-    # variable name to point at.
-    if input_type in ("select", "radio") and isinstance(value, (list, tuple)):
-        raise CompilationError.from_code(
-            ERR_VALIDATION_FIELD,
-            field_path=f"variables.{var_name}.default",
-            pydantic_msg=(
-                f"Variable '{var_name}': {input_type} default must be a scalar "
-                f"value, got a list: {value!r}"
-            ),
-        )
+    # Only multiselect holds a list (a daterange's [start, end] returned above;
+    # `auto` settles to multiselect on one).
+    if input_type not in ("multiselect", "auto") and isinstance(value, (list, tuple)):
+        raise _default_invalid(var_name, "a list default needs input: multiselect")
 
     # Standard type validation from dict
     if input_type in _TYPE_VALIDATORS:
         expected_type, desc = _TYPE_VALIDATORS[input_type]
         if not isinstance(value, expected_type):
-            raise CompilationError(
-                f"Variable '{var_name}': {input_type} default must be {desc}, "
-                f"got {type(value).__name__}"
+            raise _default_invalid(
+                var_name,
+                f"{input_type} default must be {desc}, got {type(value).__name__}",
             )
 
     # Slider: additional min/max bounds check
     if input_type == "slider":
         if var.min is not None and value < var.min:
-            raise CompilationError(
-                f"Variable '{var_name}': {input_type} default {value} < min {var.min}"
+            raise _default_invalid(
+                var_name, f"{input_type} default {value} < min {var.min}"
             )
         if var.max is not None and value > var.max:
-            raise CompilationError(
-                f"Variable '{var_name}': {input_type} default {value} > max {var.max}"
+            raise _default_invalid(
+                var_name, f"{input_type} default {value} > max {var.max}"
             )
 
     # date/datepicker defaults: reject a datetime (a date must not carry a time),
@@ -804,9 +800,10 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
     # slider inputs are disjoint).
     if input_type in ("date", "datepicker"):
         if isinstance(value, datetime):
-            raise CompilationError(
-                f"Variable '{var_name}': {input_type} default must be a calendar "
-                f"date, not a datetime, got {value!r}"
+            raise _default_invalid(
+                var_name,
+                f"{input_type} default must be a calendar date, not a datetime, "
+                f"got {value!r}",
             )
         if isinstance(value, str) and value.strip():
             _validate_date_string(var_name, f"{input_type} default", value)

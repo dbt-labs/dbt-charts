@@ -942,7 +942,7 @@ def test_an_engine_warning_with_no_sink_is_relayed_whole(
         RelayedWarning(
             code="WARN-RESTATED-INFERRED",
             chart="c1",
-            params=params,
+            params={**params, "chart_id": "c1"},
             path=None,
             field=None,
         )

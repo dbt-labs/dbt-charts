@@ -172,6 +172,7 @@ fn one(name: &'static str, scale: &Scale, span: Span, plane: &Plane) -> Result<(
             view::register_continuous(name, value.domain.scale.transform(), extent.lo(), extent.hi(), span);
             Ok(())
         }
-        ScaleKind::Padded(_) | ScaleKind::Time(_) => Ok(()),
+        // A scale with no tick to label registers no `labels.expr` view.
+        ScaleKind::Padded(_) | ScaleKind::Time(_) | ScaleKind::NoNumbers => Ok(()),
     }
 }

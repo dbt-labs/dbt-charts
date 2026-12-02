@@ -12,12 +12,12 @@ from unittest.mock import Mock
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.diagnostics import (
-    ERR_BINDER_GROUP_BY,
-    ERR_INTERNAL,
-)
+from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_REF_UNKNOWN_NODE
+from dbt_charts.core.diagnostics.codes_execute import (
+    ERR_QUERY_DURATION_EXCEEDED,
+    ERR_WAREHOUSE_RUNTIME,
+)
 from dbt_charts.core.execute import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
 from dbt_charts.core.execute.duckdb_cache import compute_cache_key
@@ -79,7 +79,9 @@ class TestQueryErrorCachedViaIsSuccessFalsePath:
     """
 
     def test_query_error_from_failed_adapter_result_is_cached(self, routes: Mock):
-        failed_result = _failed_result(QueryError("column 'x' not found"))
+        failed_result = _failed_result(
+            QueryError("column 'x' not found", code=ERR_WAREHOUSE_RUNTIME)
+        )
 
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
@@ -107,14 +109,14 @@ class TestCachedFailureKeepsItsCode:
     """A failure replayed from the persistent cache carries the code it was raised with.
 
     Regression for: the cached replay surfaced as ERR-INTERNAL, so a second
-    `dct render` of a board with a bad GROUP BY reported a bug instead of
-    ERR-BINDER-GROUP-BY. (Unknown-column failures are no longer cached at all.)
+    `dct render` of a board whose warehouse rejected the SQL reported a bug
+    instead of ERR-WAREHOUSE-RUNTIME.
     """
 
     def test_replayed_failure_has_the_original_code(self, routes: Mock):
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
-            error = QueryError.from_code(ERR_BINDER_GROUP_BY, detail="no col")
+            error = QueryError.from_code(ERR_WAREHOUSE_RUNTIME, detail="no col")
             fresh = _make_executor(
                 routes, result_cache=cache, adapter_result=_failed_result(error)
             )
@@ -126,20 +128,17 @@ class TestCachedFailureKeepsItsCode:
                 replay.execute_query("good_query")
 
             routes.assert_called_once()  # the fresh run's call; the replay made none
-            assert second.value.code is ERR_BINDER_GROUP_BY
+            assert second.value.code is ERR_WAREHOUSE_RUNTIME
             assert str(second.value) == str(first.value)
             assert second.value.fields["query_name"] == "good_query"
         finally:
             cache.close()
 
-    def test_replayed_failure_keeps_the_fields_its_hint_needs(self, routes: Mock):
+    def test_replayed_failure_keeps_its_fields(self, routes: Mock):
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
             error = QueryError.from_code(
-                ERR_DBT_REF_UNKNOWN_NODE,
-                ref_name="ordrs",
-                available=["orders", "customers"],
-                why="",
+                ERR_QUERY_DURATION_EXCEEDED, seconds=30, source="wh"
             )
             fresh = _make_executor(
                 routes, result_cache=cache, adapter_result=_failed_result(error)
@@ -151,14 +150,12 @@ class TestCachedFailureKeepsItsCode:
             with pytest.raises(QueryError) as second:
                 replay.execute_query("good_query")
 
-            fresh_hint = first.value.to_diagnostic().hint
-            assert fresh_hint
-            assert second.value.to_diagnostic().hint == fresh_hint
             assert second.value.fields == first.value.fields
+            assert str(second.value) == str(first.value)
         finally:
             cache.close()
 
-    def test_untyped_failure_replays_as_internal_like_a_fresh_one(self, routes: Mock):
+    def test_untyped_failure_is_not_cached(self, routes: Mock):
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
             fresh = _make_executor(
@@ -167,13 +164,16 @@ class TestCachedFailureKeepsItsCode:
             with pytest.raises(QueryError) as first:
                 fresh.execute_query("good_query")
 
-            replay = _make_executor(routes, result_cache=cache)
+            rerun = _make_executor(
+                routes, result_cache=cache, adapter_side_effect=RuntimeError("boom")
+            )
             with pytest.raises(QueryError) as second:
-                replay.execute_query("good_query")
+                rerun.execute_query("good_query")
 
-            assert routes.call_count == 1  # the replay came from the cache
+            assert routes.call_count == 2  # nothing was stored to replay
             assert first.value.code is ERR_INTERNAL
             assert second.value.code is ERR_INTERNAL
+            assert not isinstance(second.value.__cause__, CachedQueryFailure)
         finally:
             cache.close()
 
@@ -182,7 +182,7 @@ class TestCachedFailureKeepsItsCode:
         write) cannot be replayed faithfully, so the query runs again."""
         cache = TrivialDuckDBCache(failure_ttl_seconds=900)
         try:
-            error = QueryError.from_code(ERR_BINDER_GROUP_BY, detail="x")
+            error = QueryError.from_code(ERR_WAREHOUSE_RUNTIME, detail="x")
             fresh = _make_executor(
                 routes, result_cache=cache, adapter_result=_failed_result(error)
             )
@@ -276,7 +276,7 @@ class TestExecutorCachesFailureToDuckDB:
             def fail_once(*args, **kwargs):
                 nonlocal call_count
                 call_count += 1
-                raise RuntimeError("table not found")
+                raise QueryError("table not found", code=ERR_WAREHOUSE_RUNTIME)
 
             executor = _make_executor(
                 routes,
@@ -297,7 +297,7 @@ class TestExecutorCachesFailureToDuckDB:
 
             cached = exc_info.value.__cause__
             assert isinstance(cached, CachedQueryFailure)
-            assert cached.error_class == "RuntimeError"
+            assert cached.error_class == "QueryError"
             assert "table not found" in cached.error_message
             # Adapter was only called once (first time)
             assert call_count == 1

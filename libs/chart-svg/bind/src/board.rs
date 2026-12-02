@@ -115,6 +115,9 @@ pub struct ChartStyles {
     /// Each custom chart's template, with its channels and options checked against its header
     /// (`Structure.templates`).
     pub templates: BTreeMap<ChartId, board_model::chart::custom_template::CustomTemplate>,
+    /// On a board focused on one chart, the other charts its layout placed before it narrowed (`Structure.focused_from`): the
+    /// category color plan ranks those reading the focused chart's queries ([`crate::plan_colors_ranked`]). Empty otherwise.
+    pub focus_siblings: Vec<ChartId>,
 }
 
 /// A tabs layout: the variable that selects a tab, and each tab's slug.
@@ -675,7 +678,11 @@ fn y_format_spec(
                         names
                             .get(first)
                             .filter(|name| shared.contains(name.as_str()))
-                            .map(|name| board_model::primitives::FormatSpec::Name((*name).clone()))
+                            .map(|name| {
+                                let name = board_model::facet::NumberTimeFormatName::try_from(name.as_str())
+                                    .expect("an axis column's declared format is no text name");
+                                board_model::primitives::NumberTimeFormatSpec::Name(name)
+                            })
                     })
             }
             _ => None,
@@ -1102,7 +1109,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
     let (drawn, condition_bytes) = decided(board, styles, run)?;
     run.env.charge_rendered(condition_bytes)?;
     let seeded = crate::category_colors::linked_options(board, styles, run)?;
-    let scales = crate::plan_colors_ranked(board, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &seeded)?;
+    let scales = crate::plan_colors_ranked(board, &styles.focus_siblings, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &seeded)?;
     let internal = |invalid| diag::err_internal(format!("bound board is invalid: {invalid:?}"));
     let mut charts = IndexMap::new();
     let mut diagnostics = Vec::new();
@@ -1290,10 +1297,20 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                     found.push(crate::checks::excess_warning(styles.public_id(id)?, "color", excess.field.as_str(), excess.count, excess.max_categories));
                 }
             }
+            Ok(Family::Table(table)) => {
+                if let Some((authored, drawn)) = &table.column_order {
+                    let public = styles.public_id(id)?;
+                    found.push(diag::warn_table_style_column_order(public, authored.join(", "), drawn.join(", ")).at_path(diagnostic::ModelPath(["charts", public, "style", "columns"].map(String::from).to_vec())));
+                }
+            }
             Ok(Family::Kpi(kpi)) => {
                 // A KPI over no rows draws its empty state and still says its query returned none.
                 if let Some((field, problem)) = &kpi.hinge_mismatch {
                     found.push(diag::warn_gradient_hinge_mismatch(styles.public_id(id)?, field.as_str(), problem.as_str()));
+                }
+                if let Some(field) = &kpi.null_value {
+                    let public = styles.public_id(id)?;
+                    found.push(diag::warn_kpi_value_null(public, field.as_str()).at_path(diagnostic::ModelPath(["charts", public, "value"].map(String::from).to_vec())));
                 }
             }
             _ => {}
@@ -1775,6 +1792,11 @@ pub fn bind_chart(
     crate::time_locale::with_week_start(week_start, || bind_chart_in_week(board, styles, at, id, run, scales))
 }
 
+/// The resolve errors production stamps with the chart they fail.
+fn is_stamped_resolve_error(error: &Diagnostic) -> bool {
+    [&codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED, &codes::ERR_FORMAT_NATIVE_IN_VEGA_SLOT].iter().any(|code| error.code == code.id)
+}
+
 fn bind_chart_in_week(
     board: &Board,
     styles: &ChartStyles,
@@ -1858,8 +1880,7 @@ fn bind_chart_in_week(
         Chart::Geoshape(geoshape) | Chart::Map(geoshape) => {
             let placed = placement(board, styles, at, chart)?;
             crate::legend::validated_placement(&placed)?;
-            let family = bind_geoshape(id, geoshape, board, run, &placed, scales)?;
-            Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
+            bind_geoshape(id, geoshape, board, run, &placed, scales).map(|family| bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         Chart::PointMap(point_map) | Chart::BubbleMap(point_map) => {
             let placed = placement(board, styles, at, chart)?;
@@ -1886,7 +1907,7 @@ fn bind_chart_in_week(
         Chart::Custom(custom) => {
             let placed = placement(board, styles, at, chart)?;
             crate::legend::validated_placement(&placed)?;
-            crate::custom::bind_custom(id, custom, &placed, board, styles, run)
+            crate::custom::bind_custom(id, custom, &placed, board, styles, run, scales)
         }
     };
     match bound {
@@ -1909,13 +1930,15 @@ fn bind_chart_in_week(
             let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
-        // An axis scale its chart cannot draw, or an affixed label format on a text axis (`_bake_axis`), is production's
-        // compile error, shown as that chart's error card.
-        Err(error) if crate::plot::domain::is_scale_error(&error) || error.code == codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED.id || crate::mirror::is_resolve_error(&error) => {
-            // Production's affix error is stamped with its chart.
-            let affix = error.code == codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED.id;
-            let diagnostic = if affix { error.with_sink_param("chart_id", serde_json::json!(id.as_str())) } else { error };
-            let family = Err(Failure { chart: id.clone(), diagnostic, table: None });
+        // An axis scale its chart cannot draw, an affixed label format on a text axis (`_bake_axis`) or a native formatter
+        // in a chart's format slot (`resolve_format_parts`) is production's compile error, shown as that chart's error card.
+        Err(error) if is_stamped_resolve_error(&error) => {
+            // Production stamps these two errors with their chart.
+            let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())), table: None });
+            Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
+        }
+        Err(error) if crate::plot::domain::is_scale_error(&error) || crate::mirror::is_resolve_error(&error) => {
+            let family = Err(Failure { chart: id.clone(), diagnostic: error, table: None });
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         other => other,

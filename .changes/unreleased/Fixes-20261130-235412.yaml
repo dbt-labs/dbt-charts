@@ -1,0 +1,5 @@
+kind: Fixes
+body: WARN-CATEGORY-COLOR-PIN-UNSEEN names only the near-miss pins, and a chart's warnings_ignore can now silence it.
+time: 2026-11-30T23:54:12.966756698Z
+custom:
+    DbtChartsIssue: "178"

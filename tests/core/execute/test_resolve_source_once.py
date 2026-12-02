@@ -138,7 +138,7 @@ def test_unresolvable_source_keeps_the_resolver_error_fields(
 
 
 @pytest.mark.parametrize("failure", [ValueError("blocked host"), OSError("no dns")])
-def test_a_resolver_failure_is_that_querys_error_and_is_recorded(
+def test_a_resolver_failure_is_that_querys_error_and_is_recorded_but_not_cached(
     local_project: Callable[..., FilesystemProject],
     tmp_path: Path,
     failure: Exception,
@@ -157,7 +157,8 @@ def test_a_resolver_failure_is_that_querys_error_and_is_recorded(
         executor.execute_query("plain")
 
     assert [name for name, *_ in executor.ledger.ages] == ["plain"]
-    assert cache.get(*plan(executor.ctx, ["plain"])[0].cache_key, ttl=None) is not None
+    # A blocked host or a DNS failure is fixed outside the board.
+    assert cache.get(*plan(executor.ctx, ["plain"])[0].cache_key, ttl=None) is None
 
 
 def test_a_cached_query_is_served_without_resolving(

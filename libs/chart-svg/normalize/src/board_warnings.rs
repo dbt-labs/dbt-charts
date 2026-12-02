@@ -653,8 +653,17 @@ fn engine_name_hint(name: &str) -> String {
     }
 }
 
+/// What a board reads of `style.formats`: the names written as literals, and whether a
+/// `format(...)` call names its format by an expression (`format(row.format_name)`), which can
+/// reach any name.
+#[derive(Default)]
+struct FormatReads {
+    names: BTreeSet<String>,
+    dynamic: bool,
+}
+
 /// The names a `format('name'` call reads in `text`.
-fn format_calls(text: &str, used: &mut BTreeSet<String>) {
+fn format_calls(text: &str, used: &mut FormatReads) {
     for (at, _) in text.match_indices("format(") {
         let (before, call) = text.split_at(at);
         if before
@@ -665,18 +674,23 @@ fn format_calls(text: &str, used: &mut BTreeSet<String>) {
             continue;
         }
         let mut chars = call.trim_start_matches("format(").trim_start().chars();
-        let Some(quote) = chars.next().filter(|q| matches!(q, '\'' | '"')) else {
+        let first = chars.next();
+        let Some(quote) = first.filter(|q| matches!(q, '\'' | '"')) else {
+            // Only a Jinja `format(expr)` call can name its format by data: not a method (`'{}'.format(x)`), an empty
+            // call, or the same word in SQL or prose.
+            let method = before.ends_with('.');
+            used.dynamic |= !method && first != Some(')') && (text.contains("{{") || text.contains("{%"));
             continue;
         };
         let name: String = chars.take_while(|c| *c != quote).collect();
         if !name.is_empty() {
-            used.insert(name);
+            used.names.insert(name);
         }
     }
 }
 
 /// Every format name a `format:` slot or a `format('name')` call in `v` reads.
-fn names_read(v: &Value, used: &mut BTreeSet<String>) {
+fn names_read(v: &Value, used: &mut FormatReads) {
     match v {
         Value::String(s) if s.contains("format(") => format_calls(s, used),
         Value::Array(items) => items.iter().for_each(|i| names_read(i, used)),
@@ -684,7 +698,7 @@ fn names_read(v: &Value, used: &mut BTreeSet<String>) {
             for (k, child) in map {
                 match (k.as_str(), format_spec(child)) {
                     ("format", Some(name)) => {
-                        used.insert(name.to_string());
+                        used.names.insert(name.to_string());
                     }
                     _ => names_read(child, used),
                 }
@@ -695,7 +709,8 @@ fn names_read(v: &Value, used: &mut BTreeSet<String>) {
 }
 
 /// A name the board's own `style.formats` defines and nothing reads: not a slot, not a query's
-/// column format, not a `format('name')` call. Names a `meta.yml` defines are not judged: a
+/// column format, not a `format('name')` call (and none when a `format(...)` call names its format
+/// by an expression). Names a `meta.yml` defines are not judged: a
 /// sibling board this compile cannot see may use them.
 pub fn unused_format_names(own: &BTreeSet<String>, leaves: &Leaves) -> Vec<Diagnostic> {
     let engine = predefined_names();
@@ -706,10 +721,14 @@ pub fn unused_format_names(own: &BTreeSet<String>, leaves: &Leaves) -> Vec<Diagn
     if judged.is_empty() {
         return Vec::new();
     }
-    let mut used = BTreeSet::new();
+    let mut used = FormatReads::default();
     for (_, v) in &leaves.0 {
         names_read(v, &mut used);
     }
+    if used.dynamic {
+        return Vec::new();
+    }
+    let mut used = used.names;
     for (_, query) in leaves.models("queries.") {
         let columns = dig(query, "formats").and_then(Value::as_object);
         used.extend(

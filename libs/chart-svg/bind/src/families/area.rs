@@ -12,7 +12,7 @@
 //! `tests/it/area.rs` replays `area_production.json`, recorded by `record_area_bind.py`.
 
 use board_model::board::Board;
-use board_model::chart::{AreaChart, Columns};
+use board_model::chart::AreaChart;
 use board_model::ids::ChartId;
 use board_model::primitives::{LineCap, LineJoin, LinkOpen};
 use board_model::style::area::AreaChartMarksStyle;
@@ -25,14 +25,6 @@ use crate::category_colors::CategoryColorScale;
 use crate::derived::Placed;
 use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, layer_curve, layer_point_paint_unported, line_layers, read_stroke, refuse_unported, series_color, shape_curve, value_labels_unported, wide_series, Kind, Pile};
 use crate::run::RunResult;
-
-/// The fields of an area chart this bind does not model, each with whether the chart sets it.
-fn chart_fields(chart: &AreaChart) -> [(&'static str, bool); 1] {
-    let fields = &chart.cartesian;
-    [
-        ("a list `y:` and `annotations:`", matches!(fields.y, Some(Columns::Many(_))) && !chart.annotations.is_empty()),
-    ]
-}
 
 /// The area's walked leaves as production's resolve bakes them (`_resolve_area`). A chart that overlaps series
 /// (a `color:`) keeps the overlap recipe: the fill's own opacity under `marks.line`'s stroke, adaptive width and
@@ -93,7 +85,6 @@ pub(crate) fn layer_style(marks: &AreaChartMarksStyle) -> Result<AreaStyle, Diag
 pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, placed: &Placed<'_>, scales: &[CategoryColorScale]) -> Result<bound::Chart, Diagnostic> {
     let host = crate::layer_checks::Host { family: crate::layer_checks::Family::Area, fields: &chart.cartesian, horizontal: false, y_start: None };
     crate::layer_checks::check_layers(id, board, &host, &crate::layers::drawn_layers(&chart.layers), run, placed)?;
-    refuse_unported(Kind::Area, &chart_fields(chart))?;
     let layer = match area_style(id, chart) {
         Err(error) if error.code == codes::ERR_AREA_STACKED_STROKE_INCOMPLETE.id => return Ok(failure_card(id, error)),
         other => other?,

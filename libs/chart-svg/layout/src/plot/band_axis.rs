@@ -83,22 +83,24 @@ pub struct BandGeometry {
     pub lone_at_edge: bool,
     /// Each band's label and tick stand on its start, not its center: the divide where the column begins (`label_divides`).
     pub at_start: bool,
+    /// Pixels the range keeps off each end: a line's authored `scale.padding` on a point scale.
+    pub inset: f64,
 }
 
 impl BandGeometry {
     /// A point scale's: every inner gap and `padding` of a step outside the first and last band. `as_band` lays it out
     /// as the unpadded band scale production compiles a mirrored text x to: d3's point start term would land a center
     /// an ulp under its pixel, and a tick snaps by `floor`.
-    pub fn point(padding: f64, as_band: bool) -> Self {
+    pub fn point(padding: f64, as_band: bool, round: bool, inset: f64) -> Self {
         if as_band {
-            return Self { padding_inner: 0.0, padding_outer: 0.0, align: 0.5, round: false, lone_at_edge: false, at_start: false };
+            return Self { padding_inner: 0.0, padding_outer: 0.0, align: 0.5, round: false, lone_at_edge: false, at_start: false, inset: 0.0 };
         }
-        Self { padding_inner: 1.0, padding_outer: padding, align: 0.5, round: false, lone_at_edge: false, at_start: false }
+        Self { padding_inner: 1.0, padding_outer: padding, align: 0.5, round, lone_at_edge: false, at_start: false, inset }
     }
 
     /// The scale over `count` bands spread across `extent` px.
     fn scale(&self, count: usize, extent: f64) -> Band {
-        Band::new(count, [0.0, extent], self.padding_inner, self.padding_outer, self.align, self.round)
+        Band::new(count, [self.inset, extent - self.inset], self.padding_inner, self.padding_outer, self.align, self.round)
     }
 
     /// Where band `slot` of `count` stands on an axis `extent` px long: its center, or its start where labels stand on the divides.
@@ -454,6 +456,9 @@ pub struct BandPlan<'a> {
     /// `labels.visible: false` on an axis below or above the plot: the reach of the tick marks it keeps, which are all it takes
     /// room for, and its title stands past them.
     pub tick_reach: Option<f64>,
+    /// A horizontal bar's base holds no row: production sizes the gutter over the base's own categories, so the labels the layers
+    /// name hang past the plot's edge unmeasured.
+    pub unmeasured: bool,
 }
 
 impl<'a> BandPlan<'a> {
@@ -545,7 +550,7 @@ impl BandPlan<'_> {
             }
             None => vec![true; count],
         };
-        let widest = self.axis.drawn.iter().zip(&shown).filter(|(_, shown)| **shown).map(|((.., full), _)| *full).fold(0.0, f64::max);
+        let widest = if self.unmeasured { 0.0 } else { self.axis.drawn.iter().zip(&shown).filter(|(_, shown)| **shown).map(|((.., full), _)| *full).fold(0.0, f64::max) };
         let ends = self.side == Side::Right;
         let distance = if left {
             -(self.offset + clear)

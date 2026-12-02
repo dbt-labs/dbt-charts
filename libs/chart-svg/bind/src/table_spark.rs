@@ -2,13 +2,13 @@
 //! (`chart-renderer/src/families/table/layout.rs`, `render_spark_cell` and `check_spark_column_type`; the `bar` auto-max
 //! and midline scan of `table/bind.rs`). The marks' geometry is layout's.
 
-use board_model::style::table::{SparkSpec, SparkStyle, SparkType};
+use board_model::style::table::{SparkSpec, SparkStyle, SparkType, SparkValuePosition};
 use column_types::ColumnType;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use model_core::Tri;
 use serde_json::{Map, Value};
 
-use crate::bound::{Spark, SparkMark};
+use crate::bound::{Spark, SparkMark, ValueLane};
 use crate::rows::coerce_numeric_cell;
 
 /// `spark:` as a block: a bare type is a block of defaults.
@@ -25,11 +25,12 @@ struct Config {
     background: Option<String>,
     border_radius: Option<f64>,
     negative_color: bool,
+    value_lane: Option<ValueLane>,
 }
 
-fn config(spec: &SparkSpec) -> Config {
+fn config(spec: &SparkSpec, theme: &SparkStyle) -> Config {
     match spec {
-        SparkSpec::Type(kind) => Config { kind: *kind, color: None, width: None, height: None, last_visible: false, min_max_visible: false, fill_opacity: None, max: None, thresholds: Vec::new(), background: None, border_radius: None, negative_color: false },
+        SparkSpec::Type(kind) => Config { kind: *kind, color: None, width: None, height: None, last_visible: false, min_max_visible: false, fill_opacity: None, max: None, thresholds: Vec::new(), background: None, border_radius: None, negative_color: false, value_lane: None },
         SparkSpec::Block(block) => Config {
             kind: block.r#type.unwrap_or(SparkType::Line),
             color: set(&block.color).map(|color| color.as_str().to_string()),
@@ -43,6 +44,8 @@ fn config(spec: &SparkSpec) -> Config {
             background: set(&block.background).cloned(),
             border_radius: set(&block.border_radius).copied(),
             negative_color: block.negative_color == Some(true),
+            // `SparkConfig::value_lane`: a visible `spark.value`, its own side and gap over the theme's.
+            value_lane: set(&block.value).filter(|value| value.visible == Some(true)).map(|value| ValueLane { right: set(&value.position).copied().unwrap_or(theme.value.position) == SparkValuePosition::Right, gap: set(&value.gap).copied().unwrap_or(theme.value.gap) }),
         },
     }
 }
@@ -103,11 +106,7 @@ fn check_column_type(column: &str, spark: SparkType, declared: &ColumnType) -> R
 /// Returns the column's marks and, by row, the error production raises as it paints that cell: `check_spark_column_type`
 /// on a cell with something to draw, else the mark's own. A `thresholds` key that reads as no number is the `Err`: compile rejects it.
 pub fn bind_spark(name: &str, spec: &SparkSpec, declared: &ColumnType, rows: &[Map<String, Value>], theme: &SparkStyle, (negative, seed): (&str, &str)) -> Result<(Spark, Vec<Option<Diagnostic>>), Diagnostic> {
-    // `SparkConfig::value_lane`: a visible `spark.value` sets a lane beside the mark and widens the column; not ported.
-    if matches!(spec, SparkSpec::Block(block) if set(&block.value).is_some_and(|value| value.visible == Some(true))) {
-        return Err(Diagnostic::refused(refuse!("a table column whose `spark` draws its value in a lane (`spark.value.visible`) is not supported")));
-    }
-    let config = config(spec);
+    let config = config(spec, theme);
     let cells: Vec<Option<&Value>> = rows.iter().map(|row| row.get(name).filter(|cell| !cell.is_null())).collect();
     let type_error = check_column_type(name, config.kind, declared).err();
     // `_seed_spark_colors`: a spark color the theme leaves unset is the first single-series ink.
@@ -192,5 +191,5 @@ pub fn bind_spark(name: &str, spec: &SparkSpec, declared: &ColumnType, rows: &[M
             (None, Err(error)) => (drawn.push(None), flaws.push(Some(error))),
         };
     }
-    Ok((Spark { width: config.width, height: config.height, column: config.kind == SparkType::Column, bar: matches!(config.kind, SparkType::Bar | SparkType::BarNormalize), marks: drawn }, flaws))
+    Ok((Spark { width: config.width, height: config.height, column: config.kind == SparkType::Column, bar: matches!(config.kind, SparkType::Bar | SparkType::BarNormalize), value_lane: config.value_lane, marks: drawn }, flaws))
 }

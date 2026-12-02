@@ -155,6 +155,12 @@ pub struct ChartText {
     pub kinds: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_type: Option<String>,
+    /// What the chart's picture shows, worded ([`crate::drawn_words::line`]): absent for a chart that was not drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<String>,
+    /// The cell a focused chart had on its board before `chart_focus` narrowed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placed: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -170,6 +176,9 @@ pub struct KpiText {
 pub struct TableText {
     pub columns: Vec<TableColumnText>,
     pub rows: Vec<IndexMap<String, String>>,
+    /// The table's last row as its columns paint it, when it holds more rows than the preview shows (a totals row sits there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<IndexMap<String, String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -259,7 +268,8 @@ fn derived_of(chart: &bind::bound::Chart) -> ChartText {
     }
     if let Ok(bind::bound::Family::Table(table)) = &chart.family {
         let columns = table.columns.iter().map(|column| TableColumnText { key: spelled_key(&column.key), format: column.format.clone() }).collect();
-        out.table = Some(TableText { columns, rows: table_preview(table) });
+        let (rows, last) = table_preview(table);
+        out.table = Some(TableText { columns, rows, last });
     }
     out
 }
@@ -270,17 +280,39 @@ fn spelled_key(key: &str) -> String {
 }
 
 /// The first rows of a table as its columns paint them, one `{column: text}` object per row.
-fn table_preview(table: &bind::bound::Table) -> Vec<IndexMap<String, String>> {
-    use bind::bound::TableCell;
+/// The first rows of a table as its columns paint them, one `{column: text}` object per row, and its last row when the preview
+/// stops short of it. A cell a spark draws in place of its text reads as the mark it draws.
+/// One table row as its columns paint it, by column.
+type TableRow = IndexMap<String, String>;
+
+fn table_preview(table: &bind::bound::Table) -> (Vec<TableRow>, Option<TableRow>) {
+    use bind::bound::{SparkMark, TableCell};
     let columns = table.columns.iter().take(TABLE_PREVIEW_COLUMNS);
-    let rows = table.columns.first().map_or(0, |column| column.cells.len().min(TABLE_PREVIEW_ROWS));
+    let total = table.columns.first().map_or(0, |column| column.cells.len());
     let painted = |cell: &TableCell| match cell {
         TableCell::Text(text) | TableCell::Date(text) | TableCell::Tabular(text) => text.clone(),
         TableCell::Null | TableCell::TabularNull => d3rs::native::NULL_DISPLAY.to_string(),
         TableCell::Number(number) => format!("{}{}{}", number.measured_prefix, number.number, number.measured_suffix),
         TableCell::List(items) => items.join(", "),
     };
-    (0..rows).map(|row| columns.clone().filter_map(|column| Some((spelled_key(&column.key), painted(column.cells.get(row)?)))).collect()).collect()
+    let row_of = |row: usize| -> TableRow {
+        columns
+            .clone()
+            .filter_map(|column| {
+                let mark = column.spark.as_ref().and_then(|spark| spark.marks.get(row)?.as_ref());
+                let text = match mark {
+                    Some(SparkMark::Bar { .. } | SparkMark::Column { .. } | SparkMark::Columns { .. }) => "▇ (bar)".to_string(),
+                    Some(SparkMark::Empty) | None => painted(column.cells.get(row)?),
+                    Some(SparkMark::Line { .. }) => "∿ (line)".to_string(),
+                    Some(SparkMark::Area { .. }) => "◢ (area)".to_string(),
+                    Some(SparkMark::Single { .. }) => "• (one value)".to_string(),
+                };
+                Some((spelled_key(&column.key), text))
+            })
+            .collect()
+    };
+    let rows = (0..total.min(TABLE_PREVIEW_ROWS)).map(row_of).collect();
+    (rows, (total > TABLE_PREVIEW_ROWS).then(|| row_of(total - 1)))
 }
 
 /// The family a chart resolves to: a funnel is a bar, a donut a pie, and the map spellings their long names.
@@ -301,7 +333,7 @@ struct Shown {
 }
 
 impl<'a> Built<'a> {
-    fn new(compiled: &'a CompiledBoard, mut facts: RunFacts, cap: usize, texts: bool, y_rungs: &BTreeMap<String, Vec<f64>>) -> Result<Self, Diagnostic> {
+    fn new(compiled: &'a CompiledBoard, mut facts: RunFacts, cap: usize, texts: bool, y_rungs: &BTreeMap<String, Vec<f64>>, drawn: &BTreeMap<String, crate::drawn::Record>) -> Result<Self, Diagnostic> {
         if cap < 1 {
             return Err(diag::err_internal(format!("max_rows_per_query must be a positive int, got {cap}")));
         }
@@ -346,7 +378,7 @@ impl<'a> Built<'a> {
         let named = bind::positional::rewrite(&board, &styles, &run)?;
         let slotted = bind::positional::reslot(&named, &styles)?;
         // Only the text words read the planned colors; the data documents leave them.
-        let scales = if texts { scope.within(|| bind::plan_colors_ranked(&named, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &bind::category_colors::linked_options(&named, &slotted, &run)?))? } else { Default::default() };
+        let scales = if texts { scope.within(|| bind::plan_colors_ranked(&named, &styles.focus_siblings, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &bind::category_colors::linked_options(&named, &slotted, &run)?))? } else { Default::default() };
         let aliases = bind::formats::aliases_patch(&host_facts.style(&board.body)?.formats);
         let mut derived = BTreeMap::new();
         // Every placed chart is worded, a hidden tab's included: one the draw did not bind is bound alone, as a host's cell binds it.
@@ -450,9 +482,22 @@ impl<'a> Built<'a> {
                             Some(other) => other.to_string(),
                         };
                         let preview = rows.rows.iter().take(TABLE_PREVIEW_ROWS).map(|row| columns.iter().map(|name| ((*name).clone(), stored(row.get(name.as_str())))).collect());
-                        shown.table = Some(TableText { columns: named.collect(), rows: preview.collect() });
+                        shown.table = Some(TableText { columns: named.collect(), rows: preview.collect(), last: None });
                     }
                 }
+            }
+            if let Some(record) = drawn.get(public) {
+                let annotations = named.body.charts.get(id.as_str()).map(annotation_phrases).unwrap_or_default();
+                shown.drawn = drawn_line(record, &shown, authored.as_ref(), rows.map(|rows| rows.rows.as_slice()), &annotations).map_err(diag::err_internal)?;
+            }
+            if let Some((layout, focused)) = compiled.structure.focused_from.as_ref().filter(|(_, focused)| focused == id.as_str()) {
+                let name = |key: &str| {
+                    let fields = compiled.structure.patch.body.charts.get(key).and_then(|chart| Some(spell_of(chart.as_ref()?)));
+                    let named = fields.as_ref().and_then(|fields| fields.get("title").or_else(|| fields.get("label"))?.as_str().filter(|t| !t.is_empty()).map(str::to_string));
+                    named.unwrap_or_else(|| compiled.structure.index.public_ids.iter().find(|(id, _)| id.as_str() == key).map_or_else(|| key.to_string(), |(_, public)| public.clone()))
+                };
+                let width = |key: &str| compiled.structure.patch.body.charts.get(key).and_then(|chart| spell_of(chart.as_ref()?).get("width")?.as_f64());
+                shown.placed = crate::placed::cell(layout, focused, &crate::placed::Charts { name: &name, width: &width });
             }
             derived.insert(public.to_string(), shown);
         }
@@ -568,7 +613,7 @@ impl<'a> Built<'a> {
 /// The `data` document of `compiled` over `facts`: `{version, id, title, queries, charts, variables}`, flat. `cap` bounds the rows
 /// each query carries (a query cut by it names what it dropped in `rows_truncated`).
 pub fn data(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<String, Diagnostic> {
-    let built = Built::new(compiled, facts, cap, false, &BTreeMap::new())?;
+    let built = Built::new(compiled, facts, cap, false, &BTreeMap::new(), &BTreeMap::new())?;
     let mut queries = Map::new();
     let mut charts = Map::new();
     let mut placed = Vec::new();
@@ -614,18 +659,18 @@ pub fn data(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<Str
 /// The `json` document of `compiled` over `facts`: the board as its layout nests it, `{version, id, title, items, variables}`. A chart
 /// item carries its authored fields and the rows it reads (or its error), a nested board its own `id`, `title` and `items`.
 pub fn board(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<String, Diagnostic> {
-    board_document(compiled, facts, cap, false, &BTreeMap::new())
+    board_document(compiled, facts, cap, false, &BTreeMap::new(), &BTreeMap::new())
 }
 
 /// The `text` document: the `json` one with each placed chart's derived words under `text`. `y_rungs` are the ladders a render's layout
-/// drew each chart's value axis with (`Rendered::y_rungs`), which word a percent range at the precision the ticks have; none for a
-/// board that was not drawn.
-pub fn text(compiled: &CompiledBoard, facts: RunFacts, cap: usize, y_rungs: &BTreeMap<String, Vec<f64>>) -> Result<String, Diagnostic> {
-    board_document(compiled, facts, cap, true, y_rungs)
+/// drew each chart's value axis with (`Rendered::y_rungs`), which word a percent range at the precision the ticks have; `drawn`
+/// is what each drawn chart shows ([`crate::drawn::records`] of `Rendered::nodes`), worded as its `drawn` line. Both are empty for a board that was not drawn.
+pub fn text(compiled: &CompiledBoard, facts: RunFacts, cap: usize, y_rungs: &BTreeMap<String, Vec<f64>>, drawn: &BTreeMap<String, crate::drawn::Record>) -> Result<String, Diagnostic> {
+    board_document(compiled, facts, cap, true, y_rungs, drawn)
 }
 
-fn board_document(compiled: &CompiledBoard, facts: RunFacts, cap: usize, texts: bool, y_rungs: &BTreeMap<String, Vec<f64>>) -> Result<String, Diagnostic> {
-    let built = Built::new(compiled, facts, cap, texts, y_rungs)?;
+fn board_document(compiled: &CompiledBoard, facts: RunFacts, cap: usize, texts: bool, y_rungs: &BTreeMap<String, Vec<f64>>, drawn: &BTreeMap<String, crate::drawn::Record>) -> Result<String, Diagnostic> {
+    let built = Built::new(compiled, facts, cap, texts, y_rungs, drawn)?;
     let mut out = board_value(&built, &built.board.body)?;
     let variables = built.variables()?;
     if !variables.is_empty() {
@@ -729,4 +774,80 @@ fn spell_of(chart: &board_model::chart::ChartAuthored) -> Map<String, Value> {
         Value::Object(fields) => fields,
         _ => Map::new(),
     }
+}
+
+/// A drawn chart's `drawn` line: its record worded beside what only its words and authored fields hold (its family, whether a
+/// `color` channel splits its marks, how many values its x column holds, its annotations, a table's columns and their `align`).
+fn drawn_line(record: &crate::drawn::Record, shown: &ChartText, authored: Option<&Map<String, Value>>, rows: Option<&[Map<String, Value>]>, annotations: &[String]) -> Result<Option<String>, String> {
+    let family = shown.chart_type.as_deref().unwrap_or_default();
+    let channels = shown.channels.as_ref();
+    let x = channels.and_then(|c| c.x.as_ref()).and_then(Value::as_str);
+    let x_values = x.zip(rows).map(|(x, rows)| rows.iter().map(|row| row.get(x).map(Value::to_string)).collect::<std::collections::BTreeSet<_>>().len());
+    let colored = channels.is_some_and(|c| c.color.is_some()) || authored.is_some_and(|fields| fields.contains_key("color"));
+    let styled = shown.columns.as_ref().and_then(Value::as_object);
+    let columns: Vec<(String, Option<String>)> = shown
+        .table
+        .iter()
+        .flat_map(|table| &table.columns)
+        .map(|column| {
+            let style = styled.and_then(|styled| styled.get(&column.key));
+            let label = style.and_then(|style| style.get("label")?.as_str()).unwrap_or(&column.key).to_string();
+            (label, style.and_then(|style| style.get("align")?.as_str()).map(str::to_string))
+        })
+        .collect();
+    crate::drawn_words::line(record, &crate::drawn_words::About { family, colored, x_values, annotations, columns: &columns })
+}
+
+/// Each annotation a chart authors, worded by [`annotation_phrase`].
+fn annotation_phrases(chart: &board_model::chart::Chart) -> Vec<String> {
+    use board_model::chart::{annotation::Annotation, Chart};
+    let annotations = match chart {
+        Chart::Bar(bar) | Chart::Histogram(bar) | Chart::Funnel(bar) => &bar.annotations,
+        Chart::Line(line) => &line.annotations,
+        Chart::Area(area) => &area.annotations,
+        Chart::Scatter(scatter) => &scatter.annotations,
+        _ => return Vec::new(),
+    };
+    annotations
+        .iter()
+        .map(|annotation| {
+            let fields = |x: Option<Value>, y: Option<Value>, base: &board_model::chart::annotation::AnnotationBase| {
+                let mut out = Map::new();
+                out.extend(x.map(|x| ("x".to_string(), x)));
+                out.extend(y.map(|y| ("y".to_string(), y)));
+                out.extend(base.text.as_ref().map(|text| ("text".to_string(), Value::String(text.as_str().to_string()))));
+                Value::Object(out)
+            };
+            let (kind, spelled) = match annotation {
+                Annotation::Rule(a) => ("rule", fields(a.x.as_ref().map(Spell::spell), a.y.as_ref().map(Spell::spell), &a.base)),
+                Annotation::Band(a) => ("band", fields(a.x.as_ref().map(Spell::spell), a.y.as_ref().map(Spell::spell), &a.base)),
+                Annotation::Note(a) => ("note", fields(a.x.as_ref().map(Spell::spell), a.y.as_ref().map(Spell::spell), &a.base)),
+                Annotation::Trend(a) => ("trend", fields(None, None, &a.base)),
+            };
+            annotation_phrase(kind, &spelled)
+        })
+        .collect()
+}
+
+/// `rule x=5 "Target CPI"`: an annotation's type, its anchors as authored (a range `from`–`to`), and its text.
+fn annotation_phrase(kind: &str, annotation: &Value) -> String {
+    let anchor = |axis: &str| -> Option<String> {
+        let at = annotation.get(axis)?;
+        let spelled = |v: &Value| match v {
+            Value::String(text) => text.clone(),
+            Value::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) => format!("{}", n.as_f64().unwrap_or_default() as i64),
+            other => other.to_string(),
+        };
+        Some(match at {
+            Value::Array(ends) => format!("{axis}={}", ends.iter().map(spelled).collect::<Vec<_>>().join("–")),
+            Value::Object(range) => format!("{axis}={}–{}", range.get("from").map(spelled).unwrap_or_default(), range.get("to").map(spelled).unwrap_or_default()),
+            other => format!("{axis}={}", spelled(other)),
+        })
+    };
+    let mut words = vec![kind.to_string()];
+    words.extend(["x", "y"].iter().filter_map(|axis| anchor(axis)));
+    if let Some(text) = annotation.get("text").and_then(Value::as_str) {
+        words.push(format!("\"{text}\""));
+    }
+    words.join(" ")
 }

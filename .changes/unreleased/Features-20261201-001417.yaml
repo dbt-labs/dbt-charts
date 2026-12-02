@@ -1,0 +1,5 @@
+kind: Features
+body: A tab with an `id` is now linked and selected by that id, so renaming its title no longer breaks saved tab links.
+time: 2026-12-01T00:14:17.226564324Z
+custom:
+    DbtChartsIssue: "181"

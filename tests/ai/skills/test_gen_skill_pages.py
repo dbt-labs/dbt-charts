@@ -52,6 +52,15 @@ def test_unknown_allowlist_key_fails_generation(gen: ModuleType) -> None:
         generator.keys("board")
 
 
+def test_unknown_prose_key_fails_generation(gen: ModuleType) -> None:
+    generator = gen.Generator(mark=False)
+    assert generator.key("chart:bar.style.axis_y.title.visible") == (
+        "`style.axis_y.title.visible`"
+    )
+    with pytest.raises(KeyError, match="no_such_key"):
+        generator.key("chart:bar.style.axis_y.title.no_such_key")
+
+
 def test_unknown_command_form_fails_generation(gen: ModuleType) -> None:
     generator = gen.Generator(mark=False)
     generator.cfg["commands"] = [

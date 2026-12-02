@@ -155,8 +155,6 @@ const ESTIMATE_COUNTS: [usize; 7] = [3, 4, 5, 6, 8, 10, 12];
 /// - a chart that is not a line, a vertical bar or a histogram (area, scatter, heatmap, a
 ///   horizontal bar's category axis), or a facet panel (the facet composer paints that ghost);
 /// - a mirror beside an endpoint-label rail or any `*_RAIL_CONCAT` rule;
-/// - a left axis authored `labels.align: right` (production re-measures its gutter and moves the
-///   ghost);
 /// - an axis offset (`ax_off_y`), which production adds to both edges;
 /// - `labels.font.case`, which production applies to ghost labels, so a [`Mirror::Relabel`] ghost
 ///   would measure uncased text;
@@ -385,6 +383,31 @@ fn default_tick_count(length: f64) -> usize {
     (length / 40.0).ceil() as usize
 }
 
+/// The values `domain`'s ladder ticks over an axis `length` px long, before Vega's `validTicks` drops those outside its
+/// bounds: the ladder a ruler is decided over. `None` for a ladder of dates, or none.
+pub fn ladder_ticks(domain: &ValueDomain, length: f64) -> Option<Vec<f64>> {
+    let (start, stop) = direction(domain);
+    let ticks = |(start, stop): (f64, f64), target: usize, min_step: Option<f64>| d3rs::ticks::d3_ticks(start, stop, d3rs::ticks::vega_tick_count(start, stop, target, min_step));
+    let values = |rungs: &[Rung]| rungs.iter().map(|rung| rung.value).collect();
+    Some(match &domain.ladder {
+        Ladder::Authored(rungs) | Ladder::Log(rungs) => values(rungs),
+        Ladder::Fixed(fixed) => values(fixed.rungs()),
+        Ladder::BySize { min_step, count } => ticks((start, stop), count.unwrap_or_else(|| default_tick_count(length)), *min_step),
+        Ladder::Picked { min_step, count, over } => ticks((over.lo(), over.hi()), *count, *min_step),
+        Ladder::Counts => ticks((start, stop), default_tick_count(length).min(domain.bounds.extent.hi().floor() as usize).max(1), None),
+        Ladder::Counted(target) => ticks((start, stop), *target, None),
+        Ladder::Dates { .. } | Ladder::None => return None,
+    })
+}
+
+/// The format a run of value labels beside `axis` prints in once the axis draws its ladder along `length` px
+/// (`run_label_format`): `None` keeps the labels as bind printed them, where the ladder takes no ruler.
+pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::formats::ResolvedFormat>, Diagnostic> {
+    let Some(ticks) = ladder_ticks(&axis.domain, length) else { return Ok(None) };
+    let Some(exponent) = bind::families::cartesian::ruler_exponent(&axis.format, &axis.labeling, &ticks)? else { return Ok(None) };
+    run.format.si_run(&run.values, exponent).map(Some)
+}
+
 /// The domain's ends in scale order: a reversed authored domain starts at its high end.
 pub(crate) fn direction(domain: &ValueDomain) -> (f64, f64) {
     let bounds = domain.bounds.extent;
@@ -577,29 +600,18 @@ impl<'a> ValueAxis<'a> {
         let length = self.rung_length.unwrap_or(length);
         let bounds = self.domain.bounds.extent;
         let (lo, hi) = (bounds.lo(), bounds.hi());
-        let (start, stop) = direction(self.domain);
         let slack = (hi - lo) * 1e-9;
         let inside = |rungs: &[Rung]| -> Result<Vec<(f64, String)>, Diagnostic> {
             rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| Ok((r.value, self.spelled(r)?))).collect()
         };
-        let unbaked = |count: usize, min_step: Option<f64>| {
-            let ValueLabels { format, locale, labeling, .. } = self.labels;
-            inside(&format.unbaked_rungs(locale, (start, stop), count, min_step, labeling, self.domain.max.is_some())?)
-        };
+        let ValueLabels { format, locale, labeling, .. } = self.labels;
+        let ticks = || ladder_ticks(self.domain, length).expect("a numeric ladder ticks");
         let rungs = match &self.domain.ladder {
             Ladder::Authored(rungs) => inside(rungs),
             Ladder::Fixed(fixed) => inside(fixed.rungs()),
             Ladder::Log(rungs) => inside(rungs),
-            Ladder::BySize { min_step, count } => unbaked(count.unwrap_or_else(|| default_tick_count(length)), *min_step),
-            Ladder::Picked { min_step, count, over } => {
-                let ValueLabels { format, locale, labeling, .. } = self.labels;
-                inside(&format.unbaked_rungs(locale, (over.lo(), over.hi()), *count, *min_step, labeling, self.domain.max.is_some())?)
-            }
-            Ladder::Counts => unbaked(default_tick_count(length).min(hi.floor() as usize).max(1), None),
-            Ladder::Counted(target) => {
-                let ValueLabels { format, locale, labeling, .. } = self.labels;
-                inside(&format.counted_rungs(locale, (start, stop), *target, labeling)?)
-            }
+            Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counts => inside(&format.label_unbaked(locale, ticks(), labeling, self.domain.max.is_some())?),
+            Ladder::Counted(_) => inside(&format.counted_rungs(locale, ticks(), labeling)?),
             Ladder::Dates { count } => crate::time_ladder::zone_instants(lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
                 .map_err(diag::err_internal)?
                 .into_iter()

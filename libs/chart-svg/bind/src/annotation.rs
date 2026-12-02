@@ -38,7 +38,7 @@ use crate::bound::{Key,
     AnnotationRect, AnnotationRule, AnnotationScalar, AnnotationSize, AnnotationStroke, AnnotationStyle, AnnotationText, AnnotationCircle, AnnotationLine, AnnotationArea,
     AnnotationTrend,
 };
-use crate::column_kind::{is_year_number, unicode_digit_year, year_text, YearText};
+use crate::column_kind::{is_year_number, is_year_text};
 use color::Rgba;
 
 /// `core/constants/contrast.py`'s `RULE_GRAY_FIRST_STEP` and `RULE_GRAY_LAST_STEP`: the chrome
@@ -101,6 +101,19 @@ impl Axis {
     }
 }
 
+/// `_plotted_columns`: each y column the chart plots (a list `y:` plots one per measure), then each layer's.
+pub fn plotted_columns<'a>(y: Option<&'a board_model::chart::Columns>, y_field: &'a str, layers: &[crate::layers::Layer<'a>]) -> Vec<PlottedColumn<'a>> {
+    let measures: Vec<&str> = match y {
+        Some(board_model::chart::Columns::Many(measures)) => measures.iter().map(|measure| measure.as_str()).collect(),
+        _ => vec![y_field],
+    };
+    measures
+        .into_iter()
+        .map(|name| PlottedColumn { name, place: "y".to_string(), reads: None })
+        .chain(layers.iter().enumerate().filter_map(|(at, layer)| Some(PlottedColumn { name: layer.base().y.as_deref()?, place: format!("layers[{at}].y"), reads: None })))
+        .collect()
+}
+
 /// The series a chart with `color:` splits its rows into, as an annotation's scope sees one.
 pub struct SeriesPoints<'a> {
     pub name: &'a str,
@@ -142,6 +155,12 @@ impl<'a> SeriesInk<'a> {
         Ok(Self::Split(Split { by: field, sorted, inks, shared: secondary_ink(placed.style)? }))
     }
 
+    /// A wide chart's annotations are one ink's (`annotation_chart` gets no `color:`): the single-series palette at the chart's
+    /// slot, which a chart that splits its series holds as 0 where normalize gave it none.
+    pub fn wide(placed: &Placed) -> Result<Self, Diagnostic> {
+        Ok(Self::One(placed.pattern_ink()?))
+    }
+
     /// The chart's [`Series`], a `color:` chart's with one [`SeriesPoints`] per sorted value, its points read by
     /// `points_of` over the value's name.
     pub fn series(&self, mut points_of: impl FnMut(&str) -> Result<Vec<Point>, Diagnostic>, stacked_total: Option<Vec<Point>>) -> Result<Series<'_>, Diagnostic> {
@@ -159,6 +178,25 @@ impl<'a> SeriesInk<'a> {
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         Ok(Series::Colored { by: split.by, shared: &split.shared, series, stacked_total })
     }
+}
+
+impl SeriesInk<'_> {
+    /// The one ink of a chart that is not split by a `color:` field.
+    pub fn one(&self) -> Option<&str> {
+        match self {
+            Self::One(one) => Some(one),
+            Self::Split(_) => None,
+        }
+    }
+}
+
+/// A wide chart's plotted columns over one panel: each measure reads its own rows, in the chart's one ink, as `_target` scopes a
+/// `y_column` that names it. `measure_points` is each measure's points in the panel, in the order of the `y:` list.
+pub fn wide_columns<'a>(mut columns: Vec<PlottedColumn<'a>>, measure_points: &'a [Vec<Point>], ink: &'a str) -> Vec<PlottedColumn<'a>> {
+    for (column, points) in columns.iter_mut().zip(measure_points) {
+        column.reads = Some(ColumnReads { points, series: Series::One(ink) });
+    }
+    columns
 }
 
 /// `_series_domain`: the sorted `str()` of the field's non-null values.
@@ -485,8 +523,6 @@ pub(crate) struct Reads<'a> {
     pub reads_y: bool,
     pub computes_on_y: bool,
     pub computes_on_x: bool,
-    /// An `x:` anchor is set, a rule's, a band's or a note's.
-    pub anchors_x: bool,
 }
 
 pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
@@ -503,7 +539,7 @@ pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
         Some(Anchor::Range(range)) => [bound_of(&range.from), bound_of(&range.to)].into_iter().flatten().any(is_aggregate),
     };
     let (computes_on_y, computes_on_x) = (always_y || computes(&y), computes(&x));
-    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y, computes_on_x, anchors_x: x.is_some() }
+    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y, computes_on_x }
 }
 
 struct One<'a> {
@@ -993,11 +1029,10 @@ fn literal_value(axis: Axis, scalar: &AnchorScalar, x: XKind<'_>) -> Result<Anno
             }
             Err(Reason::from(format!("x {} is not a date", float_or_int(*number))))
         }
-        (Axis::X, AnchorScalar::Text(text)) => match year_text(text.strip_suffix('\n').unwrap_or(text)) {
-            YearText::Year => Ok(AnnotationScalar::Date(format!("{}-01-01", text.strip_suffix('\n').unwrap_or(text)))),
-            YearText::Ambiguous => Err(Reason::Internal(unicode_digit_year())),
-            YearText::No => Ok(AnnotationScalar::Date(iso_text(text)?)),
-        },
+        (Axis::X, AnchorScalar::Text(text)) => {
+            let year = text.strip_suffix('\n').unwrap_or(text);
+            Ok(AnnotationScalar::Date(if is_year_text(year) { format!("{year}-01-01") } else { iso_text(text)? }))
+        }
         (Axis::X, AnchorScalar::Date(text)) => Ok(AnnotationScalar::Date(iso_text(text)?)),
         (_, AnchorScalar::Aggregate(_) | AnchorScalar::Clock(_)) => Err(internal("a computed anchor is not a literal")),
     }

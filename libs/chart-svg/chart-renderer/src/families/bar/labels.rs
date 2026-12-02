@@ -97,30 +97,12 @@ pub(super) struct LabelPoint {
 /// The text a value label prints for `value` (a ranged bar's `span` reading
 /// leads a change with its sign).
 pub(super) fn label_text(ml: &MarkLabels, is_house: bool, value: f64, span: Option<SpanLabel>) -> Result<String, String> {
-    let paint = |v: f64| format_mark_label(ml.format.as_ref(), v, is_house).map_err(|e| format!("bar: {e}"));
-    let magnitude = paint(value)?;
-    Ok(match span.and_then(SpanLabel::lead) {
-        Some(sign) => format!("{sign}{magnitude}"),
-        None if value != 0.0 && !has_nonzero_digit(&magnitude) => {
-            // Too small for the format's digits: the smallest step it can show as a bound, never a bare zero.
-            let first = value.abs().log10().ceil() as i32;
-            let mut step = None;
-            for k in first..first + 40 {
-                let text = paint(10_f64.powi(k).copysign(value))?;
-                if has_nonzero_digit(&text) {
-                    step = Some(text);
-                    break;
-                }
-            }
-            let step = step.ok_or_else(|| format!("bar: no step of the label format paints a nonzero digit for {value}"))?;
-            format!("{}{step}", if value > 0.0 { '<' } else { '>' })
-        }
-        None => magnitude,
-    })
-}
-
-fn has_nonzero_digit(text: &str) -> bool {
-    text.chars().any(|c| ('1'..='9').contains(&c))
+    let paint = |v: f64| format_mark_label(ml.format.as_ref(), v, is_house);
+    match span.and_then(SpanLabel::lead) {
+        Some(sign) => paint(value).map(|magnitude| format!("{sign}{magnitude}")),
+        None => ::bind::value_labels::bounded(value, paint),
+    }
+    .map_err(|e| format!("bar: {e}"))
 }
 
 /// What turns a row into a value label (`_build_bar_text_layer`): the

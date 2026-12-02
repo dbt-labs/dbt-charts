@@ -1084,8 +1084,10 @@ pub struct RailConcatSpec {
 /// The rail concat's grid after `_correct_concat_overshoot`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailConcat {
-    /// Pane 0's corrected plot width.
+    /// Pane 0's corrected plot width, as far as a cap leaves it.
     pub plot_w: f64,
+    /// Pane 0's corrected plot width before any cap.
+    pub natural_plot_w: f64,
     /// The rail pane's offset from the plot's left edge: its own ceil of pane 0's ink, `spacing` added raw.
     pub rail_x_rel: f64,
     /// The canvas Vega draws, which is not necessarily `target_w`.
@@ -1120,7 +1122,13 @@ pub fn overshoot_error(plot_w: f64, canvas_w: f64, target_w: f64) -> Diagnostic 
 /// bound and adds `spacing` raw (never one rounded sum); the canvas CEILs the whole row once. The correction
 /// shrinks pane 0 by what the concat overshoots the target, then re-runs the same layout on it, so the canvas
 /// moves by exactly what that ceil'd bound moved.
-pub fn rail_concat<E>(spec: &RailConcatSpec, mut pane_x2: impl FnMut(f64) -> Result<f64, E>) -> Result<RailConcat, RailConcatError<E>> {
+pub fn rail_concat<E>(spec: &RailConcatSpec, pane_x2: impl FnMut(f64) -> Result<f64, E>) -> Result<RailConcat, RailConcatError<E>> {
+    rail_concat_capped(spec, pane_x2, |width| Ok(width))
+}
+
+/// [`rail_concat`] where `capped` is the plot width a `max_thickness` cap leaves of pane 0's natural width: the rail stands past that
+/// narrower pane, while the canvas is the natural pane's.
+pub fn rail_concat_capped<E>(spec: &RailConcatSpec, mut pane_x2: impl FnMut(f64) -> Result<f64, E>, capped: impl Fn(f64) -> Result<f64, E>) -> Result<RailConcat, RailConcatError<E>> {
     let content_end = |rail_x_rel: f64| match spec.dash_legend_w {
         Some(legend_w) => (rail_x_rel + spec.pane_w).ceil() + crate::plot::legend::OFFSET + legend_w,
         None => rail_x_rel + spec.pane_w,
@@ -1132,11 +1140,13 @@ pub fn rail_concat<E>(spec: &RailConcatSpec, mut pane_x2: impl FnMut(f64) -> Res
         return Err(RailConcatError::Overshoot { plot_w, canvas_w: canvas_w_uncorrected });
     }
     let corrected_x2 = pane_x2(plot_w).map_err(RailConcatError::Pane)?;
-    let rail_x_rel = corrected_x2.ceil() + spec.spacing;
+    let natural_plot_w = plot_w;
+    let plot_w = capped(plot_w).map_err(RailConcatError::Pane)?;
+    let rail_x_rel = pane_x2(plot_w).map_err(RailConcatError::Pane)?.ceil() + spec.spacing;
     let canvas_w = if spec.dash_legend_w.is_some() {
         (spec.left + content_end(rail_x_rel) + spec.pad_right).ceil()
     } else {
         canvas_w_uncorrected + corrected_x2.ceil() - uncorrected_x2.ceil()
     };
-    Ok(RailConcat { plot_w, rail_x_rel, canvas_w })
+    Ok(RailConcat { plot_w, natural_plot_w, rail_x_rel, canvas_w })
 }

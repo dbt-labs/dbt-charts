@@ -5,7 +5,7 @@
 //! [`edge_pad`]) or at the band centers of a point scale, in an opaque fill or as a ring over the mark's
 //! interior, sized by the point mark or by a size scale, so anything else reaching the painter is an engine bug.
 
-use bind::bound::{self, x_edge_pad, Datum, Mark, MarkLayer, Orient, Plane, Pos, Scale, ScaleKind, Shape, SizeScale, Unfilled, ValueAxis};
+use bind::bound::{self, x_edge_pad, Datum, Mark, MarkLayer, Orient, Plane, Pos, Scale, ScaleKind, Shape, SizeScale, TimeDomain, Unfilled, ValueAxis};
 use d3rs::vega_symbol::VegaSymbol;
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role};
@@ -36,12 +36,12 @@ fn point_style(plot: &bound::Plane) -> Result<&bound::PointStyle, Diagnostic> {
 }
 
 /// Where a point scale of `padding` places band `slot` of the domain `keys`, on an axis `extent` px long.
-fn point_at(keys: usize, (padding, as_band): (f64, bool), slot: usize, extent: f64) -> f64 {
-    BandGeometry::point(padding, as_band).center(keys, slot, extent)
+fn point_at(keys: usize, (padding, as_band, round, inset): (f64, bool, bool, f64), slot: usize, extent: f64) -> f64 {
+    BandGeometry::point(padding, as_band, round, inset).center(keys, slot, extent)
 }
 
 /// The pixels a continuous x range keeps off each plot edge: the largest dot the layer draws and two
-/// (`x_edge_pad`; with a size channel the scale's largest, `scatter.rs`: `x_edge_pad`).
+/// (`x_edge_pad`; with a size channel the scale's largest, `scatter.rs`: `x_edge_pad`), or an authored `scale.padding` on a time x.
 pub fn edge_pad(plot: &bound::Plane) -> Result<f64, Diagnostic> {
     let [layer, over @ ..] = plot.layers() else {
         return Err(diag::err_internal("an edge pad of a plot with no layer"));
@@ -52,7 +52,10 @@ pub fn edge_pad(plot: &bound::Plane) -> Result<f64, Diagnostic> {
     let Mark::Points { size: sizes, .. } = &layer.mark else {
         return Err(diag::err_internal(format!("an edge pad of a {:?} layer", layer.mark)));
     };
-    Ok(x_edge_pad(bound::largest_area(point_style(plot)?.size, sizes.as_ref())))
+    match &plot.x().kind {
+        ScaleKind::Time(TimeDomain { pad: Some(authored), .. }) => Ok(*authored),
+        _ => Ok(x_edge_pad(bound::largest_area(point_style(plot)?.size, sizes.as_ref()))),
+    }
 }
 
 /// The area whose radius is the outer radius of the dots an annotation clears (`point_radius`): the largest dot's, and
@@ -86,7 +89,7 @@ pub(crate) fn x_at(scale: &Scale, pos: &Pos, pad: f64, linear_inset: f64, width:
         // Vega reads a year below 100 as NaN, which paints at the plot's left edge, off the pad.
         (ScaleKind::Time(_), Pos::Time(instant)) if instant.nan => Ok(0.0),
         (ScaleKind::Time(domain), Pos::Time(instant)) => Ok(x_on_range(day_extent(domain, false), pad, instant.pos, width)),
-        (ScaleKind::Point { domain, padding, as_band, .. }, Pos::Band(slot)) => Ok(point_at(domain.keys().len(), (*padding, *as_band), *slot, width)),
+        (ScaleKind::Point { domain, padding, as_band, round, inset, .. }, Pos::Band(slot)) => Ok(point_at(domain.keys().len(), (*padding, *as_band, *round, *inset), *slot, width)),
         // A plateau owns its whole band, so a label on it stands at the band's middle.
         (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Ok((*slot as f64 + 0.5) * width / domain.keys().len() as f64),
         _ => Err(diag::err_internal(format!("a point at x {pos:?} on a {:?} scale", scale.kind))),
@@ -98,7 +101,7 @@ pub(crate) fn x_at(scale: &Scale, pos: &Pos, pad: f64, linear_inset: f64, width:
 fn y_at(plot: &Plane, index: usize, y1: f64, height: f64) -> Result<f64, Diagnostic> {
     match &plot.y()[index].kind {
         ScaleKind::Linear(axis) => Ok(tear::down(tear::LineTear::on(plot, index).as_ref(), &axis.domain, y1, height)),
-        ScaleKind::Point { domain, padding, as_band, .. } => Ok(point_at(domain.keys().len(), (*padding, *as_band), y1 as usize, height)),
+        ScaleKind::Point { domain, padding, as_band, round, inset, .. } => Ok(point_at(domain.keys().len(), (*padding, *as_band, *round, *inset), y1 as usize, height)),
         _ => Err(diag::err_internal(format!("a point at y {y1} on a {:?} scale", plot.y()[index].kind))),
     }
 }
@@ -279,7 +282,10 @@ pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_i
     let radius = |datum: &Datum| VegaSymbol::radius(style.patches.get(&datum.row.0).and_then(|patch| patch.size).unwrap_or_else(|| area_of(style.size, sizes.as_ref(), datum)));
     let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, radius: &radius };
     let datums = layer.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel}")))?;
-    let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, (book, chart_id))?;
+    let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, match &plot.y()[y_scale].kind {
+        ScaleKind::Linear(axis) => Some(axis),
+        _ => None,
+    }, (book, chart_id))?;
     let patched = |datum: &Datum| style.patches.get(&datum.row.0).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
     Ok(Some(late.patched(patched, datums, labels, panel).opening(style.link_open)))
 }

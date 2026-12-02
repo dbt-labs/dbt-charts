@@ -153,3 +153,49 @@ def test_a_chart_without_annotation_text_over_its_top_legend_stays_on_the_engine
     yaml = head.replace("position: top", f"position: {legend_edge}")
     yaml += (kept if rules else "") + "rows:\n  - c\n"
     assert _routed(yaml, tmp_path) == {"engine": 1, "fallback": 0}
+
+
+WIDE_ROWS = "queries:\n  q:\n    columns: [day, r, a, b]\n    values:\n" + "".join(
+    f'      - ["2026-01-0{d}", {"x" if d % 2 else "y"}, {10 * d}, {100 * d}]\n'
+    for d in (1, 2, 3)
+)
+
+
+def _wide_board(family: str, annotation: str, color: bool) -> str:
+    chart = (
+        f"charts:\n  c:\n    query: q\n    type: {family}\n    x: day\n    y: [a, b]\n"
+    )
+    if color:
+        chart += "    color: r\n"
+    return WIDE_ROWS + chart + annotation + "rows:\n  - c\n"
+
+
+@pytest.mark.usefixtures("auto_mode")
+@pytest.mark.parametrize("family", ["line", "area", "bar"])
+def test_a_wide_chart_scopes_a_named_y_column_as_production_does(
+    family: str, tmp_path: Path
+) -> None:
+    annotation = (
+        "    annotations:\n      - type: rule\n        y: avg()\n"
+        "        y_column: b\n        text: 'avg is {{ value }}'\n"
+    )
+    board = _wide_board(family, annotation, color=False)
+    legacy = _texts(_render_in(engine_router.EngineMode.LEGACY, board, tmp_path))
+    engine = _texts(_render_in(engine_router.EngineMode.ENGINE, board, tmp_path))
+    assert "avg is 200.0" in legacy, legacy
+    assert set(engine) == set(legacy)
+
+
+@pytest.mark.usefixtures("auto_mode")
+@pytest.mark.parametrize("family", ["line", "area", "bar"])
+def test_a_wide_chart_with_a_color_dimension_draws_its_annotation(
+    family: str, tmp_path: Path
+) -> None:
+    annotation = (
+        "    annotations:\n      - type: rule\n        y: 50\n        text: Target\n"
+    )
+    board = _wide_board(family, annotation, color=True)
+    legacy = _texts(_render_in(engine_router.EngineMode.LEGACY, board, tmp_path))
+    engine = _texts(_render_in(engine_router.EngineMode.ENGINE, board, tmp_path))
+    assert "Target" in legacy, legacy
+    assert set(engine) == set(legacy)

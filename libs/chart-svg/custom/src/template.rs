@@ -280,6 +280,20 @@ fn environment(
     env
 }
 
+/// One distinct `color_for(value, column)` call a template made, and the color it returned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorFor {
+    pub column: Option<String>,
+    pub value: String,
+    pub color: String,
+}
+
+/// A template's output and its `color_for` calls, in the order it first made each.
+pub struct Rendered {
+    pub svg: String,
+    pub color_for: Vec<ColorFor>,
+}
+
 /// Why a template render failed: its output outgrew the budget left to it (whose accounting belongs to the
 /// host: production's is per Python pass), or anything else, as the reason the chart's error states.
 #[derive(Debug)]
@@ -402,7 +416,7 @@ pub fn unknown_placeholder(site: &str, template: &str) -> String {
 
 /// The template's output for one chart: the rows, the helpers and the body box in its context,
 /// the output unchecked (the caller checks it against the allowlist).
-pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<String, RenderError> {
+pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<Rendered, RenderError> {
     let columns: Vec<String> = job
         .rows
         .first()
@@ -478,10 +492,31 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
         },
     );
 
+    let calls: Arc<Mutex<Vec<ColorFor>>> = Arc::default();
     let color_for = {
         let pins = r.category_pins.clone();
         let palette = r.palette.to_vec();
         let assigned: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let calls = calls.clone();
+        let color_of = move |key: String, column: Option<&String>| -> Result<String, Error> {
+            if let Some(hex) = column.and_then(|c| pins.get(c)).and_then(|p| p.get(&key)) {
+                return Ok(hex.clone());
+            }
+            let mut assigned = assigned.lock().expect("color_for mutex poisoned");
+            if let Some((_, hex)) = assigned.iter().find(|(k, _)| *k == key) {
+                return Ok(hex.clone());
+            }
+            if assigned.len() == palette.len() {
+                return Err(invalid(format!(
+                    "color_for ran out of palette colors ({}) at value {key:?}; pin the extra \
+                 values under style.charts.category_colors",
+                    palette.len()
+                )));
+            }
+            let hex = palette[assigned.len()].clone();
+            assigned.push((key, hex.clone()));
+            Ok(hex)
+        };
         Value::from_function(
             move |value: Value, rest: Rest<Value>| -> Result<Value, Error> {
                 if rest.len() > 1 {
@@ -496,24 +531,13 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
                         ))
                     })?),
                 };
-                let key = py_str(&value);
-                if let Some(hex) = column.and_then(|c| pins.get(&c)).and_then(|p| p.get(&key)) {
-                    return Ok(Value::from(hex.clone()));
+                let value = py_str(&value);
+                let color = color_of(value.clone(), column.as_ref())?;
+                let mut calls = calls.lock().expect("color_for mutex poisoned");
+                if !calls.iter().any(|c| c.column == column && c.value == value) {
+                    calls.push(ColorFor { column, value, color: color.clone() });
                 }
-                let mut assigned = assigned.lock().expect("color_for mutex poisoned");
-                if let Some((_, hex)) = assigned.iter().find(|(k, _)| *k == key) {
-                    return Ok(Value::from(hex.clone()));
-                }
-                if assigned.len() == palette.len() {
-                    return Err(invalid(format!(
-                        "color_for ran out of palette colors ({}) at value {key:?}; pin the extra \
-                     values under style.charts.category_colors",
-                        palette.len()
-                    )));
-                }
-                let hex = palette[assigned.len()].clone();
-                assigned.push((key, hex.clone()));
-                Ok(Value::from(hex))
+                Ok(Value::from(color))
             },
         )
     };
@@ -596,7 +620,11 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
     }
     let result = template.render_captured_to(ctx, &mut out).map(drop);
     match result {
-        Ok(_) => String::from_utf8(out.buf).map_err(|e| format!("template output is not UTF-8: {e}").into()),
+        Ok(_) => {
+            let svg = String::from_utf8(out.buf).map_err(|e| format!("template output is not UTF-8: {e}"))?;
+            let color_for = calls.lock().expect("color_for mutex poisoned").clone();
+            Ok(Rendered { svg, color_for })
+        }
         Err(_) if out.exceeded => Err(RenderError::Budget(format!(
             "template output exceeded the {budget} bytes left of the board's \
              execution.max_template_output_bytes; draw less, or raise it in dbt_charts.yml"

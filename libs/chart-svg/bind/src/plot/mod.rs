@@ -7,6 +7,7 @@ pub mod domain;
 pub mod facets;
 pub mod overlap;
 pub mod stack;
+pub mod tear;
 pub mod time;
 pub mod wide;
 pub mod zero;

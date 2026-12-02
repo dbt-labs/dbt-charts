@@ -253,7 +253,10 @@ def build_unified_layout(
         )
 
         # Compute tab slugs and variable name
-        tab_slugs = [slugify(title) for title in tab_titles]
+        tab_slugs = [
+            tab.id if tab.id is not None else slugify(title)
+            for title, tab in board.tabs.items()
+        ]
         # Validate slugs
         for i, slug in enumerate(tab_slugs):
             if not slug:

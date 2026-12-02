@@ -43,7 +43,7 @@ Jinja helpers in query SQL:
 
 {{ keys('chart_common') }}
 
-Name the SQL column as the axis should read (`AS weight_lbs` titles "Weight (lb)"); set `x_label`, `y_label` or `field_labels` only to say more. Titles use the axis unit.
+Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with {{ key('chart:bar.field_labels') }}. Bar, line and area draw an axis title only from {{ key('chart:bar.x_label') }} or {{ key('chart:bar.y_label') }}; {{ key('chart:bar.style.axis_y.title.visible') }}: `false` hides a drawn one.
 
 Name no channel on a chart whose query no other chart uses: the columns bind in order, dimensions first, measure last: {{ positional() }}. A query other charts share stays top-level and its charts name `x`, `y` or `color`; never split a shared query so a chart can skip them.
 

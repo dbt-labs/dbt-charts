@@ -439,6 +439,94 @@ pub fn render_align<'a>(
     effective_align(if fallback_fires { None } else { label_align }, edge)
 }
 
+/// `run_joins_axis`: whether a run of value labels prints bare digits in its value axis's magnitude
+/// (`10^axis_exponent`). It joins when more than half its nonzero labels fall in that magnitude (0 below
+/// thousands) and none would print below 0.1 in it; an even split does not.
+pub fn run_joins_axis(values: &[f64], axis_exponent: i32) -> bool {
+    let nonzero: Vec<f64> = values.iter().filter(|value| **value != 0.0).map(|value| value.abs()).collect();
+    let in_axis_tier = nonzero.iter().filter(|value| (if **value < 1e3 { Some(0) } else { natural_tier(**value) }) == Some(axis_exponent)).count();
+    in_axis_tier * 2 > nonzero.len() && nonzero.iter().all(|value| value / 10f64.powi(axis_exponent) >= 0.1)
+}
+
+/// `bare_run_decimals`: the decimal places a run joining its axis shares, a ceiling pinned to the smallest of
+/// its ordinary labels (the most common integer-digit count among those in the axis's magnitude), at the
+/// significant figures of `sig_figs` (6 when the spec has none).
+pub fn bare_run_decimals(values: &[f64], axis_exponent: i32, sig_figs: Option<usize>) -> Result<u32, String> {
+    let scaled: Vec<f64> = values.iter().filter(|value| **value != 0.0 && natural_tier(**value) == Some(axis_exponent)).map(|value| value.abs() / 10f64.powi(axis_exponent)).collect();
+    let ordinary = most_common(scaled.iter().map(|value| integer_digit_count(*value))).ok_or_else(|| format!("a run joining the 10^{axis_exponent} axis has no label in it"))?;
+    let pivot = scaled.iter().copied().filter(|value| integer_digit_count(*value) == ordinary).fold(f64::INFINITY, f64::min);
+    let exponent = pivot.log10().floor() as i64 + 1;
+    Ok((sig_figs.unwrap_or(6) as i64 - exponent).max(0) as u32)
+}
+
+/// `percent_run_decimals`: the decimals a run under a percent axis prints in percent units, `None` when a
+/// nonzero label would print below 0.1 and the run keeps its `%`.
+pub fn percent_run_decimals(values: &[f64], precision: Option<usize>) -> Option<u32> {
+    (!values.iter().any(|value| *value != 0.0 && value.abs() * 100.0 < 0.1)).then_some(precision.map_or(6, |precision| precision as u32))
+}
+
+/// `bare_run_grid`: `(ordinary integer digits, pad places)` of a bare run. When every ordinary label would end
+/// in `.0` at `decimals` the run drops the place (`25 40 62`), else ordinary labels keep `decimals`, zeros
+/// included (`39.8 40.0 40.1`). `in_tier_only` limits the vote to labels whose magnitude is the axis's.
+pub fn bare_run_grid(values: &[f64], axis_exponent: i32, decimals: u32, in_tier_only: bool) -> (u32, u32) {
+    let scaled: Vec<f64> = values
+        .iter()
+        .filter(|value| **value != 0.0 && (!in_tier_only || natural_tier(**value) == Some(axis_exponent)))
+        .map(|value| if axis_exponent < 0 { value.abs() * 10f64.powi(-axis_exponent) } else { value.abs() / 10f64.powi(axis_exponent) })
+        .collect();
+    let digits = most_common(scaled.iter().filter(|value| **value >= 1.0).map(|value| integer_digit_count(*value))).unwrap_or(0);
+    let unit = 10f64.powi(decimals as i32);
+    let whole = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == digits).all(|value| (value * unit).round_ties_even() % unit == 0.0);
+    (digits, if whole { 0 } else { decimals })
+}
+
+/// `Counter.most_common(1)`: the most frequent item, the first seen on a tie.
+fn most_common(items: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut counts: Vec<(u32, usize)> = Vec::new();
+    for item in items {
+        match counts.iter_mut().find(|(seen, _)| *seen == item) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((item, 1)),
+        }
+    }
+    counts.iter().fold(None, |best: Option<(u32, usize)>, &(item, count)| match best {
+        Some((_, most)) if most >= count => best,
+        _ => Some((item, count)),
+    }).map(|(item, _)| item)
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_mostly_in_millions_joins_the_millions_axis_at_shared_decimals() {
+        let run = [1_000_000.0, 1_250_000.0, 800_000.0];
+        assert!(run_joins_axis(&run, 6));
+        assert_eq!(bare_run_decimals(&run, 6, Some(3)), Ok(2));
+        assert_eq!(bare_run_grid(&run, 6, 2, true), (1, 2));
+    }
+
+    #[test]
+    fn an_even_split_or_a_label_below_a_tenth_keeps_its_own_letters() {
+        assert!(!run_joins_axis(&[1_000_000.0, 800_000.0], 6));
+        assert!(!run_joins_axis(&[1_000_000.0, 2_000_000.0, 50_000.0], 6));
+    }
+
+    #[test]
+    fn a_percent_run_drops_a_place_every_label_ends_in_zero_and_keeps_its_sign_below_a_tenth() {
+        assert_eq!(percent_run_decimals(&[0.4, 0.25, 0.62], Some(1)), Some(1));
+        assert_eq!(bare_run_grid(&[0.4, 0.25, 0.62], -2, 1, false), (2, 0));
+        assert_eq!(bare_run_grid(&[0.398, 0.4, 0.401], -2, 1, false), (2, 1));
+        assert_eq!(percent_run_decimals(&[0.4, 0.0004], Some(1)), None);
+    }
+
+    #[test]
+    fn a_tie_takes_the_first_count_seen() {
+        assert_eq!(most_common([2, 1, 1, 2].into_iter()), Some(2));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

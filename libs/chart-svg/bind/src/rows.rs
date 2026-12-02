@@ -441,7 +441,6 @@ pub fn is_year_shaped(types: &ColumnTypes, rows: &[serde_json::Map<String, Value
     use crate::column_kind::{field_kind_in, ColumnKind, Window};
     // Every non-null cell, as `normalize_labeled_temporal` reads `values`: it then rewrites every row.
     match field_kind_in(types, rows, field, Window::All).map_err(|d| d.to_string())? {
-        ColumnKind::Text { ambiguous_year: true, .. } => Err(crate::column_kind::unicode_digit_year().to_string()),
         ColumnKind::Number { year } | ColumnKind::Text { year, .. } => Ok(year),
         ColumnKind::Empty | ColumnKind::Date | ColumnKind::Boolean | ColumnKind::Other => Ok(false),
     }

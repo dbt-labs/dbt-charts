@@ -122,7 +122,8 @@ pub(crate) fn drop_invalid_color_rows(
     let valid = |row: &serde_json::Map<String, Value>| match kind {
         ColorKind::Categories => true,
         ColorKind::Dates => row.get(field).and_then(date_cell_day).is_some(),
-        ColorKind::Gradient => ::bind::families::heatmap::has_finite_color(row, field),
+        // `ColorGradient` does not model `null_color`, so this route paints no null gradient cell.
+        ColorKind::Gradient => ::bind::families::heatmap::keeps_gradient_row(row, field, false),
     };
     rows.into_iter().filter(|row| valid(row)).collect()
 }

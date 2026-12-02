@@ -33,7 +33,14 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         .collect::<Result<_, Diagnostic>>()?;
     let queries = &compiled.structure.queries;
     let variable_queries = queries.keys().filter(|id| !normalize::deps::query_variables(id, queries).is_empty()).cloned().collect();
-    let mut styles = ChartStyles { theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), ..ChartStyles::default() };
+    let focus_siblings = match &compiled.structure.focused_from {
+        Some((layout, kept)) => {
+            let placed = normalize::focus::placed_in(layout);
+            compiled.structure.index.public_ids.keys().filter(|id| id.as_str() != kept && placed.iter().any(|p| p == id.as_str())).cloned().collect()
+        }
+        None => Vec::new(),
+    };
+    let mut styles = ChartStyles { theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), focus_siblings, ..ChartStyles::default() };
     // Every placement in one scope shares one copy of its style.
     let mut scopes: BTreeMap<(Option<&str>, bool), Arc<Resolved<Style>>> = BTreeMap::new();
     for at in layout.charts.keys() {

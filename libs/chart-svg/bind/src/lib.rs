@@ -257,17 +257,29 @@ pub fn seat(
 }
 
 /// The board-wide category color plan over every placed chart's `color:` field, each read from the dataset `dataset`
-/// returns for its query; a chart whose query returned no dataset is skipped. `seeded` is each field's linked options
+/// returns for its query; a chart whose query returned no dataset is skipped. On a board focused on one chart, `siblings`
+/// are the charts its layout placed before it narrowed ([`ChartStyles::focus_siblings`]): each that reads a query a placed
+/// chart reads counts too, so the focused chart keeps the colors the board gives it at no cost of a query. `seeded` is each field's linked options
 /// ([`category_colors::linked_options`]). `ranking` returns a query's rows under the board's variable
 /// defaults, and a query it holds none for ranks from the rows it draws (`plan_board_category_colors`'s `default_view`).
 pub fn plan_colors_ranked<'a>(
     board: &Board,
+    siblings: &[ChartId],
     dataset: impl Fn(&QueryId) -> Option<&'a Dataset>,
     ranking: impl Fn(&QueryId) -> Option<&'a Dataset>,
     seeded: &IndexMap<String, Vec<String>>,
 ) -> Result<Vec<CategoryColorScale>, Diagnostic> {
     let mut encodings = Vec::new();
-    for (_, _, chart) in placed_charts(board)? {
+    let placed = placed_charts(board)?;
+    let read: Vec<&QueryId> = placed.iter().map(|(_, _, chart)| query_id(chart)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
+    let unplaced = siblings.iter().filter(|id| !placed.iter().any(|(seen, ..)| seen == id)).filter_map(|id| board.body.charts.get(id.as_str()));
+    let mut ranked: Vec<&Chart> = placed.iter().map(|(_, _, chart)| *chart).collect();
+    for chart in unplaced {
+        if query_id(chart)?.is_some_and(|query| read.contains(&query)) {
+            ranked.push(chart);
+        }
+    }
+    for chart in ranked {
         if let (Some(field), Some(query)) = (color_field(chart), query_id(chart)?) {
             if let Some(dataset) = dataset(query) {
                 encodings.push(Encoding { dataset, ranking: ranking(query).unwrap_or(dataset), field, sizing: sizing_of(chart) });

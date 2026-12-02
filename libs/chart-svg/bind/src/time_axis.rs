@@ -53,10 +53,11 @@ impl Unreadable {
                     ("x_field", serde_json::json!(x_field)),
                 ],
             ),
-            Self::OutsideYears(_) => diagnostic::refuse!(
+            // Production's draw raises on the instant, which is that chart's error card.
+            Self::OutsideYears(_) => Diagnostic::from(diagnostic::refuse!(
                 "{family}: a timestamp whose UTC instant falls outside years 0001 to 9999 on a time x axis is not supported"
-            )
-            .into(),
+            ))
+            .with_sink_param("raised", serde_json::json!(true)),
         }
     }
 }

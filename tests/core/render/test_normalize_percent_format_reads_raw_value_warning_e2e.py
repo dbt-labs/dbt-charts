@@ -271,7 +271,6 @@ _ORACLE = json.loads(
 # Boards the engine refuses: AUTO sends them to chart-renderer, so they pin the refused path.
 _REFUSED: set[str] = {
     "an integer and a float x share a group",
-    "silent: no group has a numeric value",
     "wide measures faceted on their own color column",
 }
 

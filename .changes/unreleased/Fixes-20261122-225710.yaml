@@ -1,0 +1,3 @@
+kind: Fixes
+body: A number format with no precision, such as `"0%"` or `",f"`, now warns that it draws six decimals and suggests the fixed spec.
+time: 2026-11-22T22:57:10.663714-08:00

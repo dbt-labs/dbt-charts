@@ -276,6 +276,85 @@ fn italic_inside_bold_is_bold_italic() {
     );
 }
 
+// --- TestBackslashEscapes ---
+// CommonMark: a backslash before ASCII punctuation makes it literal.
+
+fn escaped(md: &str) -> Vec<(SpanType, String)> {
+    spans_of(md).into_iter().map(|(span_type, text, ..)| (span_type, text)).collect()
+}
+
+fn text(span_type: SpanType, text: &str) -> (SpanType, String) {
+    (span_type, text.to_string())
+}
+
+#[test]
+fn test_escaped_punctuation_prints_without_the_backslash() {
+    assert_eq!(
+        escaped(r"\*Count: \_underscore\_, \# hash, \[brackets\], 5 \* 3."),
+        [text(SpanType::Text, "*Count: _underscore_, # hash, [brackets], 5 * 3.")]
+    );
+}
+
+#[test]
+fn test_escaped_star_inside_emphasis_stays_literal() {
+    assert_eq!(escaped(r"*a \* b*"), [text(SpanType::Italic, "a * b")]);
+}
+
+#[test]
+fn test_escaped_stars_keep_bold_bold() {
+    assert_eq!(
+        escaped(r"**5 \* 3** and \*not\*"),
+        [text(SpanType::Bold, "5 * 3"), text(SpanType::Text, " and *not*")]
+    );
+}
+
+#[test]
+fn test_escaped_backslash_is_one_backslash() {
+    assert_eq!(escaped(r"a \\*b*"), [text(SpanType::Text, "a \\"), text(SpanType::Italic, "b")]);
+}
+
+#[test]
+fn test_backslash_before_a_non_punctuation_character_stays() {
+    assert_eq!(escaped(r"C:\path\n"), [text(SpanType::Text, r"C:\path\n")]);
+}
+
+#[test]
+fn test_backslash_escapes_are_literal_in_a_code_span() {
+    let cases: [(&str, Vec<(SpanType, String)>); 6] = [
+        (r"`\*`", vec![text(SpanType::Code, r"\*")]),
+        (r"`\`", vec![text(SpanType::Code, "\\")]),
+        (
+            r"path `C:\Users\` here",
+            vec![text(SpanType::Text, "path "), text(SpanType::Code, "C:\\Users\\"), text(SpanType::Text, " here")],
+        ),
+        (r"`a\`b`", vec![text(SpanType::Code, "a\\"), text(SpanType::Text, "b`")]),
+        (r"**`\*`**", vec![text(SpanType::Code, r"\*")]),
+        (r"[`\*`](https://example.com)", vec![text(SpanType::Link, r"\*")]),
+    ];
+    for (md, want) in cases {
+        assert_eq!(escaped(md), want, "{md}");
+    }
+}
+
+#[test]
+fn test_escaped_backtick_does_not_open_a_code_span() {
+    assert_eq!(escaped(r"\`not code`"), [text(SpanType::Text, "`not code`")]);
+}
+
+#[test]
+fn test_escaped_bracket_is_not_a_link() {
+    assert_eq!(escaped(r"\[label](https://example.com)"), [text(SpanType::Text, "[label](https://example.com)")]);
+}
+
+#[test]
+fn test_text_holding_a_stand_in_character_prints_it() {
+    for md in ["a \u{10ff2a} b", "a \u{10ff00} b", "\u{10ff00}\u{10ff2a} \\* *i*"] {
+        let want = md.replace("\\*", "*").replace("*i*", "i");
+        let got: String = escaped(md).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(got, want, "{md:?}");
+    }
+}
+
 // --- TestLists ---
 
 #[test]

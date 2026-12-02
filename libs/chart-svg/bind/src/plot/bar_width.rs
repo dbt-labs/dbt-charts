@@ -86,6 +86,12 @@ impl ContinuousWidth {
     }
 }
 
+/// A horizontal bar whose names stand above it keeps a row this tall for each category, its bar the last `NAME_ABOVE_BAR_PX` of it
+/// (`constants/bar.py`), and sets the name one `NAME_ABOVE_BASELINE_GAP_PX` clear of the bar's top.
+pub const NAME_ABOVE_ROW_PX: f64 = 44.0;
+pub const NAME_ABOVE_BAR_PX: f64 = 19.0;
+pub const NAME_ABOVE_BASELINE_GAP_PX: f64 = 5.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

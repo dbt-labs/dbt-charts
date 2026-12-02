@@ -12,7 +12,7 @@
 //! `board.axis` is total; it ends the list. The computed `RulerFont` rung joins when a
 //! font leaf is walked.
 
-use board_model::primitives::{AffixRepeat, FormatConfig, FormatSpec, Notation, SignPlacement};
+use board_model::primitives::{AffixRepeat, FormatConfig, Notation, SignPlacement, NumberTimeFormatSpec};
 use board_model::rule::Auto;
 use board_model::style::axis::{
     FillMode, LabelDates, AxisXStyle, AxisYStyle, BandAxisStyle, BaseAxisStyle, BaseScaleStyle, DomainBound, QuantitativeAxisStyle, ScaleType, TickValue, TimeUnit, XAxisType,
@@ -55,7 +55,7 @@ pub enum AxisRung<'a> {
     /// `board.axis`, the total slot.
     Total(&'a BaseAxisStyle),
     /// The format the axis column's query declares.
-    Column(std::borrow::Cow<'a, FormatSpec>),
+    Column(std::borrow::Cow<'a, NumberTimeFormatSpec>),
 }
 
 /// A rung and how it reads `null`. The chart's and the family's patches state it: a `null`
@@ -96,7 +96,7 @@ impl<'a> Layer<'a> {
         }
     }
 
-    fn format(&self) -> Tri<&FormatSpec> {
+    fn format(&self) -> Tri<&NumberTimeFormatSpec> {
         self.read(AxisRung::labels_format)
     }
 
@@ -105,7 +105,7 @@ impl<'a> Layer<'a> {
     /// field, since a block laid over a bare name replaces it whole.
     fn format_field<T>(&self, select: impl FnOnce(&Block) -> &Tri<T>) -> Tri<&T> {
         let format = self.format();
-        let block = matches!(format, Tri::Value(FormatSpec::Block(_)));
+        let block = matches!(format, Tri::Value(NumberTimeFormatSpec::Block(_)));
         match crate::formats::block_leaf(format, select) {
             // The overlay's nulls are dropped at every depth, in a block's fields too.
             Tri::Null if self.overlay && block => Tri::Unset,
@@ -127,7 +127,7 @@ impl<'a> AxisRung<'a> {
         }
     }
 
-    fn labels_format(&self) -> Tri<&FormatSpec> {
+    fn labels_format(&self) -> Tri<&NumberTimeFormatSpec> {
         match self {
             AxisRung::Axis(p) => p.labels.format.as_ref(),
             AxisRung::X(p) => p.labels.label.format.as_ref(),
@@ -173,6 +173,18 @@ impl<'a> AxisRung<'a> {
             AxisRung::Quantitative(p) => sparse(&p.base.labels.visible),
             AxisRung::Band(p) => sparse(&p.base.labels.visible),
             AxisRung::Total(t) => Tri::Value(&t.labels.visible),
+            AxisRung::Column(_) => Tri::Unset,
+        }
+    }
+
+    fn title_visible(&self) -> Tri<&Engine<bool, Auto>> {
+        match self {
+            AxisRung::Axis(p) => sparse(&p.title.visible),
+            AxisRung::X(p) => sparse(&p.title.visible),
+            AxisRung::Y(p) => sparse(&p.title.visible),
+            AxisRung::Quantitative(p) => sparse(&p.base.title.visible),
+            AxisRung::Band(p) => sparse(&p.base.title.visible),
+            AxisRung::Total(t) => Tri::Value(&t.title.visible),
             AxisRung::Column(_) => Tri::Unset,
         }
     }
@@ -366,6 +378,22 @@ impl<'a> Scale<'a> {
         }
     }
 
+    /// `scale.round` as this rung sets it.
+    fn round(&self) -> Tri<&'a bool> {
+        match self {
+            Scale::Patch(p, _) => p.round.as_ref(),
+            Scale::Total(t) => absent(&t.round),
+        }
+    }
+
+    /// An x scale's `x_reverse` as this rung sets it.
+    fn x_reverse(&self) -> Tri<&'a bool> {
+        match self {
+            Scale::Patch(_, Some(x_reverse)) => x_reverse.as_ref(),
+            Scale::Patch(_, None) | Scale::Total(_) => Tri::Unset,
+        }
+    }
+
     /// `scale.nice` as this rung sets it.
     fn nice(&self) -> Tri<&'a bool> {
         match self {
@@ -490,24 +518,14 @@ impl<'a> Scale<'a> {
                 Tri::Unset => None,
                 Tri::Null => Some("scale.continuous"),
                 Tri::Value(c) => [
-                    ("scale.continuous.zero", !reads_value_leaves && !matches!(c.zero, Tri::Unset)),
-                    ("scale.continuous.type", !reads_value_leaves && !matches!(c.r#type, Tri::Unset)),
                     ("scale.continuous.domain", matches!(&c.domain, Tri::Value(d) if !reads_value_leaves && !reads_dates || tri_value(d.min.as_ref()).is_some() != tri_value(d.max.as_ref()).is_some()) || matches!(c.domain, Tri::Null)),
-                    ("scale.continuous.log", !reads_value_leaves && !matches!(c.log, Tri::Unset)),
-                    ("scale.continuous.pow", !reads_value_leaves && !matches!(c.pow, Tri::Unset)),
-                    ("scale.continuous.symlog", !reads_value_leaves && !matches!(c.symlog, Tri::Unset)),
                 ]
                 .into_iter()
                 .find_map(|(name, set)| set.then_some(name)),
             },
             Scale::Total(t) => t.continuous.as_ref().and_then(|c| {
                 [
-                    ("scale.continuous.zero", !reads_value_leaves && c.zero.is_some()),
-                    ("scale.continuous.type", !reads_value_leaves && c.r#type.is_some()),
                     ("scale.continuous.domain", c.domain.as_ref().is_some_and(|d| !reads_value_leaves && !reads_dates || d.min.is_some() != d.max.is_some())),
-                    ("scale.continuous.log", !reads_value_leaves && c.log.is_some()),
-                    ("scale.continuous.pow", !reads_value_leaves && c.pow.is_some()),
-                    ("scale.continuous.symlog", !reads_value_leaves && c.symlog.is_some()),
                 ]
                 .into_iter()
                 .find_map(|(name, set)| set.then_some(name))
@@ -516,27 +534,18 @@ impl<'a> Scale<'a> {
     }
 
     fn unwalked_leaf(&self, reads_value_leaves: bool, reads_values: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
-        let reads_nice = reads_value_leaves;
         let padded = |padding: Option<&f64>| !reads_padding && padding.is_some_and(|p| *p != 0.0);
         match self {
-            Scale::Patch(p, x_reverse) => [
-                ("scale.round", !matches!(p.round, Tri::Unset)),
-                ("scale.clamp", !matches!(p.clamp, Tri::Unset)),
-                ("scale.nice", !reads_nice && !matches!(p.nice, Tri::Unset)),
+            Scale::Patch(p, _) => [
                 ("scale.padding", padded(match &p.padding {
                     Tri::Value(padding) => Some(padding),
                     Tri::Null | Tri::Unset => None,
                 })),
                 ("scale.values", !reads_values && !matches!(p.values, Tri::Unset)),
-                ("scale.x_reverse", x_reverse.is_some_and(|r| !matches!(r, Tri::Unset))),
             ],
             Scale::Total(t) => [
-                ("scale.round", t.round.is_some()),
-                ("scale.clamp", t.clamp.is_some()),
-                ("scale.nice", !reads_nice && t.nice.is_some()),
                 ("scale.padding", padded(t.padding.as_ref())),
                 ("scale.values", !reads_values && t.values.is_some()),
-                ("scale.x_reverse", false),
             ],
         }
         .into_iter()
@@ -590,7 +599,6 @@ pub struct Restated {
     pub value: serde_json::Value,
 }
 
-/// An axis's declared priority list.
 pub struct AxisLadder<'a> {
     pub(super) axis: AxisName,
     pub(super) channel: ChannelType,
@@ -620,7 +628,7 @@ impl<'a> AxisLadder<'a> {
         axis: AxisName,
         channel: ChannelType,
         tiers: &Tiers<'a>,
-        column_format: Option<std::borrow::Cow<'a, FormatSpec>>,
+        column_format: Option<std::borrow::Cow<'a, NumberTimeFormatSpec>>,
         temporal_band: bool,
     ) -> Result<Self, Diagnostic> {
         Self::styled(axis, (channel, channel), tiers, column_format, temporal_band)
@@ -632,7 +640,7 @@ impl<'a> AxisLadder<'a> {
         axis: AxisName,
         (channel, styled): (ChannelType, ChannelType),
         tiers: &Tiers<'a>,
-        column_format: Option<std::borrow::Cow<'a, FormatSpec>>,
+        column_format: Option<std::borrow::Cow<'a, NumberTimeFormatSpec>>,
         temporal_band: bool,
     ) -> Result<Self, Diagnostic> {
         let board = &tiers.charts;
@@ -699,7 +707,7 @@ impl<'a> AxisLadder<'a> {
             baked_domain: None,
         };
         match only.rungs.walk(Layer::format)? {
-            FormatSpec::Name(name) if name.as_str() == "auto" => None,
+            NumberTimeFormatSpec::Name(name) if name.as_str() == "auto" => None,
             _ => only.labels_format(),
         }
     }
@@ -715,12 +723,12 @@ impl<'a> AxisLadder<'a> {
     /// labels name themselves.
     pub fn labels_format(&self) -> Option<AuthoredFormat> {
         Some(match self.rungs.walk(Layer::format)? {
-            FormatSpec::Name(name) if name.as_str() == "auto" => {
+            NumberTimeFormatSpec::Name(name) if name.as_str() == "auto" => {
                 return (self.channel == ChannelType::Quantitative)
                     .then(|| AuthoredFormat::named("number"));
             }
-            FormatSpec::Name(name) => AuthoredFormat::named(name.as_str()),
-            FormatSpec::Block(_) => AuthoredFormat {
+            NumberTimeFormatSpec::Name(name) => AuthoredFormat::named(name.as_str()),
+            NumberTimeFormatSpec::Block(_) => AuthoredFormat {
                 spec: self
                     .field(|b| &b.spec)
                     .cloned()
@@ -747,8 +755,8 @@ impl<'a> AxisLadder<'a> {
     pub fn labels_format_authored(&self) -> bool {
         match self.rungs.walk(Layer::format) {
             None => false,
-            Some(FormatSpec::Name(name)) => name.as_str() != "auto",
-            Some(FormatSpec::Block(_)) => true,
+            Some(NumberTimeFormatSpec::Name(name)) => name.as_str() != "auto",
+            Some(NumberTimeFormatSpec::Block(_)) => true,
         }
     }
 
@@ -785,6 +793,28 @@ impl<'a> AxisLadder<'a> {
                 Tri::Unset => Tri::Unset,
             }))
             .copied()
+    }
+
+    /// `scale.round`, as walked: whether the scale rounds each position it yields to a pixel.
+    pub fn round(&self) -> bool {
+        self.rungs
+            .walk(|layer| layer.read(|rung| match rung.scale() {
+                Tri::Value(scale) => scale.round(),
+                Tri::Null => Tri::Null,
+                Tri::Unset => Tri::Unset,
+            }))
+            .is_some_and(|round| *round)
+    }
+
+    /// `scale.x_reverse`, as walked: a horizontal bar's value axis runs from its high end (`horizontal.rs`); every other family draws it as if unset.
+    pub fn x_reverse(&self) -> bool {
+        self.rungs
+            .walk(|layer| layer.read(|rung| match rung.scale() {
+                Tri::Value(scale) => scale.x_reverse(),
+                Tri::Null => Tri::Null,
+                Tri::Unset => Tri::Unset,
+            }))
+            .is_some_and(|reversed| *reversed)
     }
 
     /// `scale.nice`, as walked: an authored bool forces the scale's rounding on or off.
@@ -884,12 +914,18 @@ impl<'a> AxisLadder<'a> {
     /// The walked `type`, as the x-type law reads it (`XAxis::raw_type`): `auto` is authored.
     pub fn x_type(&self) -> Option<&'static str> {
         let walked = self.rungs.walk(|layer| layer.read(AxisRung::x_type));
-        walked.map(|walked| match walked {
+        let authored = walked.map(|walked| match walked {
             Engine::Rule(_) => "auto",
             Engine::Value(XAxisType::Ordinal) => "ordinal",
             Engine::Value(XAxisType::Temporal) => "temporal",
             Engine::Value(XAxisType::Nominal) => "nominal",
-        })
+        });
+        // `resolve_authored_x_type`: `scale.continuous.type: temporal` is the same request as `type: temporal`,
+        // and an authored `type` other than `auto` wins.
+        match authored {
+            None | Some("auto") if self.continuous_scale() == Some("temporal") => Some("temporal"),
+            _ => authored,
+        }
     }
 
     /// How the walked `fill` synthesizes a missing time bucket: `null` unless the axis sets it.
@@ -943,6 +979,11 @@ impl<'a> AxisLadder<'a> {
     /// Whether any `scale.continuous.domain` end is walked: production's gate on the x axis' scale reads it set.
     pub fn domain_set(&self) -> bool {
         self.domain_end(false).is_some() || self.domain_end(true).is_some()
+    }
+
+    /// Whether the walked `scale.continuous.domain` pins one end and leaves the other open.
+    pub fn domain_open_end(&self) -> bool {
+        self.domain_end(false).is_some() != self.domain_end(true).is_some()
     }
 
     /// One end of the walked `scale.continuous.domain`: the ends merge one by one.
@@ -1038,6 +1079,16 @@ impl<'a> AxisLadder<'a> {
         Some(TickCadence { unit: engine_unit_name(unit), step })
     }
 
+    /// Whether any rung sets `ticks.step`, the `axis` and `axis_y` rungs a measure axis rejects included.
+    pub fn any_ticks_step(&self) -> bool {
+        self.rungs.find_map(|layer| layer.rung.sets_ticks_step().then_some(())).is_some()
+    }
+
+    /// The walked `ticks.step` as Vega's `tickMinStep`: the floor a quantitative x's tick step never falls under.
+    pub fn min_step(&self) -> Option<f64> {
+        self.rungs.walk(|layer| layer.read(AxisRung::ticks_step)).map(|step| *step as f64)
+    }
+
     /// Whether the walked `ticks.step` is set.
     pub fn ticks_step_set(&self) -> bool {
         self.rungs.walk(|layer| layer.read(AxisRung::ticks_step)).is_some()
@@ -1058,19 +1109,19 @@ impl<'a> AxisLadder<'a> {
     /// label grains, `labels.values`).
     /// No walk reads them yet, so a family that reads the axis refuses a chart that sets one.
     /// A `padding` of 0 pads nothing on any scale, so it is not counted.
-    pub fn unwalked_leaf(&self, reads_value_leaves: bool, reads_x_type: bool, gated: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
+    pub fn unwalked_leaf(&self, reads_value_leaves: bool, reads_x_type: bool, reads_step: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
         self.rungs.find_map(|layer| {
             // A non-numeric x axis of a family that runs the x gates reads its tick step and grains
             // (`check_x`): a step without its unit, a grain on an axis that has none, are production's errors.
-            let reads_time_leaves = self.axis == AxisName::X && gated && !reads_value_leaves;
-            if layer.rung.sets_ticks_step() && !(reads_time_leaves && matches!(layer.rung, AxisRung::X(_))) {
+            let reads_time_leaves = self.axis == AxisName::X;
+            if layer.rung.sets_ticks_step() && !(reads_time_leaves && reads_step && matches!(layer.rung, AxisRung::X(_))) {
                 return Some("ticks.step");
             }
             if let Some(leaf) = layer.rung.x_type_leaf(reads_x_type, reads_time_leaves) {
                 return Some(leaf);
             }
             match layer.rung.scale() {
-                Tri::Value(scale) => scale.unwalked_leaf(reads_value_leaves, reads_value_leaves && self.axis == AxisName::Y, reads_dates && self.axis == AxisName::X, reads_padding && self.axis == AxisName::X),
+                Tri::Value(scale) => scale.unwalked_leaf(reads_value_leaves, self.axis == AxisName::X || reads_value_leaves, reads_dates && self.axis == AxisName::X, self.axis != AxisName::X || reads_padding),
                 Tri::Null | Tri::Unset => None,
             }
         })
@@ -1083,10 +1134,10 @@ impl<'a> AxisLadder<'a> {
     /// second bind. `ticks.count` and the other `auto` leaves are decided by the data, never equal to an authored one.
     pub fn restated(&self) -> Vec<Restated> {
         let mut out = Vec::new();
-        let auto_number = |own: &FormatSpec, fallback: Option<&FormatSpec>| {
+        let auto_number = |own: &NumberTimeFormatSpec, fallback: Option<&NumberTimeFormatSpec>| {
             fallback == Some(own)
                 || self.channel == ChannelType::Quantitative
-                    && matches!((own, fallback), (FormatSpec::Name(o), Some(FormatSpec::Name(f))) if o.as_str() == "number" && f.as_str() == "auto")
+                    && matches!((own, fallback), (NumberTimeFormatSpec::Name(o), Some(NumberTimeFormatSpec::Name(f))) if o.as_str() == "number" && f.as_str() == "auto")
         };
         let auto_shown = |own: &Engine<bool, Auto>, fallback: Option<&Engine<bool, Auto>>| {
             fallback == Some(own) || matches!((own, fallback), (Engine::Value(true), Some(Engine::Rule(_))))
@@ -1125,6 +1176,21 @@ impl<'a> AxisLadder<'a> {
                 out.push(Restated { slot: layer.rung.slot(), leaf, value: own.spell() });
             }
         }
+    }
+
+    /// The axis title's `title.visible` as the rungs walk it.
+    pub fn title_visible(&self) -> Option<&Engine<bool, Auto>> {
+        self.rungs.walk(|layer| layer.read(AxisRung::title_visible))
+    }
+
+    /// The chart's own `style.<slot>.title.visible: false`, as what `title.visible` walks to without it; `None` where that
+    /// slot does not hide the title.
+    pub fn title_hidden_by(&self, slot: &str) -> Option<Option<&Engine<bool, Auto>>> {
+        fn read<'l>(layer: &'l Layer<'_>) -> Tri<&'l Engine<bool, Auto>> {
+            layer.read(AxisRung::title_visible)
+        }
+        let (i, _) = self.rungs.rungs().enumerate().find(|(_, l)| l.own && l.rung.slot() == slot && read(l) == Tri::Value(&Engine::Value(false)))?;
+        Some(self.rungs.walk_without(i, read))
     }
 
     /// Where a band sits within its step (0 to 1).

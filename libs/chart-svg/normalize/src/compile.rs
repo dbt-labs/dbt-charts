@@ -112,6 +112,9 @@ pub struct Structure {
     pub(crate) migrated: Vec<Vec<String>>,
     /// The variables each chart and declared variable depends on, before any `chart_focus`.
     pub deps: crate::deps::Dependencies,
+    /// The board's layout before a `chart_focus` narrowed it to one chart, and that chart's key: what the text document reads
+    /// for the cell the chart held. `None` on a board drawn whole.
+    pub focused_from: Option<(board_model::board::layout::LayoutAuthored, String)>,
     /// The board's own file: the one whose queries a finding names bare (a board with no project
     /// location holds its virtual one).
     pub file: ProjectPath,
@@ -740,12 +743,18 @@ fn structure_found(
                 .map_err(|d| CompileError::Invalid(vec![d]))?,
         );
     }
+    let mut focused_from = None;
     let kept = match focus {
         Some(Focus::Item(at)) => {
             focus_item(&mut patch, at, &deps)?;
             Some(None)
         }
-        Some(Focus::Chart(_)) | None => crate::focus::focus(&mut patch, &index, &deps)?.map(Some),
+        Some(Focus::Chart(_)) | None => {
+            let before = patch.body.layout.clone();
+            let kept = crate::focus::focus(&mut patch, &index, &deps)?;
+            focused_from = before.zip(kept.clone());
+            kept.map(Some)
+        }
     };
     if let Some(kept) = kept {
         // Python allocates the single-series rhythm before it narrows: a chart keeps the slot it held.
@@ -827,6 +836,7 @@ fn structure_found(
         index,
         templates,
         deps,
+        focused_from,
         file: path.clone(),
         source: crate::locate::Source {
             file: located.then(|| path.clone()),
@@ -1062,7 +1072,7 @@ fn compile_found(
             .find(|(_, n)| n.as_str() == name)?;
         innermost(nested.keys(), pos.as_str()).cloned()
     };
-    format_checks(
+    let mut imprecise = format_checks(
         &structure.patch,
         &style,
         &nested,
@@ -1071,6 +1081,13 @@ fn compile_found(
         &structure.index.query_boards,
         &|key| public_id(&structure.index, key),
     )?;
+    crate::locate::stamp(
+        &mut imprecise,
+        &structure.source.node,
+        &structure.source.text,
+    );
+    structure.diagnostics.extend(imprecise);
+    crate::locate::canonical_order(&mut structure.diagnostics);
     let charts = chart_styles(&structure, &style, &nested, &placed, &mut chart_failures)?;
     // A layer's color token no palette resolves fails the chart as its own style's does.
     for (name, token) in layer_color_tokens(&structure, &placed)? {

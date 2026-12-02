@@ -241,6 +241,7 @@ def _render_chart(
     # neither.
     if chart_type == "kpi":
         _render_kpi_value(words, lines)
+        _drawn_lines(words, lines)
         return
 
     # A callout's message is its whole content, often the board's headline.
@@ -252,6 +253,7 @@ def _render_chart(
                 message=f"the text document has no message for {item['id']}",
             )
         lines.extend(_text_excerpt(words["message"]))
+        _drawn_lines(words, lines)
         return
 
     # Table: each column's label and format as authored on the chart's
@@ -303,6 +305,16 @@ def _render_chart(
         )
         if summary:
             lines.append(f"- {summary}")
+
+    _drawn_lines(words, lines)
+
+
+def _drawn_lines(words: ChartText, lines: list[str]) -> None:
+    """The engine's ``drawn`` and ``placed`` words, as it wrote them."""
+    if "drawn" in words:
+        lines.append(f"- drawn: {words['drawn']}")
+    if "placed" in words:
+        lines.append(f"- layout: {words['placed']}")
 
 
 def _render_kpi_value(
@@ -380,6 +392,9 @@ def _table_row_preview(
         else f"- {total} rows"
     ]
     lines.extend(_markdown_table(preview))
+    if "last" in item["text"]["table"]:
+        cells = " | ".join(item["text"]["table"]["last"].values())
+        lines.append(f"- last row ({total} of {total}): | {cells} |")
     return lines
 
 

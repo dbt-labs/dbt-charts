@@ -3,6 +3,7 @@
 //! body places it once the axes exist, so the names keep off every tick label, gridline, annotation and mark, and the value
 //! labels placed after keep off the names.
 
+use crate::legend_view::LegendView;
 use crate::plot::rail::RailFonts;
 use crate::plot::placement::{obstacles, Field, Obstacle};
 use crate::plot::series_names::{follow_where_clear, place_series_names, Geometry, Name, Outcome};
@@ -37,6 +38,8 @@ pub struct Names {
     unnamed: Vec<String>,
     /// `key.direct.position: overlay`: the names of chart `forced` stand in the plot whatever the fit, a name with no clear spot drawn where it overlaps least.
     forced: Option<String>,
+    /// The view a click on a name sets, as on its legend entry or rail label.
+    view: Option<LegendView>,
 }
 
 /// Why the names do not stand inside the plot: `auto` then keeps the rail, whatever the reason.
@@ -83,7 +86,12 @@ impl Names {
             names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x });
             labels.push(Label { text: named.text, ink: named.ink });
         }
-        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string) })
+        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string), view: None })
+    }
+
+    /// The names, each a button as its legend entry is when `view` presses the chart's series.
+    pub fn pressed(self, view: Option<LegendView>) -> Self {
+        Names { view, ..self }
     }
 
     /// The names as nodes, placed against `plot`'s nodes and the y axis' `ticks`; an error where one finds no clear spot.
@@ -118,6 +126,7 @@ impl Names {
                 }
             };
             let attrs = Attrs::new().set("text-anchor", "start").vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("font-style", self.slant).set("fill", label.ink.as_str()).set(crate::contract::SERIES_KEY, label.text.as_str());
+            let attrs = crate::legend_view::direct_label(self.view.as_ref(), attrs, &label.text);
             let b: Bounds = spot.b;
             nodes.push(match &spot.glyphs {
                 None => Node::text(Role::Label, (b.x1, b.y1 + above), attrs, label.text.as_str()).with_text_bounds(b.into()),

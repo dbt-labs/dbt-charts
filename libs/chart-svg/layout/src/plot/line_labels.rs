@@ -136,7 +136,15 @@ pub struct Late {
 }
 
 /// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel.
-pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
+/// `axis` is the value axis the labels stand beside, which repaints a run of them (`value_axis::run_format`); a
+/// nominal y has none.
+#[allow(clippy::too_many_arguments)]
+pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
+    let run = match (&labels.run, axis) {
+        (Some(run), Some(axis)) => crate::plot::value_axis::run_format(run, axis, size.height)?,
+        _ => None,
+    };
+    let locale = bind::formats::locale::active_number_locale();
     let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), None).map_err(diag::err_internal)?;
     // Production's first x: every datum's, including one with no value, whose row still starts a series there.
     let mut first_x: Option<f64> = None;
@@ -148,7 +156,10 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
     let mut sites = Vec::with_capacity(labels.sites.len());
     for site in labels.sites.iter().filter(|site| site.panel == panel) {
         let datum = &datums[site.datum];
-        let text = site.text.clone();
+        let text = match &run {
+            Some(format) => Some(format.paint_house(&locale, site.value)?),
+            None => site.text.clone(),
+        };
         let width = book.shaped_width(text.as_deref().unwrap_or(""), &labels.family, labels.size).map_err(diag::err_internal)?;
         let anchor = at(datum)?;
         sites.push(Site { anchor, width, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });

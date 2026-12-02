@@ -48,8 +48,10 @@ pub struct Deps {
     pub orderings: Vec<OperatorSite>,
     /// Every `==`, `!=` or `in` comparison that is no ordering (a chain of `==`/`!=` is one site).
     pub equalities: Vec<OperatorSite>,
-    /// Every `base._name` attribute read, with an underscore name that is no dunder, in walk order.
+    /// Every `base._name` attribute read, with a name that starts with an underscore, in walk order.
     pub underscore_attrs: Vec<AttrSite>,
+    /// Every list or tuple literal, outermost first in walk order: its byte range (brackets or parentheses included).
+    pub sequences: Vec<SeqSite>,
     /// The name of every test (`is <name>`) and filter (`| <name>`) applied.
     pub tests: BTreeSet<String>,
     pub filters: BTreeSet<String>,
@@ -66,12 +68,24 @@ pub struct OperatorSite {
     pub ops: Vec<&'static str>,
 }
 
+/// One list or tuple literal's byte range in the source.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SeqSite {
+    pub start: u32,
+    pub end: u32,
+    /// A tuple written with no delimiters of its own (`1, 2`): its range holds the items, a trailing comma and the parentheses of
+    /// the items at its ends, never a delimiter of the tuple.
+    pub bare: bool,
+}
+
 /// One `base._name` read: the base's byte range, where the whole read ends, and the attribute.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AttrSite {
     pub base: (u32, u32),
     pub end: u32,
     pub name: String,
+    /// The base is a variable the template itself assigned or loops over by that name.
+    pub declared: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +119,7 @@ struct Walk<'a> {
     orderings: Vec<OperatorSite>,
     equalities: Vec<OperatorSite>,
     underscore_attrs: Vec<AttrSite>,
+    sequences: Vec<SeqSite>,
     tests: BTreeSet<String>,
     filters: BTreeSet<String>,
     emitted: usize,
@@ -166,6 +181,7 @@ impl<'a> Walk<'a> {
             orderings: self.orderings,
             equalities: self.equalities,
             underscore_attrs: self.underscore_attrs,
+            sequences: self.sequences,
             tests: self.tests,
             filters: self.filters,
             emitted: self.emitted,
@@ -440,6 +456,11 @@ impl<'a> Walk<'a> {
                 self.filter_calls.push(FilterCall {
                     function: v.id.to_string(),
                     column,
+                    positional: call
+                        .args
+                        .iter()
+                        .filter(|a| matches!(a, ast::CallArg::Pos(_)))
+                        .count(),
                 });
             }
         } else {
@@ -589,8 +610,9 @@ impl<'a> Walk<'a> {
                 t.args.iter().for_each(|a| self.arg(a));
             }
             ast::Expr::GetAttr(g) => {
-                if g.name.starts_with('_') && !g.name.starts_with("__") {
-                    self.underscore_attrs.push(AttrSite { base: extent(&g.expr), end: extent(expr).1, name: g.name.to_string() });
+                if g.name.starts_with('_') {
+                    let declared = matches!(&g.expr, ast::Expr::Var(v) if self.is_local(v.id));
+                    self.underscore_attrs.push(AttrSite { base: extent(&g.expr), end: extent(expr).1, name: g.name.to_string(), declared });
                 }
                 self.query_read(&g.expr, g.name);
                 self.expr(&g.expr);
@@ -605,7 +627,11 @@ impl<'a> Walk<'a> {
                 self.expr(&g.subscript_expr);
             }
             ast::Expr::Call(c) => self.call(c),
-            ast::Expr::List(l) => l.items.iter().for_each(|e| self.expr(e)),
+            ast::Expr::List(l) => {
+                let (start, end) = extent(expr);
+                self.sequences.push(SeqSite { start, end, bare: false });
+                l.items.iter().for_each(|e| self.expr(e));
+            }
             ast::Expr::Map(m) => {
                 for (k, v) in m.keys.iter().zip(&m.values) {
                     self.expr(k);

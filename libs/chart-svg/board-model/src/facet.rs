@@ -162,6 +162,30 @@ pub const FORMAT_NAMES: &[&str] = &[
     "year",
 ];
 
+/// [`FORMAT_NAMES`] minus `email` and `url`, which render text: a number or date slot has no d3 spec
+/// for a link. The `number_time_names_are_the_format_names_without_text_names` test keeps the two in step.
+pub const NUMBER_TIME_FORMAT_NAMES: &[&str] = &[
+    "compact",
+    "currency",
+    "currency_compact",
+    "currency_full",
+    "currency_whole",
+    "date_short",
+    "delta",
+    "id",
+    "integer",
+    "latitude",
+    "longitude",
+    "number",
+    "number_full",
+    "percent",
+    "percent_delta",
+    "percent_whole",
+    "rating",
+    "time_short",
+    "year",
+];
+
 /// A string that is one of a closed list of names or else any string its check admits. The
 /// schema lists the names before the free string, as pydantic's `Literal[...] | str` does.
 macro_rules! open_names {
@@ -248,6 +272,12 @@ facet!(
     font_family,
     model_core::Keywords::pattern(FONT_FAMILY_PATTERN)
         .in_engine(model_core::InEngine::Pattern(FONT_FAMILY_PATTERN_WITH_AUTO))
+);
+open_names!(
+    /// A [`FormatName`] for a number or date slot: no `email` or `url`.
+    NumberTimeFormatName = "format",
+    NUMBER_TIME_FORMAT_NAMES,
+    unchecked
 );
 open_names!(
     /// A palette name, or (as a list elsewhere) its stops.

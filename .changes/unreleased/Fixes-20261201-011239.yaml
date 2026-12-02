@@ -1,0 +1,5 @@
+kind: Fixes
+body: A line's `stroke.dasharray` written with commas, such as `"6,4"`, now renders instead of failing after `dct validate` passes.
+time: 2026-12-01T01:12:39.439645422Z
+custom:
+    DbtChartsIssue: "162"

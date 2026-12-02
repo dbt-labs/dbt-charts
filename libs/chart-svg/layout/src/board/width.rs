@@ -296,7 +296,7 @@ fn rows_item_width(item: &Item, available: f64) -> f64 {
 /// Explicit column widths kept, auto columns sharing what is left. When the
 /// explicit widths leave nothing, each auto column takes an equal share of the
 /// row and the explicit ones scale into the rest, so no auto column draws 0 px.
-fn cols_widths(specified: &[Option<f64>], content: f64) -> Vec<f64> {
+pub fn cols_widths(specified: &[Option<f64>], content: f64) -> Vec<f64> {
     let total: f64 = specified.iter().flatten().sum();
     let autos = specified.iter().filter(|w| w.is_none()).count();
     if autos == 0 {

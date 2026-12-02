@@ -135,3 +135,33 @@ def test_a_layer_with_its_own_x_shares_the_nominal_axis(
 ) -> None:
     svg = render_board_to_svg(_layered_board(layer_type, layer_query))
     _assert_drawn(svg, MIXED_MONTHS)
+
+
+@pytest.mark.parametrize("family", ["bar", "line", "area"])
+def test_a_computed_anchor_on_a_list_y_is_ambiguous(family: str) -> None:
+    board = f"""
+queries:
+  q1:
+    type: values
+    rows:
+      - month: Jan
+        a: 3
+        b: 4
+      - month: Feb
+        a: 5
+        b: 2
+charts:
+  c1:
+    query: q1
+    type: {family}
+    x: month
+    y: [a, b]
+    annotations:
+      - type: rule
+        y: avg()
+rows:
+  - c1
+"""
+    svg = render_board_to_svg(board)
+    assert "ERR-ANNOTATION-INVALID" in svg
+    assert "the chart plots several y" in svg

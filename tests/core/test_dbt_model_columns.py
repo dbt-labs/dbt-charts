@@ -845,6 +845,52 @@ def test_a_bound_variable_keeps_the_column_check_on(tmp_path):
     assert "amont" in error.message
 
 
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "{{ filter('status', status) }}",
+        "{{ filter_date_range('placed_on', period) }}",
+    ],
+)
+def test_a_filter_helper_keeps_the_column_check_on(tmp_path, predicate):
+    """`{{ filter('status', status) }}` names its column and binds its value, so
+    a misspelled column elsewhere in the query is still caught against the model,
+    as with a plain `status = {{ status }}`."""
+    project = _project_with_manifest(
+        tmp_path,
+        {
+            "model.p.orders": _model(
+                "orders", "SELECT order_id, status, placed_on, amount FROM raw"
+            )
+        },
+    )
+    result = _compile_board(
+        yaml.dump(
+            {
+                "source": "s",
+                "variables": {
+                    "status": {"input": "text", "default": "open"},
+                    "period": {"input": "daterange", "default": "last_30_days"},
+                },
+                "queries": {
+                    "q": "SELECT order_id, amont FROM {{ ref('orders') }} "
+                    f"WHERE {predicate}"
+                },
+                "charts": {"c": {"query": "q", "type": "table"}},
+                "rows": ["c"],
+            }
+        )
+    )
+    assert result.board is not None, result.errors
+    check_model_columns(result, project)
+    assert "WARN-DBT-QUERY-COLUMNS-INDETERMINATE" not in [
+        w.code for w in result.warnings
+    ]
+    (error,) = result.errors
+    assert error.code == "ERR-DBT-MODEL-COLUMN-MISSING"
+    assert "amont" in error.message
+
+
 class TestCompiledCodePreference:
     def test_compiled_code_is_preferred_over_raw_code(self, tmp_path):
         """A compiled manifest carries jinja-rendered SQL — a model unresolved

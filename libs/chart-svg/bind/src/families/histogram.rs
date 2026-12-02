@@ -258,51 +258,72 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     if dataset.rows.is_empty() {
         return Ok(no_data(placed.derive()?, placed.public_id, run, title, subtitle));
     }
-    if !dataset.schema.get(x_field).map_err(Diagnostic::refused)?.is_number() {
-        return Err(unsupported(refuse!("a histogram on a column that is not a declared number is not supported")));
+    let x_type = infer_vega_type(&dataset.schema, &dataset.rows, x_field).map_err(Diagnostic::refused)?;
+    if x_type != VegaType::Quantitative {
+        return Err(diag::err_histogram_non_numeric(placed.public_id, x_field, x_type.name()));
     }
     crate::checks::histogram_preaggregated(placed.public_id, x_field, color_field, &dataset.schema, &dataset.rows)?;
     let decoded = decode(dataset)?;
-    let xs = decoded.keys(x_field)?.iter().map(value).collect::<Result<Vec<_>, _>>()?;
+    // Production bins only the rows whose x is a JSON number (`row_num`); any other cell in a column that reads as numbers (a boolean, a text or a date) lands in no bin, as a null does.
+    let keys = decoded.keys(x_field)?;
+    let non_number = |key: &Key| !matches!(key, Key::Null | Key::Int(_) | Key::Num { .. });
+    let any_non_number = keys.iter().any(non_number);
+    let xs = keys.iter().map(|key| if non_number(key) { Ok(None) } else { value(key) }).collect::<Result<Vec<_>, _>>()?;
     // A non-finite value is no number to d3: it sets no extent and lands in no bin.
     let numbers: Vec<f64> = xs.iter().map(|x| x.filter(|x| x.is_finite()).unwrap_or(f64::NAN)).collect();
-    let Some(first) = numbers.iter().copied().find(|x| !x.is_nan()) else {
-        if xs.iter().all(Option::is_none) {
+    let first = numbers.iter().copied().find(|x| !x.is_nan());
+    if first.is_none() {
+        if xs.iter().all(Option::is_none) && !any_non_number {
             return Ok(no_data(placed.derive()?, placed.public_id, run, title, subtitle));
         }
-        return Err(Diagnostic::from("a histogram column holds numbers, none of them finite".to_string()));
+        if !any_non_number {
+            return Err(Diagnostic::from("a histogram column holds numbers, none of them finite".to_string()));
+        }
+    }
+    // A column with no number bins nothing: production draws the frame with no bin and no x tick (`histogram/bind.rs`: `row_num` leaves no row to bin).
+    let bins = match first {
+        Some(first) => {
+            // d3's extent of a repeated value is zero wide; Vega widens it to one step.
+            let constant = numbers.iter().all(|x| x.is_nan() || *x == first).then(|| vega_constant_extent(first, MAXBINS));
+            bin(&numbers, Thresholds::Count(MAXBINS), constant)
+        }
+        None => Vec::new(),
     };
-    // d3's extent of a repeated value is zero wide; Vega widens it to one step.
-    let constant = numbers.iter().all(|x| x.is_nan() || *x == first).then(|| vega_constant_extent(first, MAXBINS));
-    let bins = bin(&numbers, Thresholds::Count(MAXBINS), constant);
-    let (start, stop) = match (bins.first(), bins.last()) {
-        (Some(first), Some(last)) => (first.x0, last.x1),
+    let span = match (bins.first(), bins.last()) {
+        (Some(first), Some(last)) => Some((first.x0, last.x1)),
+        _ if first.is_none() => None,
         _ => return Err(diag::err_internal("d3 bins a column with a number into at least one bin")),
     };
-    if stop <= start {
+    if span.is_some_and(|(start, stop)| stop <= start) {
         return Err(diag::err_internal("a histogram's bins span a domain with width"));
     }
     // Every row with no number in x forms a group of its own: no bar, but it sets the count domain's top.
     let unbinned = numbers.iter().filter(|x| x.is_nan()).count();
-    let tallest = bins.iter().map(|bin| bin.members.len()).max().ok_or_else(|| diag::err_internal("d3 bins a column with a number into at least one bin"))?.max(unbinned);
+    let tallest = bins.iter().map(|bin| bin.members.len()).max().unwrap_or(0).max(unbinned);
 
-    let edges: Vec<f64> = bins.iter().map(|bin| bin.x0).chain([stop]).collect();
     // Production bakes no tick labels into a histogram's x axis: the edges are labeled from the axis slot's
     // format alone, every edge at one shared tier.
     let x_labeling = cartesian::axis_labeling(&p.x_ladder, placed, "histogram", true, false, &x_format, false, None)?;
-    let rungs = x_format.label_unbaked(&active_number_locale(), edges, &x_labeling, false)?;
-    let x_extent = Extent::new(start, stop).map_err(bound::Invalid::within("histogram x extent"))?;
-    let x_domain = ValueDomain {
-        scale: ValueScale::Linear,
-        extent: x_extent,
-        zero: Zero::Free,
-        headroom: 0.0,
-        authored: None,
-        ladder: Ladder::Fixed(FixedLadder::new(rungs, x_extent).map_err(bound::Invalid::within("histogram x ladder"))?),
-        min: None,
-        max: None,
-        bounds: Bounds { extent: x_extent, reason: BoundsReason::Fitted },
-        gutter: None,
+    let x_kind = match span {
+        Some((start, stop)) => {
+            let edges: Vec<f64> = bins.iter().map(|bin| bin.x0).chain([stop]).collect();
+            let rungs = x_format.label_unbaked(&active_number_locale(), edges, &x_labeling, false)?;
+            let x_extent = Extent::new(start, stop).map_err(bound::Invalid::within("histogram x extent"))?;
+            let x_domain = ValueDomain {
+                scale: ValueScale::Linear,
+                extent: x_extent,
+                zero: Zero::Free,
+                headroom: 0.0,
+                authored: None,
+                ladder: Ladder::Fixed(FixedLadder::new(rungs, x_extent).map_err(bound::Invalid::within("histogram x ladder"))?),
+                min: None,
+                max: None,
+                bounds: Bounds { extent: x_extent, reason: BoundsReason::Fitted },
+                gutter: None,
+            };
+            ScaleKind::Linear(cartesian::value_axis(x_domain, x_format.clone(), x_labeling, false)?)
+        }
+        None => ScaleKind::NoNumbers,
     };
     let top = d3rs::ticks::d3_nice(0.0, tallest as f64, 10).1;
     let y_extent = Extent::new(0.0, tallest as f64).map_err(bound::Invalid::within("histogram y extent"))?;
@@ -484,7 +505,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let plot = bound::Plane::new(bound::PlaneParts {
         rows: dataset.rows.len(),
         orient: Orient::Vertical,
-        x: Scale { kind: ScaleKind::Linear(cartesian::value_axis(x_domain, x_format, x_labeling, false)?), title: x_shown },
+        x: Scale { kind: x_kind, title: x_shown },
         panel_x: Vec::new(),
         cell_axes: false,
         // A count axis bakes no ladder, so no tick label is composed into it.
@@ -494,11 +515,13 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
         naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
         legends,
+        retired_legends: Vec::new(),
         support: None,
         baselines,
         axis_styles,
         diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id)
             .into_iter()
+            .chain(crate::restated::hidden_titles(&p, "histogram", false))
             .chain(hinge_problem.map(|(field, problem)| diag::warn_gradient_hinge_mismatch(placed.public_id, field, problem)))
             .collect(),
         annotations: Vec::new(),

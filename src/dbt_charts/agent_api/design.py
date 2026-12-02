@@ -1214,7 +1214,8 @@ def _describe(
             enum_values = offered_font_families()
             widget = "combo"
         if enum_values and any(isinstance(f, Format) for f in field.facets):
-            # The field's Literal is the engine's own names (`FormatAlias`),
+            # The field's Literal is the engine's own names (`FormatAlias`, or
+            # `NumberTimeFormatAlias` in a number or date slot),
             # which is all a wheel can know; the aliases this node's scope
             # authors are legal here too, and offering the snapshot alone tells
             # an author the alias they wrote themselves is not a value. The

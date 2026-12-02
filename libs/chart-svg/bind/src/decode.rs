@@ -5,7 +5,8 @@
 //!
 //! A date or timestamp is read by the time axis's one parser; an aware timestamp's
 //! calendar date is read in the active board zone (`crate::time_zone`). Nested columns
-//! (`json`, `list`, `struct`) have no key: a law that asks for one is refused by name.
+//! (`json`, `list`, `struct`) have no key: a law that asks for one is refused by name, except a
+//! `json` column whose every cell is a number, which decodes as the numbers it holds.
 
 use std::collections::HashMap;
 
@@ -44,6 +45,13 @@ pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
     let mut axis = TimeAxis::new(Grain::default(), HashMap::new());
     let (mut columns, mut nested) = (HashMap::new(), HashMap::new());
     for (column, declared) in &dataset.schema.0 {
+        let json_numbers = *declared == ColumnType::Json
+            && dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).all(Value::is_number);
+        if json_numbers {
+            let keys = dataset.rows.iter().map(|row| number_key(row.get(column))).collect();
+            columns.insert(column.clone(), keys);
+            continue;
+        }
         if matches!(declared, ColumnType::Json | ColumnType::List(_) | ColumnType::Struct(_)) {
             nested.insert(column.clone(), declared.to_string());
             continue;
@@ -56,6 +64,14 @@ pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
         columns.insert(column.clone(), keys);
     }
     Ok(Decoded { columns, nested })
+}
+
+/// A cell of a json column of numbers, as a float column's cell reads.
+fn number_key(cell: Option<&Value>) -> Key {
+    match cell.and_then(Value::as_f64) {
+        Some(value) => Key::Num { value, text: cell.map(Value::to_string).unwrap_or_default() },
+        None => Key::Null,
+    }
 }
 
 fn key(row: &Map<String, Value>, column: &str, declared: &ColumnType, axis: &mut TimeAxis) -> Result<Key, Diagnostic> {

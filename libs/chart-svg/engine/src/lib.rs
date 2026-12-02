@@ -21,6 +21,9 @@ mod anchors;
 mod compose;
 mod custom_card;
 pub mod documents;
+pub mod drawn;
+pub mod drawn_words;
+pub mod placed;
 pub mod embed;
 mod facts;
 pub mod host;
@@ -57,6 +60,10 @@ pub struct Rendered {
     pub report: Report,
     /// The rungs each chart's value axis drew, by chart id: what a host that words a chart's range labels it with.
     pub y_rungs: BTreeMap<String, Vec<f64>>,
+    /// What each chart's layout noted that its picture does not say, by chart id: joined to its [`drawn`] record.
+    pub notes: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// The painted scene `svg` prints, which only a text document reads again ([`drawn::records`]).
+    pub nodes: Vec<scene::Node>,
 }
 
 /// What a render says beside its picture.
@@ -99,7 +106,7 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
     // as one the bind cannot read is: the rest of the board is laid out and drawn without it.
     // Each attempt redraws every custom chart, so each starts from what the texts charged.
     let texts_spent = run.env.template_spent.load(std::sync::atomic::Ordering::Relaxed);
-    let (settled, y_rungs) = layout::observed::collecting(|| loop {
+    let (settled, seen) = layout::observed::collecting(|| loop {
         run.env.template_spent.store(texts_spent, std::sync::atomic::Ordering::Relaxed);
         layout::observed::restart();
         match lay_out_and_draw(board, styles, &bound, &reads_data, &templated, run, book, &*facts) {
@@ -170,7 +177,9 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
             width: laid.width,
             height: laid.height,
         },
-        y_rungs,
+        y_rungs: seen.y_rungs,
+        notes: seen.notes,
+        nodes,
     })
 }
 

@@ -20,7 +20,7 @@ use board_model::primitives::ScaleDomainAuthored;
 use board_model::unit::Number;
 use board_model::facet::{Color, FormatName};
 use board_model::ids::{ChartId, QueryId};
-use board_model::primitives::{FormatSpec, LinkOpen, ScalePalette, Tone};
+use board_model::primitives::{FormatSpec, LinkOpen, ScalePalette, Tone, NumberTimeFormatSpec};
 use board_model::query::Query;
 use board_model::rule::Auto;
 use board_model::style::font::LetterCase;
@@ -115,7 +115,8 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             },
         };
         let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
-        return match empty_card(chart, placed, painted, patch, title, board, run) {
+        let null_value = chart.value.as_ref().filter(|_| !dataset.rows.is_empty()).map(|value| value.as_str().to_string());
+        return match empty_card(chart, placed, (painted, patch), (title, null_value), board, run) {
             Ok(card) => Ok(Ok(card)),
             Err(error) => internal_error(error),
         };
@@ -283,7 +284,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         (None, None) => (None, LinkOpen::Page),
     };
     let label = title.as_ref().map(|text| cased(text, kpi.label.font.case)).transpose()?;
-    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, text: as_text, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch }))))
+    Ok(Ok(Family::Kpi(Box::new(Kpi { glyph, arrow: drawn_by_good, ink: patch.value_color.clone().or(signed.tone_color), value_weight: patch.value_weight.clone(), label_color: patch.label_color.clone(), label_weight: patch.label_weight.clone(), support_weight: patch.support_weight.clone(), prefix, number, suffix, text: as_text, label, title, support, fill: patch.background.clone().or(painted.fill).or(match card_fill(kpi, scope) { Ok(fill) => fill, Err(error) => return internal_error(error) }), link, link_open, hinge_mismatch: painted.hinge_mismatch, null_value: None }))))
 }
 
 /// A KPI headline cell as the text its `email` / `url` format links (`text_format_link`'s `str(value)`), `None`
@@ -502,6 +503,14 @@ pub(crate) fn authored_format(spec: &FormatSpec) -> AuthoredFormat {
     }
 }
 
+/// `authored_format` for a number or date slot.
+pub(crate) fn authored_number_time_format(spec: &NumberTimeFormatSpec) -> AuthoredFormat {
+    match spec {
+        NumberTimeFormatSpec::Name(name) => AuthoredFormat::named(name.as_str()),
+        NumberTimeFormatSpec::Block(block) => crate::formats::authored_whole(block),
+    }
+}
+
 /// The query's `formats:` per result column (`declared_format`): a key names a column exactly or up to
 /// case folding.
 pub(crate) fn declared_column_formats<'c, 'q>(query_name: &str, query: &'q Query, columns: &[&'c str]) -> Result<IndexMap<&'c str, &'q FormatName>, Diagnostic> {
@@ -569,7 +578,7 @@ fn cased(text: &str, case: LetterCase) -> Result<String, Diagnostic> {
 /// `bind` with no row, or a NULL value cell (`chart-renderer/src/families/kpi.rs`): the value slot draws a muted
 /// dash and the support row the one "No results" line, with the filters that reach the chart. The glyph, the
 /// authored support row and the value rules stand down: none has a cell to read; the one row's conditional weights and label color still apply. A gradient still paints its `null_color` over a NULL cell.
-fn empty_card(chart: &KpiChart, placed: &Placed, painted: Painted, patch: CardPatch, title: Option<String>, board: &Board, run: &RunResult) -> Result<Family, Diagnostic> {
+fn empty_card(chart: &KpiChart, placed: &Placed, (painted, patch): (Painted, CardPatch), (title, null_value): (Option<String>, Option<String>), board: &Board, run: &RunResult) -> Result<Family, Diagnostic> {
     let (style, scope) = (placed.style, placed.scope());
     let kpi = &style.charts.kpi;
     let secondary = crate::derived::secondary_ink(style)?;
@@ -607,6 +616,7 @@ fn empty_card(chart: &KpiChart, placed: &Placed, painted: Painted, patch: CardPa
         link: link.as_ref().map(|(href, _)| href.clone()),
         link_open: link.map_or(LinkOpen::Page, |(_, open)| open),
         hinge_mismatch: painted.hinge_mismatch,
+        null_value,
     })))
 }
 

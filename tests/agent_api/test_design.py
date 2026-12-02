@@ -27,7 +27,7 @@ from dbt_charts.core.compile.authoring.yaml_patch import set_board_values
 from dbt_charts.core.compile.errors import ParseError
 from dbt_charts.core.compile.models.markers import Format
 from dbt_charts.core.compile.models.schema_names import (
-    FormatAlias,
+    NumberTimeFormatAlias,
 )
 from dbt_charts.core.compile.parse.parser import load_yaml_mapping, parse_yaml
 from dbt_charts.core.compile.parse.source_map import build_source_index
@@ -352,9 +352,10 @@ def _panel_interactions(prop):
     return edits
 
 
-# The generated snapshot of engine-predefined names — what a wheel-shipped
-# artifact can know, and what a board's own aliases are offered beside.
-_BUILT_IN_ALIASES = frozenset(get_args(FormatAlias))
+# The generated snapshot of engine-predefined names a number or date slot takes —
+# what a wheel-shipped artifact can know, and what a board's own aliases are
+# offered beside.
+_NUMBER_TIME_ALIASES = frozenset(get_args(NumberTimeFormatAlias))
 
 
 def _flat(node: DesignNode) -> dict[str, DesignProperty]:
@@ -2016,7 +2017,7 @@ def test_a_kind_agnostic_format_control_still_offers_the_whole_vocabulary() -> N
         ].enum_values
         or ()
     )
-    assert offered == _BUILT_IN_ALIASES
+    assert offered == _NUMBER_TIME_ALIASES
 
 
 def test_a_board_s_own_aliases_reach_both_halves() -> None:
@@ -2126,7 +2127,7 @@ def test_a_nested_scope_s_own_aliases_merge_onto_its_parent_s() -> None:
     offered = props["style.axis_y.labels.format"].enum_values or ()
     assert "bps" in offered, "the tab's own alias is not offered"
     assert "arr" in offered, "the parent's alias, merged in, is not offered"
-    assert set(offered) >= _BUILT_IN_ALIASES, (
+    assert set(offered) >= _NUMBER_TIME_ALIASES, (
         "the engine's names resolve in every scope"
     )
 
@@ -2194,7 +2195,7 @@ def test_a_scope_that_styles_without_touching_formats_inherits_the_parent_s() ->
         ].enum_values
         or ()
     )
-    assert set(offered) == _BUILT_IN_ALIASES | {"arr"}
+    assert set(offered) == _NUMBER_TIME_ALIASES | {"arr"}
 
 
 def test_an_explicit_formats_null_clears_the_table_for_that_scope() -> None:
@@ -2227,7 +2228,7 @@ def test_an_explicit_formats_null_clears_the_table_for_that_scope() -> None:
         ].enum_values
         or ()
     )
-    assert set(offered) == _BUILT_IN_ALIASES
+    assert set(offered) == _NUMBER_TIME_ALIASES
 
 
 def test_an_authored_format_config_object_is_readonly_not_a_lossy_combo() -> None:
@@ -2265,7 +2266,7 @@ def test_a_board_with_no_aliases_of_its_own_offers_only_the_built_ins() -> None:
     board = "rows:\n  - title: R\n    type: bar\n    query: q\n    x: m\n    y: v\n"
     fmt = _flat(build_design_target(board, "rows.0"))["style.axis_y.labels.format"]
     assert fmt.enum_values is not None
-    assert set(fmt.enum_values) == _BUILT_IN_ALIASES
+    assert set(fmt.enum_values) == _NUMBER_TIME_ALIASES
 
 
 def test_every_format_field_carries_the_format_facet() -> None:
@@ -2285,7 +2286,7 @@ def test_every_format_field_carries_the_format_facet() -> None:
     for model_name, model in introspect().models.items():
         for field in model.fields:
             offered = set(field.enum_values or ())
-            if not offered >= _BUILT_IN_ALIASES:
+            if not offered >= _NUMBER_TIME_ALIASES:
                 continue
             name = f"{model_name}.{field.name}"
             (

@@ -100,8 +100,7 @@ pub(crate) fn default_of(var: Var<'_>) -> Result<FactsDefault, String> {
         let members = match raw {
             None => Vec::new(),
             Some(DefaultValue::List(items)) => items.iter().map(atom).collect::<Result<_, _>>()?,
-            Some(v) if is_blank(v) => Vec::new(),
-            Some(v) => vec![atom(v)?],
+            Some(_) => return Err("a multiselect default must be a list".to_string()),
         };
         return Ok(FactsDefault::Value(VariableValue::Multiselect(members)));
     }

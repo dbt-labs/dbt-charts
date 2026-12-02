@@ -1309,6 +1309,8 @@ struct TableBody<'a> {
     pool_page_rows: Option<usize>,
     /// The page a pooled table opens on (1-based); the other pages' rows start hidden.
     pool_first_page: usize,
+    /// The body scrolls its rows: each row publishes its place for the scroll runtime's windowing, pooled or not.
+    scrolls_rows: bool,
     /// Cut elements per column (header and cells alike) in first-cut order,
     /// flushed once into WARN-TABLE-TEXT-TRUNCATED.
     truncations: &'a RefCell<Vec<(String, usize)>>,

@@ -403,7 +403,7 @@ fn closed_chart(chart: &ModelChart, placed: &Style, at: &ItemId, id: &ChartId) -
         },
     };
     let width = IntrinsicWidth { min: None, preferred: Some(preferred) };
-    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, estimate: None, absorbs: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false })
+    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, estimate: None, absorbs: false, pinned: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false })
 }
 
 /// Whether a chart draws to the slot it is given (a plot, map or pie) and not to its content.
@@ -528,6 +528,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         }
         _ => None,
     };
+    let faceted = matches!(&bound.family, Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) if !matches!(plot.panels(), bound::Panels::Single));
     let estimate = content + 2.0 * card_padding + padding.0 + padding.1;
     Ok(Slot {
         body,
@@ -541,7 +542,7 @@ fn slot<'a>(body: &'a BoardBody, chart: &'a ModelChart, placed: &'a Style, own: 
         subtitle: bound.subtitle.as_deref(),
         // kpi, table and callout draw to their content and take spare height only alone
         // (`NON_ASPECT_RATIO_TYPES`, `_takes_spare_height`).
-        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
+        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), pinned: faceted, table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
         row_labeled,
         estimate,
         resolve_failed: false,
@@ -748,7 +749,7 @@ fn content_slot(body: &BoardBody, authored: Option<f64>, family_aspect: f64, own
         None => total_style(body)?.charts.aspect_ratio,
     };
     let content = if authored.is_some() || (width > 0.0 && aspect > 0.0) {
-        Sizing { height: authored, aspect_ratio: aspect, min_height: own_min.unwrap_or(heights.min), max_height: own_max.unwrap_or(heights.max), own_max_height: own_max }.content_height(width)?
+        Sizing { height: authored, aspect_ratio: aspect, min_height: own_min.unwrap_or(heights.min), max_height: own_max.unwrap_or(heights.max), own_max_height: own_max, default_height: heights.default }.content_height(width)?
     } else {
         heights.default
     };
@@ -991,7 +992,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
     fn tabs_kind(&mut self, at: &ItemId, tabs: &IndexMap<String, NestedBoard>) -> Result<layout::board::tree::Kind, Diagnostic> {
         let style = self.slots.style_of(at)?;
         // The strip holds the tabs it draws: a hidden tab has no cell.
-        let titles = tabs.keys().enumerate().filter(|&(i, _)| !self.slots.drawn.is_hidden(&at.key("tabs").index(i))).map(|(_, label)| chrome::plain(label, "a tab label")).collect::<Result<Vec<_>, _>>()?;
+        let titles = tabs.keys().enumerate().filter(|&(i, _)| !self.slots.drawn.is_hidden(&at.key("tabs").index(i))).map(|(_, label)| label.as_str()).collect::<Vec<_>>();
         Ok(chrome::tab_strip(style, &titles, self.book)?.kind(style))
     }
 
@@ -1333,6 +1334,12 @@ fn failed_title_metrics(slot: &Slot, failure: &Failure, width: f64, card_padding
         let metrics = chart_title_metrics(slot, &slot.placed.charts.title, Some(text), None, width, (left, right, top), book)?;
         return metrics.map(Some).ok_or_else(|| diag::err_internal("a titled custom chart has a title band"));
     }
+    // A plot that failed while it drew is banded as its drawn title block is, subtitle included (`chart_title_metrics`).
+    if let (Some(frame), true) = (slot.frame, bind::checks::raised_at_render(&failure.diagnostic)) {
+        let pad = &frame.padding;
+        let metrics = chart_title_metrics(slot, &frame.title, Some(text), slot.subtitle, width, (card_padding + pad.left, card_padding + pad.right, card_padding + pad.top), book)?;
+        return metrics.map(Some).ok_or_else(|| diag::err_internal("a titled plot has a title band"));
+    }
     // A table the engine failed to build is banded as its drawn title block is, subtitle height included (`table_title_geometry`).
     if matches!(slot.chart, ModelChart::Table(_)) && !slot.resolve_failed && bind::checks::raised_at_table_render(&failure.diagnostic) {
         let chart_style = &slot.placed.charts.table;
@@ -1407,7 +1414,7 @@ mod tests {
     use super::*;
 
     fn sizing(height: Option<f64>) -> Sizing {
-        Sizing { height, aspect_ratio: 1.5, min_height: 180.0, max_height: 900.0, own_max_height: None }
+        Sizing { height, aspect_ratio: 1.5, min_height: 180.0, max_height: 900.0, own_max_height: None, default_height: 300.0 }
     }
 
     #[test]

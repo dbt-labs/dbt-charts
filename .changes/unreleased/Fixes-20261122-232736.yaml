@@ -1,0 +1,3 @@
+kind: Fixes
+body: A table whose `style.columns` keys are in a different order than its columns now warns that column order comes from the query, not `style.columns`.
+time: 2026-11-22T23:27:36.268524-08:00

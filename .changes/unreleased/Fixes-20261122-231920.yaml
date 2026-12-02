@@ -1,0 +1,3 @@
+kind: Fixes
+body: Styling value labels (`marks.text`, `marks.bar.labels`, ...) on a chart that draws none now warns, naming the key that turns them on.
+time: 2026-11-22T23:19:20.04141-08:00

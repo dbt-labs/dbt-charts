@@ -181,35 +181,193 @@ fn svg_lengths_past_float_range_raise_like_round() {
 }
 
 #[test]
-fn malformed_svg_refuses_by_name() {
-    // Python raises with expat's own message, which is not ported.
-    for doc in [
-        &b"<svg width=\"4\" height=\"4\">"[..],
-        b"",
-        b"<svg x:width=\"9\"/>",
+fn malformed_svg_raises_the_message_expat_gives() {
+    // Each message is `xml.etree.ElementTree`'s for the same payload.
+    for (doc, message) in [
+        ("<svg><g></svg>", "mismatched tag: line 1, column 10"),
+        ("<svg>&foo;</svg>", "undefined entity: line 1, column 5"),
+        ("<svg/><x/>", "junk after document element: line 1, column 6"),
+        ("<svg></svg>junk", "junk after document element: line 1, column 11"),
+        ("<svg>", "no element found: line 1, column 5"),
+        ("<svg a=\"1\" a=\"2\"/>", "duplicate attribute: line 1, column 11"),
+        ("<svg></g></svg>", "mismatched tag: line 1, column 7"),
+        ("<svg><g/></g>", "mismatched tag: line 1, column 11"),
+        ("<svg></svg ><x>", "junk after document element: line 1, column 12"),
+        ("<svg></svg>\n<!-- c -->\n<x>", "junk after document element: line 3, column 0"),
+        ("<?xml version=\"1.0\"?>", "no element found: line 1, column 21"),
+        ("<a:svg/>", "unbound prefix: line 1, column 0"),
+        ("<svg xmlns:a=\"u\"><a:b></svg>", "mismatched tag: line 1, column 24"),
+        ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg>\n  <g>\n</svg>", "mismatched tag: line 4, column 2"),
+        ("<svg><g>", "no element found: line 1, column 8"),
+        ("<svg>é&foo;</svg>", "undefined entity: line 1, column 6"),
+        ("<svg>é<g></svg>", "mismatched tag: line 1, column 11"),
+        ("<svg><a:b/></svg>", "unbound prefix: line 1, column 5"),
+        ("<svg>\n<g>\n  <a:b/></g></svg>", "unbound prefix: line 3, column 2"),
+        ("<svg><g a=\"é\" a=\"2\"/></svg>", "duplicate attribute: line 1, column 14"),
+        ("<svg/>\n\n  <x/>", "junk after document element: line 3, column 2"),
+        ("not an svg", "syntax error: line 1, column 0"),
+        ("\n  junk", "syntax error: line 2, column 2"),
+        ("", "no element found: line 1, column 0"),
+        ("  \n ", "no element found: line 2, column 1"),
+        ("<svg", "unclosed token: line 1, column 0"),
+        ("<svg width=\"4\"", "unclosed token: line 1, column 0"),
+        ("<svg>\n  <g>\n    <path d=\"M0 0\"", "unclosed token: line 3, column 4"),
+        ("<svg>\n <g>\n    <path d=\"M>0", "unclosed token: line 3, column 4"),
+        ("<svg>\n <g a=\"M&foo;0\"/>\n</svg>", "undefined entity: line 2, column 1"),
+        ("<svg>\n <g a=\"-->&foo;\"/>\n</svg>", "undefined entity: line 2, column 1"),
+        ("<svg/>a", "junk after document element: line 1, column 6"),
+        ("<svg><!-- x</svg>", "unclosed token: line 1, column 5"),
+        ("<?xml version=\"1.0\"?>\n<svg>\n <g/></g>\n</svg>", "mismatched tag: line 3, column 7"),
+        ("<svg x:width=\"9\"/>", "unbound prefix: line 1, column 0"),
+        ("<svg><g x:a=\"1\"/></svg>", "unbound prefix: line 1, column 5"),
+        ("<svg a=\"1\" b=\"2\" a=\"3\"></svg>", "duplicate attribute: line 1, column 17"),
+        ("<svg>\n  <g></h>\n</svg>", "mismatched tag: line 2, column 7"),
+        ("<svg width=\"4\" height=\"4\">", "no element found: line 1, column 26"),
+        ("<svg a=1/>", "not well-formed (invalid token): line 1, column 7"),
+        ("<svg>&</svg>", "not well-formed (invalid token): line 1, column 6"),
+        ("<svg/> a=\"1\"", "not well-formed (invalid token): line 1, column 8"),
+        ("<svg><!x></svg>", "not well-formed (invalid token): line 1, column 7"),
+        ("<svg>\u{1}</svg>", "not well-formed (invalid token): line 1, column 5"),
+        ("<svg><</svg>", "not well-formed (invalid token): line 1, column 6"),
+        ("<svg a=\"<\"/>", "not well-formed (invalid token): line 1, column 8"),
+        ("<svg>]]></svg>", "not well-formed (invalid token): line 1, column 7"),
+        ("<svg><1/></svg>", "not well-formed (invalid token): line 1, column 6"),
+        ("<svg a='x'b=\"y\"/>", "not well-formed (invalid token): line 1, column 10"),
+        ("<svg>&#xZZ;</svg>", "not well-formed (invalid token): line 1, column 8"),
+        ("<svg>&#0;</svg>", "reference to invalid character number: line 1, column 5"),
+        ("<svg\n  a=\"1\"\n  b=2/>", "not well-formed (invalid token): line 3, column 4"),
+        ("<svg>&amp</svg>", "not well-formed (invalid token): line 1, column 9"),
+        ("<svg a=\"1\"b=\"2\"/>", "not well-formed (invalid token): line 1, column 10"),
+        ("<svg><?pi</svg>", "not well-formed (invalid token): line 1, column 9"),
+        ("<svg></ svg>", "not well-formed (invalid token): line 1, column 7"),
+        ("<svg a>", "not well-formed (invalid token): line 1, column 6"),
+        ("<svg a=>", "not well-formed (invalid token): line 1, column 7"),
+        ("<svg>&am:p;</svg>", "not well-formed (invalid token): line 1, column 8"),
+        ("<svg a:b:c=\"1\"/>", "not well-formed (invalid token): line 1, column 8"),
+        ("<:svg/>", "not well-formed (invalid token): line 1, column 1"),
+        ("<svg xmlns:a=\"\"><a:b/></svg>", "must not undeclare prefix: line 1, column 0"),
+        ("<svg xmlns:xml=\"u\"><a:b/></svg>", "reserved prefix (xml) must not be undeclared or bound to another namespace name: line 1, column 0"),
+        ("<svg a=\"&foo;\" a=\"2\"/>", "undefined entity: line 1, column 0"),
+        ("<svg><!-- a -- b", "not well-formed (invalid token): line 1, column 14"),
+        ("<svg/>\n</svg>", "not well-formed (invalid token): line 2, column 1"),
+        ("<svg><g/><", "unclosed token: line 1, column 9"),
+        ("<svg></svg", "unclosed token: line 1, column 5"),
+        ("<svg></svg ", "unclosed token: line 1, column 5"),
+        ("<svg>&#12", "unclosed token: line 1, column 5"),
+        ("<svg>&#x41;&#65;&lt;</svg", "unclosed token: line 1, column 20"),
+        ("<svg><!-</svg>", "not well-formed (invalid token): line 1, column 8"),
+        ("<!--", "unclosed token: line 1, column 0"),
+        ("<!-- x --", "unclosed token: line 1, column 0"),
+        ("<!-- a -- b -->", "not well-formed (invalid token): line 1, column 9"),
+        ("<svg a=\"1\" a=\"2\" q:r=\"1\"/>", "duplicate attribute: line 1, column 11"),
+        ("<svg q:r=\"1\" a=\"1\" a=\"2\"/>", "duplicate attribute: line 1, column 19"),
+        ("<svg a=\"&foo;\"b=\"1\"/>", "not well-formed (invalid token): line 1, column 14"),
+        ("<svg><g a=\"1\"\n<!-- a", "not well-formed (invalid token): line 2, column 0"),
+        ("<svg width=\"4\" height=\"4\"><!--<=\"1\"><rect x--=\"e\"/></g>&amp;</svg>", "not well-formed (invalid token): line 1, column 45"),
+        ("<?pi", "unclosed token: line 1, column 0"),
+        ("<?1?>", "not well-formed (invalid token): line 1, column 2"),
+        ("<?a:b c?><svg/>", "not well-formed (invalid token): line 1, column 3"),
+        ("<?xml  version = \"1.0\" ?><svg a=\"1\" a=\"2\"/>", "duplicate attribute: line 1, column 36"),
+        ("<svg>&#xD800;</svg>", "reference to invalid character number: line 1, column 5"),
+        ("<svg xmlns:a=\"http://www.w3.org/2000/xmlns/\"/>", "prefix must not be bound to one of the reserved namespace names: line 1, column 0"),
+        ("<!-- a --><svg><!-- b --></svg><!-- c -->x", "junk after document element: line 1, column 41"),
+        ("<svg a=\"1\" a=\"2\" xmlns:a=\"\"/>", "duplicate attribute: line 1, column 11"),
+        ("<svg xmlns:a=\"u\" xmlns:a=\"\"/>", "duplicate attribute: line 1, column 17"),
+        ("<svg xmlns:q=\"http://www.w3.org/XML/1998/namespace\"/>", "prefix must not be bound to one of the reserved namespace names: line 1, column 0"),
+        // A carriage return is one line break; a CDATA section, a document type declaration and an XML declaration are read as
+        // expat reads them.
+        ("<svg>\r\n</g></svg>", "mismatched tag: line 2, column 2"),
+        ("<svg><![CDATA[<!--]]>", "no element found: line 1, column 21"),
+        ("<svg><![CDATA[abc", "unclosed CDATA section: line 1, column 17"),
+        ("<svg><![CDAT[a]]></svg>", "not well-formed (invalid token): line 1, column 12"),
+        ("<![CDATA[a]]><svg/>", "syntax error: line 1, column 0"),
+        ("<svg/><![CDATA[a]]>", "junk after document element: line 1, column 6"),
+        ("<!DOCTYPE svg [<!-- x]><svg>", "unclosed token: line 1, column 15"),
+        ("<svg/><?xml version=\"1.0\"?>", "junk after document element: line 1, column 6"),
+        ("<?xml version=\"1.0\" standalone=\"maybe\"?><svg/>", "XML declaration not well-formed: line 1, column 32"),
+        ("<!-- c --><?xml version=\"1.0\"?><svg/>", "XML or text declaration not at start of entity: line 1, column 10"),
+        ("<?XML version=\"1.0\"?><svg/>", "not well-formed (invalid token): line 1, column 5"),
+        ("<!DOCTYPE svg><!DOCTYPE svg><svg/>", "syntax error: line 1, column 14"),
+        ("<!DOCTYPE svg SYSTEM a><svg/>", "syntax error: line 1, column 21"),
+        ("<!DOCTYPE svg PUBLIC \"a b!\" \"x\"><svg>&foo;</svg>", "undefined entity &foo;: line 1, column 37"),
+        ("<!DOCTYPE svg SYSTEM \"a\"><svg>&foo;</svg>", "undefined entity &foo;: line 1, column 30"),
+        ("<!DOCTYPE svg [<![INCLUDE[]]>]><svg/>", "syntax error: line 1, column 15"),
+        ("<!DOCTYPE svg [<!ATTLIST svg w CDATA \"<\">]><svg/>", "not well-formed (invalid token): line 1, column 38"),
+        ("<!DOCTYPE svg [<!ATTLIST svg w CDATA \"&zz;\">]><svg/>", "undefined entity: line 1, column 37"),
+        ("<!DOCTYPE svg [x]><svg/>", "not well-formed (invalid token): line 1, column 16"),
+        ("{\"w\": 4}", "not well-formed (invalid token): line 1, column 0"),
+        ("<svg xmlns:xmlns='u'/>", "reserved prefix (xmlns) must not be declared or undeclared: line 1, column 0"),
     ] {
         assert_eq!(
-            data_uri_image_size(&b64("image/svg+xml", doc)).unwrap_err(),
-            "mdsvg-rs: image data URI malformed SVG not supported"
+            data_uri_image_size(&b64("image/svg+xml", doc.as_bytes())).unwrap_err(),
+            format!("Malformed XML in data:image/svg+xml URI: {message}"),
+            "{doc:?}"
         );
     }
-    // Bytes that are not UTF-8 (raster bytes here; a UTF-16 document, or one
-    // declaring another encoding, which expat would decode) refuse too.
-    for doc in [
-        png(3, 2),
-        b"\xff\xfe<\x00/\x00".to_vec(),
-        br#"<?xml version="1.0" encoding="latin-1"?><svg width="4" height="2"/>"#.to_vec(),
+}
+
+/// Documents expat reads that the size read must read the same way: an attribute default the DTD declares for the root, a CDATA
+/// section, a prolog with a DOCTYPE, an XML declaration with an encoding, and a carriage return.
+#[test]
+fn exotic_svg_documents_are_read_as_expat_reads_them() {
+    for (doc, size) in [
+        (r#"<!DOCTYPE svg [<!ATTLIST svg width CDATA "9">]><svg height="2"/>"#, Some((9.0, 2.0))),
+        (r#"<!DOCTYPE svg [<!ATTLIST svg width CDATA "9">]><svg width="4" height="2"/>"#, Some((4.0, 2.0))),
+        (r#"<!DOCTYPE svg [<!ATTLIST svg width CDATA "&#52;" height CDATA #FIXED "2">]><svg/>"#, Some((4.0, 2.0))),
+        (r#"<!DOCTYPE svg [<!ATTLIST sv width CDATA "9">]><svg height="2"/>"#, None),
+        (r#"<!DOCTYPE svg [<!ELEMENT svg ANY><!NOTATION n SYSTEM "x"><?pi x?><!-- c -->]><svg width="4" height="2"/>"#, Some((4.0, 2.0))),
+        (r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://x/y.dtd"><svg width="4" height="2"/>"#, Some((4.0, 2.0))),
+        (r#"<svg width="4" height="2"><![CDATA[x<y]]></svg>"#, Some((4.0, 2.0))),
+        ("<?xml version=\"1.1\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<svg width=\"4\"\r\n height=\"2\"/>", Some((4.0, 2.0))),
+        ("<?xml version=\"1.x0\"?><svg/>", None),
+        ("<svg w\u{e9}=\"1\" width=\"4\" height=\"2\"/>", Some((4.0, 2.0))),
     ] {
-        assert_eq!(
-            data_uri_image_size(&b64("image/svg+xml", &doc)).unwrap_err(),
-            "mdsvg-rs: image data URI SVG not in UTF-8 not supported"
-        );
+        let found = data_uri_image_size(&b64("image/svg+xml", doc.as_bytes())).unwrap().map(|size| (size.width, size.height));
+        assert_eq!(found, size, "{doc:?}");
     }
-    // expat applies an ATTLIST default to the root; this crate does not read DTDs.
-    let attlist = br#"<!DOCTYPE svg [<!ATTLIST svg width CDATA "9">]><svg height="2"/>"#;
+}
+
+/// A document is read in the encoding its first bytes show or its declaration names: a byte-order mark, UTF-16 either way round,
+/// a single-byte encoding Python's codecs know; one it reads in more bytes raises `ValueError`, and a conflict with the bytes is
+/// expat's own error.
+#[test]
+fn svg_in_other_encodings_is_read_as_expat_reads_it() {
+    let utf16 = |text: &str, big: bool, mark: bool| -> Vec<u8> {
+        let units = text.encode_utf16().flat_map(|unit| if big { unit.to_be_bytes() } else { unit.to_le_bytes() });
+        let mut bytes: Vec<u8> = match (mark, big) {
+            (true, true) => vec![0xFE, 0xFF],
+            (true, false) => vec![0xFF, 0xFE],
+            _ => Vec::new(),
+        };
+        bytes.extend(units);
+        bytes
+    };
+    let svg = r#"<svg width="4" height="2"/>"#;
+    let size = |bytes: &[u8]| data_uri_image_size(&b64("image/svg+xml", bytes)).map(|size| size.map(|size| (size.width, size.height)));
+    for bytes in [
+        [&[0xEF, 0xBB, 0xBF][..], svg.as_bytes()].concat(),
+        utf16(svg, false, true),
+        utf16(svg, true, true),
+        utf16(svg, false, false),
+        utf16(svg, true, false),
+        utf16(&format!(r#"<?xml version="1.0" encoding="UTF-16"?>{svg}"#), false, true),
+        format!(r#"<?xml version="1.0" encoding="windows-1252"?><svg width="4" height="2" a="{}"/>"#, "\u{20ac}").chars().map(|c| if c == '\u{20ac}' { 0x80 } else { c as u8 }).collect(),
+        format!(r#"<?xml version="1.0" encoding="latin-1"?>{svg}"#).into_bytes(),
+    ] {
+        assert_eq!(size(&bytes), Ok(Some((4.0, 2.0))), "{bytes:?}");
+    }
+    let malformed = |message: &str| Err(format!("Malformed XML in data:image/svg+xml URI: {message}"));
+    assert_eq!(size(&utf16(&format!(r#"<?xml version="1.0" encoding="utf-8"?>{svg}"#), false, true)), malformed("encoding specified in XML declaration is incorrect: line 1, column 31"));
+    assert_eq!(size(format!(r#"<?xml version="1.0" encoding="utf-16"?>{svg}"#).as_bytes()), malformed("encoding specified in XML declaration is incorrect: line 1, column 30"));
+    assert_eq!(size(format!(r#"<?xml version="1.0" encoding="US-ASCII"?><svg width="4" height="2" a="{}"/>"#, "\u{e9}").as_bytes()), malformed("not well-formed (invalid token): line 1, column 70"));
+    assert_eq!(size(b"<svg a=\"\xff\"/>"), malformed("not well-formed (invalid token): line 1, column 8"));
+    assert_eq!(size(b"<svg a=\"x\xc3"), malformed("partial character: line 1, column 0"));
+    assert_eq!(size(format!(r#"<?xml version="1.0" encoding="shift_jis"?>{svg}"#).as_bytes()), Err("multi-byte encodings are not supported".to_string()));
+    assert_eq!(size(format!(r#"<?xml version="1.0" encoding="utf_16"?>{svg}"#).as_bytes()), Err("multi-byte encodings are not supported".to_string()));
+    assert_eq!(size(format!(r#"<?xml version="1.0" encoding="no-such"?>{svg}"#).as_bytes()), Err("unknown encoding: no-such".to_string()));
     assert_eq!(
-        data_uri_image_size(&b64("image/svg+xml", attlist)).unwrap_err(),
-        "mdsvg-rs: image data URI SVG with an ATTLIST declaration not supported"
+        size(format!(r#"<?xml version="1.0" encoding="hex"?>{svg}"#).as_bytes()),
+        Err("'hex' is not a text encoding; use codecs.decode() to handle arbitrary codecs".to_string())
     );
 }
 

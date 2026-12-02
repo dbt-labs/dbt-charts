@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`dct validate` now rejects `filter()` with `unset` passed by position and tells you to pass `unset=` as a keyword.'
+time: 2026-12-01T01:12:43.110194223Z
+custom:
+    DbtChartsIssue: "166"

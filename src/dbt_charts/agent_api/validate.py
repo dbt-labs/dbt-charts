@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from dbt_charts import _engine
 from dbt_charts.agent_api._paths import (
@@ -101,11 +101,48 @@ def validate_paths(
     runs first, and warehouse findings are appended to its result.
     """
     if not paths:
-        return _validate_one_path(None, project, env)
+        return [
+            *_validate_one_path(None, project, env),
+            *_project_config_failure(project),
+        ]
     out: list[ValidateResult] = []
     for p in paths:
         out.extend(_validate_one_path(p, project, env))
     return out
+
+
+def _nav_order_errors(resolved: ProjectPath, project: Project) -> list[Diagnostic]:
+    """The ``server.nav_order`` entries ``dct serve`` would refuse to start on; the
+    config's own schema findings when its ``server:`` section cannot be read."""
+    from dbt_charts.agent_api._paths import project_config_diagnostics
+    from dbt_charts.core.render.dir_context import check_nav_order
+
+    try:
+        check_nav_order(project)
+    except DbtChartsError as exc:
+        return [exc.to_diagnostic(file=PROJECT_CONFIG_NAME)]
+    except (ValidationError, TypeError):
+        return project_config_diagnostics(resolved)
+    return []
+
+
+def _project_config_errors(resolved: ProjectPath, project: Project) -> list[Diagnostic]:
+    """``dbt_charts.yml``'s schema findings, then its ``server.nav_order``."""
+    from dbt_charts.agent_api._paths import project_config_diagnostics
+
+    return project_config_diagnostics(resolved) or _nav_order_errors(resolved, project)
+
+
+def _project_config_failure(project: Project) -> list[ValidateResult]:
+    """A failing result for ``dbt_charts.yml`` when its ``server.nav_order`` names
+    what the project does not hold."""
+    resolved = resolve_board_path(Path(PROJECT_CONFIG_NAME), project)
+    if not resolved.exists():
+        return []
+    errors = _nav_order_errors(resolved, project)
+    if not errors:
+        return []
+    return [ValidateResult(success=False, path=resolved.relpath, errors=errors)]
 
 
 def _validate_one_path(
@@ -204,9 +241,7 @@ def _validate_resolved(
         )
 
     if resolved.relpath == PROJECT_CONFIG_NAME:
-        from dbt_charts.agent_api._paths import project_config_diagnostics
-
-        errors = project_config_diagnostics(resolved)
+        errors = _project_config_errors(resolved, project)
         return ValidateResult(success=not errors, path=resolved.relpath, errors=errors)
 
     from dbt_charts.agent_api._paths import is_patch_fragment

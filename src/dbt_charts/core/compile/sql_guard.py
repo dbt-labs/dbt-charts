@@ -372,10 +372,39 @@ def build_skeleton(
         names = list(ast.find_all(jinja2.nodes.Name))
         assigned = {n.name for n in names if n.ctx != "load"}
         value_names = frozenset(n.name for n in names if n.name not in assigned)
+        _inline_filter_predicates(ast, assigned)
     out: list[str] = []
     counter = [0]
     _walk_jinja(ast, out, counter, all_branches, marker, value_names)
     return _BOUND_VALUE_MARK_RE.sub(_settle_bound_value, "".join(out))
+
+
+_FILTER_HELPERS = frozenset({"filter", "filter_date_range"})
+_COLUMN_NAME_RE = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+
+
+def _inline_filter_predicates(ast: jinja2.nodes.Template, assigned: set[str]) -> None:
+    """Read ``{{ filter('col', value) }}`` as the predicate it renders on ``col``.
+
+    The helpers render one condition on the column their first argument names,
+    with the value bound as a parameter, so a literal column is as readable as
+    ``col = {{ value }}``. A column the call computes, or a template that
+    rebinds the helper's name, stays a placeholder.
+    """
+    for output in ast.find_all(jinja2.nodes.Output):
+        for i, child in enumerate(output.nodes):
+            if (
+                isinstance(child, jinja2.nodes.Call)
+                and isinstance(child.node, jinja2.nodes.Name)
+                and child.node.name in _FILTER_HELPERS - assigned
+                and child.args
+                and isinstance(child.args[0], jinja2.nodes.Const)
+                and isinstance(child.args[0].value, str)
+                and _COLUMN_NAME_RE.fullmatch(child.args[0].value)
+            ):
+                output.nodes[i] = jinja2.nodes.TemplateData(
+                    f"{child.args[0].value} = NULL"
+                )
 
 
 _BOUND_VALUE_MARK_RE = re.compile(r"\x00(\d+)\x00")

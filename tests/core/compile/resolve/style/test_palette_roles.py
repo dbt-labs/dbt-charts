@@ -34,13 +34,19 @@ def _reset():
     reset_config()
 
 
+# A palette list names no role, so these themes write their series list as hex.
+_SERIES_LIST_AS_HEX = frozenset({"inkwell"})
+
+
 def _real_themes() -> list[str]:
     return sorted(n for n in list_built_in_themes() if not n.startswith("diagnostics-"))
 
 
-@pytest.mark.parametrize("theme_name", _real_themes())
+@pytest.mark.parametrize(
+    "theme_name", [n for n in _real_themes() if n not in _SERIES_LIST_AS_HEX]
+)
 def test_categorical_palette_resolves_through_the_category_role(theme_name):
-    """Every theme authors `palette: category`; it must land on its own family."""
+    """Every theme that names a role authors `palette: category`; it must land on its own family."""
     style = get_theme_style(theme_name)
     bound = (style.palettes or {})["category"]
     assert style.charts.color.categorical.palette == stops_for(bound)

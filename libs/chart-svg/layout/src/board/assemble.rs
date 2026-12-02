@@ -514,17 +514,21 @@ fn item(layout: &Layout, placement: &Placement, (closed, in_pane): (bool, bool),
 /// `col_span` to `width` to one (a 0 is unset). A span wider than the grid is kept: it starts at column 0 and
 /// overhangs, as production's width math clamps it.
 fn grid_place(grid: &GridItem) -> Result<Place, Diagnostic> {
-    let span = |span: Option<u32>, alias: Option<u32>| span.filter(|s| *s > 0).or(alias.filter(|s| *s > 0)).unwrap_or(1) as usize;
     let index = |v: Option<i64>, name: &str| {
         v.map(|v| usize::try_from(v).map_err(|_| diag::err_internal(format!("grid {name} {v} is negative")))).transpose()
     };
     let place = Place {
         row: index(grid.row, "row")?,
         col: index(grid.col, "col")?,
-        row_span: span(grid.row_span, grid.height),
-        col_span: span(grid.col_span, grid.width),
+        row_span: grid_span(grid.row_span, grid.height),
+        col_span: grid_span(grid.col_span, grid.width),
     };
     Ok(place)
+}
+
+/// A grid item's span: `span` (`col_span`, `row_span`), else its alias (`width`, `height`), else one; a 0 is unset.
+pub fn grid_span(span: Option<u32>, alias: Option<u32>) -> usize {
+    span.filter(|s| *s > 0).or(alias.filter(|s| *s > 0)).unwrap_or(1) as usize
 }
 
 fn dim(length: Length) -> Dim {

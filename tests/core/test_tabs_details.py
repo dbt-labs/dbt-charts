@@ -112,6 +112,46 @@ tabs:
         assert layout.tab_variable == "_tab_test"
         assert layout.tab_titles == ["Overview", "Raw Data"]
 
+    def test_a_tab_with_an_id_is_selected_by_its_id(self):
+        """A tab that has an ``id`` is linked by it, so renaming its title keeps links."""
+        yaml_content = """
+title: Test
+tabs:
+  Overview:
+    id: summary
+    text: "Overview content"
+  Raw Data:
+    text: "Raw content"
+"""
+        result = compile(yaml_content)
+        assert result.success, f"Compile failed: {result.errors}"
+
+        layout = result.board.layout
+        assert layout.tab_slugs == ["summary", "raw_data"]
+        assert layout.tab_titles == ["Overview", "Raw Data"]
+        var = result.board.variable_registry["_tab_test"]
+        assert var.default == "summary"
+        assert var.options.static == ["summary", "raw_data"]
+
+    def test_a_tab_id_colliding_with_another_tab_is_refused(self):
+        """An id is a slug like any other: it must not repeat or be empty."""
+        for first_id in ("raw_data", '""'):
+            yaml_content = f"""
+title: Test
+tabs:
+  Overview:
+    id: {first_id}
+    text: "Overview content"
+  Raw Data:
+    text: "Raw content"
+"""
+            result = compile(yaml_content)
+            assert not result.success
+            assert {e.code for e in result.errors} & {
+                "ERR-TAB-TITLE-DUPLICATE-SLUG",
+                "ERR-TAB-TITLE-EMPTY-SLUG",
+            }, result.errors
+
     def test_tabs_variable_options(self):
         """Tab variable should have slugified titles as options."""
         yaml_content = """

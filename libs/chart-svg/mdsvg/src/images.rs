@@ -11,6 +11,8 @@
 //! not UTF-8, a DTD attribute default, expat's error text — it refuses by name.
 
 use d3rs::invariant::Invariant;
+
+use crate::expat::{self, Scan};
 use d3rs::py_str::is_py_space;
 
 /// `images.py::ImageSize`: integer pixel dimensions, both at least 1. Held as
@@ -179,52 +181,50 @@ fn parse_svg_dimensions(data: &[u8]) -> Result<Option<ImageSize>, String> {
     if contains(data, b"<!ENTITY") {
         return Ok(None);
     }
-    if contains(data, b"<!ATTLIST") {
-        return Err(
-            "mdsvg-rs: image data URI SVG with an ATTLIST declaration not supported".into(),
-        );
-    }
-    let not_utf8 = || "mdsvg-rs: image data URI SVG not in UTF-8 not supported".to_string();
-    let text = std::str::from_utf8(data).map_err(|_| not_utf8())?;
-    if declared_encoding(text).is_some_and(|e| !e.eq_ignore_ascii_case("utf-8")) {
-        return Err(not_utf8());
-    }
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..roxmltree::ParsingOptions::default()
+    // Expat's own error and the root's attributes, for the payloads `expat::scan_bytes` models; the rest roxmltree reads.
+    let attributes = match expat::scan_bytes(data) {
+        Scan::Error(error) => {
+            return Err(format!("Malformed XML in data:image/svg+xml URI: {error}"))
+        }
+        Scan::Raised(message) => return Err(message),
+        Scan::Refused(what) => return Err(format!("mdsvg-rs: image data URI {what} not supported")),
+        Scan::Valid(attributes) => attributes,
+        Scan::Unsure => {
+            let text = std::str::from_utf8(data)
+                .map_err(|_| "mdsvg-rs: image data URI SVG not in UTF-8 not supported".to_string())?;
+            let options = roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..roxmltree::ParsingOptions::default()
+            };
+            let document = roxmltree::Document::parse_with_options(text, options)
+                .map_err(|_| "mdsvg-rs: image data URI malformed SVG not supported".to_string())?;
+            document
+                .root_element()
+                .attributes()
+                .filter(|attribute| attribute.namespace().is_none())
+                .map(|attribute| (attribute.name().to_string(), attribute.value().to_string()))
+                .collect()
+        }
     };
-    let document = roxmltree::Document::parse_with_options(text, options)
-        .map_err(|_| "mdsvg-rs: image data URI malformed SVG not supported".to_string())?;
-    let root = document.root_element();
+    let attribute = |name: &str| attributes.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+    let root_width = attribute("width");
+    let root_height = attribute("height");
+    let root_view_box = attribute("viewBox");
     let size = match (
-        parse_svg_length(root.attribute("width")),
-        parse_svg_length(root.attribute("height")),
+        parse_svg_length(root_width),
+        parse_svg_length(root_height),
     ) {
         (Some(width), Some(height)) => svg_image_size(width, height)?,
         _ => None,
     };
     match size {
         Some(size) => Ok(Some(size)),
-        None => parse_svg_view_box(root.attribute("viewBox")),
+        None => parse_svg_view_box(root_view_box),
     }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// The `encoding="..."` of a leading XML declaration, if any.
-fn declared_encoding(text: &str) -> Option<&str> {
-    let declaration = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .strip_prefix("<?xml")?;
-    let (declaration, _) = declaration.split_once("?>")?;
-    let (_, rest) = declaration.split_once("encoding")?;
-    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
-    let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
-    let (value, _) = rest.strip_prefix(quote)?.split_once(quote)?;
-    Some(value)
 }
 
 /// `images.py::_svg_image_size`: Python's `round()` (ties to even) of each
@@ -274,7 +274,10 @@ fn parse_svg_view_box(value: Option<&str>) -> Result<Option<ImageSize>, String> 
     let &[_, _, width, height] = parts.as_slice() else {
         return Ok(None);
     };
-    match (parse_svg_length(Some(width)), parse_svg_length(Some(height))) {
+    match (
+        parse_svg_length(Some(width)),
+        parse_svg_length(Some(height)),
+    ) {
         (Some(width), Some(height)) => svg_image_size(width, height),
         _ => Ok(None),
     }

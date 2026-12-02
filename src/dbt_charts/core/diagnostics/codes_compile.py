@@ -1799,6 +1799,19 @@ WARN_RESTATED_FORMAT = REGISTRY.register(
     )
 )
 
+WARN_FORMAT_NO_PRECISION = REGISTRY.register(
+    WarningCode(
+        code="WARN-FORMAT-NO-PRECISION",
+        domain="compile",
+        title="Number format with no precision draws six decimals",
+        message_template='`{path}: "{spec}"` sets no precision, so it draws six decimals ({example}). Write `"{suggestion}"` to draw {fixed}, or put the number of decimals you want after the dot.',
+        fix_template="Add a precision after a dot, just before the type letter (`.0%`, `,.2f`), or use a predefined name such as `percent` or `number`.",
+        doc='Fires when an authored d3 spec of type `%`, `f` or `e` has no precision and no `~` trim, in any format slot (axis labels, table columns, value labels, KPI values, `style.formats` targets). d3 then uses its default precision of 6, so `"0%"` draws 0.5 as "50.000000%", which is almost never intended. Emitted by `normalize/src/format_checks.rs`.',
+        summary="Fired when a `%`, `f` or `e` number format has no precision.",
+        docs_topic="charts",
+    )
+)
+
 WARN_FLAT_COLS_UNSIZED_OVERFLOW = REGISTRY.register(
     WarningCode(
         code="WARN-FLAT-COLS-UNSIZED-OVERFLOW",
@@ -2294,10 +2307,10 @@ ERR_TAB_TITLE_DUPLICATE_SLUG = REGISTRY.register(
     ErrorCode(
         code="ERR-TAB-TITLE-DUPLICATE-SLUG",
         domain="compile",
-        title="Two tab labels share a slug",
-        message_template="Duplicate tab slug '{slug}'. Tab labels must produce unique slugs (after lowercasing and replacing spaces with _). Relabel one of the tabs that slugs to '{slug}'.",
-        fix_template="Relabel one of the tabs so the slugs differ.",
-        doc="Fired when two tabs of one layout have labels that slug to the same name.",
+        title="Two tabs share a slug",
+        message_template="Duplicate tab slug '{slug}'. A tab's slug is its `id`, else its label lowercased with spaces replaced by _, and each must be unique. Change the `id` or label of one of the tabs that slugs to '{slug}'.",
+        fix_template="Change the `id` or label of one of the tabs so the slugs differ.",
+        doc="Fired when two tabs of one layout have the same slug, which is the tab's `id` or else its label's slug.",
         docs_topic="layout",
     )
 )

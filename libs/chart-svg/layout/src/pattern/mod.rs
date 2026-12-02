@@ -85,6 +85,13 @@ pub struct PatternPaint {
     fallbacks: Rc<Fallbacks>,
 }
 
+impl PatternPaint {
+    /// The tile a mark whose short side is `short_side` px draws: none below [`MIN_REPEATS`] repeats.
+    fn tile_at(&self, short_side: f64) -> Option<&TileRef> {
+        self.tile.as_ref().filter(|tile| short_side / tile.spacing >= MIN_REPEATS)
+    }
+}
+
 /// A pattern tile a paint fills with.
 #[derive(Clone, Debug, PartialEq)]
 struct TileRef {
@@ -200,7 +207,7 @@ impl Paint {
         match self {
             Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color },
             Paint::Pattern(pattern) => {
-                let tiled = pattern.tile.as_ref().filter(|tile| short_side / tile.spacing >= MIN_REPEATS);
+                let tiled = pattern.tile_at(short_side);
                 let fill = if let Some(tile) = tiled {
                     format!("url(#{})", tile.id)
                 } else if short_side <= 0.0 || pattern.flat_fill {
@@ -214,9 +221,18 @@ impl Paint {
                     }
                     pattern.flat.clone()
                 };
-                let label_on = if tiled.is_some() || pattern.flat_fill { self.label_on() } else { LabelOn::Color };
+                let label_on = self.label_on_mark(short_side);
                 MarkPaint { fill, stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: tiled.is_some() && pattern.ladder, label_on }
             }
+        }
+    }
+
+    /// The ground a label on a mark whose short side is `short_side` px reads against, without
+    /// counting the mark as a fallback as [`Self::for_mark`] does.
+    pub fn label_on_mark(&self, short_side: f64) -> LabelOn {
+        match self {
+            Paint::Pattern(pattern) if pattern.tile_at(short_side).is_none() && !pattern.flat_fill => LabelOn::Color,
+            _ => self.label_on(),
         }
     }
 

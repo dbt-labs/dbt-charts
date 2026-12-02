@@ -8,6 +8,7 @@ from .._results import rows_result
 
 """Tests for text render output format."""
 
+import re
 from datetime import date, datetime
 from unittest.mock import MagicMock
 
@@ -604,7 +605,8 @@ rows:
         result = render_via(executor, board, format="text").output
 
         assert "Acct0" in result
-        assert "Acct9" not in result
+        assert "Acct8" not in result
+        assert "- last row (10 of 10): | Acct9 | 9 |" in result
         assert "showing" in result.lower()
 
     def test_unpaginated_table_has_no_pagination_line(self, make_chart):
@@ -1714,3 +1716,322 @@ rows:
     )
 
     assert "| 2026-01-02 00:00:00 | 19584.000000 |" in output
+
+
+def _chart_text(body: str, data: list[dict]) -> str:
+    return _render_yaml_text(
+        f"{_ONE_QUERY}charts:\n  c:\n    query: q\n{body}rows:\n  - c\n", data
+    )
+
+
+def _drawn(output: str) -> str:
+    (line,) = [ln for ln in output.splitlines() if ln.startswith("- drawn: ")]
+    return line
+
+
+class TestDrawnLine:
+    """Each chart's ``drawn:`` line states what its picture shows, as the
+    engine read it off the painted chart: an agent without the picture checks
+    an edit against it."""
+
+    def test_a_bar_states_its_title_axes_by_side_and_named_mark_color(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: bar\n    title: Crates by rocket\n    subtitle: Since 2020\n"
+                "    x: kind\n    y: n\n    style:\n      orientation: horizontal\n"
+                '      marks:\n        bar:\n          color: "#E8782A"\n',
+                [{"kind": "A", "n": 10}, {"kind": "B", "n": 20}],
+            )
+        )
+        assert line.startswith(
+            '- drawn: title "Crates by rocket" | subtitle "Since 2020" | axis titles hidden '
+            "| marks: bar #e8782a (orange) | horizontal bars | bottom axis ticks "
+        ), line
+        assert '| left axis: 1 "B", 2 "A" | data labels off' in line
+
+    def test_a_gantt_names_its_date_axis_by_the_side_it_sits_on(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: bar\n    x: task\n    y: finish_date\n    y_start: start_date\n"
+                "    y_label: Date\n    style:\n      orientation: horizontal\n",
+                [
+                    {
+                        "task": "Scope",
+                        "start_date": "2026-01-05",
+                        "finish_date": "2026-01-23",
+                    },
+                    {
+                        "task": "Build",
+                        "start_date": "2026-02-09",
+                        "finish_date": "2026-04-10",
+                    },
+                ],
+            )
+        )
+        assert '| bottom axis title "Date" |' in line, line
+
+    def test_a_waterfall_legend_states_its_entries_in_order_with_color_names(
+        self,
+    ) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: bar\n    x: step\n    y: end_value\n    y_start: start_value\n"
+                "    color: direction\n    style:\n      overlap: full\n",
+                [
+                    {"step": s, "start_value": a, "end_value": b, "direction": d}
+                    for s, a, b, d in [
+                        ("Q1", 0.0, 120.0, "Total"),
+                        ("New", 120.0, 148.0, "Increase"),
+                        ("Churn", 148.0, 139.0, "Decrease"),
+                    ]
+                ],
+            )
+        )
+        assert re.search(
+            r"\| legend \(\w+, no title\): 1 Total #\w{6} \([a-z ]+\), "
+            r"2 Increase #\w{6} \([a-z ]+\), 3 Decrease #\w{6} \([a-z ]+\) \|",
+            line,
+        ), line
+
+    def test_a_color_scale_states_its_edge_title_and_ends(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: heatmap\n    x: a\n    y: b\n    color: crates\n"
+                "    field_labels:\n      crates: Crates\n    style:\n      key:\n"
+                "        legend:\n          position:\n            edge: bottom\n",
+                [
+                    {"a": a, "b": b, "crates": i * 10}
+                    for i, (a, b) in enumerate([(a, b) for a in "XY" for b in "PQ"])
+                ],
+            )
+        )
+        assert '| color scale (bottom, title "Crates"): "0" … "30" |' in line, line
+
+    def test_a_thinned_axis_states_how_many_values_it_labels(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: bar\n    x: hour\n    y: n\n    style:\n      orientation: vertical\n",
+                [{"hour": h, "n": h + 1} for h in range(24)],
+            )
+        )
+        assert re.search(r'bottom axis ticks "0" … "\d+" \(\d+ of 24 shown\)', line), (
+            line
+        )
+
+    def test_a_control_character_in_a_value_draws_and_reads_as_its_picture(
+        self,
+    ) -> None:
+        body = "    type: bar\n    x: kind\n    y: n\n"
+        data = [{"kind": "A\x1fB", "n": 1}, {"kind": "C", "n": 2}]
+        svg = _render_yaml_text(
+            f"{_ONE_QUERY}charts:\n  c:\n    query: q\n{body}rows:\n  - c\n",
+            data,
+            output_format="svg",
+        )
+        assert svg.startswith("<svg"), svg[:200]
+        assert '"A\u241fB"' in _drawn(_chart_text(body, data))
+
+    def test_layered_marks_state_their_z_order(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: area\n    x: month\n    y: n\n    style:\n      marks:\n"
+                '        area:\n          color: "#166534"\n    layers:\n'
+                "      - type: line\n        y: m\n        style:\n          marks:\n"
+                '            line:\n              stroke:\n                color: "#14532d"\n',
+                [{"month": f"2026-0{i}-01", "n": i, "m": i + 1} for i in range(1, 5)],
+            )
+        )
+        # The area paints first (with its own outline and points), the layer's line over it.
+        assert re.search(
+            r"marks: area #166534 \(dark green\)(, (line|point) #166534 \(dark green\))*"
+            r", line #14532d \(dark green\)(, point #14532d \(dark green\))? on top",
+            line,
+        ), line
+
+    def test_annotations_and_data_label_places_are_stated(self) -> None:
+        line = _drawn(
+            _chart_text(
+                "    type: scatter\n    x: cpi\n    y: conversions\n    annotations:\n"
+                "      - type: rule\n        x: 5\n        text: Target CPI\n"
+                "      - type: rule\n        y: 25\n",
+                [{"cpi": 2, "conversions": 30}, {"cpi": 8, "conversions": 10}],
+            )
+        )
+        assert '| rule x=5 "Target CPI" | rule y=25 |' in line, line
+        labels = _drawn(
+            _chart_text(
+                "    type: bar\n    x: kind\n    y: n\n    style:\n      orientation: horizontal\n"
+                "      marks:\n        bar:\n          labels:\n            visible: true\n",
+                [{"kind": k, "n": n} for k, n in (("A", 5), ("B", 2000), ("C", 1990))],
+            )
+        )
+        assert re.search(
+            r"\| data labels on \(\d+ (inside bar|past bar end)", labels
+        ), labels
+
+    def test_a_table_states_marker_rows_authored_align_sparks_and_its_last_row(
+        self,
+    ) -> None:
+        output = _chart_text(
+            "    type: table\n    style:\n      columns:\n        family:\n"
+            "          align: left\n          conditional:\n            - eq: TOTAL\n"
+            "              font:\n                weight: bold\n        crates:\n"
+            "          align: right\n        trend:\n          spark:\n            type: bar\n",
+            [
+                {"family": f, "crates": n, "trend": n}
+                for f, n in [
+                    ("Falcon", 3),
+                    ("Dragon", 4),
+                    ("Starship", 5),
+                    ("TOTAL", 12),
+                ]
+            ],
+        )
+        line = _drawn(output)
+        assert "| align: Family left, Crates numbers right |" in line, line
+        assert '| row 4 "TOTAL" Family bold' in line, line
+        assert "Trend: bar spark #" in line, line
+        assert "| Falcon | 3 | ▇ (bar) |" in output, output
+        assert "- last row (4 of 4): | TOTAL | 12 | ▇ (bar) |" in output, output
+
+    def test_an_empty_chart_states_its_placeholder_and_no_axes(self) -> None:
+        from dbt_charts.core.column_types import ColumnType
+        from dbt_charts.core.compile import compile as compile_board
+        from dbt_charts.core.render import render
+
+        from .._scripted_env import typed_rows
+
+        result = compile_board(
+            f"{_ONE_QUERY}charts:\n  c:\n    query: q\n    type: bar\n    title: Landings\n"
+            "    x: outcome\n    y: n\n    x_label: Landing outcome\nrows:\n  - c\n"
+        )
+        assert result.success and result.board is not None, result.errors
+        empty = typed_rows(
+            [], {"outcome": ColumnType(kind="string"), "n": ColumnType(kind="integer")}
+        )
+        backend = ScriptedBackend(side_effect=lambda _source, _query: empty)
+        executor = Run(result.board, env=scripted_env(backend))
+        rendered = render(result.board, executor.ctx, executor.ledger, format="text")
+        assert isinstance(rendered.output, str)
+        assert (
+            _drawn(rendered.output)
+            == '- drawn: title "Landings" | no data ("No results")'
+        )
+
+    def test_a_chart_rendered_alone_states_its_cell_on_the_board(self) -> None:
+        output = _render_yaml_text(
+            f"""\
+{_ONE_QUERY}
+chart_focus: k
+charts:
+  k:
+    query: q
+    type: kpi
+    value: n
+  other:
+    query: q
+    type: kpi
+    value: n
+rows:
+  - cols:
+      - width: "50%"
+        rows:
+          - k
+      - text: |
+          ## Why this matters
+          Because.
+""",
+            [{"n": 3}],
+        )
+        assert '- layout: 50% of row, left of text "Why this matters"' in output, output
+
+
+_GENRE_BOARD = (
+    _ONE_QUERY
+    + """\
+__FOCUS__charts:
+  trend:
+    query: q
+    type: line
+    x: month
+    y: streams
+    color: genre
+  stack:
+    query: q
+    type: area
+    x: month
+    y: streams
+    color: genre
+  drawn:
+    query: q
+    type: custom
+    svg: |
+      {% for g in ["Hip-hop", "Pop", "Rock"] %}
+        {% for r in rows if r.genre == g and r.month == 2 %}
+          <text x="{{ width - 40 }}" y="{{ height - (r.lower + r.upper) }}" fill="{{ color_for(g, 'genre') }}">{{ g }}</text>
+        {% endfor %}
+      {% endfor %}
+rows:
+  - cols:
+      - trend
+      - stack
+  - drawn
+"""
+)
+
+
+def _genre_rows(top: str) -> list[dict]:
+    """Two months of streams; in month 2 `top` holds the upper band, the other
+    of Hip-hop and Pop the one below it. Rock streams the most overall."""
+    under = "Pop" if top == "Hip-hop" else "Hip-hop"
+    return [
+        {"month": 1, "genre": "Hip-hop", "streams": 20, "lower": 40, "upper": 60},
+        {"month": 1, "genre": "Pop", "streams": 20, "lower": 20, "upper": 40},
+        {"month": 1, "genre": "Rock", "streams": 90, "lower": 0, "upper": 20},
+        {"month": 2, "genre": top, "streams": 20, "lower": 40, "upper": 60},
+        {"month": 2, "genre": under, "streams": 20, "lower": 20, "upper": 40},
+        {"month": 2, "genre": "Rock", "streams": 90, "lower": 0, "upper": 20},
+    ]
+
+
+def _custom_drawn(top: str, focus: str = "") -> tuple[str, str]:
+    output = _render_yaml_text(
+        _GENRE_BOARD.replace("__FOCUS__", focus), _genre_rows(top)
+    )
+    entry = output.split("(custom)\n", 1)[1]
+    (line,) = [ln for ln in entry.splitlines() if ln.startswith("- drawn: ")]
+    return line, output
+
+
+class TestCustomChartDrawn:
+    """A custom chart's ``drawn:`` line states the colors its template asked
+    ``color_for`` for and its labels as they land, ranked; the engine warns
+    when ``color_for`` paints a category otherwise than the board's charts."""
+
+    def test_the_edge_labels_rank_as_they_land(self) -> None:
+        hip_hop_on_top, _ = _custom_drawn("Hip-hop")
+        pop_on_top, _ = _custom_drawn("Pop")
+        assert "| right edge, top to bottom: 1 Hip-hop #" in hip_hop_on_top
+        assert ", 2 Pop #" in hip_hop_on_top
+        assert "| right edge, top to bottom: 1 Pop #" in pop_on_top
+        assert ", 2 Hip-hop #" in pop_on_top
+
+    def test_color_for_states_each_value_it_painted_by_column(self) -> None:
+        line, _ = _custom_drawn("Hip-hop")
+        assert line.startswith("- drawn: color_for genre: Hip-hop #"), line
+        assert ", Pop #" in line and ", Rock #" in line
+
+    def test_color_for_against_the_board_scale_warns(self) -> None:
+        _, output = _custom_drawn("Hip-hop")
+        (warning,) = [
+            ln for ln in output.splitlines() if "WARN-CUSTOM-COLOR-MISMATCH" in ln
+        ]
+        assert "`Rock`" in warning, warning
+
+    def test_the_custom_chart_rendered_alone_still_warns(self) -> None:
+        _, output = _custom_drawn("Hip-hop", focus="chart_focus: drawn\n")
+        assert "(line)" not in output and "(area)" not in output
+        warnings = [
+            ln for ln in output.splitlines() if "WARN-CUSTOM-COLOR-MISMATCH" in ln
+        ]
+        assert len(warnings) == 1 and "`Rock`" in warnings[0], output

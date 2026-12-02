@@ -14,7 +14,10 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.models.source import DuckDBSourceConfig
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+from dbt_charts.core.diagnostics.codes_execute import (
+    ERR_QUERY_INTERRUPTED,
+    ERR_WAREHOUSE_RUNTIME,
+)
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.backends.base import LIVENESS_SQL, BackendRegistry
 from dbt_charts.core.execute.backends.dbt_core import DbtBackend
@@ -169,5 +172,11 @@ def test_an_interrupted_query_is_not_cached_as_a_failure() -> None:
         )
         cache_outcome.assert_not_called()
 
-        cache_failure(ctx, "q", query, ("s", "q", "v"), QueryError("rejected"))
+        cache_failure(
+            ctx,
+            "q",
+            query,
+            ("s", "q", "v"),
+            QueryError("rejected", code=ERR_WAREHOUSE_RUNTIME),
+        )
         cache_outcome.assert_called_once()

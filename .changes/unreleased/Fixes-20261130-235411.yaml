@@ -1,0 +1,5 @@
+kind: Fixes
+body: A layer split by color now uses the field's category_colors pins instead of default palette colors.
+time: 2026-11-30T23:54:11.947059012Z
+custom:
+    DbtChartsIssue: "170"

@@ -8,7 +8,7 @@
 
 use crate::facet::{BorderColor, Color, FontFamily, FontWeightValue, LabelWhere};
 use crate::primitives::{
-    BorderStyle, Curve, FontColorStrokeStyle, FormatSpec, LineCap, StrokeStyle,
+    BorderStyle, Curve, FontColorStrokeStyle, LineCap, StrokeStyle, NumberTimeFormatSpec,
 };
 use crate::rule::Auto;
 use crate::string_enum;
@@ -354,7 +354,7 @@ pub struct TotalValueSlotStyle {
     pub slot: TotalSlotStyle,
     /// How the donut center value is written: a D3 spec or a preset name.
     #[model(absent = "a donut-shape default")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
 }
 
 /// Donut center total paint: value (the number) and label (the caption).
@@ -483,7 +483,7 @@ pub struct MarkLabelsBase {
     pub field: Option<String>,
     /// Value label format: a name or d3 spec.
     #[model(absent = "the measure axis format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Horizontal pixel offset for value labels; 'auto' uses the position default.
     #[model(fill = "auto")]
     pub dx: Engine<i32, Auto>,
@@ -514,7 +514,7 @@ pub struct BarTotalLabelStyle {
     pub visible: Engine<bool, Auto>,
     /// Number format string for stack total labels.
     #[model(absent = "the measure axis format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Horizontal pixel offset for stack total labels; 'auto' uses the default.
     #[model(fill = "auto")]
     pub dx: Engine<i32, Auto>,

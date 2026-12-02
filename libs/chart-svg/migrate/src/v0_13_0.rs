@@ -406,12 +406,19 @@ fn reveal_none_moves(g: &Grammars) -> Vec<Move> {
         .collect()
 }
 
-fn range_input(_doc: &Json, _source: &[String], value: &Json) -> Result<Rewrote, String> {
+fn range_input(doc: &Json, source: &[String], value: &Json) -> Result<Rewrote, String> {
     if value.as_str() != Some("range") {
         return Ok(Rewrote {
             leave: true,
             ..Rewrote::default()
         });
+    }
+    let variable = holder(source, 1);
+    if text_at(doc, &variable, &["default"]).is_some_and(Json::is_array) {
+        return Err(format!(
+            "Variable '{}' has `input: range` with a list `default`, which one `slider` cannot hold. A two-ended range is two `slider` variables, one per bound.",
+            variable.last().map_or("", String::as_str)
+        ));
     }
     Ok(Rewrote {
         value: Some(Json::from("slider")),

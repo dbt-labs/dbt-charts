@@ -86,18 +86,18 @@ pub fn continuous_overlap(chart_id: &str, width: &ContinuousWidth, mut xs: Vec<f
     let step_px = xs.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min) * (usable / (last - first));
     let bar_width = width.at(step_px);
     (bar_width > step_px).then(|| {
-        Diagnostic::new(
-            &codes::WARN_BAR_BAND_WIDTH_TOO_NARROW,
-            [
-                ("bar_width", json!(bar_width)),
-                ("chart_id", json!(chart_id)),
-                ("distinct", json!(xs.len())),
-                ("min_band_width", json!(step_px)),
-                ("render_width", json!(render_width)),
-                ("series", json!(1)),
-            ],
-        )
-        .with_sink_param("continuous", json!(true))
+        let wording = format!(
+            "draws {} bars ~{bar_width:.2}px wide across {render_width:.0}px, but the closest two x values are only ~{step_px:.2}px apart \u{2014} bars will overlap their neighbors.",
+            xs.len()
+        );
+        // The numbers ride as sink params: the message is the wording, and a host that reads the measured values reads them there.
+        Diagnostic::new(&codes::WARN_BAR_BAND_WIDTH_TOO_NARROW, [("chart_id", json!(chart_id)), ("wording", json!(wording))])
+            .with_sink_param("bar_width", json!(bar_width))
+            .with_sink_param("distinct", json!(xs.len()))
+            .with_sink_param("min_band_width", json!(step_px))
+            .with_sink_param("render_width", json!(render_width))
+            .with_sink_param("series", json!(1))
+            .with_sink_param("continuous", json!(true))
     })
 }
 
@@ -112,16 +112,14 @@ pub fn band_too_narrow(chart_id: &str, extent: f64, distinct: usize, series: usi
     }
     let bar_width = extent / distinct as f64 / series as f64;
     (bar_width < MIN_BAND_WIDTH_PX).then(|| {
-        Diagnostic::new(
-            &codes::WARN_BAR_BAND_WIDTH_TOO_NARROW,
-            [
-                ("bar_width", json!(bar_width)),
-                ("chart_id", json!(chart_id)),
-                ("distinct", json!(distinct)),
-                ("min_band_width", json!(MIN_BAND_WIDTH_PX)),
-                ("render_width", json!(extent)),
-                ("series", json!(series)),
-            ],
-        )
+        let wording = format!(
+            "has {distinct} bands x {series} series across {extent:.0}px (~{bar_width:.2}px per bar); {MIN_BAND_WIDTH_PX:.0}px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks."
+        );
+        Diagnostic::new(&codes::WARN_BAR_BAND_WIDTH_TOO_NARROW, [("chart_id", json!(chart_id)), ("wording", json!(wording))])
+            .with_sink_param("bar_width", json!(bar_width))
+            .with_sink_param("distinct", json!(distinct))
+            .with_sink_param("min_band_width", json!(MIN_BAND_WIDTH_PX))
+            .with_sink_param("render_width", json!(extent))
+            .with_sink_param("series", json!(series))
     })
 }

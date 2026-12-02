@@ -58,6 +58,17 @@ fn variable_deps(
                 found.join("; ")
             ))])
         })?;
+        // `filter`'s `unset` is keyword-only: the helpers take three arguments by position.
+        if let Some(call) = info.filter_calls.iter().find(|c| c.positional > 3) {
+            let hint = match call.function.as_str() {
+                "filter" => "; pass `unset` as a keyword, e.g. filter('status', status, '=', unset='deny')",
+                _ => "",
+            };
+            return Err(CompileError::Invalid(vec![diag::err_jinja_error(format!(
+                "query '{query}': {}() takes at most 3 positional arguments, got {}{hint}",
+                call.function, call.positional
+            ))]));
+        }
         if let Some(why) = info.unanalyzed {
             return Err(CompileError::internal(format!(
                 "query '{query}': variable dependencies not read: {why}"

@@ -154,29 +154,55 @@ def test_unparseable_sql_is_indeterminate_not_omitted():
     assert refs["q"].indeterminate is not None
 
 
-def test_templated_expression_in_column_position_is_indeterminate():
-    """`WHERE {{ filter('country', country) }}` is the canonical variable
-    filter — the filtered column lives inside the jinja call, so the query's
-    column set cannot be known statically and must never read as complete."""
+def _filter_refs(where: str, select: str = "customer_id"):
     result = compile_board(
         yaml.dump(
             {
                 "source": "s",
-                "variables": {"country": {"input": "text", "default": "NZ"}},
-                "queries": {
-                    "q": "SELECT customer_id FROM orders "
-                    "WHERE {{ filter('country', country) }}"
+                "variables": {
+                    "country": {"input": "text", "default": "NZ"},
+                    "col": {"input": "text", "default": "country"},
                 },
+                "queries": {"q": f"SELECT {select} FROM orders WHERE {where}"},
                 "charts": {"c": {"query": "q", "type": "table"}},
                 "rows": ["c"],
             }
         ),
         project_sources=_SOURCES,
     )
-    refs = extract_base_column_refs(result)
-    assert refs["q"].columns == set()
-    assert refs["q"].indeterminate is not None
-    assert "templated" in refs["q"].indeterminate
+    return extract_base_column_refs(result)["q"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "{{ filter('country', country) }}",
+        "{{ filter_date_range('country', country) }}",
+    ],
+)
+def test_a_filter_helper_reads_the_column_it_names(call):
+    """`WHERE {{ filter('country', country) }}` is the canonical variable filter:
+    the call names its column as a literal, so it reads that column as `country =
+    {{ country }}` does, and the rest of the query is still checked."""
+    refs = _filter_refs(call, select="amont")
+    assert refs.indeterminate is None
+    assert refs.columns == {("orders", "amont"), ("orders", "country")}
+
+
+def test_a_filter_helper_whose_column_is_not_a_literal_is_indeterminate():
+    """A column the call computes cannot be read, so the query's column set must
+    never read as complete."""
+    refs = _filter_refs("{{ filter(col, country) }}")
+    assert refs.columns == set()
+    assert refs.indeterminate is not None
+    assert "templated" in refs.indeterminate
+
+
+def test_a_template_that_rebinds_filter_is_not_the_helper():
+    refs = _filter_refs(
+        "{% set filter = country %}{{ filter('country', country) }}",
+    )
+    assert refs.indeterminate is not None
 
 
 @pytest.mark.parametrize(

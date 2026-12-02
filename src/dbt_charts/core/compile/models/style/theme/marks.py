@@ -35,7 +35,7 @@ from dbt_charts.core.compile.models.primitives import (
     StrokeStyle,
     SymbolShape,
 )
-from dbt_charts.core.compile.models.schema_names import FormatAlias
+from dbt_charts.core.compile.models.schema_names import NumberTimeFormatAlias
 from dbt_charts.core.compile.template.labels_env import (
     validate_label_template,
     validate_label_where,
@@ -96,9 +96,11 @@ class TotalValueSlotStyle(TotalSlotStyle):
     # cascade" -- resolve_chart falls back to a donut-shape default (or VL's
     # own default for a non-donut total) rather than a theme-supplied literal,
     # same shape as BarTotalLabelStyle.format.
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="How the donut center value is written: a D3 spec, a preset name, or a format block.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="How the donut center value is written: a D3 spec, a preset name, or a format block.",
+        )
     )
 
 
@@ -323,7 +325,7 @@ class MarkLabelsStyle(BaseModel):
     # the correct per-chart value only exists post-cascade, not as an inherit-
     # graph input.
     format: Annotated[
-        FormatAlias | str | FormatConfig | None,
+        NumberTimeFormatAlias | str | FormatConfig | None,
         Format(),
         Absent("the measure axis format"),
     ] = Field(
@@ -372,7 +374,7 @@ class BarTotalLabelStyle(BaseModel):
     # None here means "fall back to the resolved measure-axis format" — filled
     # at resolve time from the already-baked ResolvedAxisStyle.format.
     format: Annotated[
-        FormatAlias | str | FormatConfig | None,
+        NumberTimeFormatAlias | str | FormatConfig | None,
         Format(),
         Absent("the measure axis format"),
     ] = Field(

@@ -1,0 +1,5 @@
+kind: Fixes
+body: Only a query the warehouse failed at run time, or one that timed out, is cached as a failure; any other failure, such as a DuckDB attach that could not be applied, runs again on the next render, so fixing its cause takes effect right away.
+time: 2026-12-01T00:04:29.397221515Z
+custom:
+    DbtChartsIssue: "180"

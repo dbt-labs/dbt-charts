@@ -253,3 +253,119 @@ def test_built_in_themes_describe_themselves_without_leaking_into_boards():
     result = compile("extends: stark\ntext: hi\n")
     assert result.board is not None
     assert not result.board.notes
+
+
+def test_inkwell_extends_base_and_is_hidden_from_every_theme_list() -> None:
+    """A hidden theme resolves under `extends:` but is offered nowhere."""
+    from typing import get_args
+
+    import yaml
+
+    from dbt_charts.core.compile import compile
+    from dbt_charts.core.compile.config import list_built_in_themes
+    from dbt_charts.core.compile.models.schema_names import ThemeName
+    from dbt_charts.core.utils import YAML_LOADER
+
+    inkwell = yaml.load((_THEMES_DIR / "inkwell.yaml").read_text(), Loader=YAML_LOADER)
+    assert inkwell["extends"] == "_base"
+    assert "inkwell" in list_built_in_themes()
+    assert "inkwell" not in user_facing_theme_names()
+    assert "inkwell" not in get_args(ThemeName)
+
+    assert compile("title: t\nextends: inkwell\ntext: hi\n").success
+    unknown = compile("title: t\nextends: no-such-theme\ntext: hi\n")
+    assert [e.code for e in unknown.errors] == ["ERR-UNKNOWN-THEME"]
+    assert "inkwell" not in unknown.errors[0].message
+
+
+# Slots that hold no flat ink: the palettes' own colors, the semantic tones, the
+# table and error-card chrome that no inkwell chart family draws, and the comment
+# highlights, which are tints of the ink.
+_INKWELL_UNBOUND = (
+    "style.comments",
+    "style.tones",
+    "style.chart_defaults.tones",
+    "style.chart_defaults.spark",
+    "style.vega_config",
+    "style.chart_defaults.palette",
+    "style.chart_defaults.dark_companion_palette",
+    "style.chart_defaults.table",
+    "style.chart_defaults.spark_bar",
+    "style.chart_defaults.callout_error",
+)
+
+
+def _inkwell_leaves() -> list[tuple[str, str]]:
+    """Every hex color the resolved inkwell style holds outside `_INKWELL_UNBOUND`."""
+    import re
+    from dataclasses import fields, is_dataclass
+
+    from pydantic import BaseModel
+
+    from dbt_charts.core.compile.config import get_theme_style
+    from dbt_charts.core.compile.resolve.style.board import resolve_style
+
+    hex_color = re.compile(r"#[0-9a-fA-F]{6,8}")
+    leaves: list[tuple[str, str]] = []
+    seen: set[int] = set()
+
+    def walk(node: object, path: str) -> None:
+        if path.startswith(_INKWELL_UNBOUND):
+            return
+        if isinstance(node, str):
+            if hex_color.fullmatch(node):
+                leaves.append((path, node.upper()))
+        elif id(node) in seen:
+            return
+        elif isinstance(node, BaseModel):
+            seen.add(id(node))
+            for name in type(node).model_fields:
+                walk(getattr(node, name), f"{path}.{name}")
+        elif is_dataclass(node) and not isinstance(node, type):
+            seen.add(id(node))
+            for field in fields(node):
+                walk(getattr(node, field.name), f"{path}.{field.name}")
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, f"{path}[{key}]")
+        elif isinstance(node, list | tuple):
+            for index, value in enumerate(node):
+                walk(value, f"{path}[{index}]")
+
+    walk(resolve_style(get_theme_style("inkwell")), "style")
+    return leaves
+
+
+def _inkwell_ink_and_canvas(leaves: list[tuple[str, str]]) -> tuple[str, str]:
+    paths = dict(leaves)
+    return paths["style.font.color"], paths["style.background"]
+
+
+def test_inkwell_paints_only_its_ink_and_its_canvas() -> None:
+    """Every text and chrome color the theme resolves is the ink (or the canvas)."""
+    leaves = _inkwell_leaves()
+    ink, canvas = _inkwell_ink_and_canvas(leaves)
+    assert ink != canvas
+    stray = [
+        f"{path} = {color}" for path, color in leaves if color not in {ink, canvas}
+    ]
+    assert not stray, "\n".join(stray)
+
+
+def test_inkwell_binds_the_one_ink_fill_and_line_palettes() -> None:
+    from dbt_charts.core.compile.config import get_theme_style
+
+    palettes = get_theme_style("inkwell").palettes
+    assert palettes is not None
+    assert palettes["fill_category"] == "pattern-one-ink"
+    assert palettes["line_category"] == "line-one-ink"
+
+
+def test_inkwell_draws_every_series_in_its_ink() -> None:
+    """A palette list names no role, so the series lists hold the ink itself."""
+    from dbt_charts.core.compile.config import get_theme_style
+
+    ink, _ = _inkwell_ink_and_canvas(_inkwell_leaves())
+    categorical = get_theme_style("inkwell").charts.color.categorical
+    assert [c.upper() for c in categorical.palette] == [ink]
+    assert [c.upper() for c in categorical.single_series_palette] == [ink]

@@ -1,0 +1,5 @@
+kind: Fixes
+body: Pages served by `dct serve` and HTML renders now carry the dbt Charts icon, so browsers no longer request `/favicon.ico` and log a 404.
+time: 2026-12-01T21:46:30.187341306Z
+custom:
+    DbtChartsIssue: "182"

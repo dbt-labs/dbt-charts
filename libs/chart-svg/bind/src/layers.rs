@@ -66,11 +66,14 @@ pub enum LayerColor {
     None,
     /// A numeric `color:`: a gradient with a scale of its own, which takes no slot on the shared one.
     Gradient(Gradient),
+    /// A numeric `color:` a facet scales over each panel's own rows, one gradient per panel in panel order: a layer on the bars' own
+    /// rows, which production draws in each panel as a chart of its own.
+    PanelGradients(Vec<Option<Gradient>>),
     /// A categorical `color:`: its distinct non-null values, sorted; `unscaled` where a row holds a null, which draws as a
     /// series the scale has no color for. `unbaked` where Vega-Lite types the field quantitative or temporal yet it draws no
     /// gradient (a boolean, or a sample of nulls): production bakes no ink for its values, so each must already be on the
     /// shared scale.
-    Values { values: Vec<String>, unscaled: bool, unbaked: bool },
+    Values { field: String, values: Vec<String>, unscaled: bool, unbaked: bool },
 }
 
 /// A numeric layer color's own scale and the series it splits the layer's rows into: one per distinct color text, in first-appearance
@@ -110,6 +113,8 @@ pub struct LayerInk {
     /// Rows with a null color draw as a series of their own, with no color.
     pub unscaled: bool,
     pub gradient: bool,
+    /// A gradient a facet scales over each panel's own rows: each panel's ink in panel order, the layer's own fields unset.
+    pub panels: Vec<LayerInk>,
 }
 
 /// What the base puts on the shared scale ahead of its layers: each legend entry it draws with its color.
@@ -124,12 +129,14 @@ pub struct LayerBase {
 /// Each layer's ink, in authored order (`_layer_ink.py::layer_inks`). An unauthored layer whose name is
 /// already on the scale wears that entry's color, since the legend draws one swatch per name; any other
 /// unauthored layer takes the first palette color the board (`board`: every color a board category scale
-/// binds), the base and the layers before it have not taken, rotating through the palette once it is spent.
+/// binds), the base and the layers before it have not taken, rotating through the palette once it is spent. A color split's value
+/// that its field's authored `category_colors` pins (`pins`) paints the pinned color, as the base's series of that field does.
 pub fn layer_inks(
     asks: &[InkAsk],
     base: &LayerBase,
     palette: &[String],
     board: &[String],
+    pins: &crate::category_colors::Pins,
     single_series_fill: &str,
     chart_id: &str,
 ) -> Result<Vec<LayerInk>, Diagnostic> {
@@ -147,16 +154,24 @@ pub fn layer_inks(
     let mut inks = Vec::with_capacity(asks.len());
     for ask in asks {
         if !ask.has_y {
-            inks.push(LayerInk { ink: Some(single_series_fill.to_string()), series: Vec::new(), unscaled: false, gradient: false });
+            inks.push(LayerInk { ink: Some(single_series_fill.to_string()), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() });
             continue;
         }
         match &ask.color {
             LayerColor::Gradient(gradient) => {
-                inks.push(LayerInk { ink: None, series: gradient.series.clone(), unscaled: gradient.unscaled, gradient: true });
+                inks.push(LayerInk { ink: None, series: gradient.series.clone(), unscaled: gradient.unscaled, gradient: true, panels: Vec::new() });
+            }
+            LayerColor::PanelGradients(gradients) => {
+                // A panel whose rows hold no number has no scale to paint by: its marks take no paint, as a null color does.
+                let panels = gradients.iter().map(|gradient| match gradient {
+                    Some(gradient) => LayerInk { ink: None, series: gradient.series.clone(), unscaled: gradient.unscaled, gradient: true, panels: Vec::new() },
+                    None => LayerInk { ink: None, series: Vec::new(), unscaled: true, gradient: true, panels: Vec::new() },
+                }).collect();
+                inks.push(LayerInk { ink: None, series: Vec::new(), unscaled: false, gradient: true, panels });
             }
             LayerColor::None => {
                 if let (None, Some(ink)) = (&ask.own, ask.name.as_deref().and_then(|name| claimed_ink(&claimed, name))) {
-                    inks.push(LayerInk { ink: Some(ink), series: Vec::new(), unscaled: false, gradient: false });
+                    inks.push(LayerInk { ink: Some(ink), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() });
                     continue;
                 }
                 let ink = match &ask.own {
@@ -170,18 +185,18 @@ pub fn layer_inks(
                         claimed.push((name.clone(), ink.clone()));
                     }
                 }
-                inks.push(LayerInk { ink: Some(ink), series: Vec::new(), unscaled: false, gradient: false });
+                inks.push(LayerInk { ink: Some(ink), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() });
             }
-            LayerColor::Values { values, unscaled, unbaked: true } => {
+            LayerColor::Values { values, unscaled, unbaked: true, .. } => {
                 // Production bakes nothing here (`vega_infers_quantitative`), so a value the shared scale lacks has no ink.
                 let mut series = Vec::with_capacity(values.len());
                 for value in values {
                     let ink = claimed_ink(&claimed, value).ok_or_else(|| Diagnostic::refused(format!("a layer's color value {value:?} has no baked ink")))?;
                     series.push((value.clone(), ink));
                 }
-                inks.push(LayerInk { ink: None, series, unscaled: *unscaled, gradient: false });
+                inks.push(LayerInk { ink: None, series, unscaled: *unscaled, gradient: false, panels: Vec::new() });
             }
-            LayerColor::Values { values, unscaled, unbaked: false } => {
+            LayerColor::Values { field, values, unscaled, unbaked: false } => {
                 if palette.is_empty() {
                     return Err(diag::err_layered_no_palette(chart_id));
                 }
@@ -190,7 +205,7 @@ pub fn layer_inks(
                     let ink = match claimed_ink(&claimed, value) {
                         Some(ink) => ink,
                         None => {
-                            let ink = free(&painted);
+                            let ink = pins.get(field).and_then(|pinned| pinned.get(value)).cloned().unwrap_or_else(|| free(&painted));
                             claimed.push((value.clone(), ink.clone()));
                             painted.push(ink.clone());
                             ink
@@ -198,7 +213,7 @@ pub fn layer_inks(
                     };
                     series.push((value.clone(), ink));
                 }
-                inks.push(LayerInk { ink: None, series, unscaled: *unscaled, gradient: false });
+                inks.push(LayerInk { ink: None, series, unscaled: *unscaled, gradient: false, panels: Vec::new() });
             }
         }
     }
@@ -342,27 +357,49 @@ pub fn numeric_color_extent(rows: &[serde_json::Map<String, Value>], field: &str
     Some(rows.iter().filter_map(|row| row_num(row, field)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v))))
 }
 
+/// The gradient a numeric `color:` `field` draws over `rows`: the scale over their extent and a series per distinct color text, in
+/// first-appearance order, each with the fill the scale gives its value. `None` where the field is no number (`numeric_color_extent`).
+fn gradient_over(rows: &[serde_json::Map<String, Value>], field: &str) -> Option<Gradient> {
+    let (lo, hi) = numeric_color_extent(rows, field)?;
+    let scale = crate::color_scale::ContinuousColor::blues(lo, hi);
+    let mut series: Vec<(String, String)> = Vec::new();
+    for row in rows {
+        let (Some(text), Some(value)) = (layer_color_of(row, field), row_num(row, field)) else { continue };
+        if !series.iter().any(|(seen, _)| *seen == text) {
+            series.push((text, scale.fill(value)));
+        }
+    }
+    let unscaled = rows.iter().any(|row| layer_color_of(row, field).is_none());
+    Some(Gradient { scale, series, unscaled })
+}
+
+/// [`color_ask`] for a layer on the bars' own rows under `multiples:`: a numeric `color:` scales over each of `panels` panels' own
+/// rows (`panel_of_row` names each row's panel), as production draws each panel as a chart of its own. A panel whose rows hold no
+/// number where the whole holds some is a field production types per panel: it has no scale, and its marks take no paint.
+pub fn color_ask_in_panels(dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize)) -> Result<LayerColor, Diagnostic> {
+    let whole = color_ask(dataset, field)?;
+    let (LayerColor::Gradient(_), Some(field)) = (&whole, field) else { return Ok(whole) };
+    let gradients = (0..panels)
+        .map(|panel| {
+            let rows: Vec<_> = dataset.rows.iter().zip(panel_of_row).filter(|(_, of)| **of == panel).map(|(row, _)| row.clone()).collect();
+            gradient_over(&rows, field)
+        })
+        .collect();
+    Ok(LayerColor::PanelGradients(gradients))
+}
+
 /// What a layer's `color:` `field` asks of the shared scale over the rows it reads (`_layer_ink.py`): a categorical one claims each
 /// value; a numeric one is a gradient with a scale of its own, painting each value by position on it.
 pub fn color_ask(dataset: &column_types::Dataset, field: Option<&str>) -> Result<LayerColor, Diagnostic> {
     let Some(field) = field else { return Ok(LayerColor::None) };
-    if let Some((lo, hi)) = numeric_color_extent(&dataset.rows, field) {
-        let scale = crate::color_scale::ContinuousColor::blues(lo, hi);
-        let mut series: Vec<(String, String)> = Vec::new();
-        for row in &dataset.rows {
-            let (Some(text), Some(value)) = (layer_color_of(row, field), row_num(row, field)) else { continue };
-            if !series.iter().any(|(seen, _)| *seen == text) {
-                series.push((text, scale.fill(value)));
-            }
-        }
-        let unscaled = dataset.rows.iter().any(|row| layer_color_of(row, field).is_none());
-        return Ok(LayerColor::Gradient(Gradient { scale, series, unscaled }));
+    if let Some(gradient) = gradient_over(&dataset.rows, field) {
+        return Ok(LayerColor::Gradient(gradient));
     }
     let values = layer_color_values(&dataset.rows, field);
     let vega = crate::temporal::infer_vega_type(&dataset.schema, &dataset.rows, field).map_err(Diagnostic::refused)?;
     let unbaked = matches!(vega, crate::temporal::VegaType::Quantitative | crate::temporal::VegaType::Temporal);
     let unscaled = dataset.rows.iter().any(|row| layer_color_of(row, field).is_none());
-    Ok(LayerColor::Values { values, unscaled, unbaked })
+    Ok(LayerColor::Values { field: field.to_string(), values, unscaled, unbaked })
 }
 
 /// The values a layer's own `color:` puts on a layered chart's legend domain in place of its label
@@ -387,12 +424,15 @@ pub fn own_values_in(rows: &[serde_json::Map<String, Value>], field: &str) -> Op
 /// its legend with its color, field and kind.
 pub fn gradient_legends<'a>(asks: impl IntoIterator<Item = (&'a LayerColor, &'a str, Layer<'a>)>) -> Result<Vec<crate::bound::LayerGradient>, Diagnostic> {
     asks.into_iter()
-        .filter_map(|(color, field, layer)| match color {
-            LayerColor::Gradient(gradient) => {
-                let bar = matches!(layer, Layer::Scatter(_) | Layer::Bar(_)).then(|| gradient.scale.clone());
-                Some(gradient.scale.symbol_ladder(None).map(|entries| crate::bound::LayerGradient { authored: false, format: None, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
-            }
-            _ => None,
+        .filter_map(|(color, field, layer)| {
+            // A facet's legend is its first panel's (`render_facet` lifts the first panel's legend).
+            let gradient = match color {
+                LayerColor::Gradient(gradient) => gradient,
+                LayerColor::PanelGradients(gradients) => gradients.first()?.as_ref()?,
+                _ => return None,
+            };
+            let bar = matches!(layer, Layer::Scatter(_) | Layer::Bar(_)).then(|| gradient.scale.clone());
+            Some(gradient.scale.symbol_ladder(None).map(|entries| crate::bound::LayerGradient { authored: false, format: None, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
         })
         .collect()
 }
@@ -583,6 +623,8 @@ pub enum LayerSeries {
     One(usize),
     /// One series per color value, and `unscaled`, the series of the rows whose color is null: it paints with no color.
     ByValue { values: Vec<(String, usize)>, unscaled: Option<usize>, gradient: bool },
+    /// A gradient a facet scales over each panel's own rows: the `ByValue` of each panel, in panel order.
+    PerPanel(Vec<LayerSeries>),
 }
 
 impl LayerSeries {
@@ -591,17 +633,27 @@ impl LayerSeries {
         match self {
             LayerSeries::One(series) => vec![*series],
             LayerSeries::ByValue { values, unscaled, .. } => values.iter().map(|(_, series)| *series).chain(*unscaled).collect(),
+            LayerSeries::PerPanel(panels) => panels.iter().flat_map(LayerSeries::series).collect(),
         }
     }
 
     /// Whether the layer is colored by a number, its series painted by a scale of its own.
     pub fn is_gradient(&self) -> bool {
-        matches!(self, LayerSeries::ByValue { gradient: true, .. })
+        matches!(self, LayerSeries::ByValue { gradient: true, .. } | LayerSeries::PerPanel(_))
+    }
+
+    /// The series `panel`'s datums name: the panel's own gradient, or the layer's one claim.
+    pub fn in_panel(&self, panel: usize) -> &LayerSeries {
+        match self {
+            LayerSeries::PerPanel(panels) => &panels[panel],
+            other => other,
+        }
     }
 
     /// The series of a datum whose color value is `value`.
     pub fn of(&self, value: Option<&str>) -> Result<usize, Diagnostic> {
         match (self, value) {
+            (LayerSeries::PerPanel(_), _) => unreachable!("a per-panel gradient layer reads its series through `in_panel`"),
             (LayerSeries::One(series), _) => Ok(*series),
             (LayerSeries::ByValue { values, .. }, Some(value)) => values
                 .iter()
@@ -682,11 +734,16 @@ pub fn claim(
             }
             // A gradient's series paint by their own scale: they claim no slot on the shared one and list no entry.
             _ if layer.ink.gradient => {
-                let mut by_value = Vec::with_capacity(values.len());
-                for (value, ink) in &layer.ink.series {
-                    by_value.push((value.clone(), series_of(&mut series, SeriesKey::Value(crate::bound::Key::Text(value.clone())), value, ink, true)?));
+                let panels = if layer.ink.panels.is_empty() { std::slice::from_ref(&layer.ink) } else { &layer.ink.panels };
+                let mut gradients = Vec::with_capacity(panels.len());
+                for panel in panels {
+                    let mut by_value = Vec::with_capacity(panel.series.len());
+                    for (value, ink) in &panel.series {
+                        by_value.push((value.clone(), series_of(&mut series, SeriesKey::Value(crate::bound::Key::Text(value.clone())), value, ink, true)?));
+                    }
+                    gradients.push(LayerSeries::ByValue { values: by_value, unscaled: panel.unscaled.then(|| unscaled_series(&mut series)), gradient: true });
                 }
-                LayerSeries::ByValue { values: by_value, unscaled: layer.ink.unscaled.then(|| unscaled_series(&mut series)), gradient: true }
+                if layer.ink.panels.is_empty() { gradients.remove(0) } else { LayerSeries::PerPanel(gradients) }
             }
             _ => {
                 scale
@@ -880,7 +937,7 @@ mod tests {
     fn each_layer_takes_the_ink_the_shared_scale_leaves_it() {
         let palette = strings(&["#a", "#b", "#c", "#d"]);
         let base = |series: &[(&str, &str)]| LayerBase { shared: true, series: series.iter().map(|(n, c)| (n.to_string(), c.to_string())).collect() };
-        let one = |ink: &str| LayerInk { ink: Some(ink.to_string()), series: Vec::new(), unscaled: false, gradient: false };
+        let one = |ink: &str| LayerInk { ink: Some(ink.to_string()), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() };
         type Case = (&'static str, LayerBase, Vec<String>, Vec<InkAsk>, Vec<LayerInk>);
         let cases: Vec<Case> = vec![
             ("the first color nobody painted", base(&[("y", "#a")]), vec![], vec![ask("z", None, LayerColor::None)], vec![one("#b")]),
@@ -892,17 +949,17 @@ mod tests {
                 "a color split claims each value it lacks",
                 base(&[("east", "#a")]),
                 vec![],
-                vec![ask("z", None, LayerColor::Values { values: strings(&["east", "west"]), unscaled: false, unbaked: false })],
-                vec![LayerInk { ink: None, series: vec![("east".into(), "#a".into()), ("west".into(), "#b".into())], unscaled: false, gradient: false }],
+                vec![ask("z", None, LayerColor::Values { field: "g".into(), values: strings(&["east", "west"]), unscaled: false, unbaked: false })],
+                vec![LayerInk { ink: None, series: vec![("east".into(), "#a".into()), ("west".into(), "#b".into())], unscaled: false, gradient: false, panels: Vec::new() }],
             ),
-            ("a gradient takes no slot", base(&[("y", "#a")]), vec![], vec![ask("g", None, LayerColor::Gradient(Gradient { scale: crate::color_scale::ContinuousColor::blues(1.0, 2.0), series: vec![("1".into(), "#lo".into()), ("2".into(), "#hi".into())], unscaled: false })), ask("z", None, LayerColor::None)], vec![LayerInk { ink: None, series: vec![("1".into(), "#lo".into()), ("2".into(), "#hi".into())], unscaled: false, gradient: true }, one("#b")]),
+            ("a gradient takes no slot", base(&[("y", "#a")]), vec![], vec![ask("g", None, LayerColor::Gradient(Gradient { scale: crate::color_scale::ContinuousColor::blues(1.0, 2.0), series: vec![("1".into(), "#lo".into()), ("2".into(), "#hi".into())], unscaled: false })), ask("z", None, LayerColor::None)], vec![LayerInk { ink: None, series: vec![("1".into(), "#lo".into()), ("2".into(), "#hi".into())], unscaled: false, gradient: true, panels: Vec::new() }, one("#b")]),
             ("an unshared base leaves its fill", LayerBase { shared: false, series: Vec::new() }, vec![], vec![ask("z", None, LayerColor::None)], vec![one("#fill")]),
         ];
         for (name, base, board, asks, expected) in cases {
-            assert_eq!(layer_inks(&asks, &base, &palette, &board, "#fill", "c").unwrap(), expected, "{name}");
+            assert_eq!(layer_inks(&asks, &base, &palette, &board, &Default::default(), "#fill", "c").unwrap(), expected, "{name}");
         }
-        let split = [ask("z", None, LayerColor::Values { values: strings(&["a"]), unscaled: false, unbaked: false })];
-        let error = layer_inks(&split, &base(&[]), &[], &[], "#fill", "c").unwrap_err();
+        let split = [ask("z", None, LayerColor::Values { field: "g".into(), values: strings(&["a"]), unscaled: false, unbaked: false })];
+        let error = layer_inks(&split, &base(&[]), &[], &[], &Default::default(), "#fill", "c").unwrap_err();
         assert_eq!(error.code, diagnostic::codes::ERR_LAYERED_NO_PALETTE.id);
     }
 
@@ -919,7 +976,7 @@ mod tests {
     /// refuses a repeat over a color-split base, whose legend rows it would merge.
     #[test]
     fn layers_claim_series_and_legend_entries_on_the_shared_scale() {
-        let ink = |hex: &str| LayerInk { ink: Some(hex.to_string()), series: Vec::new(), unscaled: false, gradient: false };
+        let ink = |hex: &str| LayerInk { ink: Some(hex.to_string()), series: Vec::new(), unscaled: false, gradient: false, panels: Vec::new() };
         let base_entry = || vec![crate::bound::LegendEntry { series: 0, label: "y".to_string() }];
         let claimed = claim(vec![series("y", "#111111")], base_entry(), false, false, &[claimant("z", ink("#222222"), true), claimant("w", ink("#333333"), false)], "#ffffff", None).unwrap();
         assert_eq!(claimed.layers, [LayerSeries::One(1), LayerSeries::One(2)]);
@@ -927,11 +984,11 @@ mod tests {
         let repeat = claim(vec![series("y", "#111111")], base_entry(), false, false, &[claimant("y", ink("#111111"), true), claimant("y", ink("#444444"), true)], "#ffffff", None).unwrap();
         assert_eq!(repeat.layers, [LayerSeries::One(0), LayerSeries::One(1)]);
         assert_eq!(repeat.entries.len(), 1);
-        let split = LayerInk { ink: None, series: vec![("y".into(), "#111111".into()), ("v".into(), "#555555".into())], unscaled: false, gradient: false };
+        let split = LayerInk { ink: None, series: vec![("y".into(), "#111111".into()), ("v".into(), "#555555".into())], unscaled: false, gradient: false, panels: Vec::new() };
         let by_value = claim(vec![series("y", "#111111")], base_entry(), true, false, &[claimant("z", split, true)], "#ffffff", None).unwrap();
         assert_eq!(by_value.layers, [LayerSeries::ByValue { values: vec![("y".into(), 0), ("v".into(), 1)], unscaled: None, gradient: false }]);
         // A null color is a series of its own with a clear paint, listed in no legend.
-        let nulled = LayerInk { ink: None, series: vec![("v".into(), "#555555".into())], unscaled: true, gradient: false };
+        let nulled = LayerInk { ink: None, series: vec![("v".into(), "#555555".into())], unscaled: true, gradient: false, panels: Vec::new() };
         let unscaled = claim(vec![series("y", "#111111")], base_entry(), false, false, &[claimant("z", nulled, true)], "#ffffff", None).unwrap();
         assert_eq!(unscaled.layers, [LayerSeries::ByValue { values: vec![("v".into(), 1)], unscaled: Some(2), gradient: false }]);
         assert_eq!(unscaled.series[2].paint, crate::bound::Paint::Solid(UNSCALED_RGBA));

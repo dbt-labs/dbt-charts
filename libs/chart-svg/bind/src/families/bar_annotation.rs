@@ -2,7 +2,7 @@
 //! `resolve/chart/_annotations.py` for a bar, vertical or horizontal): the category x is a slot per band, the
 //! `y` the measure on either axis. The shapes the engine's layout does not follow yet refuse by name here.
 
-use board_model::chart::BarChart;
+use board_model::chart::{BarChart, Columns};
 use board_model::style::bar::StackMode;
 use color::Rgba;
 use diagnostic::diag::{err_annotation_unsupported, err_internal};
@@ -67,11 +67,13 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     if plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Quantitative && chart.annotations.iter().any(places_a_number_on_x) {
         return Err(err_annotation_unsupported(plotted.placed.public_id, "numeric-x category-axis bar"));
     }
-    // A date x stands on a band whose cells are the rows' own text; an anchor on that x (a rule, a band, a note, a computed one) lands
-    // where production's axis places it, and a trend fits over it: the bake follows neither.
-    if plotted.time_x.is_none() && plotted.x_type == ChannelType::Temporal && chart.annotations.iter().any(|annotation| matches!(annotation, board_model::chart::annotation::Annotation::Trend(_)) || annotation::reads(annotation).anchors_x || annotation::reads(annotation).computes_on_x) {
+    // A date x stands on a band whose cells are the rows' own text: its anchors are dates, which the band's axis places between
+    // the bands' dates. A trend fits over it and a computed x reads its cells: the bake follows neither.
+    let dated_band = plotted.time_x.is_none() && plotted.x_type == ChannelType::Temporal;
+    if dated_band && chart.annotations.iter().any(|annotation| matches!(annotation, board_model::chart::annotation::Annotation::Trend(_)) || annotation::reads(annotation).computes_on_x) {
         return Err(unsupported(refuse!("a bar with a trend or an `x` anchor on a date x is not supported")));
     }
+    let band_dates = crate::time_axis::TimeAxis::over(plotted.categories.listed());
     // A category is the cell's `str()` (`_annotations.py`: `str(cell)`), so a null reads `None` and a boolean `True`, where a
     // band is keyed by its Vega text (`row_str`): the slot is the band the row stands in.
     let point = |row: usize, y: f64| {
@@ -84,15 +86,42 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
             return Ok(Point { x: instant.at, cell: annotation::time_cell(&plotted.xs[row], instant)?, y });
         }
         let slot = plotted.categories.keys().iter().position(|band| band == &plotted.xs[row]).ok_or_else(|| err_internal("a row's category is a band"))?;
+        if dated_band {
+            let Key::Text(text) = &plotted.xs[row] else { return Err(err_internal("every row of a time x has an instant")) };
+            let instant = band_dates.get(text).ok_or_else(|| err_internal("every row of a time x has an instant"))?;
+            return Ok(Point { x: slot as f64, cell: annotation::time_cell(&plotted.xs[row], instant)?, y });
+        }
         Ok(Point { x: slot as f64, cell: py_str(plotted.dataset.rows[row].get(plotted.x_field).unwrap_or(&Value::Null)), y })
     };
     let rows = |rows: &mut dyn Iterator<Item = usize>| rows.filter_map(|row| plotted.y_values[row].map(|y| point(row, y))).collect::<Result<Vec<_>, Diagnostic>>();
-    let points = rows(&mut (0..plotted.dataset.rows.len()))?;
+    // A list `y:` folds its measures into one series each; its annotations are one ink's, its base scope reads the first measure's rows
+    // alone, and each measure its own when a `y_column` names it.
+    let wide_measures: Vec<&str> = match &chart.cartesian.y {
+        Some(Columns::Many(measures)) => measures.iter().map(|measure| measure.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    let first_measure = wide_measures.first().copied();
+    let points = match first_measure {
+        Some(first) => rows(&mut (0..plotted.dataset.rows.len()).filter(in_measure(plotted.dataset, first)))?,
+        None => rows(&mut (0..plotted.dataset.rows.len()))?,
+    };
     let categories: Vec<String> = points.iter().map(|point| point.cell.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let coloring = plotted.color.map(|(field, _, palette, scales)| annotation::Coloring { rows: plotted.dataset, field, palette, scales });
-    let ink = annotation::SeriesInk::of(plotted.placed, coloring)?;
+    let coloring = plotted.color.filter(|_| wide_measures.is_empty()).map(|(field, _, palette, scales)| annotation::Coloring { rows: plotted.dataset, field, palette, scales });
+    let ink = if wide_measures.is_empty() { annotation::SeriesInk::of(plotted.placed, coloring)? } else { annotation::SeriesInk::wide(plotted.placed)? };
     // A computed anchor reads its own panel's rows (`_scopes`); a panel's key is its facet values as production's `_panel_key` writes them.
-    let panel_points = plotted.panels.iter().map(|panel| rows(&mut panel.iter().copied())).collect::<Result<Vec<_>, Diagnostic>>()?;
+    let panel_points = plotted
+        .panels
+        .iter()
+        .map(|panel| match first_measure {
+            Some(first) => rows(&mut panel.iter().copied().filter(in_measure(plotted.dataset, first))),
+            None => rows(&mut panel.iter().copied()),
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let measure_points = plotted
+        .panels
+        .iter()
+        .map(|panel| wide_measures.iter().map(|measure| rows(&mut panel.iter().copied().filter(in_measure(plotted.dataset, measure)))).collect::<Result<Vec<_>, Diagnostic>>())
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
     let stacked = plotted.color.is_some() && chart.style.stack != StackMode::None;
     let series = plotted
         .panels
@@ -120,23 +149,28 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let layers = crate::layers::drawn_layers(&chart.layers);
-    let columns: Vec<annotation::PlottedColumn> = std::iter::once(annotation::PlottedColumn { name: plotted.y_field, place: "y".to_string(), reads: None })
-        .chain(layers.iter().copied().enumerate().filter_map(|(at, layer)| Some(annotation::PlottedColumn { name: layer.base().y.as_deref()?, place: format!("layers[{at}].y"), reads: None })))
+    let columns_by_panel: Vec<Vec<annotation::PlottedColumn>> = measure_points
+        .iter()
+        .map(|per_measure| match ink.one() {
+            Some(one) if !wide_measures.is_empty() => annotation::wide_columns(annotation::plotted_columns(chart.cartesian.y.as_ref(), plotted.y_field, &layers), per_measure, one),
+            _ => annotation::plotted_columns(chart.cartesian.y.as_ref(), plotted.y_field, &layers),
+        })
         .collect();
     let refuse = |annotation: &board_model::chart::annotation::Annotation| super::line::refuse_layered_annotations("a bar", &layers, annotation, true);
     let panels: Vec<annotation::Plotted> = panel_points
         .iter()
         .zip(series)
         .zip(&keys)
-        .map(|((points, series), key)| annotation::Plotted {
+        .zip(&columns_by_panel)
+        .map(|(((points, series), key), columns)| annotation::Plotted {
             panel: key.as_deref(),
             chart_id: plotted.placed.public_id,
-            columns: &columns,
+            columns,
             refuse: Some(&refuse),
             area: false,
             horizontal: plotted.horizontal,
             points,
-            x: match (plotted.time_x, plotted.number_x) { (Some(_), _) => XKind::Time, (_, Some(_)) => XKind::Number, _ => XKind::Category(&categories) },
+            x: match (plotted.time_x, plotted.number_x) { (Some(_), _) => XKind::Time, _ if dated_band => XKind::Time, (_, Some(_)) => XKind::Number, _ => XKind::Category(&categories) },
             y_categories: None,
             family: plotted.placed.style.charts.bar.annotated.annotations.as_ref(),
             scope: plotted.placed.scope,
@@ -164,6 +198,11 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
         return Err(err_annotation_unsupported(plotted.placed.public_id, "time-axis bar"));
     }
     Ok(baked)
+}
+
+/// The rows of one measure of a list `y:`'s fold.
+fn in_measure<'a>(dataset: &'a Dataset, measure: &'a str) -> impl Fn(&usize) -> bool + 'a {
+    move |row| dataset.rows[*row].get(crate::wide::WIDE_KEY_FIELD).and_then(Value::as_str) == Some(measure)
 }
 
 /// Whether an annotation places a number on x (`Annotation::x_numbers`): a number anchor, a range bound, or a trend, whose samples are the x column.

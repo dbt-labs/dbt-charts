@@ -148,8 +148,9 @@ pub(crate) fn strip_canvas_height(chart: &bound::Chart, chart_id: &str, width: f
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
     };
-    // A plot with no strip has its estimate for a height, unless its rail concat's sizing render outgrows it.
-    if plot.support().is_none() && (plot.naming().rail.is_none() || plot.panels() != &bound::Panels::Single || plot.layers().len() != 1) {
+    // A plot with no strip has its estimate for a height, unless its rail concat's sizing render outgrows it, or its names set above the
+    // bars give each category a row the card grows to hold.
+    if plot.names_above().is_none() && plot.support().is_none() && (plot.naming().rail.is_none() || plot.panels() != &bound::Panels::Single || plot.layers().len() != 1) {
         return Ok(None);
     }
     let locale = active_number_locale();

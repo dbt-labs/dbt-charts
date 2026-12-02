@@ -360,11 +360,14 @@ class CloudConfig(ConfigMappingBase):
 
     Tighten-only: ``false`` turns the capability off for the project; ``None``
     (absent) and ``True`` both defer to Cloud's own settings, so the file can
-    never switch a capability on.
+    never switch a capability on. ``read_only`` is the one switch read the other
+    way: ``true`` keeps Cloud from writing to the project's repository, and
+    ``dct`` ignores it locally.
     """
 
     allow_public: bool | None = None  # None = not stated
     honor_agent_instructions: bool | None = None  # None = not stated
+    read_only: bool | None = None  # None = not stated
 
 
 class WarningsConfig(ConfigMappingBase):

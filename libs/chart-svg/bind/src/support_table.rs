@@ -899,7 +899,7 @@ pub fn bake(
     Ok(SupportTableConfig::new(entries))
 }
 
-fn authored_format(spec: &board_model::primitives::FormatSpec) -> Result<AuthoredFormat, Diagnostic> {
+fn authored_format(spec: &board_model::primitives::NumberTimeFormatSpec) -> Result<AuthoredFormat, Diagnostic> {
     authored_over(&[Tri::Value(spec)]).ok_or_else(|| diag::err_internal("a set `format:` reads as a format"))
 }
 
@@ -1048,6 +1048,8 @@ pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, V
             domain.axis.sort_by_instant(&mut texts);
             texts
         }
+        // A histogram carries no `support_table:`, so its empty x axis never reaches a strip.
+        ScaleKind::NoNumbers => unreachable!("a histogram's x axis over no numbers carries no support table"),
         ScaleKind::Linear(_) | ScaleKind::Padded(_) if !numeric_x => return Err(unsupported(refuse!("a support table on an x that is not a category or time axis is not supported"))),
         // A numeric x has one column per distinct value, in numeric order.
         ScaleKind::Linear(_) | ScaleKind::Padded(_) => {
@@ -1078,7 +1080,7 @@ pub fn is_ordered(x: &Scale) -> bool {
     match &x.kind {
         ScaleKind::Time(_) => true,
         ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } => domain.grain().is_some(),
-        ScaleKind::Plateau { .. } | ScaleKind::Linear(_) | ScaleKind::Padded(_) => false,
+        ScaleKind::Plateau { .. } | ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::NoNumbers => false,
     }
 }
 

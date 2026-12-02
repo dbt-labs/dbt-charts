@@ -7,7 +7,7 @@
 
 use super::{ColorColumn, NonBlankColumn};
 use crate::facet::{Color, DisplayText};
-use crate::primitives::FormatSpec;
+use crate::primitives::NumberTimeFormatSpec;
 use crate::rule::Auto;
 use crate::style::area::AreaLayerStyle;
 use crate::style::axis::YAxisPosition;
@@ -79,7 +79,7 @@ pub struct LayerAxisYGrid {
 pub struct LayerAxisYLabels {
     /// d3 format string for this layer's y-axis tick labels.
     #[model(absent = "the layer's measure format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
 }
 
 /// Per-layer y-axis settings on a layered chart.

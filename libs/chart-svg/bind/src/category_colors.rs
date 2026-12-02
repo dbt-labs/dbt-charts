@@ -482,11 +482,13 @@ fn scalar_text(cell: &Value) -> Option<String> {
 /// field whose scale dropped a pin because this render never draws its value, when the absence is
 /// definite: a chart drawing the field reads no board variable, so no filter can have hidden the
 /// value, or a dropped pin is a near miss of a drawn value, a likely typo. A pin absent only from
-/// variable-filtered rows is a pin for another selection, which is what pins are for.
+/// variable-filtered rows is a pin for another selection, which is what pins are for: without a definite
+/// absence the warning names the near-miss pins alone. It carries the `chart_id` of the first chart drawing
+/// the field, which that chart's `warnings_ignore` matches.
 pub fn unseen_pin_warnings(board: &Board, styles: &ChartStyles, scales: &[CategoryColorScale]) -> Result<Vec<Diagnostic>, Diagnostic> {
     let charts = crate::placed_charts(board)?;
     let mut warnings: Vec<Diagnostic> = Vec::new();
-    for (_, _, chart) in &charts {
+    for (id, _, chart) in &charts {
         let Some(scale) = crate::color_field(chart).and_then(|field| category_scale_for(scales, field)) else {
             continue;
         };
@@ -499,18 +501,18 @@ pub fn unseen_pin_warnings(board: &Board, styles: &ChartStyles, scales: &[Catego
             let draws_field = crate::color_field(drawing) == Some(scale.field.as_str());
             definite |= draws_field && crate::query_id(drawing)?.is_some_and(|query| !styles.variable_queries.contains(query));
         }
-        let near_miss = scale.unseen_pins.keys().any(|pin| model_core::nearest(pin, &drawn).is_some());
-        if !definite && !near_miss {
-            continue;
-        }
+        // Without a definite absence only a near miss is a finding: any other pin may be for another selection.
         let values: Vec<String> = scale
             .unseen_pins
             .keys()
-            .map(|pin| match model_core::nearest(pin, &drawn) {
-                Some(close) => format!("`{pin}` (did you mean `{close}`?)"),
-                None => format!("`{pin}`"),
+            .filter_map(|pin| match model_core::nearest(pin, &drawn) {
+                Some(close) => Some(format!("`{pin}` (did you mean `{close}`?)")),
+                None => definite.then(|| format!("`{pin}`")),
             })
             .collect();
+        if values.is_empty() {
+            continue;
+        }
         warnings.push(
             diag::warn_category_color_pin_unseen(
                 scale.field.as_str(),
@@ -522,7 +524,9 @@ pub fn unseen_pin_warnings(board: &Board, styles: &ChartStyles, scales: &[Catego
                     .map(String::from)
                     .to_vec(),
             ))
-            .with_field(scale.field.as_str()),
+            .with_field(scale.field.as_str())
+            // The chart a per-chart `warnings_ignore` is matched against: the first chart that draws the field.
+            .with_sink_param("chart_id", json!(styles.public_id(id)?)),
         );
     }
     Ok(warnings)

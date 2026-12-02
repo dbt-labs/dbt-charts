@@ -85,20 +85,20 @@ ALLOWED: dict[tuple[str, int], str] = {
     # and app.state.project are FilesystemProject throughout server.py — no
     # runtime isinstance narrow needed, only the FilesystemProject import
     # (under TYPE_CHECKING) and explicit local annotations below.
-    ("core/serve/server.py", 242): (
+    ("core/serve/server.py", 243): (
         "_all_board_roots_mtime(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1189): (
+    ("core/serve/server.py", 1191): (
         "create_server: core_project inferred FilesystemProject from the parameter"
     ),
-    ("core/serve/server.py", 1231): (
+    ("core/serve/server.py", 1233): (
         "create_server: core_project inferred FilesystemProject from the parameter; "
         "the live-reload watch is opened over the project root"
     ),
-    ("core/serve/server.py", 1265): (
+    ("core/serve/server.py", 1267): (
         "_reload_on_change: project explicitly typed FilesystemProject"
     ),
-    ("core/serve/server.py", 1393): (
+    ("core/serve/server.py", 1395): (
         "profile_table: inspect_project explicitly typed FilesystemProject"
     ),
     (
@@ -139,7 +139,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/serve.py", 90): (
         "prepare_serve(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/serve/server.py", 1327): (
+    ("core/serve/server.py", 1329): (
         "health: create_server's FilesystemProject parameter, closed over"
     ),
     ("agent_api/serve.py", 496): (

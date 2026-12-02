@@ -125,6 +125,8 @@ pub struct Metrics {
     /// The area of the biggest point a datum can draw: the base's, or a `style.conditional` rule's size, matched or not
     /// (`point_size_ceiling`). The fit reserves its reach, and it draws points where the density draws none.
     pub ceiling: Option<f64>,
+    /// The width the density was read at: the layers' reach is baked at it, whatever width a fit pass lays the plot out at.
+    pub basis: f64,
 }
 
 impl Metrics {
@@ -135,9 +137,6 @@ impl Metrics {
     /// point's whatever the density, and 0 draws none (`bake_point_companions` leaves a set size alone); the edge pad
     /// clears it where it is positive (`bake_edge_size`).
     pub fn of(width: f64, distinct_x: usize, authored: Option<f64>, authored_point: Option<f64>) -> Result<Self, Diagnostic> {
-        if width <= 0.0 && distinct_x > 0 {
-            return Err(Diagnostic::refused(refuse!("a line whose card leaves its plot no width is not supported")));
-        }
         let px_per_point = width / distinct_x as f64;
         if !(px_per_point > 0.0 && px_per_point.is_finite()) {
             return Err(diag::err_internal(format!("a line over {distinct_x} x values in a {width} px chart has no density")));
@@ -149,7 +148,7 @@ impl Metrics {
             Some(point) => ((point > 0.0).then_some(point), if point > 0.0 { point } else { size }),
             None => ((px_per_point >= POINT_MIN_PX_PER_POINT && stroke > 0.0).then_some(size), size),
         };
-        Ok(Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point })
+        Ok(Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: width })
     }
 
     /// The marks of a line where nothing measures density (`resolve_px_per_point` is 0): the stroke is the authored one or the
@@ -161,7 +160,7 @@ impl Metrics {
             Some(point) => ((point > 0.0).then_some(point), if point > 0.0 { point } else { size }),
             None => (None, size),
         };
-        Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point }
+        Self { stroke, reach: stroke, point, pad: x_edge_pad(edge), ceiling: point, basis: 0.0 }
     }
 
     /// The metrics of the one line or area layer of `plot` in a chart `width` px wide, by its densest
@@ -183,13 +182,13 @@ impl Metrics {
         // A layered line's marks are sized by the base's own density: its layers share the base's x.
         let layer = plot.layers().first().ok_or_else(|| diag::err_internal("line metrics of a plot with no layer"))?;
         let width = match plot.panels() {
-            bound::Panels::Single => width,
+            bound::Panels::Single => plot.sized_width(width),
             bound::Panels::Grid(grid) => facet_panel_width(width, grid.cols().map_or(1, <[bind::bound::Key]>::len), grid.mirror(), 0.0),
         };
         let drawn = plot.layers().get(index).ok_or_else(|| diag::err_internal("line metrics of a layer the plot lacks"))?;
         let (style, area) = edge_of(&drawn.mark)?;
         let densest = layer.panels.iter().map(|datums| densest_series(plot, datums)).max().unwrap_or(0);
-        // A facet whose budget leaves no panel width has no density to measure; a lone line with no plot width is refused by `of`.
+        // A facet whose budget leaves no panel width has no density to measure; a lone line is sized at the view width (`Plane::sized_width`).
         let metrics = if plot.panels() != &bound::Panels::Single && width <= 0.0 && densest > 0 { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
         // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`).
         let metrics = match &style.labels {
@@ -284,7 +283,8 @@ pub fn edge_width(style: &LineStyle) -> f64 {
 /// scale's fit seats it on the range's ends, or, padded, at its first and last category.
 fn x_ends(scale: &bound::Scale, metrics: Metrics, width: f64) -> Result<(f64, f64), Diagnostic> {
     match &scale.kind {
-        ScaleKind::Point { as_band: false, .. } | ScaleKind::Plateau { .. } => Ok((0.0, width)),
+        ScaleKind::Point { as_band: false, inset, .. } => Ok((*inset, width - inset)),
+        ScaleKind::Plateau { .. } => Ok((0.0, width)),
         ScaleKind::Point { domain, .. } => Ok((x_at(scale, &Pos::Band(0), 0.0, 0.0, width)?, x_at(scale, &Pos::Band(domain.keys().len().saturating_sub(1)), 0.0, 0.0, width)?)),
         _ => Ok((metrics.pad, width - metrics.pad)),
     }
@@ -426,7 +426,7 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
 /// plateau's end datums stand on the edges.
 pub fn edge_overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size) -> Result<(f64, f64), Diagnostic> {
     let (layer, _) = panel_of(plot, panel)?;
-    overhang(plot, panel, metrics, size, mark_reach(&layer.mark, metrics)?.max(shared_layer_reach(plot, size.width)?))
+    overhang(plot, panel, metrics, size, mark_reach(&layer.mark, metrics)?.max(shared_layer_reach(plot, metrics.basis)?))
 }
 
 /// How far the line layers on the shared y scale reach from their datums, where every one of a layer's values stands inside
@@ -473,7 +473,12 @@ fn overhang(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, ink
     }
     // Panels share one x scale: production's fit seats the ink at the shared domain's first and last instants (the
     // range's ends, or its middle for one instant), read over every panel's datums, not at the panel's own.
-    let shared: Vec<&bound::Datum> = if matches!(plot.panels(), bound::Panels::Grid(_)) { layer.panels.iter().flatten().collect() } else { datums.iter().collect() };
+    // A line layer on an x of its own that stands past the base's ends (a number x is placed on the base's scale, past its ends) widens the ink.
+    let shared: Vec<&bound::Datum> = if matches!(plot.panels(), bound::Panels::Grid(_)) {
+        layer.panels.iter().flatten().collect()
+    } else {
+        datums.iter().chain(plot.layers().iter().skip(1).filter(|over| matches!(over.mark, Mark::Lines(_))).flat_map(|over| over.panels.iter().flatten()).filter(|datum| datum.defined)).collect()
+    };
     let mut ends: Option<(f64, f64)> = None;
     for datum in shared {
         let at = x_at(plot.x(), &datum.x, metrics.pad, metrics.pad, size.width)?;
@@ -718,6 +723,10 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     // A rule restyles the segment between two matching points: the line or the fill of `position`'s series as paths of one style each,
     // or `None` where no segment is restyled and the series draws whole.
     let line_spans = |position: usize| {
+        // A held view's hidden series has no row left, so production draws it no group at all.
+        if plot.view().is_some() && traced_runs[position].is_empty() {
+            return Ok::<_, Diagnostic>(Vec::new());
+        }
         let lone = |run: &[(f64, f64)]| scene_path(&line_path(std::slice::from_ref(&run.to_vec()), style.curve));
         let cut = |run: &[(f64, f64)]| {
             let cut = line_segments(run, style.curve)?;
@@ -1061,7 +1070,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 None => Vec::new(),
             };
             let face = (font.font.family.as_ref().to_string(), font.font.size, bind::table::css_weight(&font.font.weight), if font.font.style == board_model::style::font::FontSlant::Normal { "normal" } else { "italic" });
-            Some(crate::plot::in_plot_names::Names::of(series, face, annotations, (size.width, size.height), canvas, !matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter | d3rs::shape::Curve::Basis), plot.keyed(), (plot.direct_placement() == bound::DirectPlacement::Overlay).then_some(chart_id), book)?)
+            Some(crate::plot::in_plot_names::Names::of(series, face, annotations, (size.width, size.height), canvas, !matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter | d3rs::shape::Curve::Basis), plot.keyed(), (plot.direct_placement() == bound::DirectPlacement::Overlay).then_some(chart_id), book)?.pressed(plot.legends().first().and_then(|legend| legend.toggle.as_ref()).map(crate::legend_view::LegendView::of_toggle)))
         }
         None => None,
     };
@@ -1180,7 +1189,7 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
     // A cut datum draws no label.
     let pair = cut_pair(y, edge_of(&layer.mark)?.1.is_some_and(|area| area.stacked));
     let labels = &bound::LineLabels { sites: labels.sites.iter().filter(|site| !is_past(pair, &datums[site.datum])).cloned().collect(), ..labels.clone() };
-    let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, (book, chart_id))?;
+    let late = crate::plot::line_labels::plan(labels, panel, datums, at, marks, size, fills, Some(linear(&plot.y()[scale], "y")?), (book, chart_id))?;
     let band_of = |datum: &Datum| match (&plot.x().kind, &datum.x) {
         (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Some((*slot == 0, *slot + 1 == domain.keys().len())),
         _ => None,
@@ -1268,7 +1277,12 @@ pub fn layer_label_captions(plot: &bound::Plane, (layer, panel): (usize, usize),
                 Mark::Lines(LineStyle { band_step: Some(_), .. }) => Some(band_of(plot, panel, size.width)?.0),
                 _ => None,
             };
-            crate::plot::layer_labels::captions(labels, (panel, datums), |site| Ok((at(&datums[site.datum])?, caption_color(plot, datums[site.datum].series)?)), plateau.as_ref(), plot.orient() == bound::Orient::Horizontal, book)
+            let mut captions = crate::plot::layer_labels::captions(labels, (panel, datums), |site| Ok((at(&datums[site.datum])?, caption_color(plot, datums[site.datum].series)?)), plateau.as_ref(), plot.orient() == bound::Orient::Horizontal, book)?;
+            // A value the layer's scale cuts is dropped with its mark, label and all (`line_layer_marks`: `is_outside`).
+            if let Mark::Lines(LineStyle { cut: Some((lo, hi)), .. }) = &marks.mark {
+                captions.retain(|caption| (*lo..=*hi).contains(&datums[caption.datum].y1));
+            }
+            Ok(captions)
         }
     }
 }

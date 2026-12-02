@@ -58,28 +58,12 @@ runs:
       run: echo "CARGO_BUILD_BUILD_DIR=$GITHUB_WORKSPACE/$SETUP_RUST_TARGET" >> "$GITHUB_ENV"
       shell: bash
 
-    # Only main saves (a PR's or merge group's entries are unreadable elsewhere
-    # and evict main's); both restore main's exact entry, else the newest of the
-    # prefix so only changed crates rebuild. Keyed on every build input, so an
-    # exact hit is a build of these sources. The registry's unpacked src/ and
+    # Restores the exact entry, else the newest of the prefix so only changed
+    # crates rebuild. Keyed on every build input, so an exact hit is a build of
+    # these sources. The registry's unpacked src/ and
     # incremental state are regenerable and stay out.
-    - name: Restore cargo registry and target
-      id: cargo-restore
-      if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-      with:
-        path: |
-          ~/.cargo/registry
-          !~/.cargo/registry/src
-          ~/.cargo/git
-          ${{ env.SETUP_RUST_TARGET }}
-          !${{ env.SETUP_RUST_TARGET }}/**/incremental
-        key: cargo-${{ runner.os }}-${{ inputs.cache-name }}-py${{ steps.python.outputs.version }}-${{ inputs.key-suffix }}-${{ hashFiles('.github/actions/setup-rust/action.yml', 'libs/chart-svg/**', 'dbt-charts/src/dbt_charts/core/defaults/palettes/**', 'dbt-charts/src/dbt_charts/core/defaults/themes/**', 'dbt-charts/src/dbt_charts/data/schemas/yaml/**', '.cargo/config.toml') }}
-        restore-keys: cargo-${{ runner.os }}-${{ inputs.cache-name }}-py${{ steps.python.outputs.version }}-${{ inputs.key-suffix }}-
-
     - name: Cache cargo registry and target
       id: cargo-cache
-      if: github.event_name != 'merge_group' && github.event_name != 'pull_request'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: |
@@ -96,6 +80,6 @@ runs:
     # re-links the whole extension. Safe only on an exact hit: sources are
     # byte-identical to the cached build.
     - name: Backdate extension sources to reuse the cached build
-      if: steps.cargo-cache.outputs.cache-hit == 'true' || steps.cargo-restore.outputs.cache-hit == 'true'
+      if: steps.cargo-cache.outputs.cache-hit == 'true'
       run: git ls-files -z libs/chart-svg dbt-charts/src/dbt_charts/core/defaults/palettes dbt-charts/src/dbt_charts/core/defaults/themes dbt-charts/src/dbt_charts/data/schemas/yaml .cargo/config.toml | xargs -0 touch -t 197001010000
       shell: bash

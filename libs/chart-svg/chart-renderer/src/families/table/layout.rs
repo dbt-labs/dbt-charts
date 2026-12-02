@@ -2395,6 +2395,7 @@ impl TableBody<'_> {
             link_context,
             pool_page_rows,
             pool_first_page,
+            scrolls_rows,
             ..
         } = *self;
         // A row's height with its lists shut: where its one-line cells sit, open or not.
@@ -2539,8 +2540,8 @@ impl TableBody<'_> {
                         "data-dbt-row-role",
                         if matches!(role, RowRole::Total) { "total" } else { "summary" },
                     )
-                    .num_some("data-dbt-y", pool_page_rows.map(|_| row_y))
-                    .num_some("data-dbt-h", pool_page_rows.map(|_| this_row_h))
+                    .num_some("data-dbt-y", (pool_page_rows.is_some() || scrolls_rows).then_some(row_y))
+                    .num_some("data-dbt-h", (pool_page_rows.is_some() || scrolls_rows).then_some(this_row_h))
                     .num_some("data-dbt-h-open", lists.open_height(ri, this_row_h)),
             );
 
@@ -4705,16 +4706,17 @@ pub(crate) fn lay_out(
     } else {
         wrapped_lines.extend((0..cols.len()).map(|_| vec![None; n_rows]));
     }
-    // Row pool: an interactive table with an id and summary rows only at
-    // the end draws every row once and lets the host runtime sort, filter, and
-    // page them in the page. The runtime pins a trailing run of summary rows;
-    // a subtotal between detail rows is the query's placement, so it is not pooled.
-    let (summary_is_trailing, _) = ::layout::families::table::summary_layout(&row_roles);
+    // Row pool: an interactive table with an id and summary rows only before or
+    // after its detail rows draws every row once and lets the host runtime sort,
+    // filter, and page them in the page. The runtime keeps a leading run first and
+    // a trailing run last; a subtotal between detail rows is the query's
+    // placement, so it is not pooled.
+    let (summary_runs, _) = ::layout::families::table::summary_layout(&row_roles);
     let pre_renders_every_page = !chart_id.is_empty() && !drawn.interactive_controls;
     let pool_eligible = drawn.interactive_controls
         && !chart_id.is_empty()
         && (1..=ROW_POOL_CAP).contains(&n_rows)
-        && summary_is_trailing;
+        && summary_runs;
     // A list cell paints one value per line, wrap or not, and its row opens to the most any of its lists holds. A live
     // (pooled) table draws its lists shut for the runtime to open; any other render draws them open.
     let mut list_lines: Vec<usize> = vec![0; n_rows];
@@ -5635,6 +5637,7 @@ pub(crate) fn lay_out(
         chart_id,
         pool_page_rows,
         pool_first_page: current_page,
+        scrolls_rows: scroll_y || live_overflow_y,
         truncations: &truncations,
     };
     // Rows go into `rows_tree`, the part a scrolling table moves; the pager or

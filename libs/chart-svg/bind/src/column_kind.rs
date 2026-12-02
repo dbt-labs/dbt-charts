@@ -9,7 +9,7 @@
 //! production samples, not an approximation of a full scan.
 
 use column_types::{ColumnType, ColumnTypes};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
@@ -34,9 +34,7 @@ pub enum ColumnKind {
     /// value is a standard date (`type_inference.py::is_standard_date`). `numeric`: more
     /// than 80% of the values read as numbers to Python's `float()` (after `,`, `$` and `%`
     /// are dropped), which production draws as a measure and the engine refuses by name.
-    /// `ambiguous_year`: every value is a four-digit year, one of them in non-ASCII digits,
-    /// whose value Python reads and this crate cannot; a dimension refuses it by name.
-    Text { year: bool, dated: bool, date_like: bool, standard: bool, numeric: bool, ambiguous_year: bool },
+    Text { year: bool, dated: bool, date_like: bool, standard: bool, numeric: bool },
     /// A time of day, bytes, JSON, a list or a struct.
     Other,
 }
@@ -118,7 +116,7 @@ pub(crate) fn is_year_number(cell: &Value) -> bool {
 
 pub(crate) fn text_kind<'a>(name: &str, texts: impl Iterator<Item = &'a str>) -> ColumnKind {
     let (mut count, mut dated, mut head_dated, mut numeric) = (0usize, 0usize, false, 0usize);
-    let (mut years, mut ambiguous, mut date_like, mut standard) = (true, false, true, true);
+    let (mut years, mut date_like, mut standard) = (true, true, true);
     for text in texts {
         let is_date = is_date_text(text);
         head_dated |= is_date && count < HEAD;
@@ -129,46 +127,46 @@ pub(crate) fn text_kind<'a>(name: &str, texts: impl Iterator<Item = &'a str>) ->
         standard &= is_standard;
         date_like &= is_standard || is_date_like_shape(text);
         // Python's `$` also matches before one trailing newline.
-        match year_text(text.strip_suffix('\n').unwrap_or(text)) {
-            YearText::Year => {}
-            YearText::Ambiguous => ambiguous = true,
-            YearText::No => years = false,
-        }
+        years &= is_year_text(text.strip_suffix('\n').unwrap_or(text));
     }
     let named = date_name().is_match(&name.to_lowercase());
-    let all = count > 0 && years;
     ColumnKind::Text {
-        year: all && !ambiguous,
+        year: count > 0 && years,
         dated: (named && head_dated) || (count > 0 && dated as f64 / count as f64 > 0.8),
         date_like: date_like && count > 0,
         standard: standard && count > 0,
         numeric: count > 0 && numeric as f64 / count as f64 > 0.8,
-        ambiguous_year: all && ambiguous,
     }
 }
 
 /// How many leading samples the name gate of `classify_column_type` reads.
 const HEAD: usize = 5;
 
-pub(crate) enum YearText {
-    Year,
-    /// `^\d{4}$` over non-ASCII decimal digits: Python's `int()` reads their value, this crate
-    /// cannot.
-    Ambiguous,
-    No,
+/// `utils.py::is_year_shaped`'s text arm: `^\d{4}$` over any Unicode decimal digit, whose `int()` is
+/// in range.
+pub(crate) fn is_year_text(text: &str) -> bool {
+    year_of(text).is_some_and(|year| YEARS.contains(&year))
 }
 
-pub(crate) fn year_text(text: &str) -> YearText {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    if !RE.get_or_init(|| regex::Regex::new(r"^\d{4}$").expect("valid literal")).is_match(text) {
-        YearText::No
-    } else if !text.is_ascii() {
-        YearText::Ambiguous
-    } else if text.parse().is_ok_and(|year: i64| YEARS.contains(&year)) {
-        YearText::Year
-    } else {
-        YearText::No
+/// `int(text)` of a `^\d{4}$` text, whose digits are any Unicode decimal digits.
+pub(crate) fn year_of(text: &str) -> Option<i64> {
+    static FOUR: OnceLock<regex::Regex> = OnceLock::new();
+    static DIGIT: OnceLock<regex::Regex> = OnceLock::new();
+    if !FOUR.get_or_init(|| regex::Regex::new(r"^\d{4}$").expect("valid literal")).is_match(text) {
+        return None;
     }
+    let digit = DIGIT.get_or_init(|| regex::Regex::new(r"^\p{Nd}$").expect("valid literal"));
+    let is_digit = |c: char| digit.is_match(c.encode_utf8(&mut [0; 4]));
+    // Unicode lays decimal digits out in runs of ten from a zero, so a digit's value is its distance
+    // from the start of the unbroken run of digits it sits in, modulo ten.
+    let value = |c: char| {
+        let mut zero = c as u32;
+        while char::from_u32(zero - 1).is_some_and(is_digit) {
+            zero -= 1;
+        }
+        (c as u32 - zero) % 10
+    };
+    Some(text.chars().fold(0, |year, c| year * 10 + i64::from(value(c))))
 }
 
 /// `enrich.py::_is_numeric_string`: Python's `float()` over the text with `,`, `$` and `%`
@@ -244,27 +242,40 @@ pub fn field_channel(types: &ColumnTypes, rows: &[Map<String, Value>], field: &s
     channel_type(field_kind(types, rows, field)?, role, field)
 }
 
-/// Whether a line's or a bar's `y` is numeric as `_domain.py::_first_non_numeric_y` reads it.
-/// `Ok(false)` is production's "y is not numeric" error, which the caller raises with its own
-/// code. The engine draws only a declared number, so a column production draws but the schema
-/// declares otherwise (text that reads as numbers, or no value at all) refuses by name.
+/// Whether a line's or a bar's `y` is numeric as `_domain.py::_first_non_numeric_y` reads it:
+/// `classify_column_type` over the first [`SAMPLE`] non-null cells, where native numbers and
+/// numeric-looking text count alike. `Ok(false)` is production's "y is not numeric" error, which
+/// the caller raises with its own code; a column holding no value is not one.
 pub fn y_is_numeric(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str) -> Result<bool, Diagnostic> {
-    let refused = || Diagnostic::refused(refuse!("a `y` column declared as text, whose cells read as numbers or hold no value, is not supported"));
-    let declared_number = types.get(field).map_err(Diagnostic::refused)?.is_number();
-    match field_kind(types, rows, field)? {
-        ColumnKind::Number { .. } | ColumnKind::Empty => declared_number.then_some(true).ok_or_else(refused),
-        ColumnKind::Text { dated: false, numeric: true, .. } => Err(refused()),
-        ColumnKind::Date | ColumnKind::Boolean | ColumnKind::Text { .. } => Ok(false),
-        // The engine draws no json, list, struct, time or bytes `y`, and production's vote over such a
-        // column reads native numbers and numeric text alike: refuse rather than answer for it.
-        ColumnKind::Other => Err(refused()),
-    }
+    let json = *types.get(field).map_err(Diagnostic::refused)? == ColumnType::Json;
+    Ok(match field_kind(types, rows, field)? {
+        ColumnKind::Number { .. } | ColumnKind::Empty => true,
+        // Text the vote reads as numbers passes it: a json column then draws, and a text column meets the measure's own check.
+        ColumnKind::Text { dated: false, numeric: true, .. } if !json => return Err(diag::err_chart_measure_is_text(field)),
+        ColumnKind::Text { dated, numeric, .. } => json && !dated && numeric,
+        ColumnKind::Date | ColumnKind::Boolean => false,
+        ColumnKind::Other => json && json_vote(field, rows),
+    })
 }
 
-/// A column of 4-digit strings in non-ASCII digits: a year to Python's `int()`, which this crate
-/// cannot compute without a second Unicode number parser.
-pub(crate) fn unicode_digit_year() -> Diagnostic {
-    Diagnostic::refused(refuse!("a dimension of 4-digit Unicode-numeric strings, a year only Python's `int()` can read, is not supported"))
+/// `classify_column_type` over the cells of a json column of mixed kinds: a number or numeric text
+/// votes numeric, a boolean or a nested value votes for neither but is counted, and a date-shaped
+/// head under a date-named column makes the whole column temporal.
+fn json_vote(field: &str, rows: &[Map<String, Value>]) -> bool {
+    let cells: Vec<&Value> = window_cells(rows, field, Window::NonNull(SAMPLE)).collect();
+    let dated = |cell: &&Value| cell.as_str().is_some_and(is_date_text);
+    if date_name().is_match(&field.to_lowercase()) && cells.iter().take(HEAD).any(dated) {
+        return false;
+    }
+    let numeric = cells
+        .iter()
+        .filter(|cell| match cell {
+            Value::Number(_) => true,
+            Value::String(text) => !is_date_text(text) && is_numeric_text(text),
+            _ => false,
+        })
+        .count();
+    numeric as f64 / cells.len() as f64 > 0.8
 }
 
 /// The scale `column` of kind `kind` draws on in `role`. Text read as a measure is
@@ -278,7 +289,6 @@ pub fn channel_type(kind: ColumnKind, role: Role, column: &str) -> Result<Channe
         (Role::Measure, K::Text { .. } | K::Other) => return Err(diag::err_chart_measure_is_text(column)),
         (Role::Color, K::Empty | K::Number { .. } | K::Boolean) => Quantitative,
         (Role::Color, K::Date | K::Text { .. } | K::Other) => Nominal,
-        (Role::Dimension, K::Text { ambiguous_year: true, .. }) => return Err(unicode_digit_year()),
         (Role::Dimension, K::Number { year: true } | K::Text { year: true, .. }) => Temporal,
         (_, K::Number { .. }) => Quantitative,
         (_, K::Date | K::Text { dated: true, .. }) => Temporal,
@@ -340,7 +350,7 @@ mod tests {
     }
 
     fn text(year: bool, dated: bool, date_like: bool) -> ColumnKind {
-        ColumnKind::Text { year, dated, date_like, standard: false, numeric: false, ambiguous_year: false }
+        ColumnKind::Text { year, dated, date_like, standard: false, numeric: false }
     }
 
     #[test]
@@ -359,9 +369,9 @@ mod tests {
     #[test]
     fn text_is_a_year_or_plottable_only_when_every_value_is() {
         let years = kind("v", ColumnType::String, json!(["2024", "2025\n"]));
-        assert_eq!(years, ColumnKind::Text { year: true, dated: false, date_like: false, standard: false, numeric: true, ambiguous_year: false });
+        assert_eq!(years, ColumnKind::Text { year: true, dated: false, date_like: false, standard: false, numeric: true });
         let standard = kind("v", ColumnType::String, json!(["2024-01-02", "2024-01-03"]));
-        assert_eq!(standard, ColumnKind::Text { year: false, dated: true, date_like: true, standard: true, numeric: false, ambiguous_year: false });
+        assert_eq!(standard, ColumnKind::Text { year: false, dated: true, date_like: true, standard: true, numeric: false });
         assert!(matches!(kind("v", ColumnType::String, json!(["12", "3.5"])), ColumnKind::Text { year: false, date_like: false, .. }));
         let buckets = kind("v", ColumnType::String, json!(["FY2024", "FY2025"]));
         assert_eq!(buckets, text(false, false, true));
@@ -378,13 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn a_unicode_digit_year_refuses_a_dimension_by_name() {
-        let wide = kind("v", ColumnType::String, json!(["２０２１", "2022"]));
-        assert!(matches!(wide, ColumnKind::Text { year: false, ambiguous_year: true, .. }));
-        assert!(channel_type(wide, Role::Dimension, "v").unwrap_err().to_string().contains("is not supported"));
-        assert_eq!(channel_type(wide, Role::Free, "v").unwrap(), ChannelType::Nominal);
-        let disqualified = kind("v", ColumnType::String, json!(["２０２１", "9999"]));
-        assert!(matches!(disqualified, ColumnKind::Text { year: false, ambiguous_year: false, .. }));
+    fn a_unicode_digit_year_is_a_year_as_pythons_int_reads_it() {
+        let wide = kind("v", ColumnType::String, json!(["２０２１", "2022", "٢٠٢٣", "𝟐𝟎𝟐𝟒"]));
+        assert!(matches!(wide, ColumnKind::Text { year: true, .. }));
+        assert_eq!(channel_type(wide, Role::Dimension, "v").unwrap(), ChannelType::Temporal);
+        let disqualified = kind("v", ColumnType::String, json!(["２０２１", "９９９９"]));
+        assert!(matches!(disqualified, ColumnKind::Text { year: false, .. }));
     }
 
     #[test]

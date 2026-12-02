@@ -66,6 +66,134 @@ pub fn collapsed_bars(horizontal: bool, (plot_w, plot_h): (f64, f64), stroked_la
     Ok(())
 }
 
+/// The plot extent along the category axis at which a bar is exactly `cap` thick, or `extent` when it is already no thicker
+/// (`style.charts.bar.max_thickness`). A band bar's thickness is `extent` times a constant, so one proportion reaches the cap; the
+/// width law of a bar on a date axis has a ceiling or an offset, so the proportion is repeated until it settles. A thickness that does
+/// not follow the extent (an authored size, a ceiling or floor) never reaches the cap by shrinking, so the plot keeps its extent.
+/// `thickness_at` reads it through the code the draw path uses. The only place the cap shrinks a plot; the card's height floor is a floor
+/// the cap never lowers.
+pub fn capped_category_extent(extent: f64, thickness_at: impl Fn(f64) -> f64, cap: f64) -> f64 {
+    if thickness_at(extent) <= cap {
+        return extent;
+    }
+    let capped = (0..4).fold(extent, |capped, _| (capped * cap / thickness_at(capped)).min(extent));
+    // Half a pixel is the settling the repeated proportion leaves on a width law with an offset.
+    if thickness_at(capped) <= cap + 0.5 { capped } else { extent }
+}
+
+/// How far the first of a horizontal bar's names set above their bars hangs above the plot: the room every row leaves for its name.
+pub fn names_top(plot: &Plane) -> f64 {
+    match plot.mark_style().bars.as_ref() {
+        Some(style) if style.names_above && plot.orient() == Orient::Horizontal => name_room(),
+        _ => 0.0,
+    }
+}
+
+/// What each row of names above their bars leaves for its name: the row less the bar's own height.
+fn name_room() -> f64 {
+    bind::plot::bar_width::NAME_ABOVE_ROW_PX - bind::plot::bar_width::NAME_ABOVE_BAR_PX
+}
+
+/// The widest bar of the plot's base layer when its category axis is `extent` px long: the one thickness law the draw path and the
+/// max thickness share.
+fn category_thickness(plot: &Plane, extent: f64) -> Result<f64, Diagnostic> {
+    let marks = plot.layers().first().ok_or_else(|| diag::err_internal("a capped plot has a base layer"))?;
+    let spots = Spots::of(plot, 0, marks, extent, 0, None)?;
+    marks.panels.first().map_or(&[][..], Vec::as_slice).iter().filter(|datum| datum.defined).try_fold(0.0_f64, |widest, datum| Ok(widest.max(spots.extent(datum)?.1)))
+}
+
+/// Whether the width of a bar on `plot`'s category axis grows with the axis: a bar on a band, a share of its calendar bucket, or the law
+/// over the spacing of its closest neighbors. A point scale's step, an authored size and a lone instant do not (`time_x.rs`: `widens_with_plot`).
+fn widens_with_plot(plot: &Plane) -> bool {
+    match (&plot.x().kind, plot.mark_style().bars.as_ref()) {
+        (ScaleKind::Band(_), Some(style)) => style.point.is_none(),
+        (ScaleKind::Time(_), Some(style)) => match style.time.as_ref().map(|time| &time.sizing) {
+            Some(TimeSizing::Bucket) => style.size.is_none(),
+            Some(TimeSizing::Instant { width, closest }) => closest.is_some() && !width.has_authored_size(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// The extent along the category axis a plot whose fit settled at `natural` shrinks to, where `style.max_thickness` caps its bars:
+/// a horizontal bar's cap is a share of the plot's width, a column's of its height. `None` where nothing is capped, or where
+/// the bars are already no thicker than the cap.
+pub fn capped_extent(plot: &Plane, natural: Size) -> Result<Option<f64>, Diagnostic> {
+    // Names above fix the row, so the plot packs from the top like a capped one.
+    if let (Some(style), ScaleKind::Band(domain), Orient::Horizontal) = (plot.mark_style().bars.as_ref(), &plot.x().kind, plot.orient()) {
+        if style.names_above {
+            let rows = domain.keys().len() as f64 * bind::plot::bar_width::NAME_ABOVE_ROW_PX - name_room();
+            return Ok((rows < natural.height).then_some(rows));
+        }
+    }
+    let Some(cap) = plot.mark_style().bars.as_ref().and_then(|style| style.max_thickness) else { return Ok(None) };
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let ((along, across), cap) = if horizontal { ((natural.height, natural.width), Some(cap.horizontal)) } else { ((natural.width, natural.height), cap.vertical) };
+    if cap.is_none() || !(horizontal || widens_with_plot(plot)) || plot.layers()[0].mark != Mark::Bars {
+        return Ok(None);
+    }
+    let cap = cap.map_or(f64::INFINITY, |cap| cap.px(across));
+    // The shared law takes an infallible thickness, so the first error the thickness law raises is kept and returned.
+    let failed = std::cell::RefCell::new(None);
+    let extent = capped_category_extent(along, |extent| category_thickness(plot, extent).unwrap_or_else(|error| { failed.borrow_mut().get_or_insert(error); f64::INFINITY }), cap);
+    if let Some(error) = failed.into_inner() {
+        return Err(error);
+    }
+    Ok((extent < along).then_some(extent))
+}
+
+/// The cap on a plot of columns on a band whose names wrap to its pitch; `None` where nothing is capped that way.
+pub fn capped_columns(plot: &Plane) -> Option<bind::bound::Cap> {
+    let cap = plot.mark_style().bars.as_ref().and_then(|style| style.max_thickness).and_then(|cap| cap.vertical)?;
+    // A dated band speaks its labels through the calendar ladder, which a wrap never touches.
+    (plot.orient() == Orient::Vertical && matches!(&plot.x().kind, ScaleKind::Band(domain) if domain.grain().is_none()) && widens_with_plot(plot) && plot.layers()[0].mark == Mark::Bars).then_some(cap)
+}
+
+/// Whether a capped column's names are set to wrap, and within how many px (`vertical.rs`: `cat_labels` under `wrap_follows_plot_h`): a
+/// name wider than the pitch its column leaves wraps onto two lines, cut past them, where the plot's bands would otherwise be wider
+/// than that pitch. `plot_h` is the height the cap is judged at, the plot the last pass drew, and `plot_w` the width before the cap.
+/// `None` where the columns are not capped, or the names' pitch is the plot's own.
+pub fn column_pitch(plot: &Plane, plot_h: f64, plot_w: f64) -> Result<Option<f64>, Diagnostic> {
+    let Some(cap) = capped_columns(plot) else { return Ok(None) };
+    let thickness_per_extent = category_thickness(plot, 1.0)?;
+    let pitch_per_extent = band_of(plot, 0, 1.0)?.0.step;
+    let pitch = cap.px(plot_h) / thickness_per_extent * pitch_per_extent;
+    Ok((plot_w * pitch_per_extent > pitch).then_some(pitch))
+}
+
+/// What a horizontal bar's names set above their bars, as the labels of its category axis (`horizontal.rs`: the `names_above` arm of
+/// `cat_labels`): each name one line, starting where its bar starts, its baseline a gap above the bar and its text cut to the room
+/// the plot leaves past it, which the cut name's hover reads whole. `advance` measures a name; `cut` cuts it to a width.
+pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (advance, cut): (&dyn Fn(&str) -> Result<f64, Diagnostic>, &dyn Fn(&str, f64) -> Result<String, Diagnostic>)) -> Result<(Vec<crate::plot::value_axis::PlacedRung>, Vec<Option<String>>), Diagnostic> {
+    use crate::plot::label::{vega_space, Align, Baseline};
+    let (band, style) = band_of(plot, 0, size.height)?;
+    let layer = plot.layers().first().ok_or_else(|| diag::err_internal("a plot of names above its bars has a base layer"))?;
+    let y = &linear(&plot.y()[plot.y_scale(layer, 0)], "y")?.domain;
+    let at = |value: f64| fraction(y, value) * size.width;
+    let thickness = Columns::of(style, band.bandwidth, plot, layer, 0).width;
+    let datums = layer.panels.first().map_or(&[][..], Vec::as_slice);
+    let mut rungs = Vec::with_capacity(names.len());
+    let mut fulls = Vec::with_capacity(names.len());
+    for (slot, name) in names.iter().enumerate() {
+        // A category with no painted bar names itself at the plot's start.
+        let left = datums
+            .iter()
+            .filter(|datum| datum.defined && matches!(datum.x, Pos::Band(band) if band == slot))
+            .map(|datum| at(datum.y0).min(at(datum.y1)))
+            .fold(f64::INFINITY, f64::min);
+        let left = if left.is_finite() { left.clamp(0.0, size.width) } else { 0.0 };
+        let shown = cut(name, size.width - left)?;
+        let width = advance(&shown)?;
+        let baseline_y = band.position(slot) + band.bandwidth - thickness - bind::plot::bar_width::NAME_ABOVE_BASELINE_GAP_PX;
+        let anchor = baseline_y - measure::baseline_shift("bottom", font_size);
+        let ink = SceneBounds { x1: left, y1: baseline_y - font_size, x2: left + width, y2: baseline_y };
+        rungs.push(crate::plot::value_axis::PlacedRung { value: slot as f64, text: shown.clone(), x: left, y: anchor, align: Align::Left, baseline: Baseline::Bottom, visible: true, ink, space: vega_space((ink.x1, ink.x2), (left, anchor), Baseline::Bottom, font_size, 1, 0.0), width });
+        fulls.push(Some(name.clone()).filter(|full| *full != shown));
+    }
+    Ok((rungs, fulls))
+}
+
 /// A horizontal bar's category labels, shown or hidden: a hidden axis still sizes its bands by the face it would wear.
 pub(crate) fn category_labels(axis: &bind::bound::AxisStyle) -> Result<&bind::bound::Labels, Diagnostic> {
     axis.labels.as_ref().or(axis.hidden_labels.as_ref()).ok_or_else(|| diag::err_internal("a horizontal bar's category axis carries no labels, shown or hidden"))
@@ -88,7 +216,7 @@ pub fn horizontal_categories(plot: &Plane) -> Result<Option<(usize, f64)>, Diagn
     };
     let labels = category_labels(&plot.axis_styles().x)?;
     let mark = style.size.unwrap_or_else(|| style.max_size.unwrap_or(MAX_SIZE));
-    let step = mark.max(labels.face.size + 2.0 * BAND_LABEL_LEADING) + labels.min_gap;
+    let step = if style.names_above { bind::plot::bar_width::NAME_ABOVE_ROW_PX } else { mark.max(labels.face.size + 2.0 * BAND_LABEL_LEADING) + labels.min_gap };
     // A faceted card holds a row of panels per grid row, each as tall as the categories need (`bar/facet.rs`).
     let rows = match plot.panels() {
         Panels::Grid(grid) => grid.rows().map_or(1, <[bind::bound::Key]>::len),
@@ -501,12 +629,15 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     if marks.mark != Mark::Bars {
         return Err(diag::err_internal(format!("bars painting a {:?} layer", marks.mark)));
     }
-    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    let value_axis = linear(&plot.y()[plot.y_scale(marks, panel)], "y")?;
+    let y = &value_axis.domain;
     let horizontal = plot.orient() == Orient::Horizontal;
     let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, usize::from(plot.support().is_some() && !strip_hidden && !horizontal), None)?;
     let Some(style) = &plot.mark_style().bars else {
         return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
     };
+    let repainted = crate::plot::bar_labels::with_runs(style, value_axis, if horizontal { size.width } else { size.height })?;
+    let style = repainted.as_ref().unwrap_or(style);
     // Production judges a vertical bar's bands only when no endpoint rail names its series (`show_rail_v`); a horizontal bar's
     // always.
     let railed = !horizontal && plot.naming().rail.is_some();
@@ -548,10 +679,12 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let range = if horizontal { (0.0, full) } else { (full, 0.0) };
         layer.kind == LabelKind::Zero && zero_layer_drawn(layer.sites.iter().map(|site| site.value), &px, range)
     });
-    let hover_declared = match &style.stack {
-        Some(stack) => !stack.carriers.is_empty(),
-        None => !style.folded && hover_fires(datums) && !zero_text,
-    };
+    // Names above their bars make every category's row a target, so no pointer position between a name and its bar leaves the hover.
+    let hover_declared = style.names_above
+        || match &style.stack {
+            Some(stack) => !stack.carriers.is_empty(),
+            None => !style.folded && hover_fires(datums) && !zero_text,
+        };
     // The plot's pixel size along the measure axis, which a hover band's trigger and reach are shares of.
     let extent = if horizontal { size.width } else { size.height };
     let negative = |datum: &Datum| style.stack.as_ref().map_or(datum.y1 < 0.0 || datum.y0 < 0.0, |stack| stack.negative.contains(&datum.row));
@@ -641,7 +774,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let paint = single.as_ref().unwrap_or(&paints[datum.series]);
         // A rule that replaces the fill takes the plain-color label rule.
         let patch = style.patches.get(&datum.row.0).unwrap_or(&none);
-        let on = if patch.color.is_some() { LabelOn::Color } else { paint.for_mark(rect.2.min(rect.3), "none", 0.0).label_on };
+        let on = if patch.color.is_some() { LabelOn::Color } else { paint.label_on_mark(rect.2.min(rect.3)) };
         decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }));
         let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0), selection_recede(style, plot, datum, canvas))?;
         let segment = match off.as_deref_mut() {
@@ -709,6 +842,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     }
     let knocked = knock_out(painted, canvas, &format!("ko{panel}"), scope, (0.0, 0.0, size.width, size.height));
     let mut nodes = knocked.undercoat;
+    let marks_from = nodes.len();
     nodes.extend(knocked.marks);
     nodes.extend(ribbon_labels);
     // The labels are placed against what the layers over the bars paint, so the layers are painted once ahead (their warnings are
@@ -762,7 +896,14 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             listed.sort_by_key(|(place, _)| *place);
             hovers = listed.into_iter().map(|(_, hover)| hover).collect();
         }
-        nodes.push(hover_band(&hovers, extent, at(0.0), !horizontal, style.link_open)?);
+        if style.names_above {
+            // One target per category, the row its name and bar share, painted under the bars.
+            let mut seen = std::collections::HashSet::new();
+            let rows: Vec<&Hover> = hovers.iter().zip(datums.iter().filter(|datum| datum.defined)).filter(|(_, datum)| seen.insert(pile_of(datum))).map(|(hover, _)| hover).collect();
+            nodes.insert(marks_from, hover_rows(&rows, extent, style.link_open)?);
+        } else {
+            nodes.push(hover_band(&hovers, extent, at(0.0), !horizontal, style.link_open)?);
+        }
     }
     let foreground = if ghost.is_some() { vec![ghost_layer(ghosts).map_err(diag::err_internal)?] } else { Vec::new() };
     Ok((Painted { marks: nodes, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels, late: None, names: None, diagnostics, foreground, defs: patterns.finish(!in_facet)?, line_slots: Vec::new() }, captions))
@@ -1067,6 +1208,22 @@ fn hover_band(hovers: &[Hover], extent: f64, baseline: f64, vertical: bool, link
     mark_group("rect", "hover_band_marks", paths).map_err(diag::err_internal)
 }
 
+/// A horizontal bar's hover layer under names set above its bars: each category's row, `NAME_ABOVE_ROW_PX` tall and as wide as the plot,
+/// ending where its bar does.
+fn hover_rows(hovers: &[&Hover], width: f64, link_open: board_model::primitives::LinkOpen) -> Result<Node, Diagnostic> {
+    let height = bind::plot::bar_width::NAME_ABOVE_ROW_PX;
+    let paths = hovers
+        .iter()
+        .map(|hover| {
+            let y = hover.left + hover.width - height;
+            let d = PathData::new().move_to(0.0, y).line_to(width, y).line_to(width, y + height).line_to(0.0, y + height).close();
+            let label = aria_attrs(Some(&hover.label), ItemRole::Bar).map_err(diag::err_internal)?;
+            Ok(linked(hover.href.as_ref(), link_open, Node::path(Role::Chrome, d, Attrs::new().set("fill", HOVER_FILL).num("opacity", 0.0).extend(label))))
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    mark_group("rect", "hover_band_marks", paths).map_err(diag::err_internal)
+}
+
 /// The band `panel`'s bars and the line layers over them stand on, in a plot `width` wide, and the bar mark.
 pub fn band_of(plot: &Plane, panel: usize, width: f64) -> Result<(Band, &BarStyle), Diagnostic> {
     let Some(style) = &plot.mark_style().bars else {
@@ -1259,10 +1416,6 @@ fn plot_text(plot: &Plane, panel: usize, slot: usize) -> Result<&str, Diagnostic
 /// A bar layer's marks, its undercoat added to `undercoat`: both under the plot's clip (`clip_defined`: whether the chart's clip
 /// is defined yet) where the layer is clipped.
 pub(crate) fn painted_bar_layer(plot: &Plane, at: (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, scope): (&str, &str), line_inset: Option<f64>, clip_defined: &mut bool, undercoat: &mut Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
-    // Production's clipped layer bars on a plot with no width keep a path, halo and hover of their own that the engine does not draw.
-    if mark.clip && size.width <= 0.0 {
-        return Err(Diagnostic::refused(refuse!("a clipped bar layer on a plot with no width is not supported")));
-    }
     let knocked = layer_bars(plot, at, (marks, mark), size, canvas, scope, line_inset)?;
     if !mark.clip {
         undercoat.extend(knocked.undercoat);

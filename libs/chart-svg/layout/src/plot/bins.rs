@@ -96,11 +96,12 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
     let Some(style) = &plot.mark_style().bins else {
         return Err(diag::err_internal("a bin layer on a plot with no bin style"));
     };
-    let x = &linear(plot.x(), "x")?.domain;
     let y = &linear(&plot.y()[marks.y_scale], "y")?.domain;
     let mirrored = plot.axis_styles().y[marks.y_scale].mirror;
     let (mut bars, mut ghosts) = (Vec::new(), Vec::new());
     for stack in datums.chunk_by(|a, b| a.row == b.row) {
+        // A bin stands on a numeric x; a plot over no numbers has none to draw.
+        let x = &linear(plot.x(), "x")?.domain;
         let Pos::Span(start, end) = stack[0].x else {
             return Err(diag::err_internal(format!("a bin at x {:?}", stack[0].x)));
         };

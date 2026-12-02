@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Hiding an axis title a chart already hides, with `title.visible: false` or a blank `x_label`/`y_label`, now warns that the setting changes nothing.'
+time: 2026-11-22T21:55:41.512147-08:00

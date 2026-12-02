@@ -483,7 +483,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             // A KPI, a callout and a spark_bar paint no category color.
             Some(board_model::chart::Chart::Kpi(_) | board_model::chart::Chart::Callout(_) | board_model::chart::Chart::SparkBar(_)) => Vec::new(),
             // A pie takes its slices' colors, and a geoshape its regions', from the board-wide category plan, as the board's own bind does.
-            Some(board_model::chart::Chart::Pie(_) | board_model::chart::Chart::Donut(_) | board_model::chart::Chart::Geoshape(_) | board_model::chart::Chart::Map(_) | board_model::chart::Chart::PointMap(_) | board_model::chart::Chart::BubbleMap(_)) => bind::plan_colors_ranked(board, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &bind::category_colors::linked_options(board, styles, run)?)?,
+            Some(board_model::chart::Chart::Pie(_) | board_model::chart::Chart::Donut(_) | board_model::chart::Chart::Geoshape(_) | board_model::chart::Chart::Map(_) | board_model::chart::Chart::PointMap(_) | board_model::chart::Chart::BubbleMap(_)) => bind::plan_colors_ranked(board, &styles.focus_siblings, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &bind::category_colors::linked_options(board, styles, run)?)?,
             _ => return Err(Diagnostic::refused(diagnostic::refuse!("drawing this chart family in a host's cell is not supported"))),
         };
         let chart = match bind::board::bind_chart(board, styles, &at, &chart_id, run, &scales) {

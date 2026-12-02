@@ -15,7 +15,7 @@ from pydantic import (
 
 from dbt_charts.core.compile.models.markers import ColumnRef, DisplayText, Format
 from dbt_charts.core.compile.models.primitives import FormatConfig
-from dbt_charts.core.compile.models.schema_names import FormatAlias
+from dbt_charts.core.compile.models.schema_names import NumberTimeFormatAlias
 
 ChartSupportTableAggregateOp = Literal[
     "sum", "avg", "min", "max", "median", "count", "count_distinct"
@@ -47,9 +47,11 @@ class ChartSupportTableSource(BaseModel):
     source: ColumnRef = Field(
         description="Query column the row reads from (per-x raw value)."
     )
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="D3 format string or format config object. Optional; inherits the chart measure format when omitted and source matches chart.y.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="D3 format string or format config object. Optional; inherits the chart measure format when omitted and source matches chart.y.",
+        )
     )
     label: Annotated[str | None, DisplayText()] = Field(
         default=None,
@@ -75,9 +77,11 @@ class ChartSupportTableAggregate(BaseModel):
             "`aggregate:` (spec G2)."
         ),
     )
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="D3 format string or format config object for the aggregated value. Optional.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="D3 format string or format config object for the aggregated value. Optional.",
+        )
     )
     label: Annotated[str | None, DisplayText()] = Field(
         default=None, description="Column header label override for this row."
@@ -95,9 +99,11 @@ class ChartSupportTablePercent(BaseModel):
             "first stage's value. Funnel charts only."
         ),
     )
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="D3 format string or format config object. Optional; prints as a percentage when omitted.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="D3 format string or format config object. Optional; prints as a percentage when omitted.",
+        )
     )
     label: Annotated[str | None, DisplayText()] = Field(
         default=None,
@@ -136,9 +142,11 @@ class ChartSupportTablePerSeries(BaseModel):
             "non-by_measure strip row or stacked-bar column."
         ),
     )
-    format: Annotated[FormatAlias | str | FormatConfig | None, Format()] = Field(
-        default=None,
-        description="D3 format string or format config object. Optional.",
+    format: Annotated[NumberTimeFormatAlias | str | FormatConfig | None, Format()] = (
+        Field(
+            default=None,
+            description="D3 format string or format config object. Optional.",
+        )
     )
 
 

@@ -292,15 +292,18 @@
 
     function _layout(state) {
         /*{# Unsorted, every row keeps its place in the query's order. Sorted, the #}*/
-        /*{# summary rows (the engine pools only a trailing run) stay last, unsorted. #}*/
-        /*{# A summary row was computed over rows a filter now hides. #}*/
+        /*{# summary rows (the engine pools only a leading and a trailing run) keep #}*/
+        /*{# their run, first or last, unsorted. A summary row was computed over #}*/
+        /*{# rows a filter now hides. #}*/
         var filtered = _filterActive(state);
         var dataRows = state.rows.filter(function(row) { return !row.summary; });
         var ordered = (state.sort ? _sorted(state, dataRows, state.sort.col, state.sort.dir) : dataRows)
             .filter(function(row) { return _passes(state, row); });
         var all;
         if (state.sort) {
-            all = filtered ? ordered : ordered.concat(state.rows.filter(function(row) { return row.summary; }));
+            var lead = dataRows.length ? state.rows.indexOf(dataRows[0]) : state.rows.length;
+            all = filtered ? ordered : state.rows.slice(0, lead)
+                .concat(ordered, state.rows.slice(lead).filter(function(row) { return row.summary; }));
         } else {
             all = state.rows.filter(function(row) { return row.summary ? !filtered : _passes(state, row); });
         }

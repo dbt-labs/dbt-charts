@@ -133,6 +133,17 @@
             else el.setAttribute('display', 'none');
         }
 
+        /*{# Writes into the label's own text node: a replaced node is an insertion, #}*/
+        /*{# which re-runs every `:has()` rule over the host page each frame. #}*/
+        function setText(el, text) {
+            var node = el.firstChild;
+            if (node && node.nodeType === 3 && !node.nextSibling) {
+                if (node.data !== text) node.data = text;
+            } else if (el.textContent !== text) {
+                el.textContent = text;
+            }
+        }
+
         function paintRange() {
             if (!rangeEl) return;
             var viewport = num(rangeEl, 'data-viewport');
@@ -153,7 +164,7 @@
                 setShown(pager, shown);
                 if (!shown) return;
                 var label = pager.querySelector('.dbt-paginator-label');
-                if (label) label.textContent = text;
+                if (label) setText(label, text);
                 if (id !== 'compact') return;
                 [['prev', page > 1], ['next', page < pages]].forEach(function (item) {
                     var hit = pager.querySelector('[data-dbt-page-target="' + item[0] + '"]');

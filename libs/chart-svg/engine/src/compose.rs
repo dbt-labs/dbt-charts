@@ -2300,10 +2300,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             };
         };
         let labels: Vec<&String> = tabs.keys().collect();
-        let titles = kept
-            .iter()
-            .map(|&i| chrome::plain(labels[i], "a tab label"))
-            .collect::<Result<Vec<_>, _>>()?;
+        let titles = kept.iter().map(|&i| labels[i].as_str()).collect::<Vec<_>>();
         let strip = chrome::tab_strip(style, &titles, self.book)?;
         let facts = self.slots.styles.tabs.get(&board.at).ok_or_else(|| {
             diag::err_internal(format!("no tabs facts for the board at {}", board.at))

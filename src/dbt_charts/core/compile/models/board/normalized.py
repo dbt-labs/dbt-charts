@@ -280,7 +280,7 @@ class Layout(BaseModel):
     )
     tab_slugs: list[str] | None = Field(
         default=None,
-        description="Slugified titles used as URL values (tabs layout only).",
+        description="Each tab's `id`, else its slugified title: the URL values (tabs layout only).",
     )
     tab_variable: str | None = Field(
         default=None,

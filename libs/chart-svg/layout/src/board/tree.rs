@@ -177,6 +177,9 @@ pub struct Chart {
     /// Whether a plot takes its `cols` row's title shift inside its own height (production's plot draws its title lower and its
     /// body shorter in the same cell), where every other family's cell grows by it.
     pub absorbs: bool,
+    /// Whether a plot of facet panels holds its `cols` row's title shift inside the cell's own height: production solves its panels'
+    /// height to the cell, so the shift shrinks the panels and costs the cell nothing.
+    pub pinned: bool,
     /// Whether a tab pane holds it ([`board_model::board::layout::Placement::pane`]). The board tree sets it; facts
     /// state `false`.
     pub in_pane: bool,

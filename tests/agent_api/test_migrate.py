@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import warnings
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -59,6 +60,9 @@ def test_migrate_paths_does_not_leak_a_warning_for_a_pending_boundary_construct(
         },
     )
 
+    # An earlier test's leaked temp file can be finalized inside the block and
+    # record a ResourceWarning that migrate_paths never raised.
+    gc.collect()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         summary = migrate_paths(

@@ -718,6 +718,18 @@ impl MarkdownParser {
     /// Parse inline formatting in text: bold, italic, bold+italic, inline
     /// code, links, images.
     fn parse_inline(&self, text: &str) -> Vec<Span> {
+        self.parse_hidden(&hide_escapes(text))
+            .into_iter()
+            .map(|span| Span {
+                text: show_escapes(&span.text),
+                url: span.url.as_deref().map(show_escapes),
+                title: span.title.as_deref().map(show_escapes),
+                ..span
+            })
+            .collect()
+    }
+
+    fn parse_hidden(&self, text: &str) -> Vec<Span> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -831,6 +843,46 @@ impl MarkdownParser {
     }
 }
 
+// A backslash escape (CommonMark) hides its punctuation mark from the inline
+// patterns as a plane-16 private-use stand-in, restored once spans are built
+// (`parser.py::_hide_escapes`). One left-to-right pass skips code spans, which
+// bind first and take a backslash literally; an escape before a backtick still
+// keeps it from opening one. Text that already holds a character of the
+// stand-in block keeps it behind `STAND_IN_MARK`, so no text is refused.
+const STAND_IN_BASE: u32 = 0x10FF00;
+const STAND_IN_MARK: char = '\u{10FF00}';
+regex_field!(escape_or_code, r"(`[^`]+`)|\\([!-/:-@\[-`{-~])");
+regex_field!(stand_in_block, r"[\x{10FF00}-\x{10FF7F}]");
+
+fn hide_escapes(text: &str) -> String {
+    let marked = stand_in_block().replace_all(text, |caps: &regex::Captures| format!("{STAND_IN_MARK}{}", &caps[0]));
+    escape_or_code()
+        .replace_all(&marked, |caps: &regex::Captures| match (caps.get(1), caps.get(2)) {
+            (Some(code), _) => code.as_str().to_string(),
+            (None, Some(mark)) => {
+                let mark = mark.as_str().chars().next().held("the escaped mark is one character");
+                char::from_u32(STAND_IN_BASE + u32::from(mark)).held("the stand-in block is assigned").to_string()
+            }
+            (None, None) => broken("one of the two alternatives participates"),
+        })
+        .into_owned()
+}
+
+fn show_escapes(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            STAND_IN_MARK => shown.extend(chars.next()),
+            c if (STAND_IN_BASE + 0x21..=STAND_IN_BASE + 0x7E).contains(&u32::from(c)) => {
+                shown.push(char::from_u32(u32::from(c) - STAND_IN_BASE).held("an ASCII mark"));
+            }
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
 /// Where an emphasis match starts and ends, and its inner run: the whole
 /// match for the `*` form, group 2 (the underscores and what they enclose)
 /// for the `_` form, whose pattern also consumes the non-word edges.
@@ -861,7 +913,7 @@ impl MarkdownParser {
     /// run, keeping its code and emphasis, so neither backticks nor asterisks
     /// reach the page.
     fn link_spans(&self, label: &str, url: &str, title: Option<String>) -> Vec<Span> {
-        self.parse_inline(label)
+        self.parse_hidden(label)
             .iter()
             .map(|span| Span {
                 code: span.span_type == SpanType::Code,
@@ -883,7 +935,7 @@ impl MarkdownParser {
     fn emphasis_spans(&self, inner: &str, span_type: SpanType) -> Vec<Span> {
         let bold = matches!(span_type, SpanType::Bold | SpanType::BoldItalic);
         let italic = matches!(span_type, SpanType::Italic | SpanType::BoldItalic);
-        self.parse_inline(inner)
+        self.parse_hidden(inner)
             .into_iter()
             .map(|span| {
                 if span.span_type == SpanType::Text {

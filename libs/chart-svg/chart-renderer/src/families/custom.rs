@@ -81,6 +81,7 @@ pub fn render(payload: &Payload) -> Result<String, Diagnostic> {
         column_options: r.column_options,
         column_formats: r.column_formats,
         category_pins: r.category_pins,
+        board_colors: BTreeMap::new(),
         palette: r.palette,
         canvas: r.canvas,
         card: CardFill { rgba: dbt_charts_color::parse_css_color(&r.background)?, text: r.background },

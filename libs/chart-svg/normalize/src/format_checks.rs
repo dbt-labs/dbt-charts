@@ -12,7 +12,7 @@ use board_model::style::style::Style;
 use d3rs::format_spec::{
     self, is_engine_name, is_number_name, is_time_name, ParseError, GRAIN_NAMES, TEXT_NAMES,
 };
-use diagnostic::{diag, py_str_repr, Diagnostic};
+use diagnostic::{diag, py_str_repr, Diagnostic, ModelPath};
 use indexmap::IndexMap;
 use model_core::{Leaf, LeafValues, Resolved, ToPatch, Tri};
 use serde_json::Value;
@@ -399,6 +399,49 @@ fn time_directives(spec: &str, path: &str) -> Result<(), Diagnostic> {
     ))
 }
 
+/// The d3 types whose default precision is six: the decimals a fix gives each, and the value its
+/// example prints.
+fn six_decimals(kind: char) -> Option<(usize, f64)> {
+    match kind {
+        '%' => Some((0, 0.5)),
+        'f' => Some((0, 1234.5)),
+        'e' => Some((2, 1234.5)),
+        _ => None,
+    }
+}
+
+/// WARN-FORMAT-NO-PRECISION for a literal d3 spec that leaves d3's six default decimals on. A
+/// name or alias is judged where it is defined.
+fn no_precision(value: &Fmt, aliases: &Aliases, path: &str) -> Option<Diagnostic> {
+    let spec = value.spec();
+    if spec.is_empty() || is_engine_name(spec) || aliases.contains_key(spec) {
+        return None;
+    }
+    if format_spec::is_time_format(spec) {
+        return None;
+    }
+    let parts = d3rs::format::parse_parts(spec).ok()?;
+    if parts.precision.is_some() || parts.trim {
+        return None;
+    }
+    let (decimals, sample) = six_decimals(parts.type_)?;
+    let head = &spec[..spec.len() - parts.type_.len_utf8()];
+    let head = if head == "0" { "" } else { head };
+    let suggestion = format!("{head}.{decimals}{}", parts.type_);
+    let locale = d3rs::format::Locale::en_us();
+    let drawn = |s: &str| d3rs::format::format(&locale, s, sample).ok();
+    let example = format!(
+        "{} prints as \"{}\"",
+        d3rs::py_float::float_repr(sample),
+        drawn(spec)?
+    );
+    let fixed = format!("\"{}\"", drawn(&suggestion)?);
+    Some(
+        diag::warn_format_no_precision(path, spec, example, suggestion, fixed)
+            .at_path(ModelPath(path.split('.').map(str::to_string).collect())),
+    )
+}
+
 /// `_check_redefinition_kind`: `style.formats.<engine name>` keeps the engine name's kind.
 fn check_redefinition_kind(name: &str, target: &Fmt) -> Result<(), Diagnostic> {
     if !is_engine_name(name) {
@@ -659,7 +702,7 @@ fn alias_cycles(aliases: &Aliases) -> Result<(), Diagnostic> {
 }
 
 /// Each alias is a usable name, keeps an engine name's kind and has a target that resolves.
-fn alias_targets(aliases: &Aliases) -> Result<(), Diagnostic> {
+fn alias_targets(aliases: &Aliases, warnings: &mut Vec<Diagnostic>) -> Result<(), Diagnostic> {
     for (alias, target) in aliases {
         check_reserved_alias(alias)?;
         check_redefinition_kind(alias, target)?;
@@ -674,7 +717,9 @@ fn alias_targets(aliases: &Aliases) -> Result<(), Diagnostic> {
             vega_painted: is_engine_name(alias),
             reject_time_affix: true,
         };
-        validate_spec(target, table, &format!("style.formats.{alias}"), slot)?;
+        let path = format!("style.formats.{alias}");
+        validate_spec(target, table, &path, slot)?;
+        warnings.extend(no_precision(target, &Aliases::new(), &path));
     }
     Ok(())
 }
@@ -766,7 +811,8 @@ pub fn format_checks(
     authored: &BTreeMap<String, <Style as Leaf>::Patch>,
     query_boards: &BTreeMap<String, String>,
     public: &dyn Fn(&str) -> Result<String, CompileError>,
-) -> Result<(), CompileError> {
+) -> Result<Vec<Diagnostic>, CompileError> {
+    let mut warnings = Vec::new();
     let root_aliases = aliases_of(root);
     let tables: BTreeMap<&str, Aliases> = nested
         .iter()
@@ -806,7 +852,7 @@ pub fn format_checks(
                 query_formats(key, query, &known).map_err(refuse)?;
             }
         }
-        alias_targets(aliases).map_err(refuse)?;
+        alias_targets(aliases, &mut warnings).map_err(refuse)?;
         let own = match scope_key {
             Some(key) => authored.get(key).map(slots_of),
             None => match &patch.body.style {
@@ -815,7 +861,9 @@ pub fn format_checks(
             },
         };
         for f in own.into_iter().flatten() {
-            validate_spec(&f.fmt, aliases, &format!("style.{}", f.path), f.slot).map_err(refuse)?;
+            let path = format!("style.{}", f.path);
+            validate_spec(&f.fmt, aliases, &path, f.slot).map_err(refuse)?;
+            warnings.extend(no_precision(&f.fmt, aliases, &path));
         }
         for (key, chart) in &patch.body.charts {
             let Some(chart) = chart else { continue };
@@ -830,11 +878,12 @@ pub fn format_checks(
                 query_formats(&id, query, aliases).map_err(refuse)?;
             }
             for f in chart_slots(chart) {
-                validate_spec(&f.fmt, aliases, &format!("charts.{id}.{}", f.path), f.slot)
-                    .map_err(refuse)?;
+                let path = format!("charts.{id}.{}", f.path);
+                validate_spec(&f.fmt, aliases, &path, f.slot).map_err(refuse)?;
+                warnings.extend(no_precision(&f.fmt, aliases, &path));
             }
             column_formats_match_types(&id, chart).map_err(refuse)?;
         }
     }
-    Ok(())
+    Ok(warnings)
 }

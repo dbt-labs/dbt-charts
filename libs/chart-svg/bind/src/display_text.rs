@@ -142,7 +142,8 @@ fn render_masked(
         return Err(Diagnostic::refused(refuse!("a chained ordering comparison in display text is not supported")));
     }
     let source = with_python_operators(masked, &info)?;
-    let source = with_attribute_reads(&source)?;
+    let source = with_attribute_reads(&source, masked, &info)?;
+    let source = with_typed_sequences(&source)?;
     let mut context = IndexMap::new();
     for (name, value) in builtins {
         if info.variables.contains(name) && !variables.contains_key(name) {
@@ -217,17 +218,17 @@ fn render_masked(
         let (spec, case_sensitive) = ordering_kwargs(&kwargs)?;
         let found = attribute_of(spec, true).and_then(|attribute| py_cell::sorted(&items, attribute.as_ref(), reverse, case_sensitive));
         Ok(match found {
-            Ok(items) => Value::from(items),
+            Ok(items) => py_list(items),
             Err(why) => unordered(&sink, why),
         })
     });
     let sink = raised.clone();
     env.add_filter("unique", move |state: &minijinja::State, value: Value, kwargs: Kwargs| -> Result<Value, Error> {
-        let Some(items) = py_cell::iterated(&value) else { return minijinja::filters::unique(state, value, kwargs) };
+        let Some(items) = py_cell::iterated(&value) else { return minijinja::filters::unique(state, value, kwargs).and_then(|items| Ok(generator("unique", items.try_iter()?.collect()))) };
         let (spec, case_sensitive) = ordering_kwargs(&kwargs)?;
         let found = attribute_of(spec, false).and_then(|attribute| py_cell::unique(&items, attribute.as_ref(), case_sensitive));
         Ok(match found {
-            Ok(items) => Value::from(items),
+            Ok(items) => generator("unique", items),
             Err(why) => unordered(&sink, why),
         })
     });
@@ -252,9 +253,64 @@ fn render_masked(
             return Err(Error::new(ErrorKind::TooManyArguments, "dictsort takes no attribute"));
         }
         Ok(match py_cell::dict_sorted(&entries, by_value, reverse, case_sensitive) {
-            Ok(entries) => Value::from(entries.into_iter().map(|(name, item)| Value::from(vec![name, item])).collect::<Vec<_>>()),
+            Ok(entries) => py_list(entries.into_iter().map(|(name, item)| py_tuple(vec![name, item])).collect()),
             Err(why) => unordered(&sink, why),
         })
+    });
+    // The filters Jinja writes as generators print as one, their memory address and all: `{{ xs | map('string') }}` is
+    // `<generator object sync_do_map at 0x…>`.
+    env.add_filter("map", |state: &minijinja::State, value: Value, args: minijinja::value::Rest<Value>| Ok::<_, Error>(generator("map", minijinja::filters::map(state, value, args)?)));
+    env.add_filter("select", |state: &minijinja::State, value: Value, test: Option<String>, args: minijinja::value::Rest<Value>| Ok::<_, Error>(generator("select", minijinja::filters::select(state, value, test.map(Into::into), args)?)));
+    env.add_filter("reject", |state: &minijinja::State, value: Value, test: Option<String>, args: minijinja::value::Rest<Value>| Ok::<_, Error>(generator("reject", minijinja::filters::reject(state, value, test.map(Into::into), args)?)));
+    env.add_filter("selectattr", |state: &minijinja::State, value: Value, attr: String, test: Option<String>, args: minijinja::value::Rest<Value>| Ok::<_, Error>(generator("selectattr", minijinja::filters::selectattr(state, value, attr.into(), test.map(Into::into), args)?)));
+    env.add_filter("rejectattr", |state: &minijinja::State, value: Value, attr: String, test: Option<String>, args: minijinja::value::Rest<Value>| Ok::<_, Error>(generator("rejectattr", minijinja::filters::rejectattr(state, value, attr.into(), test.map(Into::into), args)?)));
+    // A batch or a slice is a generator of lists.
+    for (name, batch) in [("batch", true), ("slice", false)] {
+        env.add_filter(name, move |state: &minijinja::State, value: Value, count: usize, fill: Option<Value>| -> Result<Value, Error> {
+            let chunks = if batch { minijinja::filters::batch(state, value, count, fill)? } else { minijinja::filters::slice(state, value, count, fill)? };
+            Ok(generator(name, chunks.try_iter()?.map(|chunk| py_list(chunk.try_iter().map(Iterator::collect).unwrap_or_default())).collect()))
+        });
+    }
+    // `reversed(x)` over a list or a tuple is an iterator; a string reverses to a string.
+    env.add_filter("reverse", |value: Value| -> Result<Value, Error> {
+        let (kind, items) = if let Some(items) = py_cell::iterated(&value).filter(|_| py_cell::cell(&value).is_some_and(|cell| matches!(cell, py_cell::Cell::List(_)))) {
+            ("list_reverseiterator object", items)
+        } else if let Some(list) = value.downcast_object_ref::<PyList>() {
+            ("list_reverseiterator object", list.0.clone())
+        } else if let Some(tuple) = value.downcast_object_ref::<PyTuple>() {
+            ("reversed object", tuple.0.clone())
+        } else {
+            return minijinja::filters::reverse(&value);
+        };
+        Ok(py_lazy(kind, items.into_iter().rev().collect()))
+    });
+    env.add_function("range", |lower: i64, upper: Option<i64>, step: Option<i64>| -> Result<Value, Error> {
+        let (start, stop) = upper.map_or((0, lower), |upper| (lower, upper));
+        let step = step.unwrap_or(1);
+        if step == 0 {
+            return Err(Error::new(ErrorKind::InvalidOperation, "range() arg 3 must not be zero"));
+        }
+        Ok(Value::from_object(PyRange { start, stop, step }))
+    });
+    let sink = raised.clone();
+    env.add_filter("items", move |value: Value| -> Result<Value, Error> {
+        match py_cell::entries(&value).or_else(|| literal_entries(&value)) {
+            Some(entries) => Ok(generator("items", entries.into_iter().map(|(name, item)| py_tuple(vec![name, item])).collect())),
+            None => {
+                sink.raise(diag::err_text_type_error("Can only get item pairs from a mapping."));
+                Ok(Value::UNDEFINED)
+            }
+        }
+    });
+    // A group is a `(grouper, list)` pair.
+    env.add_filter("groupby", |value: Value, attribute: Option<String>, kwargs: Kwargs| -> Result<Value, Error> {
+        let groups = minijinja::filters::groupby(value, attribute.as_deref(), kwargs)?;
+        let mut pairs = Vec::new();
+        for group in groups.try_iter()? {
+            let items = group.get_attr("list")?.try_iter()?.collect();
+            pairs.push(Value::from_object(PyGroup(vec![group.get_attr("grouper")?, py_list(items)])));
+        }
+        Ok(py_list(pairs))
     });
     // `string` and `join` print values, so they print them as the formatter does.
     let sink = raised.clone();
@@ -276,8 +332,30 @@ fn render_masked(
             sink.raise(diag::err_text_empty_sequence("No random item, sequence was empty."));
             return Value::UNDEFINED;
         }
-        sink.raise(Diagnostic::refused(refuse!("the `random` filter in display text is not supported")));
-        Value::UNDEFINED
+        // `random.choice` takes a sequence: a list, tuple, string or range; a number, a generator or a mapping raises.
+        let sequence = py_cell::cell(&value).is_some_and(|cell| matches!(cell, py_cell::Cell::List(_)))
+            || matches!(value.kind(), ValueKind::String)
+            || value.downcast_object_ref::<PyList>().is_some()
+            || value.downcast_object_ref::<PyTuple>().is_some()
+            || value.downcast_object_ref::<PyRange>().is_some()
+            || value.downcast_object_ref::<PyGroup>().is_some()
+            || value.downcast_object_ref::<QueryItems>().is_some();
+        if !sequence {
+            match py_cell::py_type(&value).or(match value.kind() {
+                ValueKind::Number => Some(if value.is_integer() { "int" } else { "float" }),
+                ValueKind::Bool => Some("bool"),
+                ValueKind::None => Some("NoneType"),
+                _ => None,
+            }) {
+                Some(kind) if value.as_object().is_none() => sink.raise(diag::err_text_type_error(format!("object of type '{kind}' has no len()"))),
+                _ if value.downcast_object_ref::<PyLazy>().is_some() => sink.raise(diag::err_text_type_error("object of type 'generator' has no len()")),
+                _ => sink.raise(Diagnostic::refused(refuse!("the `random` filter over a mapping in display text is not supported"))),
+            }
+            return Value::UNDEFINED;
+        }
+        let items: Vec<Value> = py_cell::iterated(&value).or_else(|| Some(value.try_iter().ok()?.collect())).unwrap_or_default();
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.subsec_nanos() as usize);
+        items.get(nanos % items.len().max(1)).cloned().unwrap_or(Value::UNDEFINED)
     });
     let sink = raised.clone();
     let aliases = Arc::new(formats.clone());
@@ -292,8 +370,20 @@ fn render_masked(
     });
     listing_function(&mut env, "glob_boards", &listings.boards, &raised);
     listing_function(&mut env, "glob_folders", &listings.folders, &raised);
+    env.add_function(LIST, |items: Value| py_list(items.try_iter().map(Iterator::collect).unwrap_or_default()));
+    env.add_function(TUPLE, |items: Value| py_tuple(items.try_iter().map(Iterator::collect).unwrap_or_default()));
+    // Python's `list(x)` is a list, so what it returns prints as one.
+    env.add_filter("list", |state: &minijinja::State, value: Value| -> Result<Value, Error> {
+        let listed = minijinja::filters::list(state, value)?;
+        Ok(if listed.kind() == ValueKind::Seq { py_list(listed.try_iter()?.collect()) } else { listed })
+    });
     let sink = raised.clone();
     env.add_function(ATTR, move |base: Value, name: String| underscore_attribute(&sink, &base, &name));
+    let sink = raised.clone();
+    env.add_function(FUNCTION_ATTR, move |_base: Value, name: String, line: usize, text: String| {
+        let hint = format!("access to attribute {} of 'function' object is unsafe.", diagnostic::py_str_repr(&name));
+        Value::from_object(UnsafeAttribute { message: format!("{hint} (template line {line}: {text})"), raised: sink.clone() })
+    });
     let sink = raised.clone();
     env.add_function(py_order::ARITH, move |left: Value, op: String, right: Value| arithmetic(&sink, &left, &op, &right));
     let sink = raised.clone();
@@ -511,6 +601,9 @@ fn python_str(value: &Value, raised: &Raised) -> Option<String> {
     if let Some(cell) = py_cell::cell(value) {
         return Some(cell.py_str());
     }
+    if value.downcast_object_ref::<UnsafeAttribute>().is_some() {
+        return Some(String::new());
+    }
     if let Some(Unreadable(why)) = value.downcast_object_ref::<Unreadable>() {
         raised.raise(Diagnostic::refused(refuse!("printing {why} in display text is not supported")));
         return None;
@@ -552,23 +645,58 @@ fn python_str(value: &Value, raised: &Raised) -> Option<String> {
     }
 }
 
-/// `str(list)`: Python's `repr` of each item, in brackets. A row prints nowhere, a list of them included; only a query's own
-/// `rows` and `columns` are known lists, so any sequence the text builds (a tuple included) has no text here.
+/// `str(list)` or `str(tuple)`: Python's `repr` of each item, in brackets or parentheses. A row prints nowhere, a list of them
+/// included. A list the text built carries its type ([`PyList`], [`PyTuple`]) and a query's own `rows` and `columns` are lists;
+/// any other sequence (a lazy filter's result, whose Python text holds a memory address) has no text here.
 fn list_text(value: &Value, raised: &Raised) -> Option<String> {
-    // minijinja keeps a tuple as a list, which Python prints in parentheses: only a query's own `rows` and `columns` are known lists.
-    let Some(items) = value.downcast_object_ref::<QueryItems>() else {
+    let (items, open, close): (Vec<Value>, &str, &str) = if let Some(items) = value.downcast_object_ref::<QueryItems>() {
+        (items.items.clone(), "[", "]")
+    } else if let Some(list) = value.downcast_object_ref::<PyList>() {
+        (list.0.clone(), "[", "]")
+    } else if let Some(tuple) = value.downcast_object_ref::<PyTuple>() {
+        (tuple.0.clone(), "(", ")")
+    } else if let Some(group) = value.downcast_object_ref::<PyGroup>() {
+        (group.0.clone(), "(", ")")
+    } else if let Some(range) = value.downcast_object_ref::<PyRange>() {
+        let step = if range.step == 1 { String::new() } else { format!(", {}", range.step) };
+        return Some(format!("range({}, {}{step})", range.start, range.stop));
+    } else if let Some(lazy) = value.downcast_object_ref::<PyLazy>() {
+        return Some(format!("<{} at {:#x}>", lazy.kind, std::ptr::from_ref(lazy) as usize));
+    } else {
         raised.raise(Diagnostic::refused(refuse!("printing a list in display text is not supported")));
         return None;
     };
-    let mut parts = Vec::with_capacity(items.items.len());
-    for item in &items.items {
-        if let Some(row) = item.downcast_object_ref::<QueryRow>() {
-            raised.raise(diag::err_text_query_access(row.query.as_str(), "cannot print a row directly", "row.<col>"));
-            return None;
-        }
-        parts.push(py_cell::repr(item));
+    let mut parts = Vec::with_capacity(items.len());
+    for item in &items {
+        parts.push(item_repr(item, raised)?);
     }
-    Some(format!("[{}]", parts.join(", ")))
+    // A one-item tuple keeps its comma.
+    let comma = if open == "(" && parts.len() == 1 { "," } else { "" };
+    Some(format!("{open}{}{comma}{close}", parts.join(", ")))
+}
+
+/// Python's `repr` of one item a printed list holds: a scalar, a nested list or tuple, a dict the text wrote. A row prints nowhere.
+fn item_repr(item: &Value, raised: &Raised) -> Option<String> {
+    if let Some(row) = item.downcast_object_ref::<QueryRow>() {
+        raised.raise(diag::err_text_query_access(row.query.as_str(), "cannot print a row directly", "row.<col>"));
+        return None;
+    }
+    if item.downcast_object_ref::<PyList>().is_some() || item.downcast_object_ref::<PyTuple>().is_some() || item.downcast_object_ref::<PyLazy>().is_some() || item.downcast_object_ref::<PyRange>().is_some() || item.downcast_object_ref::<PyGroup>().is_some() {
+        return list_text(item, raised);
+    }
+    if py_cell::cell(item).is_some() || matches!(item.kind(), ValueKind::None | ValueKind::Bool | ValueKind::Number | ValueKind::String) {
+        return Some(py_cell::repr(item));
+    }
+    if item.kind() == ValueKind::Map && item.as_object().is_none_or(|object| object.downcast_ref::<QueryResult>().is_none()) {
+        let mut entries = Vec::new();
+        for key in item.try_iter().ok()? {
+            let value = item.get_item(&key).ok()?;
+            entries.push(format!("{}: {}", item_repr(&key, raised)?, item_repr(&value, raised)?));
+        }
+        return Some(format!("{{{}}}", entries.join(", ")));
+    }
+    raised.raise(Diagnostic::refused(refuse!("printing a list holding a value that is no number, text, boolean, null or dict in display text is not supported")));
+    None
 }
 
 /// `queries` in board text: names resolve only to the results the text references.
@@ -723,9 +851,213 @@ impl Object for QueryRow {
 /// The function an underscore attribute read (`base._name`) is rewritten to call. A subscript of the same name is no attribute read.
 const ATTR: &str = "__attr";
 
+/// The function an underscore read off one of the two helpers every text context holds (`filter`, `filter_date_range`) is rewritten to
+/// call: the sandbox answers it with an undefined that carries its reason and raises it once anything is done with it.
+const FUNCTION_ATTR: &str = "__fnattr";
+
+/// The names production's text context binds to a function.
+const HELPERS: [&str; 2] = ["filter", "filter_date_range"];
+
+/// What a Python function holds under an underscore (`dir(function)`): the only names the sandbox answers as unsafe rather than as missing.
+const FUNCTION_DUNDERS: [&str; 33] = [
+    "__annotations__", "__builtins__", "__call__", "__class__", "__closure__", "__code__", "__defaults__", "__delattr__", "__dict__", "__dir__", "__doc__",
+    "__eq__", "__format__", "__ge__", "__get__", "__getattribute__", "__getstate__", "__globals__", "__gt__", "__hash__", "__init__", "__init_subclass__",
+    "__kwdefaults__", "__le__", "__lt__", "__module__", "__name__", "__ne__", "__new__", "__qualname__", "__reduce__", "__reduce_ex__", "__repr__",
+];
+
+/// `jinja2.sandbox.unsafe_undefined`'s result: it prints as nothing, and a call or an item read raises `ERR-JINJA-ERROR` with its reason.
+#[derive(Debug)]
+struct UnsafeAttribute {
+    message: String,
+    raised: Arc<Raised>,
+}
+
+impl Object for UnsafeAttribute {
+    fn get_value(self: &Arc<Self>, _key: &Value) -> Option<Value> {
+        self.raised.raise(diag::err_jinja_error(self.message.as_str()));
+        None
+    }
+
+    fn call(self: &Arc<Self>, _state: &minijinja::State, _args: &[Value]) -> Result<Value, Error> {
+        self.raised.raise(diag::err_jinja_error(self.message.as_str()));
+        Ok(Value::UNDEFINED)
+    }
+
+    /// Jinja's undefined is false.
+    fn is_true(self: &Arc<Self>) -> bool {
+        false
+    }
+}
+
+/// The functions a list or tuple literal is rewritten to call, so what prints knows which of the two it is: minijinja keeps both as a list.
+const LIST: &str = "__list";
+const TUPLE: &str = "__tuple";
+
+/// A Python `list` a text built (a literal, `list(x)`, `sort`, `dictsort`), which prints in brackets.
+#[derive(Debug)]
+struct PyList(Vec<Value>);
+
+/// A Python `tuple` (a literal, a `dictsort` pair), which prints in parentheses.
+#[derive(Debug)]
+struct PyTuple(Vec<Value>);
+
+macro_rules! sequence_object {
+    ($type:ty) => {
+        impl Object for $type {
+            fn repr(self: &Arc<Self>) -> ObjectRepr {
+                ObjectRepr::Seq
+            }
+
+            fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+                self.0.get(key.as_usize()?).cloned()
+            }
+
+            fn enumerate(self: &Arc<Self>) -> Enumerator {
+                Enumerator::Seq(self.0.len())
+            }
+        }
+    };
+}
+sequence_object!(PyList);
+sequence_object!(PyTuple);
+
+fn py_list(items: Vec<Value>) -> Value {
+    Value::from_object(PyList(items))
+}
+
+fn py_tuple(items: Vec<Value>) -> Value {
+    Value::from_object(PyTuple(items))
+}
+
+/// A group `groupby` yields: a `(grouper, list)` tuple that also answers `.grouper` and `.list` (jinja2's namedtuple).
+#[derive(Debug)]
+struct PyGroup(Vec<Value>);
+
+impl Object for PyGroup {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Seq
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        match key.as_str() {
+            Some("grouper") => self.0.first().cloned(),
+            Some("list") => self.0.get(1).cloned(),
+            _ => self.0.get(key.as_usize()?).cloned(),
+        }
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Seq(self.0.len())
+    }
+}
+
+/// What a Python iterator prints as: `<NAME object at 0x…>`, the address a memory location no two runs share. The engine prints the
+/// one its own value lives at. `kind` is Python's class name (`generator object sync_do_map`, `list_reverseiterator object`).
+#[derive(Debug)]
+struct PyLazy {
+    kind: &'static str,
+    items: Vec<Value>,
+}
+
+impl Object for PyLazy {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Iterable
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.items.clone())
+    }
+}
+
+/// Python's `range`, which prints as its arguments and iterates as the numbers.
+#[derive(Debug)]
+struct PyRange {
+    start: i64,
+    stop: i64,
+    step: i64,
+}
+
+impl PyRange {
+    fn items(&self) -> Vec<Value> {
+        let mut at = self.start;
+        let mut items = Vec::new();
+        while (self.step > 0 && at < self.stop) || (self.step < 0 && at > self.stop) {
+            items.push(Value::from(at));
+            at += self.step;
+        }
+        items
+    }
+}
+
+impl Object for PyRange {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Iterable
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.items())
+    }
+}
+
+fn py_lazy(kind: &'static str, items: Vec<Value>) -> Value {
+    Value::from_object(PyLazy { kind, items })
+}
+
+/// A lazy result of a Jinja filter: `<generator object NAME at 0x…>`.
+fn generator(name: &'static str, items: Vec<Value>) -> Value {
+    let kind = match name {
+        "map" => "generator object sync_do_map",
+        "items" => "generator object do_items",
+        "unique" => "generator object sync_do_unique",
+        "slice" => "generator object sync_do_slice",
+        "batch" => "generator object do_batch",
+        _ => "generator object select_or_reject",
+    };
+    py_lazy(kind, items)
+}
+
+/// `source` with each list literal calling [`LIST`] and each tuple literal [`TUPLE`] over the list it parses to: `[a]` is
+/// `__list([a])` and `(a, b)` is `__tuple([a, b])`. A parenthesized single expression is no sequence and has no site.
+fn with_typed_sequences(source: &str) -> Result<String, Diagnostic> {
+    let info = template::parse(source, Kind::Text).map_err(|_| diag::err_internal("rewritten display text does not parse"))?;
+    if info.sequences.is_empty() {
+        return Ok(source.to_string());
+    }
+    // Insertions and one-character replacements at distinct offsets; at one offset the outer literal's edit comes first.
+    let mut edits: Vec<(usize, usize, usize, String)> = Vec::new();
+    for (order, site) in info.sequences.iter().enumerate() {
+        let (start, end) = (site.start as usize, site.end as usize);
+        match source.get(start..end).and_then(|text| text.chars().next()) {
+            _ if site.bare => {
+                edits.push((start, start, order, format!("{TUPLE}([")));
+                edits.push((end, end, usize::MAX - order, "])".to_string()));
+            }
+            Some('[') => {
+                edits.push((start, start, order, format!("{LIST}(")));
+                edits.push((end, end, usize::MAX - order, ")".to_string()));
+            }
+            Some('(') => {
+                edits.push((start, start + 1, order, format!("{TUPLE}([")));
+                edits.push((end - 1, end, usize::MAX - order, "])".to_string()));
+            }
+            _ => return Err(diag::err_internal("a sequence literal's span is outside its text")),
+        }
+    }
+    edits.sort_by_key(|(start, _, order, _)| (*start, *order));
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end, _, text) in edits {
+        out.push_str(source.get(at..start).ok_or_else(|| diag::err_internal("a sequence literal's span is outside its text"))?);
+        out.push_str(&text);
+        at = end;
+    }
+    out.push_str(source.get(at..).ok_or_else(|| diag::err_internal("a sequence literal's span is outside its text"))?);
+    Ok(out)
+}
+
 /// `source` with each `base._name` read calling [`ATTR`]: the sandbox hides an underscore attribute off a query result type and
 /// words it (`underscore_access_error`), where `base['_name']` reads the item, and minijinja sends both through `get_value`.
-fn with_attribute_reads(source: &str) -> Result<String, Diagnostic> {
+fn with_attribute_reads(source: &str, masked: &str, outer: &template::TemplateInfo) -> Result<String, Diagnostic> {
     if !source.contains("._") {
         return Ok(source.to_string());
     }
@@ -747,8 +1079,28 @@ fn with_attribute_reads(source: &str) -> Result<String, Diagnostic> {
                 _ => break,
             }
         }
-        edits.push((start, start, format!("{ATTR}(")));
-        edits.push((base_end, end, format!(", {})", serde_json::Value::String(site.name.clone()))));
+        let name = serde_json::Value::String(site.name.clone());
+        // The sandbox answers only what a Python function holds, and only off the helper the context binds (not a template's own `filter`).
+        let helper = !site.declared && FUNCTION_DUNDERS.contains(&site.name.as_str()) && source.get(start..base_end).is_some_and(|base| HELPERS.contains(&base.trim()));
+        // A dunder off anything else is the sandbox's plain undefined, which the read already is.
+        if site.name.starts_with("__") && !helper {
+            continue;
+        }
+        if helper {
+            // An undefined's own tests and its default are not modeled by the object that stands for it.
+            if ["defined", "undefined"].iter().any(|test| outer.tests.contains(*test)) || ["default", "d"].iter().any(|filter| outer.filters.contains(*filter)) {
+                return Err(Diagnostic::refused(refuse!("`is defined` or `default` over an underscore attribute of a text helper is not supported")));
+            }
+            // The quoted line is the masked original's, as `template_error_location` reads it.
+            let line = source.get(..end).unwrap_or_default().matches('\n').count() + 1;
+            let text = masked.replace("\r\n", "\n").replace('\r', "\n").split('\n').nth(line - 1).unwrap_or_default().trim().to_string();
+            let text = text.as_str();
+            edits.push((start, start, format!("{FUNCTION_ATTR}(")));
+            edits.push((base_end, end, format!(", {name}, {line}, {})", serde_json::Value::String(text.to_string()))));
+        } else {
+            edits.push((start, start, format!("{ATTR}(")));
+            edits.push((base_end, end, format!(", {name})")));
+        }
     }
     edits.sort_by_key(|(start, end, _)| (*start, *end));
     let mut out = String::new();

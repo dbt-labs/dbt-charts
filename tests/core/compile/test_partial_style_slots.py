@@ -345,3 +345,55 @@ def test_switch_slot_charts_color_gradient_still_errors_on_partial_write() -> No
     )
     assert not result.success
     assert any("palette" in e.message for e in result.errors)
+
+
+_HEATMAP_FIELDS = "    x: x\n    y: y\n    color: y"
+
+
+def _chart_gradient_board(chart_type: str, chart_fields: str, gradient: str) -> str:
+    return textwrap.dedent(
+        _BOARD_TEMPLATE.format(
+            style="  {}",
+            chart_type=chart_type,
+            chart_fields=chart_fields
+            + "\n    style:\n      color:\n        gradient:\n"
+            + textwrap.indent(gradient, " " * 10),
+        )
+    )
+
+
+def test_a_heatmaps_own_gradient_without_a_palette_inherits_the_family_palette() -> (
+    None
+):
+    """A chart's own `style.color.gradient` that sets only `null_color` is a partial
+    write into the heatmap's gradient slot, which its theme default fills: the
+    palette is the theme's, as the engine draws it."""
+    board = _compile(
+        _chart_gradient_board("heatmap", _HEATMAP_FIELDS, 'null_color: "#ff00ff"\n')
+    )
+
+    gradient = board.chart_styles["c"].gradient
+    assert gradient is not None
+    assert gradient.null_color is not None
+    family = board.chart_style_context.heatmap.color
+    assert family is not None and family.gradient is not None
+    assert gradient.palette == family.gradient.palette
+
+
+def test_a_gradient_without_a_palette_where_the_family_has_none_is_a_coded_error() -> (
+    None
+):
+    """No palette anywhere is an authoring mistake with a registered code and a
+    field path, not a raw validation error out of the renderer."""
+    from dbt_charts.core.compile.compiler import compile as df_compile
+    from dbt_charts.core.compile.errors import CompilationError
+
+    text = _chart_gradient_board("bar", _CARTESIAN_FIELDS, "min: 0\n")
+    try:
+        result = df_compile(text)
+    except CompilationError as exc:
+        errors = [exc.to_diagnostic()]
+    else:
+        errors = result.errors
+    assert errors and all(e.code == "ERR-VALIDATION-FIELD" for e in errors), errors
+    assert any("palette" in e.message for e in errors)

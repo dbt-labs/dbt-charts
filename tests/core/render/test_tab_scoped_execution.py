@@ -195,6 +195,34 @@ def test_formats_that_walk_every_tab_execute_every_tab(
     assert {"shown", "hidden"} <= set(seen)
 
 
+def test_a_tab_with_an_id_is_selected_by_its_id_not_its_title(
+    local_project: LocalProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board = _TWO_TAB_BOARD.replace("  Hidden:\n", "  Hidden:\n    id: later\n")
+    rendered, seen, _board, _executor = _spied_render(
+        board,
+        local_project,
+        monkeypatch,
+        format="svg",
+        planned_variables={_TAB: "later"},
+        variables={_TAB: "later"},
+    )
+    assert rendered.board_error is None
+    assert "hidden" in seen
+    assert "shown" not in seen
+
+    first, _seen, _board, _executor = _spied_render(
+        board, local_project, monkeypatch, format="svg"
+    )
+    assert f"{_TAB}=later" in str(first.output)
+
+    unknown, _seen, _board, _executor = _spied_render(
+        board, local_project, monkeypatch, format="svg", variables={_TAB: "hidden"}
+    )
+    assert unknown.board_error is not None
+    assert unknown.board_error.code == "ERR-TAB-UNKNOWN"
+
+
 def test_unknown_tab_is_a_board_error_before_any_query(
     local_project: LocalProject, monkeypatch: pytest.MonkeyPatch
 ) -> None:

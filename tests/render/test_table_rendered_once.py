@@ -113,6 +113,8 @@ def test_a_paged_table_served_by_its_sizing_render_matches_a_fresh_paint(
     assert len(calls) > 1, len(calls)
 
     def stamped(svg: Any) -> str:
-        return re.sub(r'data-rendered-at="[^"]*"', "", str(svg))
+        # Each render stamps its own clock; two renders can straddle a minute.
+        svg = re.sub(r'data-rendered-at="[^"]*"', "", str(svg))
+        return re.sub(r"as of \d\d:\d\d UTC on [^<]*", "as of", svg)
 
     assert stamped(shared.data) == stamped(fresh.data)

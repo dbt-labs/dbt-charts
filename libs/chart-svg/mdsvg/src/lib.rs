@@ -17,6 +17,9 @@
 )]
 
 pub mod css;
+pub mod expat;
+mod expat_codecs;
+mod expat_names;
 pub mod highlight;
 pub mod images;
 pub mod markdown_fence;

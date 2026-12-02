@@ -1,0 +1,3 @@
+kind: Fixes
+body: A backslash before punctuation in a callout's title or message, such as `\*`, prints the mark literally instead of starting bold or italic text.
+time: 2026-12-01T13:07:03.378032-08:00

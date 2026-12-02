@@ -1052,8 +1052,8 @@ pub fn normalize_labeled_temporal<'a>(
     if crate::rows::is_year_shaped(types, rows, field)? {
         return rewrite(&|cell| {
             let year = match cell {
-                Value::String(s) => s.parse::<i32>().ok(),
-                other => other.as_f64().map(|f| f as i32),
+                Value::String(s) => crate::column_kind::year_of(s.strip_suffix('\n').unwrap_or(s)),
+                other => other.as_f64().map(|f| f as i64),
             };
             year.map(|y| format!("{y:04}-01-01")).ok_or_else(|| format!("year-shaped x {cell} is not a year"))
         });

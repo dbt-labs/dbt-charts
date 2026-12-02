@@ -60,8 +60,9 @@ pub enum XMap<'a> {
     Linear { extent: (f64, f64), scale: bound::ValueScale },
     /// A text axis: each category and the pixel it sits at.
     Points { domain: &'a [String], positions: Vec<f64> },
-    /// A bar's category axis: each category's band, running across the plot, or down it when `horizontal`.
-    Bands { domain: &'a [String], geometry: Band, horizontal: bool },
+    /// A bar's category axis: each category's band, running across the plot, or down it when `horizontal`; `days` the day each
+    /// band's date text names, when every one is a date (a date anchor lands between their centers).
+    Bands { domain: &'a [String], geometry: Band, horizontal: bool, days: Option<Vec<f64>> },
 }
 
 fn named<T: Copy>(what: &str, name: &str, table: &[(&str, T)]) -> Result<T, Diagnostic> {
@@ -235,7 +236,7 @@ fn x_axis(maps: &Maps) -> AxisMap {
             scale => AxisMap::Bent { transform: scale.transform(), domain: *extent, range: (0.0, w) },
         },
         XMap::Points { domain, positions } => AxisMap::Point { domain: domain.to_vec(), positions: positions.clone(), days: None, range: (0.0, w) },
-        XMap::Bands { domain, geometry, horizontal } => AxisMap::Band { domain: domain.to_vec(), geometry: *geometry, days: None, range: (0.0, if *horizontal { h } else { w }) },
+        XMap::Bands { domain, geometry, horizontal, days } => AxisMap::Band { domain: domain.to_vec(), geometry: *geometry, days: days.clone(), range: (0.0, if *horizontal { h } else { w }) },
     }
 }
 
@@ -346,7 +347,17 @@ fn bar_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach, 
     let x = match &plot.x_scale(panel).kind {
         bound::ScaleKind::Band(domain) => {
             let (geometry, _) = crate::plot::bars::band_of(plot, panel, if horizontal { size.height } else { size.width })?;
-            XMap::Bands { domain: domain.text(), geometry, horizontal }
+            // A date anchor reads these; a category anchor never does.
+            let days = domain
+                .keys()
+                .iter()
+                .map(|key| match key {
+                    bound::Key::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .and_then(|texts| ::bind::time_axis::Dates::read(&texts).day.into_iter().collect());
+            XMap::Bands { domain: domain.text(), geometry, horizontal, days }
         }
         // A number x's padded domain already carries the bars' padding, as a scatter's does; an `x` anchor has widened it (production: `bar/continuous.rs`, `widen_numbers` over the x extent, and `annotation_ctx`'s `AxisMap`).
         bound::ScaleKind::Padded(padded) => XMap::Linear { extent: crate::plot::value_axis::direction(&padded.domain_at(size.width)?), scale: bound::ValueScale::Linear },
@@ -405,8 +416,8 @@ fn point_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach
     let (x, pad) = match &plot.x().kind {
         // A time x keeps the points' own pad off each edge, which the annotations' axis widens back over.
         bound::ScaleKind::Time(time) => (XMap::Time { time, extent: crate::plot::time_axis::day_extent(time, false), grained: false }, crate::plot::points::edge_pad(plot)?),
-        bound::ScaleKind::Point { domain, padding, as_band, .. } => {
-            let geometry = crate::plot::band_axis::BandGeometry::point(*padding, *as_band);
+        bound::ScaleKind::Point { domain, padding, as_band, round, inset, .. } => {
+            let geometry = crate::plot::band_axis::BandGeometry::point(*padding, *as_band, *round, *inset);
             let positions = (0..domain.keys().len()).map(|slot| geometry.center(domain.keys().len(), slot, size.width)).collect();
             (XMap::Points { domain: domain.text(), positions }, 0.0)
         }
@@ -420,8 +431,8 @@ fn point_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach
     };
     let y_scale = &plot.y()[if plot.panels_own_scales() { panel } else { 0 }];
     let y = match &y_scale.kind {
-        bound::ScaleKind::Point { domain, padding, as_band, .. } => {
-            let geometry = crate::plot::band_axis::BandGeometry::point(*padding, *as_band);
+        bound::ScaleKind::Point { domain, padding, as_band, round, inset, .. } => {
+            let geometry = crate::plot::band_axis::BandGeometry::point(*padding, *as_band, *round, *inset);
             YMap::Points { domain: domain.text(), positions: (0..domain.keys().len()).map(|slot| geometry.center(domain.keys().len(), slot, size.height)).collect() }
         }
         _ => YMap::Value(&crate::plot::points::linear(y_scale, "y")?.domain),

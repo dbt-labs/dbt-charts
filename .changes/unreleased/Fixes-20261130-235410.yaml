@@ -1,0 +1,5 @@
+kind: Fixes
+body: A bar chart on a numeric x shows the x column's format in its hover header, as a line chart does.
+time: 2026-11-30T23:54:10.926147809Z
+custom:
+    DbtChartsIssue: "168"

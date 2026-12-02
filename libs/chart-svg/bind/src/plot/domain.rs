@@ -124,11 +124,15 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
     }
     let authored = authored(axis.domain)?;
     let anchored = axis.zero_anchors();
-    let (ladder, min, max) = if axis.independent && axis.values.is_none() && axis.domain.is_none() {
+    let (ladder, min, max) = if axis.independent && axis.values.is_none() && (axis.domain.is_none() || axis.nice == Some(true)) {
         // Layers on a panel's scale share it, and its ladder is the one over the panel's own rows at the fixed count
         // of 10, which the shared scale then rounds out past (`nice_shared_scale`); layout would re-tick by size.
         let ladder = if axis.nice == Some(true) {
-            let (near, far) = if anchored { (lo.min(0.0), hi.max(0.0)) } else { (lo, hi) };
+            let (near, far) = match authored {
+                Some(authored) => (authored.extent.lo(), authored.extent.hi()),
+                None if anchored => (lo.min(0.0), hi.max(0.0)),
+                None => (lo, hi),
+            };
             let ticks = d3rs::ticks::d3_ticks(near, far, d3rs::ticks::vega_tick_count(near, far, 6, axis.min_step));
             fixed(ticks, (None, None), None, text)?
         } else {
@@ -331,6 +335,8 @@ pub struct LogShape<'a> {
     pub nice: Option<bool>,
     pub rungs: Option<&'a [f64]>,
     pub blanks_minor: bool,
+    /// An authored `scale.padding` and the plot length it is pixels of: the pair widens by it before any rounding (`LogAxis::new`).
+    pub pad: Option<(f64, f64)>,
 }
 
 /// The domain of a log axis over `values` at `base`, with the rungs Vega draws on it. Production
@@ -342,7 +348,7 @@ pub struct LogShape<'a> {
 /// itself keeps them), and the others printed together by `text`. The caller
 /// has refused non-positive values.
 pub fn log(base: f64, count: usize, values: &[f64], authored_domain: Option<(f64, f64)>, shape: LogShape<'_>, text: RungText) -> Result<Option<ValueDomain>, Invalid> {
-    let LogShape { nice, rungs: authored_rungs, blanks_minor } = shape;
+    let LogShape { nice, rungs: authored_rungs, blanks_minor, pad } = shape;
     let (Some(lo), Some(hi)) = (
         values.iter().copied().reduce(f64::min),
         values.iter().copied().reduce(f64::max),
@@ -356,11 +362,27 @@ pub fn log(base: f64, count: usize, values: &[f64], authored_domain: Option<(f64
         let niced = Continuous::new(scale.transform(), pair, [0.0, 1.0]).nice(0).domain;
         Extent::new(niced[0], niced[1])
     };
+    let widened = |lo: f64, hi: f64| match pad {
+        Some((pad, length)) => d3rs::zoom::pad_domain((lo, hi), length, pad, scale.transform()),
+        None => (lo, hi),
+    };
     let bounds = match authored {
-        Some(authored) if nice == Some(true) => Bounds { extent: niced([authored.extent.lo(), authored.extent.hi()])?, reason: BoundsReason::Niced },
-        Some(authored) => Bounds { extent: authored.extent, reason: BoundsReason::Authored },
-        None if nice == Some(false) => Bounds { extent, reason: BoundsReason::Fitted },
-        None => Bounds { extent: niced([lo, hi])?, reason: BoundsReason::Niced },
+        Some(authored) => {
+            let (lo, hi) = widened(authored.extent.lo(), authored.extent.hi());
+            if nice == Some(true) {
+                Bounds { extent: niced([lo, hi])?, reason: BoundsReason::Niced }
+            } else {
+                Bounds { extent: Extent::new(lo, hi)?, reason: BoundsReason::Authored }
+            }
+        }
+        None => {
+            let (lo, hi) = widened(lo, hi);
+            if nice == Some(false) {
+                Bounds { extent: Extent::new(lo, hi)?, reason: BoundsReason::Fitted }
+            } else {
+                Bounds { extent: niced([lo, hi])?, reason: BoundsReason::Niced }
+            }
+        }
     };
     let reversed = matches!(authored, Some(Authored { reversed: true, .. }));
     let (start, stop) = if reversed { (bounds.extent.hi(), bounds.extent.lo()) } else { (bounds.extent.lo(), bounds.extent.hi()) };
@@ -527,7 +549,7 @@ pub fn require_positive_size(chart_id: &str, field: &str, values: &[f64]) -> Res
 }
 
 /// Whether `error` is one of the compile errors production raises for an axis scale (`require_positive`,
-/// `refuse_log`, `cartesian::refuse_scale`): the chart's own error card, which the rest of the board
+/// `refuse_log`, `cartesian::refuse_scale`, and the measure axis's `ticks.step`): the chart's own error card, which the rest of the board
 /// draws beside.
 pub fn is_scale_error(error: &Diagnostic) -> bool {
     [
@@ -541,6 +563,8 @@ pub fn is_scale_error(error: &Diagnostic) -> bool {
         diagnostic::codes::ERR_AREA_LOG_SCALE_INDEPENDENT_MULTIPLES.id,
         diagnostic::codes::ERR_TICKS_COUNT_REQUIRES_NON_LOG_SCALE.id,
         diagnostic::codes::ERR_AXIS_DOMAIN_NOT_NUMBERS.id,
+        diagnostic::codes::ERR_TICKS_INTERVAL_MEASURE_AXIS.id,
+        diagnostic::codes::ERR_DOMAIN_OPEN_END_UNSUPPORTED.id,
     ]
     .contains(&error.code)
 }
@@ -823,7 +847,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_nices_to_powers_and_prints_the_minor_ticks_d3_keeps() {
-        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: true }, &digits).unwrap().unwrap();
+        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (1.0, 1000.0, BoundsReason::Niced));
         assert_eq!(domain.scale, ValueScale::Log { base: 10.0 });
         // Under three decades every mantissa ticks; d3's `tickFormat` prints those up to k = 10 * 10 / 28 = 3.57.
@@ -836,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_that_paints_its_own_labels_keeps_every_minor_tick() {
-        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: false }, &digits).unwrap().unwrap();
+        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: false, pad: None }, &digits).unwrap().unwrap();
         let rungs = log_rungs(&domain);
         assert_eq!(rungs.len(), 28);
         assert!(rungs.iter().all(|(value, text)| *text == value.to_string()));
@@ -844,7 +868,7 @@ mod tests {
 
     #[test]
     fn an_authored_log_domain_stands_and_keeps_its_direction() {
-        let domain = log(10.0, 10, &[7.0, 300.0], Some((500.0, 5.0)), LogShape { nice: None, rungs: None, blanks_minor: true }, &digits).unwrap().unwrap();
+        let domain = log(10.0, 10, &[7.0, 300.0], Some((500.0, 5.0)), LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (5.0, 500.0, BoundsReason::Authored));
         let rungs = log_rungs(&domain);
         assert_eq!((rungs.first().unwrap().0, rungs.last().unwrap().0), (500.0, 5.0));
@@ -852,7 +876,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_over_a_base_ticks_its_powers() {
-        let domain = log(2.0, 10, &[4.0, 7000.0], None, LogShape { nice: None, rungs: None, blanks_minor: true }, &digits).unwrap().unwrap();
+        let domain = log(2.0, 10, &[4.0, 7000.0], None, LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (4.0, 8192.0, BoundsReason::Niced));
         let values: Vec<f64> = log_rungs(&domain).iter().map(|r| r.0).collect();
         assert_eq!(values, [4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0]);
@@ -860,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_with_nice_false_keeps_the_data_extent_and_nice_true_rounds_an_authored_pair() {
-        let shape = |nice| LogShape { nice, rungs: None, blanks_minor: true };
+        let shape = |nice| LogShape { nice, rungs: None, blanks_minor: true, pad: None };
         let exact = log(10.0, 10, &[3.0, 920.0], None, shape(Some(false)), &digits).unwrap().unwrap();
         assert_eq!(bounds(&exact), (3.0, 920.0, BoundsReason::Fitted));
         let rounded = log(10.0, 10, &[5.0, 50.0], Some((3.0, 300.0)), shape(Some(true)), &digits).unwrap().unwrap();
@@ -872,10 +896,10 @@ mod tests {
     #[test]
     fn authored_values_are_the_rungs_inside_the_domain_all_labeled_and_reversed_with_a_descending_pair() {
         let rungs = [10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0];
-        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false };
+        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false, pad: None };
         let domain = log(10.0, 10, &[10.0, 2000.0], Some((10.0, 1000.0)), shape, &digits).unwrap().unwrap();
         assert_eq!(log_rungs(&domain).iter().map(|r| r.0).collect::<Vec<_>>(), [10.0, 30.0, 100.0, 300.0, 1000.0]);
-        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false };
+        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false, pad: None };
         let flipped = log(10.0, 10, &[10.0, 2000.0], Some((1000.0, 10.0)), shape, &digits).unwrap().unwrap();
         assert_eq!(log_rungs(&flipped).iter().map(|r| r.0).collect::<Vec<_>>(), [1000.0, 300.0, 100.0, 30.0, 10.0]);
     }

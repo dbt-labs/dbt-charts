@@ -191,12 +191,16 @@ _categorical = [n for n, e in _palettes.items() if e["family"] == "categorical"]
 _patterns = {name for name, entry in _palettes.items() if entry["family"] == "pattern"}
 _lines = {name for name, entry in _palettes.items() if entry["family"] == "line"}
 
-# Built-in theme stems minus the private `_base` completeness floor and the
-# diagnostic-only themes.
+# Themes that resolve under `extends:` but are offered nowhere: not in the
+# schema enums, completion lists, pickers or the unknown-theme error.
+HIDDEN_THEME_NAMES: frozenset[str] = frozenset({"inkwell"})
+
+# Built-in theme stems minus the private `_base` completeness floor, the
+# diagnostic-only themes and the hidden ones.
 _theme_names = [
     name
     for name in built_in_theme_stems(_THEMES_DIR)
-    if not name.startswith("_") and not name.startswith("diagnostics-")
+    if not name.startswith(("_", "diagnostics-")) and name not in HIDDEN_THEME_NAMES
 ]
 # Every categorical palette derives every variant tier live, so each gets a
 # completion for all of them.
@@ -243,6 +247,7 @@ if TYPE_CHECKING:
     PatternPaletteName: TypeAlias = str
     ScalePaletteName: TypeAlias = str
     FormatAlias: TypeAlias = str
+    NumberTimeFormatAlias: TypeAlias = str
     CategorySlotToken: TypeAlias = str
     WarningCode: TypeAlias = str
     ChartWarningCode: TypeAlias = str
@@ -259,12 +264,15 @@ else:
     # forwards to VL's scale.scheme, minus anti-pattern names.
     ScalePaletteName = Literal[tuple(_scale_palette_names)]
     # Engine-predefined format names. A raw d3 spec or a style.formats alias is
-    # equally legal, so every field carrying one reads `FormatAlias | str`: the
-    # Literal names the shortcuts, it does not close the set. The column's type
-    # decides which half applies.
+    # equally legal, so every field carrying one reads `FormatAlias | str` (or
+    # `NumberTimeFormatAlias | str` in a number or date slot): the Literal names the
+    # shortcuts, it does not close the set. The column's type decides which half
+    # applies.
     FormatAlias = Literal[
         tuple(sorted({*_number_formats, *_time_formats, *PREDEFINED_TEXT_NAMES}))
     ]
+    # FormatAlias minus the text names: a number or date slot cannot draw a link.
+    NumberTimeFormatAlias = Literal[tuple(sorted({*_number_formats, *_time_formats}))]
     # `category[1]`..`category[N]`, N the widest palette any built-in theme
     # binds to the `category` role. The field reads `CategorySlotToken | str`:
     # dotted palette tokens and literal hex stay legal.

@@ -176,7 +176,11 @@ fn glyphs_of(plot: &Plane, legend: &Legend) -> Result<Vec<Option<Glyph>>, Diagno
                 _ => None,
             });
             let paints = |mark: fn(&Mark) -> bool| layers.iter().filter(|layer| mark(&layer.mark)).any(|layer| layer.panels.iter().flatten().any(|datum| datum.series == entry.series));
-            if let Some(lengths) = dashed.last() {
+            let unpainted_base = matches!(layers.first(), Some(MarkLayer { mark: Mark::Bars, panels, .. }) if panels.iter().all(Vec::is_empty)) && !layers.iter().any(|layer| layer.panels.iter().flatten().any(|datum| datum.series == entry.series));
+            if unpainted_base {
+                // A bar base with no rows keeps its series' entry, drawn as the bars' square.
+                Ok(mixed.then_some(Glyph::Square))
+            } else if let Some(lengths) = dashed.last() {
                 Ok(Some(Glyph::Dash(lengths.clone())))
             } else if line_based && paints(|mark| matches!(mark, Mark::BarLayer(_))) {
                 // A bar layer's entry is the bars' own square, stroked in its fill, beside the line's strokes.
@@ -996,7 +1000,7 @@ fn edge_name(edge: LegendEdge) -> &'static str {
 /// whatever edge the author wrote. It names `key.type: direct` when the rail was asked for, else the side a shown legend was
 /// moved to; an authored `top` loses nothing. A hidden key that wrote `direct` is still warned, naming the edge it stays on.
 pub fn width_fallback(plot: &Plane, card_width: f64, chart_id: &str) -> Option<Diagnostic> {
-    width_fallback_of(&plot.naming().authored, plot.naming().asked_endpoints, card_width, chart_id)
+    width_fallback_of(&plot.naming().authored, plot.naming().asked_endpoints, plot.tier_width(card_width), chart_id)
 }
 
 /// [`width_fallback`] over the legend a chart authored, for a family that holds no plot.

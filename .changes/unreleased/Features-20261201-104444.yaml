@@ -1,0 +1,3 @@
+kind: Features
+body: A table whose grand total is its first row now sorts, filters, and pages in the page; the leading total stays first, as a trailing total stays last.
+time: 2026-12-01T10:44:44.272037-08:00

@@ -322,6 +322,14 @@ class Generator:
             out.append(f"Also exist: {names}.")
         return self._wrap("\n".join(out))
 
+    def key(self, path: str) -> str:
+        """One key named in prose (`chart:bar.style.axis_y.title.visible`), as its
+        YAML path; its last step must be a field of the model the rest reaches."""
+        parent, _, name = path.rpartition(".")
+        model, shown = _resolve(parent)
+        _field(model, name, f"key {path}")
+        return self._wrap(f"`{'.'.join(p for p in (shown, name) if p)}`")
+
     def key_names(self, name: str) -> str:
         """Every key of an object as a bare comma list (closed objects, e.g. style root)."""
         model, _ = _resolve(self.cfg["objects"][name]["path"])

@@ -897,7 +897,7 @@ WARN_BAR_BAND_WIDTH_TOO_NARROW = REGISTRY.register(
         code="WARN-BAR-BAND-WIDTH-TOO-NARROW",
         domain="render",
         title="Bar chart bands are too narrow to read",
-        message_template="Chart {chart_id!r} has {distinct} bands x {series} series across {render_width:.0f}px (~{bar_width:.2f}px per bar); {min_band_width:.0f}px is the threshold this configuration crosses, so bars will read as a merged block instead of separate marks.",
+        message_template="Chart {chart_id!r} {wording}",
         fix_template="Widen the chart (or, for a horizontal bar, make it taller), reduce the number of categories, or (for time series) roll up to a coarser grain (e.g. day -> week or month).",
         doc="Fires on bar (vertical + horizontal) charts that pack so many bands into the plot's bounding dimension (width for vertical, height for horizontal) that each band's fill drops below a readability floor: the fill disappears and the bar's own border stroke merges neighbors into a \"ghost band\" smear. Classic trigger: daily-granularity data (hundreds of distinct days) rendered as bars at a normal chart size, or a grouped/wide bar whose per-series sub-band is too thin even though the outer band is not. Also fires on a numeric x (no band scale, vertical bars only) when the bar's width, authored or computed from gap/min_size/max_size, exceeds the gap between the closest two x values, so adjacent bars visually overlap.",
         docs_topic="charts",
@@ -2199,6 +2199,19 @@ ERR_CUSTOM_SVG = REGISTRY.register(
     )
 )
 
+WARN_CUSTOM_COLOR_MISMATCH = REGISTRY.register(
+    WarningCode(
+        code="WARN-CUSTOM-COLOR-MISMATCH",
+        domain="render",
+        title="Custom chart colors a category differently from the board's other charts",
+        message_template="Chart {chart_id!r} (custom): color_for paints {values}.",
+        fix_template="Pin these values under `style.charts.category_colors.<column>`; color_for and the built-in charts both paint a pinned value its pinned color.",
+        doc="Fires when a `type: custom` chart's `color_for(value, column)` returns a color other than the one the board's built-in charts paint that value of that column with. The built-in charts share one category scale per column, ranked by the data; `color_for` hands out palette colors in the order the template first asks, so the same category can land on two colors on one board. Only a column the built-in charts share a scale for is checked.",
+        summary="Fired when a custom chart's color_for gives a category a color the board's built-in charts don't use for it.",
+        docs_topic="charts",
+    )
+)
+
 ERR_STEP_BAND_MULTI_SERIES = REGISTRY.register(
     ErrorCode(
         code="ERR-STEP-BAND-MULTI-SERIES",
@@ -2567,6 +2580,73 @@ ERR_PIE_LABEL_WHERE_UNSUPPORTED = REGISTRY.register(
         message_template="Chart {chart_id!r}: the slice-label `where` cannot be evaluated: {why}. Rewrite it without that construct.",
         doc="Fired when a pie slice-label `where` expression has a shape the engine does not evaluate: a construct outside comparisons, boolean operators, `in` and `is none`, a test or filter other than `format`, an attribute or item read on a typed value, or a value the wire cannot carry. The message names the construct.",
         summary="Fired when a pie label `where` uses syntax the engine does not evaluate.",
+        docs_topic="charts",
+    )
+)
+
+WARN_AXIS_TITLE_ALREADY_HIDDEN = REGISTRY.register(
+    WarningCode(
+        code="WARN-AXIS-TITLE-ALREADY-HIDDEN",
+        domain="render",
+        title="Setting hides an axis title the chart already hides",
+        message_template="`{path}: {value}` changes nothing on screen: this {chart_type} chart already hides {titles}{reason}. Remove it.",
+        fix_template="Delete `{path}`. The title it targets is not drawn, so text still on the chart comes from another element, such as a legend, a support table header or a data label.",
+        doc="Fires when a chart's own `title.visible: false` under `style.axis`, `style.axis_x` or `style.axis_y`, or a blank `x_label` or `y_label`, targets an axis title the chart already hides: with the key removed, the title still resolves hidden on the axis the chart draws. A cartesian axis title is hidden unless its chart family shows it (scatter, a histogram's y axis), the board style shows it, or the chart sets a non-empty label. Emitted at render by `bind/src/restated.rs`, from the axis cascade the chart is drawn with.",
+        summary="Fired when a setting hides an axis title the chart already hides.",
+        docs_topic="charts",
+        redundant=True,
+    )
+)
+
+WARN_SINGLE_SERIES_PALETTE_EXTRA_COLORS = REGISTRY.register(
+    WarningCode(
+        code="WARN-SINGLE-SERIES-PALETTE-EXTRA-COLORS",
+        domain="render",
+        title="Single-series palette lists colors a one-color chart never draws",
+        message_template="`{path}` lists {count} colors, but a chart with no `color:` field draws all its marks in one color: this {chart_type} chart draws {drawn}. To color each mark by a category, bind that column with `color:` and list the colors under `style.color.categorical.palette`; to choose this chart's one color, list only that color.",
+        fix_template="Keep one color in `{path}`, or bind a column with `color:` to draw one color per category.",
+        doc="Fires when a chart's own `style.color.categorical.single_series_palette` lists more than one color (or names a palette of several) on a bar, line, area or scatter chart with no `color:` field, one y column and no layers. Such a chart paints every mark with one color: the palette entry for its place among the board's single-series charts, unless a mark color or the chart's own `palette` overrides it. The other entries are never drawn. Emitted at render by `bind/src/checks.rs`, which names the color the chart draws.",
+        summary="Fired when a one-color chart's single-series palette lists more than one color.",
+        docs_topic="charts",
+    )
+)
+
+WARN_LABEL_STYLE_WITHOUT_LABELS = REGISTRY.register(
+    WarningCode(
+        code="WARN-LABEL-STYLE-WITHOUT-LABELS",
+        domain="render",
+        title="Value-label styling on a chart that draws no value labels",
+        message_template="`{path}: {value}` changes nothing on screen: this {chart_type} chart draws no value labels (`{visible_path}` resolves to {visible}). Set `{visible_path}: true` to draw them, or remove the key.",
+        fix_template="Set `{visible_path}: true` to draw the labels this key styles, or delete `{path}`.",
+        doc="Fires when a bar, line or scatter chart's own style sets a value-label key (a leaf under `marks.bar.labels`, `marks.line.labels` or `marks.point.labels` other than `visible`, or under `marks.text` on a chart with no annotations) while its labels resolve to `false` or `auto`, which draw no labels. A line draws value labels when either `marks.line.labels` or `marks.point.labels` is visible. Emitted at render by `bind/src/checks.rs`.",
+        summary="Fired when value-label styling is set on a chart that draws no value labels.",
+        docs_topic="charts",
+        redundant=True,
+    )
+)
+
+WARN_KPI_VALUE_NULL = REGISTRY.register(
+    WarningCode(
+        code="WARN-KPI-VALUE-NULL",
+        domain="render",
+        title="KPI value is NULL in the row its query returned",
+        message_template='Chart {chart_id!r}: the query returned 1 row, but its value column `{field}` is NULL there, so the card draws a dash and "No results" as if the query had returned nothing.',
+        fix_template="Check the column for a broken join or a nullable source column, or COALESCE it in the query to the value the card should show.",
+        doc='Fires on a KPI whose query returned exactly one row with a NULL in its `value` column. The card then draws the same dash and "No results" line as a query with no rows, but WARN-QUERY-RETURNED-ZERO-ROWS does not fire, so nothing tells the author the data is there and the column is empty. Emitted at render by the engine\'s KPI bind (`bind/src/kpi.rs`).',
+        summary="Fired when a KPI's one row holds NULL in its value column.",
+        docs_topic="charts",
+    )
+)
+
+WARN_TABLE_STYLE_COLUMN_ORDER = REGISTRY.register(
+    WarningCode(
+        code="WARN-TABLE-STYLE-COLUMN-ORDER",
+        domain="render",
+        title="Table style.columns keys are in an order the table does not follow",
+        message_template="Table {chart_id!r}: `style.columns` lists {authored} in that order, but the table draws its columns in the query's column order ({drawn}). Keys under `style.columns` only style columns and never move them. To reorder the columns, reorder them in the query's SELECT (or its `columns:` list for a values query).",
+        fix_template="Reorder the columns in the query; the order of the `style.columns` keys does not matter.",
+        doc="Fires when a table chart's own `style.columns` names two or more drawn columns in a different order than the table draws them. A table draws its columns in the query result's order; `style.columns` styles each column by name, so its key order changes nothing on screen. Pivot and transposed tables, which name their own columns, never fire. Emitted at render by the engine's table bind (`bind/src/table.rs`).",
+        summary="Fired when a table's `style.columns` keys are ordered differently from the drawn columns.",
         docs_topic="charts",
     )
 )

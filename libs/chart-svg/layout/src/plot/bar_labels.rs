@@ -25,6 +25,29 @@ use crate::plot::torn_outlier::Torn;
 use crate::text_ink;
 use crate::vega_bounds::Bounds as Ink;
 
+/// `style` with each run of its value labels repainted once `axis`, the value axis beside them, draws its ladder along
+/// `length` px (`value_axis::run_format`); `None` where no run changes. A ranged bar's change still leads with its sign
+/// and any other label prints a bound rather than a bare zero, as bind printed them.
+pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
+    if style.labels.iter().all(|layer| layer.run.is_none()) {
+        return Ok(None);
+    }
+    let locale = bind::formats::locale::active_number_locale();
+    let mut style = style.clone();
+    for layer in &mut style.labels {
+        let Some(run) = &layer.run else { continue };
+        let Some(format) = crate::plot::value_axis::run_format(run, axis, length)? else { continue };
+        let paint = |value: f64| format.paint_house(&locale, value);
+        for site in layer.sites.iter_mut().filter(|site| site.text.is_some()) {
+            site.text = Some(match site.span.and_then(|span| span.label().lead()) {
+                Some(sign) => format!("{sign}{}", paint(site.value)?),
+                None => bind::value_labels::bounded(site.value, paint)?,
+            });
+        }
+    }
+    Ok(Some(style))
+}
+
 /// The gap between a bar's end and a label sitting just past it (or just inside it), and each side
 /// of the room a horizontal label needs.
 pub const LABEL_FIT_PADDING: f64 = 4.0;

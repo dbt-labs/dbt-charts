@@ -87,7 +87,7 @@ pub fn migrate(node: Node, today: Date) -> Migrated {
         }
     }
 
-    if let Err(e) = apply_live_moves(&mut doc, reg, &mut applied) {
+    if let Err(e) = apply_live_moves(&mut doc, reg, &mut applied, None) {
         return kept(node, doc, applied, failed(&e));
     }
     if accepts_current(&doc) {
@@ -188,14 +188,21 @@ fn apply_identity_moves(
     Ok(())
 }
 
-/// Applies the live moves where their rewrites fire. Nothing is applied unless
-/// one does, and a refusal leaves the document as it came.
+/// Applies the live moves where their rewrites fire, those of a grammar no newer than `up_to` (all
+/// of them for `None`). Nothing is applied unless one does, and a refusal leaves the document as
+/// it came.
 fn apply_live_moves(
     doc: &mut Node,
     reg: &Registry,
     out: &mut Applied,
+    up_to: Option<&str>,
 ) -> Result<(), MigrationError> {
-    let live: Vec<_> = reg.all.moves.iter().filter(|m| m.live).collect();
+    let live: Vec<_> = reg
+        .all
+        .moves
+        .iter()
+        .filter(|m| m.live && up_to.is_none_or(|stop| !is_newer(m.target, stop)))
+        .collect();
     let probe = Probe::new(doc);
     if !live
         .iter()
@@ -483,10 +490,13 @@ pub fn plan_text(node: &Node, stop_target: Option<&str>) -> Result<TextPlan, Tex
     let cur = current();
     let mut staged = node.clone();
     let mut out = Applied::default();
-    if stop_target.is_none() {
-        apply_live_moves(&mut staged, reg, &mut out)?;
+    apply_live_moves(&mut staged, reg, &mut out, stop_target)?;
+    // A live move past the stop target is not written; recognition still reads the document it would rewrite.
+    let mut live = staged.clone();
+    if stop_target.is_some() {
+        apply_live_moves(&mut live, reg, &mut Applied::default(), None)?;
     }
-    let recognized = recognize(&staged, reg).map_err(|_| {
+    let recognized = recognize(&live, reg).map_err(|_| {
         let why = current_grammar()
             .and_then(|g| crate::validate::first_rejection(g.root(), node))
             .unwrap_or_default();
@@ -494,13 +504,16 @@ pub fn plan_text(node: &Node, stop_target: Option<&str>) -> Result<TextPlan, Tex
             "Unsupported YAML syntax; current schema rejected it: {why}"
         ))
     })?;
-    if (recognized == cur.version && out.edits.is_empty())
-        || stop_target.is_some_and(|t| is_newer(&recognized, t))
+    if out.edits.is_empty()
+        && (recognized == cur.version || stop_target.is_some_and(|t| is_newer(&recognized, t)))
     {
         return Ok(TextPlan::Current);
     }
     let mut identifier = recognized.clone();
-    while identifier != cur.version && Some(identifier.as_str()) != stop_target {
+    while identifier != cur.version
+        && Some(identifier.as_str()) != stop_target
+        && !stop_target.is_some_and(|t| is_newer(&identifier, t))
+    {
         let (moves, deletions, mkds) = (
             reg.moves_from(&identifier),
             reg.deletions_from(&identifier),

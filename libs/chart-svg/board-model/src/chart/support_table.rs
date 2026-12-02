@@ -9,7 +9,7 @@
 //! against each other.
 
 use crate::facet::DisplayText;
-use crate::primitives::FormatSpec;
+use crate::primitives::NumberTimeFormatSpec;
 use crate::string_enum;
 use model_core::{Cx, Entry, FromNode, Kind, Leaf, Node, ReadScalar, Spell};
 use model_derive::Model;
@@ -36,7 +36,7 @@ pub struct SupportTableSource {
     pub source: String,
     /// D3 format string or format config object. Inherits the chart measure format when omitted and source matches chart.y.
     #[model(absent = "the chart measure format when source matches chart.y")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Left-stub row label.
     #[model(absent = "the column name")]
     pub label: Option<DisplayText>,
@@ -51,7 +51,7 @@ pub struct SupportTableAggregate {
     pub source: String,
     /// D3 format string or format config object for the aggregated value.
     #[model(absent = "the column's own format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Column header label override for this row.
     #[model(absent = "the column name")]
     pub label: Option<DisplayText>,
@@ -64,7 +64,7 @@ pub struct SupportTablePercent {
     pub percent: String,
     /// D3 format string or format config object. Prints as a percentage when omitted.
     #[model(absent = "a percentage")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Column header label override for this row.
     #[model(absent = "the column name")]
     pub label: Option<DisplayText>,
@@ -87,7 +87,7 @@ pub struct SupportTablePerSeries {
     pub label: Option<DisplayText>,
     /// D3 format string or format config object.
     #[model(absent = "the column's own format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
 }
 
 /// One support-table row, told apart by its keys.

@@ -10,7 +10,7 @@
 //! `Option<T>` with `absent`. Python marks `Absent` on the baseline `axis` only;
 //! on a field only a role or scale slot carries (the x-axis `values`, a scale's
 //! `round`), its docstring names the `None` state and the spine states it.
-//! A `format` is a [`FormatSpec`]: a name or spec string, or a `FormatConfig` block that a
+//! A `format` is a [`NumberTimeFormatSpec`]: a name or spec string, or a `FormatConfig` block that a
 //! layer replaces whole.
 //!
 //! A subclass that overrides a field cannot be `#[flatten]` composition (the key
@@ -23,8 +23,8 @@
 //! `AxisDomain`'s `shorthand_with`. `NullHint` on the axis title is a message
 //! template (spec § 6), not an attribute.
 
-use crate::facet::{Color, FormatName};
-use crate::primitives::FormatSpec;
+use crate::facet::{Color, NumberTimeFormatName};
+use crate::primitives::NumberTimeFormatSpec;
 use crate::rule::Auto;
 use crate::string_enum;
 use crate::style::board::PaddingStyle;
@@ -668,7 +668,7 @@ pub struct AxisLabelStyle {
     pub offset: Engine<f64, Auto>,
     /// Tick value format.
     #[model(absent = "no format emitted")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
 }
 
 /// axis_y label: [`AxisLabelStyle`] plus the y-axis-only fields.
@@ -895,7 +895,7 @@ pub struct TooltipSwatchStyle {
 #[model(constraint(range(group_limit, ge = 1)))]
 pub struct TooltipStyle {
     /// Default tooltip value format.
-    pub format: FormatName,
+    pub format: NumberTimeFormatName,
     /// Tooltip background color.
     pub background: Color,
     /// Tooltip line-height multiplier.
@@ -951,7 +951,7 @@ pub struct TooltipStyle {
 pub struct AxisMirrorStyle {
     /// Tick value format for the mirrored edge.
     #[model(absent = "reuses the primary axis's format")]
-    pub format: Option<FormatSpec>,
+    pub format: Option<NumberTimeFormatSpec>,
     /// Custom Vega expression for the mirrored edge's label text.
     #[model(absent = "reuses the primary axis's label expression")]
     pub expr: Option<String>,

@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`dct validate` now reports a `server.nav_order` entry that names no board, as `dct serve` refuses to start on it.'
+time: 2026-12-01T21:27:57.296978297Z
+custom:
+    DbtChartsIssue: "176"

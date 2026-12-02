@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Clicking a series name drawn inside a line or area chart''s plot (`style.key.direct.position: overlay`, or `auto` placing it there) now filters the chart to that series, as clicking its endpoint label or legend entry does; clicking it again shows every series.'
+time: 2026-12-01T21:05:00.000000000Z

@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`dct migrate` no longer fails with a schema error on an `input: range` variable, and says why a two-value default cannot become a single `slider`.'
+time: 2026-12-01T01:12:41.885816031Z
+custom:
+    DbtChartsIssue: "165"

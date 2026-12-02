@@ -1650,7 +1650,7 @@ mod tests {
             };
             let svg = paint("5 4").expect("renders");
             assert!(svg.contains("stroke-dasharray=\"5,4\""), "{svg}");
-            let err = paint("5,4").unwrap_err();
+            let err = paint("5;4").unwrap_err();
             assert!(err.contains("line_mark.stroke.dasharray"), "{err}");
         }
 
@@ -20290,7 +20290,7 @@ mod tests {
     /// top, columns sit centered as a group.
     mod max_thickness {
         use super::*;
-        use super::super::domain::capped_category_extent;
+        use ::layout::plot::bars::capped_category_extent;
 
         const HORIZONTAL: f64 = 40.0;
         const VERTICAL: &str = "33.333333333333336%";

@@ -353,19 +353,8 @@ fn value_axis(
     };
     let mut domain = match scale {
         ValueScale::Log { base } => {
-            let ticks = match baked {
-                // A layered spec reads the axis's own baked count (6 unset) where a lone chart's log axis keeps d3's default.
-                Baked::Y if nice.is_some() => match count(ladder)? {
-                    Some(Count::N(n)) => n,
-                    Some(Count::Auto) | None => 6,
-                },
-                Baked::Y => cartesian::LOG_TICK_COUNT,
-                Baked::X => count(ladder)?.unwrap_or(Count::Auto).target(),
-            };
-            // Vega labels an unformatted log x with d3's bare `,` specifier (`log_x_axis`).
-            let bare = ResolvedFormat { spec: ",".into(), ..ResolvedFormat::default() };
-            let printed = if baked == Baked::X && format == ResolvedFormat::default() { &bare } else { &format };
-            cartesian::log_domain(base, ticks, ladder.domain(), ladder, values, printed, context)?
+            let spec = log_spec(base, ladder, baked, nice, &format)?;
+            cartesian::log_domain(spec.base, spec.count, spec.authored, cartesian::LogLaw { nice: spec.nice, rungs: spec.rungs.clone(), pad: None }, values, &spec.format, context)?
         }
         scale => {
             let axis = domain::Axis {
@@ -374,7 +363,7 @@ fn value_axis(
                 headroom,
                 percent: format.spec.contains('%'),
                 count: axis_count,
-                values: ladder.values()?,
+                values: authored_rungs(ladder, baked)?,
                 domain: ladder.domain(),
                 min_step,
                 // An axis no row feeds is Vega's zero-span domain with its lone `0` tick, as an independent panel's is.
@@ -395,7 +384,7 @@ fn value_axis(
             let (lo, hi) = domain::nice_clear_of_data(data.0, data.1, data, target, None);
             domain.bounds = Bounds { extent: Extent::new(lo, hi).map_err(crate::bound::Invalid::within(&format!("scatter {context}")))?, reason: BoundsReason::ClearOfData };
         }
-        domain.ladder = x_ladder(target, &domain, &format, &labeling)?;
+        domain.ladder = x_ladder((target, ladder.min_step()), &domain, &format, &labeling)?;
     }
     // An independent panel bakes no domain, nor does an axis that sets no `ticks.count`: one that keeps no zero rounds clear of
     // its data, as x does.
@@ -421,14 +410,42 @@ fn value_axis(
     Ok(axis)
 }
 
+/// What makes a log axis' domain: the tick count Vega ticks it at, its authored pair, rounding and rungs, and the format its rungs print in.
+fn log_spec(base: f64, ladder: &AxisLadder<'_>, baked: Baked, layered: Option<bool>, format: &ResolvedFormat) -> Result<bound::LogSpec, Diagnostic> {
+    let count = match baked {
+        // A layered spec reads the axis's own baked count (6 unset) where a lone chart's log axis keeps d3's default.
+        Baked::Y if layered.is_some() => match count(ladder)? {
+            Some(Count::N(n)) => n,
+            Some(Count::Auto) | None => 6,
+        },
+        Baked::Y => cartesian::LOG_TICK_COUNT,
+        Baked::X => count(ladder)?.unwrap_or(Count::Auto).target(),
+    };
+    // Vega labels an unformatted log x with d3's bare `,` specifier (`log_x_axis`).
+    let bare = ResolvedFormat { spec: ",".into(), ..ResolvedFormat::default() };
+    let printed = if baked == Baked::X && *format == ResolvedFormat::default() { bare } else { format.clone() };
+    Ok(bound::LogSpec { base, count, authored: ladder.domain(), nice: ladder.nice(), rungs: authored_rungs(ladder, baked)?, format: printed })
+}
+
+/// A log axis under an authored `scale.padding`: its own law over the data, the pair widened by those pixels of the plot's length.
+fn padded_log(axis: ValueAxis, base: f64, ladder: &AxisLadder<'_>, baked: Baked, layered: Option<bool>, pad: f64, cut: Option<Box<bound::PadCut>>) -> Result<ScaleKind, Diagnostic> {
+    let spec = log_spec(base, ladder, baked, layered, &axis.format)?;
+    Ok(ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding: bound::PaddedRounding::Logged(Box::new(spec)), tear: None, cut }))
+}
+
+/// The ladder an axis authors: production reads `scale.values` on the measure axis only, so a scatter x draws as one that sets none.
+fn authored_rungs(ladder: &AxisLadder<'_>, baked: Baked) -> Result<Option<Vec<f64>>, Diagnostic> {
+    if baked == Baked::Y { ladder.values() } else { Ok(None) }
+}
+
 /// Production leaves a scatter x unbaked, and Vega ticks its scale at `ticks.count` (6 when
 /// unset, `scatter.rs`'s `unwrap_or(6.0)`): d3's ticks over the bounds at Vega's count `target`,
 /// each printed as Vega prints an unbaked rung.
-pub(crate) fn x_ladder(target: usize, domain: &ValueDomain, format: &ResolvedFormat, labeling: &AxisLabeling) -> Result<Ladder, Diagnostic> {
+pub(crate) fn x_ladder((target, min_step): (usize, Option<f64>), domain: &ValueDomain, format: &ResolvedFormat, labeling: &AxisLabeling) -> Result<Ladder, Diagnostic> {
     let bounds = domain.bounds.extent;
     let (lo, hi) = (bounds.lo(), bounds.hi());
     let rungs = format
-        .unbaked_rungs(&active_number_locale(), (lo, hi), target, None, labeling, domain.max.is_some())?;
+        .unbaked_rungs(&active_number_locale(), (lo, hi), target, min_step, labeling, domain.max.is_some())?;
     Ok(Ladder::Fixed(FixedLadder::new(rungs, bounds).map_err(crate::bound::Invalid::within("scatter x ladder"))?))
 }
 
@@ -486,8 +503,8 @@ fn y_channel(id: &ChartId, chart: &ScatterChart, run: &RunResult) -> Result<(Cha
 /// Whether the board authors `axis_x.type: nominal` for `chart`, read off the ladder a temporal x would walk.
 fn placed_nominal(chart: &ScatterChart, board: &Board, measures: Option<&[String]>, y_type: ChannelType, placed: &Placed<'_>) -> Result<bool, Diagnostic> {
     let prelude = match measures {
-        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, measures, placed),
-        None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, placed),
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Scatter, measures, placed),
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Scatter, placed),
     }?;
     Ok(prelude.x_ladder.x_type() == Some("nominal"))
 }
@@ -495,8 +512,8 @@ fn placed_nominal(chart: &ScatterChart, board: &Board, measures: Option<&[String
 /// Whether the board's axes read a text x as dates, off the ladder a temporal x would walk.
 fn placed_reads_time(chart: &ScatterChart, board: &Board, measures: Option<&[String]>, y_type: ChannelType, placed: &Placed<'_>) -> Result<bool, Diagnostic> {
     let prelude = match measures {
-        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, measures, placed),
-        None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Yes, placed),
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Scatter, measures, placed),
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Temporal, y_type, true, Gated::Scatter, placed),
     }?;
     Ok(prelude.x_ladder.reads_text_as_time())
 }
@@ -555,6 +572,19 @@ fn category(key: &Key) -> Result<Option<&str>, Diagnostic> {
     }
 }
 
+/// A number x an enabled torn baseline widens: an engine-chosen domain that leaves zero out is drawn past its end nearest zero, where
+/// the paper stands. An authored domain tears on its own end and a log axis has no zero to cut off.
+fn torn_x(kind: ScaleKind, tear: Option<&bound::TornBaseline>) -> ScaleKind {
+    let Some(tear) = tear else { return kind };
+    match kind {
+        ScaleKind::Padded(padded) => ScaleKind::Padded(bound::PaddedAxis { tear: Some(tear.amplitude), ..padded }),
+        ScaleKind::Linear(axis) if axis.domain.authored.is_none() && !axis.domain.scale.is_log() && crate::plot::tear::torn_edge_value(axis.domain.bounds.extent.lo(), axis.domain.bounds.extent.hi()).is_some() => {
+            ScaleKind::Padded(bound::PaddedAxis { axis, pad: 0.0, rounding: bound::PaddedRounding::Fitted, tear: Some(tear.amplitude), cut: None })
+        }
+        other => other,
+    }
+}
+
 /// The x scale of the drawn rows, each one's position on it and the x row of its hover.
 struct PlacedX {
     kind: ScaleKind,
@@ -575,9 +605,30 @@ struct PlacedY {
     text: Vec<String>,
 }
 
+/// A measure scale under an authored `scale.padding`: its domain widens by those pixels of the plot's own height, which layout
+/// settles (`unauthored_measure_domain`), then rounds as the scale did unpadded.
+fn padded_y(kind: ScaleKind, (ladder, layered): (&AxisLadder<'_>, Option<bool>), cut: Option<Box<bound::PadCut>>) -> Result<ScaleKind, Diagnostic> {
+    let pad = ladder.padding().unwrap_or(0.0);
+    let ScaleKind::Linear(axis) = kind else { return Ok(kind) };
+    if pad == 0.0 {
+        return Ok(ScaleKind::Linear(axis));
+    }
+    if let ValueScale::Log { base } = axis.domain.scale {
+        return padded_log(axis, base, ladder, Baked::Y, layered, pad, cut);
+    }
+    let rounding = match axis.domain.bounds.reason {
+        // A panel holding no value has no extent to widen.
+        BoundsReason::Empty | BoundsReason::Unfed => return Ok(ScaleKind::Linear(axis)),
+        BoundsReason::Niced => bound::PaddedRounding::Rounded,
+        BoundsReason::ClearOfData => bound::PaddedRounding::Cleared,
+        BoundsReason::Fitted | BoundsReason::Pinned | BoundsReason::Authored | BoundsReason::Stacked => bound::PaddedRounding::Widened,
+    };
+    Ok(ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding, tear: None, cut }))
+}
+
 /// A point scale over the distinct `categories`, `padding` of a step outside the first and last band, and each
 /// cell's band and hover text.
-fn point_scale(categories: &[Option<&str>], sorted: Option<&BandDomain>, (padding, as_band): (f64, bool), field: &str) -> Result<(ScaleKind, Vec<usize>, Vec<String>), Diagnostic> {
+fn point_scale(categories: &[Option<&str>], sorted: Option<&BandDomain>, (padding, as_band, round): (f64, bool, bool), field: &str) -> Result<(ScaleKind, Vec<usize>, Vec<String>), Diagnostic> {
     let domain = match sorted {
         Some(domain) => domain.clone(),
         None => ascending_domain(categories)?,
@@ -585,7 +636,7 @@ fn point_scale(categories: &[Option<&str>], sorted: Option<&BandDomain>, (paddin
     let band_of: HashMap<&str, usize> = domain.text().iter().enumerate().map(|(band, text)| (text.as_str(), band)).collect();
     let bands = categories.iter().map(|category| band_of[category.unwrap_or("null")]).collect();
     let text = categories.iter().map(|category| category.unwrap_or("null").to_string()).collect();
-    Ok((ScaleKind::Point { domain, padding, field: field.to_string(), as_band }, bands, text))
+    Ok((ScaleKind::Point { domain, padding, field: field.to_string(), as_band, round, inset: 0.0 }, bands, text))
 }
 
 /// The category x of the `drawn` rows: a point scale over the x axis' `scale.padding`, which production reads
@@ -615,7 +666,7 @@ fn point_x(p: &Prelude<'_>, mirrored: bool, drawn: &[(usize, XCell<'_>, YCell<'_
         let (keys, text): (Vec<Key>, Vec<String>) = seen.into_iter().map(|text| (Key::Text(text.to_string()), text.to_string())).unzip();
         BandDomain::new(keys, text).expect("distinct categories, one text each")
     });
-    let (kind, mut bands, mut text) = point_scale(&categories, appearance.as_ref(), (p.x_ladder.padding().unwrap_or(0.5), mirrored), p.x_field)?;
+    let (kind, mut bands, mut text) = point_scale(&categories, appearance.as_ref(), (p.x_ladder.padding().unwrap_or(0.5), mirrored, p.x_ladder.round()), p.x_field)?;
     bands.truncate(rows);
     text.truncate(rows);
     Ok(PlacedX { kind, threshold: false, unity: false, at: bands.into_iter().map(Pos::Band).collect(), text, layer_slots: None })
@@ -641,7 +692,7 @@ fn point_y(p: &Prelude<'_>, sorted: Option<&RankedY<'_>>, drawn: &[(usize, XCell
         YCell::Num(_) => unreachable!("a text y holds categories"),
     }).collect();
     let Some(panels) = own else {
-        let (kind, bands, text) = point_scale(&categories, sorted.map(|ranked| &ranked.whole), (0.5, false), p.y_field)?;
+        let (kind, bands, text) = point_scale(&categories, sorted.map(|ranked| &ranked.whole), (0.5, false, false), p.y_field)?;
         return Ok((vec![kind], PlacedY { at: bands.into_iter().map(|band| band as f64).collect(), text }));
     };
     let (mut at, mut text, mut kinds) = (vec![0.0; drawn.len()], vec![String::new(); drawn.len()], Vec::new());
@@ -655,7 +706,7 @@ fn point_y(p: &Prelude<'_>, sorted: Option<&RankedY<'_>>, drawn: &[(usize, XCell
                 sorted_point_domain(&rows, &categories, ranked.sort)
             })
             .transpose()?;
-        let (kind, bands, texts) = point_scale(&seated.iter().map(|&index| categories[index]).collect::<Vec<_>>(), ranked.as_ref(), (0.5, false), p.y_field)?;
+        let (kind, bands, texts) = point_scale(&seated.iter().map(|&index| categories[index]).collect::<Vec<_>>(), ranked.as_ref(), (0.5, false, false), p.y_field)?;
         for ((&index, band), shown) in seated.iter().zip(bands).zip(texts) {
             (at[index], text[index]) = (band as f64, shown);
         }
@@ -695,6 +746,7 @@ fn time_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usize, XCe
     }
     let mut domain = time::x_domain(id.as_str(), "scatter", &law, p.x_field, &p.x_ladder, (label_format.as_ref().map(|format| format.spec.as_str()), p.formats()), &texts)?;
     domain.label_rules = label_rules;
+    domain.pad = p.x_ladder.padding().filter(|pad| *pad != 0.0);
     let texts = &texts[..cells.len()];
     let instants = texts
         .iter()
@@ -726,7 +778,7 @@ fn dated_point_x(id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, drawn: &[(usi
     }
     let at = bands.slots()?.into_iter().map(Pos::Band).collect();
     let layer_slots = Some(crate::layer_x::Slots::bucketed(&bands.domain, &layer_buckets, &std::collections::HashSet::new(), bands.layer_headers.clone()));
-    let kind = ScaleKind::Point { domain: bands.domain, padding: p.x_ladder.padding().unwrap_or(0.5), field: p.x_field.to_string(), as_band: banded };
+    let kind = ScaleKind::Point { domain: bands.domain, padding: p.x_ladder.padding().unwrap_or(0.5), field: p.x_field.to_string(), as_band: banded, round: p.x_ladder.round(), inset: 0.0 };
     Ok(Some(PlacedX { kind, threshold: false, unity: false, at, text: bands.headers, layer_slots }))
 }
 
@@ -795,8 +847,8 @@ pub fn bind(
     }
     let (temporal, x_nominal, y_nominal) = (x_type == ChannelType::Temporal, x_type == ChannelType::Nominal, !y_number);
     let prelude = |x_type| match &wide {
-        Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Yes, wide.measures, placed),
-        None => Prelude::of(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Yes, placed),
+        Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Scatter, wide.measures, placed),
+        None => Prelude::of(&chart.cartesian, board, x_type, y_type, x_type == ChannelType::Temporal || forced_nominal, Gated::Scatter, placed),
     };
     let mut p = prelude(x_type)?;
     if forced_temporal {
@@ -1319,7 +1371,15 @@ pub fn bind(
     };
     // A linear y with an authored domain draws no point outside it; the cut row still spans its x. A log y draws every row, warning of none.
     let pinned_y = y_domain.filter(|domain| !domain.scale.is_log()).and_then(|domain| domain.authored.map(|authored| (domain.bounds.extent, authored.reversed)));
-    let cut: Vec<bool> = drawn.iter().enumerate().map(|(index, _)| pinned_y.is_some_and(|(extent, _)| !(extent.lo()..=extent.hi()).contains(&y.at[index]))).collect();
+    // A padded pair cuts only past its own padded ends, which the plot's height settles in layout (`PadCut`).
+    let padded = p.y_ladder.padding().is_some_and(|pad| pad != 0.0);
+    let cut: Vec<bool> = drawn.iter().enumerate().map(|(index, _)| !padded && pinned_y.is_some_and(|(extent, _)| !(extent.lo()..=extent.hi()).contains(&y.at[index]))).collect();
+    // Production folds the y of a row whose x alone is invalid into the range a cut warning names (`y_when_x_invalid`).
+    let panel_range = |panel: usize| {
+        let invalid_x = y_of_invalid_x.iter().filter(|(row, _)| panel_of[*row] == panel).map(|(_, y)| y);
+        drawn.iter().zip(&y.at).filter(|((row, ..), _)| panel_of[*row] == panel).map(|(_, v)| v).chain(invalid_x).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)))
+    };
+    let pad_cut = (padded && pinned_y.is_some()).then(|| Box::new(bound::PadCut { chart_id: placed.public_id.to_string(), column: y_field.to_string(), panels: (0..partition.panels.len()).map(|panel| (panel, panel_range(panel))).collect() }));
     let mut cut_warnings: Vec<Diagnostic> = Vec::new();
     if let Some(domain) = y_domain.filter(|_| !pinned && layered) {
         let compared: Vec<_> = over.iter().map(|layer| layer.layer).zip(layer_ds.iter().copied()).collect();
@@ -1331,10 +1391,7 @@ pub fn bind(
             if !drawn.iter().zip(&cut).any(|((row, ..), cut)| *cut && panel_of[*row] == panel) {
                 continue;
             }
-            // Production folds the y of a row whose x alone is invalid into the range it names (`y_when_x_invalid`).
-            let invalid_x = y_of_invalid_x.iter().filter(|(row, _)| panel_of[*row] == panel).map(|(_, y)| y);
-            let (data_min, data_max) = drawn.iter().zip(&y.at).filter(|((row, ..), _)| panel_of[*row] == panel).map(|(_, v)| v).chain(invalid_x).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-            cut_warnings.push(crate::layer_axis::cut_warning(placed.public_id, y_field, (data_min, data_max), (lo, hi), None));
+            cut_warnings.push(crate::layer_axis::cut_warning(placed.public_id, y_field, panel_range(panel), (lo, hi), None));
         }
     }
     let (mut axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, y_domain, placed.scope, "scatter", x_type == ChannelType::Quantitative, false, true, true, false, !over.is_empty() && !over.iter().any(|layer| layer.layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
@@ -1368,11 +1425,21 @@ pub fn bind(
                     XCell::Category(_) => unreachable!("a number x holds numbers"),
                 })
                 .collect::<Result<(Vec<_>, Vec<_>), Diagnostic>>()?;
-            // An unrounded fit keeps `x_edge_pad` pixels off its data (`LinearX::over`); an authored `scale.padding` never reaches a scatter.
-            let kind = if p.x_ladder.nice() == Some(false) && axis.domain.authored.is_none() && !p.x_scale.is_log() {
+            // An authored `scale.padding` replaces the edge pad (`LinearX::over`): the domain widens by those pixels, then rounds as the nice leaf says (an authored pair only on `nice: true`).
+            let authored_pad = p.x_ladder.padding().unwrap_or(0.0);
+            let nice = p.x_ladder.nice();
+            let fitted = axis.domain.authored.is_none();
+            let kind = if let ValueScale::Log { base } = p.x_scale {
+                if authored_pad == 0.0 { ScaleKind::Linear(axis) } else { padded_log(axis, base, &p.x_ladder, Baked::X, None, authored_pad, None)? }
+            } else if authored_pad != 0.0 {
+                let target = count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
+                let rounding = if (fitted && nice != Some(false)) || (!fitted && nice == Some(true)) { bound::PaddedRounding::NicedAt { target, min_step: p.x_ladder.min_step() } } else { bound::PaddedRounding::Unrounded { target, min_step: p.x_ladder.min_step() } };
+                ScaleKind::Padded(bound::PaddedAxis { axis, pad: authored_pad, rounding, tear: None, cut: None })
+            } else if nice == Some(false) && fitted {
+                // An unrounded fit keeps `x_edge_pad` pixels off its data (`LinearX::over`).
                 let pad = bound::x_edge_pad(bound::largest_area(point_style(chart, color_field.is_some())?.size, size.as_ref()));
                 let target = count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
-                ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding: bound::PaddedRounding::Unrounded { target } })
+                ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding: bound::PaddedRounding::Unrounded { target, min_step: p.x_ladder.min_step() }, tear: None, cut: None })
             } else {
                 ScaleKind::Linear(axis)
             };
@@ -1621,7 +1688,7 @@ pub fn bind(
         // a quantitative color never shows (`scatter/layout.rs`: `legend_shown`, `numeric_legends.stack_onto`).
         layer_gradients = layers::gradient_legends(over.iter().zip(&layer_colors).filter(|(layer, _)| layer.legend && numeric_colors.is_none()).filter_map(|(layer, color)| Some((color, layer.color?, layer.layer))))?;
         let asks: Vec<layers::InkAsk> = over.iter().zip(layer_colors).map(|(layer, color)| layers::InkAsk { has_y: true, name: Some(layer.name.clone()), own: layer.own.clone(), color }).collect();
-        let inks = layers::layer_inks(&asks, &layers::LayerBase { shared: numeric_colors.is_none(), series: base_entries }, &layer_palette, &board_colors, &hex(placed.single_series_fill()?), placed.public_id)?;
+        let inks = layers::layer_inks(&asks, &layers::LayerBase { shared: numeric_colors.is_none(), series: base_entries }, &layer_palette, &board_colors, &crate::authored_pins(board)?, &hex(placed.single_series_fill()?), placed.public_id)?;
         let claimants: Vec<layers::Claimant> = over.iter().zip(inks).map(|(layer, ink)| layers::Claimant { name: layer.name.clone(), ink, legend: layer.legend }).collect();
         if pinned {
             let base_axis = match &y_kinds[0] {
@@ -1861,7 +1928,7 @@ pub fn bind(
             .map(|(layer, of)| {
                 let own_values = match of {
                     layers::LayerSeries::ByValue { values, .. } => Some(values.iter().map(|(value, _)| value.clone()).collect()),
-                    layers::LayerSeries::One(_) => None,
+                    layers::LayerSeries::One(_) | layers::LayerSeries::PerPanel(_) => None,
                 };
                 LayerEntry { label: layer.name.clone(), y: layer.y, legend: layer.legend, own_values }
             })
@@ -1913,10 +1980,10 @@ pub fn bind(
     let plot = bound::Plane::new(PlaneParts {
         rows: dataset.rows.len(),
         orient: Orient::Vertical,
-        x: Scale { kind: x.kind, title: x_shown },
+        x: Scale { kind: torn_x(x.kind, axis_styles.x.torn_baseline.as_ref()), title: x_shown },
         panel_x: Vec::new(),
         cell_axes: false,
-        y: y_kinds.into_iter().chain(panel_axes.into_iter().map(ScaleKind::Linear)).map(|kind| Scale { kind, title: y_shown.clone() }).chain(layer_y).collect(),
+        y: y_kinds.into_iter().chain(panel_axes.into_iter().map(ScaleKind::Linear)).map(|kind| Ok(Scale { kind: padded_y(kind, (&p.y_ladder, (!independent && layered && !pinned).then_some(true)), pad_cut.clone())?, title: y_shown.clone() })).collect::<Result<Vec<_>, Diagnostic>>()?.into_iter().chain(layer_y).collect(),
         panels: partition.layout,
         series,
         layers: std::iter::once(MarkLayer { mark: Mark::Points { shape, size }, y_scale: 0, panels, labels: None, name: String::new(), sliced: true }).chain(layer_marks).collect(),
@@ -1932,11 +1999,15 @@ pub fn bind(
             asked_endpoints: derived.asked_endpoints,
         },
         legends,
+        retired_legends: Vec::new(),
         support: None,
         baselines,
         axis_styles,
         diagnostics: crate::restated::axes(&p.tiers, [&p.x_ladder, &p.y_ladder], placed.public_id)
             .into_iter()
+            .chain(crate::restated::hidden_titles(&p, "scatter", layered && pinned))
+            .chain(crate::checks::one_color_palette(placed, "scatter")?)
+            .chain(crate::checks::label_style_without_labels(placed, labels_drawn(&chart.style.marks.point.point.labels.base.visible)))
             .chain(
                 x_nominal
                     .then(|| {

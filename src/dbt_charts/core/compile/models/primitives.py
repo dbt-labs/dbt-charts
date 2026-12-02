@@ -1560,7 +1560,7 @@ class ScaleTargetConfig(ScaleTargetPaletteValidationMixin):
         ScalePaletteName | list[str] | list[float] | str,
         Palette(),
     ] = Field(
-        description="Which colors the scale draws from: a built-in palette name or Vega color-scheme name, a CSS color list for categorical, or a float list for relative stops."
+        description="Which colors the scale draws from: a built-in palette name or Vega color-scheme name, a CSS color list (categorical colors, or gradient stops, first color at the minimum and last at the maximum), or a float list for relative stops."
     )
     domain: Annotated[ScaleDomain, DOMAIN_SHORTHAND] | None = Field(
         default=None,

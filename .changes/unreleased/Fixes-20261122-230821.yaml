@@ -1,0 +1,3 @@
+kind: Fixes
+body: A one-color chart whose `single_series_palette` lists several colors now warns that it draws only one, and how to color marks by category.
+time: 2026-11-22T23:08:21.926867-08:00

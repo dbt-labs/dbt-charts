@@ -85,7 +85,7 @@ pub struct BoardIndex {
     pub input_auto_detected: BTreeSet<String>,
 }
 
-/// A tabs layout: the variable that selects a tab, and each tab's slug.
+/// A tabs layout: the variable that selects a tab, and each tab's slug: its `id`, else its title's slug.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabsFacts {
     pub variable: String,
@@ -671,7 +671,10 @@ impl Walk<'_> {
         for (i, (title, tab)) in t.iter().enumerate() {
             let inner = under(&self.prefix, &diagnostic::dotted(&["tabs", title.as_str()]));
             self.nested(&tab.body, &format!("tab{i}"), inner, &format!("{id}_tab{i}"), dir, &base.index(i), level)?;
-            let slug = slugify(title);
+            let slug = match &tab.body.id {
+                Some(own) => own.as_str().to_string(),
+                None => slugify(title),
+            };
             if slug.is_empty() {
                 return Err(FactsError::EmptySlug {
                     title: title.to_string(),

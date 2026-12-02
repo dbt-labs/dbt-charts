@@ -90,7 +90,7 @@ fn refuse_shape(id: &str, plane: &Plane) -> Result<(), Diagnostic> {
 /// The first axis key the frame cannot honor: it draws its own line, end ticks and end labels on `side`, in the line's ink, on a
 /// linear scale, with no grid or authored ticks.
 fn refuse_axis(id: &str, axis: &Framed<'_>, style: &crate::bound::AxisStyle, (side, scale_kind): (Side, &ScaleKind)) -> Result<(), Diagnostic> {
-    let authored_values = axis.ladder.values()?.is_some();
+    let authored_values = axis.name == "axis_y" && axis.ladder.values()?.is_some();
     let ruler = takes_ruler(axis, scale_kind)?;
     let line = style.domain.as_ref();
     let labels = style.labels.as_ref();

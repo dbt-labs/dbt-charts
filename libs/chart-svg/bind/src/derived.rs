@@ -434,6 +434,7 @@ impl<'a> Placed<'a> {
                 min_height: own_painted.min_height.as_ref().map_or(scope.charts.min_height, |own| *own),
                 max_height: own_painted.max_height.as_ref().map_or(scope.charts.max_height, |own| *own),
                 own_max_height: own_painted.max_height.as_ref().copied(),
+                default_height: scope.charts.default_chart_height,
             },
         };
         let background = legend.base.background.as_str();
@@ -490,6 +491,24 @@ impl<'a> Placed<'a> {
     /// [`Self::single_series_fill`] as authored: the text production's `series_fill` carries.
     pub fn single_series_ink(&self) -> Result<String, Diagnostic> {
         self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))
+    }
+
+    /// How many colors the chart's own `style.color.categorical.single_series_palette` lists (0 where it sets none):
+    /// a one-color bar, line, area or scatter chart draws [`Self::single_series_ink`] alone.
+    pub fn own_single_series_colors(&self) -> Result<usize, Diagnostic> {
+        let own = match self.chart {
+            Chart::Bar(_) => &self.own.charts.bar.cartesian.painted,
+            Chart::Line(_) => &self.own.charts.line.cartesian.painted,
+            Chart::Area(_) => &self.own.charts.area.cartesian.painted,
+            Chart::Scatter(_) => &self.own.charts.scatter.cartesian.painted,
+            _ => return Ok(0),
+        };
+        let Tri::Value(categorical) = &own.color.categorical else { return Ok(0) };
+        match categorical.single_series_palette.as_ref().map(|palette| &palette.0) {
+            Some(PaletteChoice::Colors(colors)) => Ok(colors.len()),
+            Some(PaletteChoice::Name(name)) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
+            None => Ok(0),
+        }
     }
 
     /// [`Self::single_series_ink`] for a chart that may split its series (a `color:` or a `pattern:` naming them), which

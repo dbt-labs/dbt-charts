@@ -935,7 +935,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         return Err(diag::err_internal("a faceted plot has a layer"));
     };
     let marks = match (&layer.mark, &plot.x().kind) {
-        (Mark::Points { .. }, ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Time(_) | ScaleKind::Point { .. }) | (Mark::Bars, ScaleKind::Band(_) | ScaleKind::Time(_)) => None,
+        (Mark::Points { .. }, ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Time(_) | ScaleKind::Point { .. }) | (Mark::Bars, ScaleKind::Band(_) | ScaleKind::Time(_) | ScaleKind::Padded(_)) => None,
         (Mark::Lines(_) | Mark::Areas(_), ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Point { .. }) => Some(Metrics::of_plot(plot, cell.width)?),
         _ => return Err(diag::err_internal("a faceted plot is a point layer on a linear, time or point x, a bar layer on a band or time x or a line or area layer on a time, linear or point x")),
     };
@@ -1067,8 +1067,12 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         None if row_left => Some(RowAxisSpec { title: &left_title_text, title_style: &left_title_style, reserve: 0.0, label_x: 0.0, label_anchor: "end", title_x: 0.0, hugs_labels: Some(crate::chrome::axis_title::y_title_extra(&left_title_style, &left_title_text)) }),
         other => other,
     };
-    let title = heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, padding, env.book)?;
+    let mut title = heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, padding, env.book)?;
     warn_title_cut(title.as_ref());
+    // `title_shift.rs::shift_vega_payload`: the padding carries the shift, and the title's offset takes back what lifts it off the plot.
+    if let Some(facet) = title.as_mut() {
+        facet.ink.offset += env.band.padded((0.0, 0.0, 0.0, 0.0)).1;
+    }
     // The legends stand where the authored legend names, beside the whole grid (`facet_legend_edge`).
     // The rail names series for one panel, which a facet has none of: a card of the tiny tier names them in a compact top legend
     // instead (`_series_label_layout_for_width`), any wider one is production's error (`FacetFeature.apply`).
@@ -1080,19 +1084,14 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
         Some(Mark::Bars) => format!("layer_grad-{}-0", crate::knockout::safe_scope(env.chart_id)),
         _ => format!("scatter_grad-{}", crate::knockout::safe_scope(env.chart_id)),
     };
-    // A bar's numeric color layer scales over each panel's own rows in production, and its bar names the first panel's scale: the bind
-    // scales it over the whole chart. A line's layer names the whole domain, which the bind models.
-    if matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)) && !plot.layer_gradients().is_empty() {
-        return Err(Diagnostic::refused(refuse!("a numeric color layer's legend under multiples: is not supported")));
-    }
     let side = legend::position(plot, authored, cell.width, env)?;
     let placement = legend::decided(authored, false);
     // Several panels have no single plot to slide a legend along (`_stamp_legend_align_sentinel`).
     if side.is_some() && placement.align == LegendAlign::Center {
         return Err(diag::err_legend_align_unsupported(env.chart_id, "small multiples and endpoint-label rails have no single plot to align in"));
     }
-    let legends = Legends::of(plot, authored, side, env.book, cell, None, (Some(&gradient_id), "", env.chart_id))?
-        .map(|legends| legends.layers_beside(cell, env.book))
+    let legends = Legends::of(plot, authored, side, env.book, cell, None, (Some(&gradient_id), &format!("layer_grad-{}", crate::knockout::safe_scope(env.chart_id)), env.chart_id))?
+        .map(|legends| legends.layers_beside(if layer.mark == Mark::Bars && !plot.layer_gradients().is_empty() { Size { width: panel_w_guess, height: cell.height / rows as f64 } } else { cell }, env.book))
         .transpose()?;
     let parts = legends.as_ref().map(Legends::parts).unwrap_or_default();
     // A continuous color's bar follows the unit panel it stands beside (`GradientAt::measure`), and no other legend shares its strip.
@@ -1102,7 +1101,8 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let lifted_unit = lifted
         .then(|| plan_panel(chart, PanelAt { index: 0, size: Size { width: panel_w_guess, height: cell.height / rows as f64 }, stand_off: 0.0, marks, decision_width, title_extent, left_primary, row_title: horizontal }, env))
         .transpose()?
-        .map(|plan| Size { width: plan.plot.width, height: plan.plot.height });
+        // A layer's color bar is measured beside the panel's whole canvas (`NumericLegends::stack_onto`), the bars' own beside its plot.
+        .map(|plan| if plot.layer_gradients().is_empty() { Size { width: plan.plot.width, height: plan.plot.height } } else { Size { width: panel_w_guess, height: cell.height / rows as f64 } });
     let bar_at = |unit: Size| legends.as_ref().and_then(Legends::gradient_key).map(|key| GradientLegend::lay_out(key, &gradient_id, env.book, lifted_unit.unwrap_or(unit))).transpose();
     let bar = bar_at(Size { width: 0.0, height: 0.0 })?;
     let sized = |unit: Size| bar_at(unit).expect("the probe build raised every refusal").expect("the probe build drew a bar");

@@ -8,17 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
 from dbt_charts.core.render.warnings.chart_facts import (
     AxisFacts,
     ChannelFacts,
     ChartFacts,
-    drawn_charts_from_resolve,
-    drawn_fields,
 )
 from dbt_charts.core.utils import Rows
 
-from ._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ._board_utils import make_test_resolved_chart
 
 _FOLDS = ("bar", "line", "area", "scatter")
 
@@ -70,22 +67,6 @@ def facts_of(
         if isinstance(ticks_visible, bool)
         else None,
     )
-
-
-def drawn_facts_of(
-    spec: Any,  # type-state: explicit_any — a normalized test chart
-    resolved: ResolvedChart,
-    rows: Rows,
-) -> ChartFacts:
-    """`facts_of(spec)` plus what the chart was drawn with, projected from its resolve (the
-    fallback route's `drawn_charts_from_resolve`; an engine run exports the same facts)."""
-    drawn = drawn_charts_from_resolve(
-        make_test_resolved_board(charts={resolved.id: resolved}),
-        {resolved.id: resolved},
-        {resolved.id: rows},
-    )
-    base = facts_of(spec)
-    return base.model_copy(update=drawn_fields(drawn.get(resolved.id)))
 
 
 def resolved_facts_of(

@@ -17,10 +17,10 @@ if TYPE_CHECKING:
 
 
 def _log_engine_warnings() -> None:
-    """Print the engine router's warnings (a refusal, a user error) in the server's output.
+    """Print the engine router's warnings (a chart drawn as an error card) in the server's output.
 
     The CLI installs no log handler unless `--verbose` does, so without this they are
-    dropped and an operator cannot see how many boards the current renderer draws.
+    dropped and an operator cannot see which charts the engine failed.
     """
     if logging.getLogger().handlers:
         return

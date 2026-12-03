@@ -23,7 +23,6 @@ PATTERNED = PLAIN.replace(
 
 
 def _size(svg: str, scale: float) -> tuple[int, int]:
-    pytest.importorskip("vl_convert")
     image_module = pytest.importorskip("PIL.Image")
     from dbt_charts.core.render.converters.png import to_png
 

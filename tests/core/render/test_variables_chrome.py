@@ -41,7 +41,7 @@ from dbt_charts.core.render.variables_strip import (
     render_variables_strip_svg,
 )
 
-from .._svg_render import PINNED_RENDER_TIME
+from .._svg_render import PINNED_RENDER_TIME, render_board_svg_result
 
 _WIDE = 1000.0
 
@@ -421,26 +421,13 @@ class TestGeometryNeverEvaluatesBehavior:
     all — so it must evaluate nothing beyond the control's own geometry.
     """
 
-    @pytest.mark.usefixtures("placement_scope")
-    @pytest.mark.legacy_render(
-        "calls the core board render directly, outside the render the router wraps it in"
-    )
     def test_a_query_backed_enabled_condition_does_not_break_the_board(self) -> None:
         """Regression: `enabled: {query:, column:}` is a documented surface.
 
         Sizing reached it through the title-inline band decision — which every
         titled board with a variable runs — and raised for want of an executor.
         """
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.compile.models.variable.authored import SingleRowBoolProbe
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-        from dbt_charts.core.render.boards import legacy_board_svg
-
-        from .._board_utils import apply_static_layout
-
-        result = compile(
+        result = render_board_svg_result(
             """
 title: Pipeline
 variables:
@@ -449,6 +436,45 @@ variables:
     label: Region
     options:
       static: [North, South]
+    enabled:
+      query: enable_check
+      column: is_enabled
+queries:
+  enable_check:
+    type: values
+    rows:
+      - {is_enabled: true}
+  q:
+    type: values
+    rows:
+      - {month: Jan, revenue: 100}
+charts:
+  c:
+    query: q
+    type: bar
+    x: month
+    y: revenue
+rows:
+  - c
+"""
+        )
+
+        assert result.board_error is None
+        assert "data-dbt-variables-box" in str(result.output)
+
+    def test_a_jinja_enabled_condition_on_a_default_less_variable_is_not_evaluated(
+        self,
+    ) -> None:
+        """Sizing sees only defaults, so a strict-Jinja `enabled` would blow up."""
+        result = render_board_svg_result(
+            """
+title: Pipeline
+variables:
+  pattern:
+    input: text
+  cells:
+    input: text
+    enabled: "{{ pattern == 'Random' }}"
 queries:
   q:
     type: values
@@ -464,51 +490,9 @@ rows:
   - c
 """
         )
-        assert result.success, result.errors
-        board = result.board
-        board.variable_registry["region"].enabled = SingleRowBoolProbe(
-            query="enable_check", column="is_enabled"
-        )
-        board.variables["region"].enabled = SingleRowBoolProbe(
-            query="enable_check", column="is_enabled"
-        )
-        apply_static_layout(board)
 
-        class _Executor:
-            cache_hit_ats: list = []
-            rendered_at = PINNED_RENDER_TIME
-
-            def execute_query(self, name, variables):
-                if name == "enable_check":
-                    return [{"is_enabled": True}]
-                return [{"month": "Jan", "revenue": 100}]
-
-        svg = legacy_board_svg(
-            resolve_board(board),
-            _Executor(),
-            board.variable_defaults,
-            background=None,
-            render_cache={},
-        )
-
-        assert "data-dbt-variables-box" in svg
-
-    def test_a_jinja_enabled_condition_on_a_default_less_variable_is_not_evaluated(
-        self,
-    ) -> None:
-        """Sizing sees only defaults, so a strict-Jinja `enabled` would blow up."""
-        from dbt_charts.core.render.sizing import compute_variable_controls_height
-
-        variable_defs = {
-            "pattern": Variable(input="text"),
-            "cells": Variable(input="text", enabled="{{ pattern == 'Random' }}"),
-        }
-
-        height = compute_variable_controls_height(
-            variable_defs, 800.0, {}, _rs().variables
-        )
-
-        assert height > 0
+        assert result.board_error is None
+        assert "data-dbt-variables-box" in str(result.output)
 
 
 class TestDrawnStateMatchesTheResolvedControl:
@@ -1090,20 +1074,8 @@ def test_a_list_of_dates_publishes_iso_string_json() -> None:
     assert json.loads(_committed_value(control)) == ["2026-01-01", "2026-02-01"]
 
 
-@pytest.mark.usefixtures("placement_scope")
-@pytest.mark.legacy_render(
-    "calls the core board render directly, outside the render the router wraps it in"
-)
 def test_a_board_with_a_bare_date_daterange_default_renders() -> None:
-    from dbt_charts.core.compile import compile
-    from dbt_charts.core.render.board_resolve import (
-        build_resolved_board_static as resolve_board,
-    )
-    from dbt_charts.core.render.boards import legacy_board_svg
-
-    from .._board_utils import apply_static_layout
-
-    result = compile(
+    result = render_board_svg_result(
         """
 variables:
   date_range:
@@ -1126,18 +1098,9 @@ rows:
   - c
 """
     )
-    assert result.success, result.errors
-    board = apply_static_layout(result.board)
+    assert result.board_error is None
 
-    svg = legacy_board_svg(
-        resolve_board(board),
-        _NoQueries(),
-        board.variable_defaults,
-        background=None,
-        render_cache={},
-    )
-
-    assert json.loads(_groups(svg)[0].get("data-dbt-value")) == [
+    assert json.loads(_groups(str(result.output))[0].get("data-dbt-value")) == [
         "2026-01-01",
         "2026-02-01",
     ]

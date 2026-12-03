@@ -1018,8 +1018,9 @@ style:
 
     kpi:
       # The headline value is proportional (the numeral contract: headline
-      # numbers are not column-aligned); label, support, and affixes stay on
-      # the tabular sans. The clarity parent theme overrides the value to a
+      # numbers are not column-aligned); label and support stay on the
+      # tabular sans. The affix is the value's text: it takes the value's
+      # family and weight, and only its size here. The clarity parent theme overrides the value to a
       # serif (see `themes/clarity.yaml`).
       # Weight 500 (heading-tier) for the whole card text — the per-tier
       # hierarchy is carried by size + color, not weight. This cascades

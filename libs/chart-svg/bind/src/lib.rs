@@ -33,8 +33,7 @@
 //! `feature = "test-support"` exposes the scope guards and locale builders engine tests use, and
 //! `fixtures::run_result`, the one constructor of a test's `RunResult`.
 //! Tests replay recorded production answers (`tests/it/*_production.json`) and Python's
-//! recorded style cascade (`tests/oracle/walks.rs`, from `chart_svg_dev/_bind_walks.py`;
-//! `tests/oracle/walks.json` from `tests/test_bind_walks_fixture.py`).
+//! recorded style cascade (`tests/oracle/walks.rs` over `tests/oracle/walks.json`).
 
 pub mod annotation;
 pub mod annotation_stats;
@@ -261,7 +260,7 @@ pub fn seat(
 /// are the charts its layout placed before it narrowed ([`ChartStyles::focus_siblings`]): each that reads a query a placed
 /// chart reads counts too, so the focused chart keeps the colors the board gives it at no cost of a query. `seeded` is each field's linked options
 /// ([`category_colors::linked_options`]). `ranking` returns a query's rows under the board's variable
-/// defaults, and a query it holds none for ranks from the rows it draws (`plan_board_category_colors`'s `default_view`).
+/// defaults, and a query it holds none for ranks from the rows it draws (the plan's `default_view`).
 pub fn plan_colors_ranked<'a>(
     board: &Board,
     siblings: &[ChartId],

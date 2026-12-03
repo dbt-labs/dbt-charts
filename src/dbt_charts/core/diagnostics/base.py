@@ -77,6 +77,9 @@ class DbtChartsError(Exception):
     # Set when the message is this step's lead over the warehouse's own text, under the
     # classified `code`; the engine words such a card from the pair.
     operation: Operation | None = None
+    # A note the host appended to the message past the code's words (a dialect's notes); the
+    # engine draws the card from the code's words and shows the note as its hint.
+    note: str | None = None
 
     @classmethod
     def from_code(

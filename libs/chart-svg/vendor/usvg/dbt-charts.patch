@@ -1,0 +1,297 @@
+diff --git a/src/parser/svgtree/mod.rs b/src/parser/svgtree/mod.rs
+index 89bc5dd..652c538 100644
+--- a/src/parser/svgtree/mod.rs
++++ b/src/parser/svgtree/mod.rs
+@@ -766,6 +766,8 @@ impl AId {
+                 | AId::FontVariant
+                 | AId::FontWeight
+                 | AId::FontVariationSettings
++                | AId::FontFeatureSettings
++                | AId::FontVariantNumeric
+                 | AId::GlyphOrientationHorizontal
+                 | AId::GlyphOrientationVertical
+                 | AId::ImageRendering
+@@ -837,6 +839,8 @@ impl AId {
+                 | AId::FontFamily
+                 | AId::FontKerning
+                 | AId::FontOpticalSizing
++                | AId::FontFeatureSettings
++                | AId::FontVariantNumeric
+                 | AId::FontSize
+                 | AId::FontStretch
+                 | AId::FontStyle
+diff --git a/src/parser/text.rs b/src/parser/text.rs
+index 8902882..5e9fca8 100644
+--- a/src/parser/text.rs
++++ b/src/parser/text.rs
+@@ -289,6 +289,7 @@ fn collect_text_chunks_impl(
+             font_size,
+             small_caps: parent.find_attribute::<&str>(AId::FontVariant) == Some("small-caps"),
+             apply_kerning,
++            font_features: parse_font_features(parent),
+             font_optical_sizing,
+             decoration: resolve_decoration(parent, state, cache),
+             visible: visibility == Visibility::Visible,
+@@ -625,15 +626,6 @@ fn resolve_font_weight(node: SvgNode) -> u16 {
+         weight = match n.attribute(AId::FontWeight).unwrap_or("") {
+             "normal" => 400,
+             "bold" => 700,
+-            "100" => 100,
+-            "200" => 200,
+-            "300" => 300,
+-            "400" => 400,
+-            "500" => 500,
+-            "600" => 600,
+-            "700" => 700,
+-            "800" => 800,
+-            "900" => 900,
+             "bolder" => {
+                 // By the CSS2 spec the default value should be 400
+                 // so `bolder` will result in 500.
+@@ -654,7 +646,11 @@ fn resolve_font_weight(node: SvgNode) -> u16 {
+ 
+                 bound(100, weight - step, 900)
+             }
+-            _ => weight,
++            // CSS Fonts 4: any number in [1, 1000].
++            v => match v.parse::<f32>() {
++                Ok(n) if (1.0..=1000.0).contains(&n) => n.round() as usize,
++                _ => weight,
++            },
+         };
+     }
+ 
+@@ -993,3 +989,37 @@ fn path_length(path: &tiny_skia_path::Path) -> f64 {
+ 
+     length
+ }
++
++/// `font-variant-numeric` keywords and `font-feature-settings`, as harfrust feature strings.
++fn parse_font_features(node: SvgNode) -> Vec<String> {
++    let mut out = Vec::new();
++    if let Some(v) = node.find_attribute::<&str>(AId::FontVariantNumeric) {
++        for kw in v.split_whitespace() {
++            let tag = match kw {
++                "tabular-nums" => "tnum",
++                "proportional-nums" => "pnum",
++                "lining-nums" => "lnum",
++                "oldstyle-nums" => "onum",
++                "slashed-zero" => "zero",
++                "diagonal-fractions" => "frac",
++                "ordinal" => "ordn",
++                _ => continue,
++            };
++            out.push(tag.to_string());
++        }
++    }
++    if let Some(v) = node.find_attribute::<&str>(AId::FontFeatureSettings) {
++        for item in v.split(',') {
++            let mut parts = item.split_whitespace();
++            let Some(tag) = parts.next() else { continue };
++            let tag = tag.trim_matches(|c| c == '"' || c == '\'');
++            let value = match parts.next() {
++                None | Some("on") => "1",
++                Some("off") => "0",
++                Some(n) => n,
++            };
++            out.push(format!("{tag}={value}"));
++        }
++    }
++    out
++}
+diff --git a/src/text/layout.rs b/src/text/layout.rs
+index 61cd686..56e92fa 100644
+--- a/src/text/layout.rs
++++ b/src/text/layout.rs
+@@ -923,6 +923,8 @@ fn process_chunk(
+             font,
+             span.small_caps,
+             span.apply_kerning,
++            &span.font_features,
++            &span.font,
+             &span.font.variations,
+             span.font_size.get(),
+             span.font_optical_sizing,
+@@ -1303,6 +1305,8 @@ pub(crate) fn shape_text(
+     font: Arc<ResolvedFont>,
+     small_caps: bool,
+     apply_kerning: bool,
++    font_features: &[String],
++    span_font: &crate::Font,
+     variations: &[crate::FontVariation],
+     font_size: f32,
+     font_optical_sizing: crate::FontOpticalSizing,
+@@ -1316,6 +1320,7 @@ pub(crate) fn shape_text(
+         font.clone(),
+         small_caps,
+         apply_kerning,
++        font_features,
+         shaping_variations.clone(),
+         fonts,
+     )
+@@ -1324,62 +1329,45 @@ pub(crate) fn shape_text(
+     // Remember all fonts used for shaping.
+     let mut used_fonts = vec![font.id];
+ 
+-    // Loop until all glyphs become resolved or until no more fonts are left.
+-    'outer: loop {
+-        let mut missing = None;
+-        for glyph in &glyphs {
+-            if glyph.is_missing() {
+-                missing = Some(glyph.byte_idx.char_from(text));
+-                break;
+-            }
+-        }
++    // CSS fallback: the span's own family list first, in order, then the resolver.
++    loop {
++        let Some(c) = glyphs
++            .iter()
++            .find(|g| g.is_missing())
++            .map(|g| g.byte_idx.char_from(text))
++        else {
++            break;
++        };
+ 
+-        if let Some(c) = missing {
+-            let fallback_font = match (resolver.select_fallback)(c, &used_fonts, &mut fonts.fontdb)
+-                .and_then(|id| resolve_font(id, variations, fonts))
+-            {
+-                Some(v) => Arc::new(v),
+-                None => break 'outer,
++        let listed = span_font.families.iter().find_map(|family| {
++            let single = crate::Font {
++                families: vec![family.clone()],
++                ..span_font.clone()
+             };
++            (resolver.select_font)(&single, &mut fonts.fontdb)
++                .filter(|id| !used_fonts.contains(id) && super::has_char(&fonts.fontdb, *id, c))
++        });
++        let Some(fallback_font) = listed
++            .or_else(|| (resolver.select_fallback)(c, &used_fonts, &mut fonts.fontdb))
++            .and_then(|id| resolve_font(id, variations, fonts))
++            .map(Arc::new)
++        else {
++            break;
++        };
++        used_fonts.push(fallback_font.id);
+ 
+-            // Shape again, using a new font.
+-            let fallback_glyphs = shape_text_with_font(
+-                text,
+-                fallback_font.clone(),
+-                small_caps,
+-                apply_kerning,
+-                shaping_variations.clone(),
+-                fonts,
+-            )
+-            .unwrap_or_default();
+-
+-            let all_matched = fallback_glyphs.iter().all(|g| !g.is_missing());
+-            if all_matched {
+-                // Replace all glyphs when all of them were matched.
+-                glyphs = fallback_glyphs;
+-                break 'outer;
+-            }
+-
+-            // We assume, that shaping with an any font will produce the same amount of glyphs.
+-            // This is incorrect, but good enough for now.
+-            if glyphs.len() != fallback_glyphs.len() {
+-                break 'outer;
+-            }
+-
+-            // TODO: Replace clusters and not glyphs. This should be more accurate.
+-
+-            // Copy new glyphs.
+-            for i in 0..glyphs.len() {
+-                if glyphs[i].is_missing() && !fallback_glyphs[i].is_missing() {
+-                    glyphs[i] = fallback_glyphs[i].clone();
+-                }
+-            }
++        let fallback_glyphs = shape_text_with_font(
++            text,
++            fallback_font,
++            small_caps,
++            apply_kerning,
++            font_features,
++            shaping_variations.clone(),
++            fonts,
++        )
++        .unwrap_or_default();
+ 
+-            // Remember this font.
+-            used_fonts.push(fallback_font.id);
+-        } else {
+-            break 'outer;
+-        }
++        glyphs = merge_missing_clusters(&glyphs, &fallback_glyphs);
+     }
+ 
+     // Warn about missing glyphs.
+@@ -1398,6 +1386,39 @@ pub(crate) fn shape_text(
+     glyphs
+ }
+ 
++/// Replaces each `base` cluster that has a missing glyph with the `fallback` cluster
++/// covering the same bytes, when the fallback renders that whole cluster.
++///
++/// Fonts disagree on cluster boundaries (an emoji font folds U+FE0F and ZWJ sequences into
++/// one cluster), so a fallback cluster replaces every base glyph inside its byte range.
++fn merge_missing_clusters(base: &[Glyph], fallback: &[Glyph]) -> Vec<Glyph> {
++    let range = |g: &Glyph| g.byte_idx.value()..g.byte_idx.value() + g.cluster_len;
++    let usable: Vec<std::ops::Range<usize>> = fallback
++        .chunk_by(|a, b| a.byte_idx.value() == b.byte_idx.value())
++        .filter(|cluster| cluster.iter().all(|g| !g.is_missing()))
++        .map(|cluster| range(&cluster[0]))
++        .filter(|r| {
++            let inside: Vec<&Glyph> = base.iter().filter(|g| r.contains(&g.byte_idx.value())).collect();
++            inside.iter().any(|g| g.is_missing())
++                && inside.iter().all(|g| range(g).end <= r.end)
++        })
++        .collect();
++
++    let mut out = Vec::with_capacity(base.len());
++    let mut emitted = HashSet::new();
++    for g in base {
++        match usable.iter().find(|r| r.contains(&g.byte_idx.value())) {
++            Some(r) => {
++                if emitted.insert(r.start) {
++                    out.extend(fallback.iter().filter(|f| f.byte_idx.value() == r.start).cloned());
++                }
++            }
++            None => out.push(g.clone()),
++        }
++    }
++    out
++}
++
+ /// Converts a text into a list of glyph IDs.
+ ///
+ /// This function will do the BIDI reordering and text shaping.
+@@ -1406,6 +1427,7 @@ fn shape_text_with_font(
+     font: Arc<ResolvedFont>,
+     small_caps: bool,
+     apply_kerning: bool,
++    font_features: &[String],
+     variations: impl IntoIterator<Item = crate::FontVariation>,
+     fonts: &mut FontCache,
+ ) -> Option<Vec<Glyph>> {
+@@ -1432,6 +1454,7 @@ fn shape_text_with_font(
+     if !apply_kerning {
+         features.push(Feature::new(Tag::new(b"kern"), 0, ..));
+     }
++    features.extend(font_features.iter().filter_map(|f| f.parse::<Feature>().ok()));
+ 
+     let (levels, runs) = bidi_info.visual_runs(paragraph, line);
+     for run in runs.iter() {
+diff --git a/src/tree/text.rs b/src/tree/text.rs
+index 8b468ac..eef5966 100644
+--- a/src/tree/text.rs
++++ b/src/tree/text.rs
+@@ -338,6 +338,7 @@ pub struct TextSpan {
+     pub(crate) font_size: NonZeroPositiveF32,
+     pub(crate) small_caps: bool,
+     pub(crate) apply_kerning: bool,
++    pub(crate) font_features: Vec<String>,
+     pub(crate) font_optical_sizing: FontOpticalSizing,
+     pub(crate) decoration: TextDecoration,
+     pub(crate) dominant_baseline: DominantBaseline,

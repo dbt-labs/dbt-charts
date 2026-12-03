@@ -226,14 +226,14 @@ mod tests {
     /// the real `_correct_facet_overshoot` (`converters/chart.py:729`)
     /// with a spy that records its own `orig_h`/`probe["height"]`/
     /// `target_height`/`panel_rows` while rendering this exact board
-    /// through the real production pipeline (`_board_render_contexts`
-    /// + `_prod_render`, the retired per-chart sweep's own machinery). The spy
+    /// through the real production pipeline (`_board_render_contexts` +
+    /// `_prod_render`, the retired per-chart sweep's own machinery). The spy
     /// recorded `orig_h=802.0/7.0=114.57142857142857`,
     /// `probe["height"]=993.0`, `target_height=802.0`, `panel_rows=7`,
     /// and — after `_correct_facet_overshoot` ran — `unit["height"]=
     /// 87.28571428571428`. Applying the SAME formula by hand:
-    /// `overshoot = 993.0 - 802.0 = 191.0`, `corrected = 114.57142857142857
-    /// - 191.0 / 7.0 = 87.28571428571428` — matching the spy's own
+    /// `overshoot = 993.0 - 802.0 = 191.0`,
+    /// `corrected = 114.57142857142857 - 191.0 / 7.0 = 87.28571428571428` — matching the spy's own
     /// captured `unit["height"]` exactly.
     #[test]
     fn matches_production_on_facet_panel_axis_title() {

@@ -1,15 +1,12 @@
-"""`ctx.charts[id]` describes the axis a board was drawn with, whichever route drew it: the
-engine's own export, or the projection of the resolve the fallback ran."""
+"""`ctx.charts[id]` describes the axis a board was drawn with: the engine's own export."""
 
 from __future__ import annotations
-
-from collections.abc import Iterator
 
 import pytest
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.render import engine_router, render, renderer
+from dbt_charts.core.render import render, renderer
 from dbt_charts.core.render.warnings import WarningContext
 from dbt_charts.core.render.warnings.chart_facts import ChartFacts
 
@@ -60,14 +57,7 @@ def _rows(months: tuple[int, ...]) -> list[dict[str, object]]:
     ]
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 def _facts(
-    mode: engine_router.EngineMode,
     chart: str,
     months: tuple[int, ...],
     monkeypatch: pytest.MonkeyPatch,
@@ -81,7 +71,6 @@ def _facts(
         return run_all(ctx)
 
     monkeypatch.setattr(renderer, "run_all", spy)
-    engine_router.set_engine_mode(mode)
     result = compile(_YAML.format(chart=chart, width=width))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_rows(months))))
@@ -97,58 +86,21 @@ def _facts(
         (_BAR, (1, 2, 4, 5), False),
     ],
 )
-def test_the_drawn_axis_is_the_same_on_the_engine_and_the_fallback_route(
+def test_the_drawn_axis_is_exported_to_the_chart_facts(
     chart: str,
     months: tuple[int, ...],
     stacks: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    drawn_by_engine = engine_router._routed["engine"]
-    engine = _facts(engine_router.EngineMode.AUTO, chart, months, monkeypatch)
-    assert engine_router._routed["engine"] == drawn_by_engine + 1
-    legacy = _facts(engine_router.EngineMode.LEGACY, chart, months, monkeypatch)
-    assert engine.axis_x == legacy.axis_x
-    assert engine.orientation == legacy.orientation
-    assert engine.stacks_series == legacy.stacks_series == stacks
+    facts = _facts(chart, months, monkeypatch)
+    assert facts.axis_x is not None
+    assert facts.stacks_series == stacks
 
 
 @pytest.mark.parametrize("chart", [_AREA, _BAR])
-def test_the_measure_axis_pins_are_the_same_on_the_engine_and_the_fallback_route(
+def test_the_measure_axis_pins_are_exported_to_the_chart_facts(
     chart: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    engine = _facts(engine_router.EngineMode.AUTO, chart, (1, 2, 3, 4), monkeypatch)
-    legacy = _facts(engine_router.EngineMode.LEGACY, chart, (1, 2, 3, 4), monkeypatch)
-    assert engine.axis_y is not None
-    assert engine.axis_y == legacy.axis_y
-    assert engine.axis_y.continuous_scale == "linear"
-
-
-def test_a_timestamp_the_axis_cannot_place_leaves_the_fallback_projection_without_an_axis() -> (
-    None
-):
-    """A time x whose UTC instant is past year 9999 is the draw's own error; projecting the
-    fallback's axis from it reads no axis rather than failing the render."""
-    yaml = """
-queries:
-  q:
-    type: values
-    columns: [month, revenue]
-    values:
-    - ['2000-01-01T00:00:00', 10]
-    - ['9999-12-31T23:00:00-05:00', 30]
-charts:
-  c:
-    query: q
-    type: bar
-    x: month
-    y: revenue
-    style:
-      orientation: vertical
-rows: [c]
-width: 600
-"""
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    run = Run(result.board, env=scripted_env(ScriptedBackend([])))
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    assert rendered.board_error is None
+    facts = _facts(chart, (1, 2, 3, 4), monkeypatch)
+    assert facts.axis_y is not None
+    assert facts.axis_y.continuous_scale == "linear"

@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     from dbt_charts.core.execute.link_schema import LinkSchemaReader
     from dbt_charts.core.execute.plan import ExecContext
     from dbt_charts.core.execute.query_plan import QueryPlan
-    from dbt_charts.core.execute.query_results import DrawnResults
+    from dbt_charts.core.execute.query_results import QueryResults
 
 # Per-render-pass set of declared variable names (from board.variable_registry).
 # Cells whose column is in this set emit ?col=value filter links.
@@ -579,7 +579,7 @@ def _table_row_detail_link(chart_query: AnyQuery, schema: LinkSchemaReader) -> s
     from dbt_charts.core.compile.models.query.normalized import (  # noqa: PLC0415
         is_sql_query,
     )
-    from dbt_charts.core.compile.resolve.chart.link_keys import (  # noqa: PLC0415
+    from dbt_charts.core.link_keys import (  # noqa: PLC0415
         plan_link_keys,
     )
 
@@ -639,7 +639,7 @@ def automatic_link_candidate(
         should_synthesize_automatic_link,
     )
 
-    if not should_synthesize_automatic_link(chart, data, results.board.links.auto):
+    if not should_synthesize_automatic_link(chart, data, results.links_auto):
         return None
     return (
         synthesize_automatic_link(
@@ -782,11 +782,11 @@ def _drawn_charts(board: Board, variables: VariableValues) -> Iterator[Chart]:
 
 
 def with_link_schema(
-    results: DrawnResults,
+    results: QueryResults,
     ctx: ExecContext,
     board: Board,
     variables: VariableValues,
-) -> DrawnResults:
+) -> QueryResults:
     """*results* plus the schema and foreign keys ``board``'s resolve will read for
     automatic links, run now so render never asks the warehouse.
 
@@ -803,7 +803,7 @@ def with_link_schema(
     )
     from dbt_charts.core.execute.link_schema import LinkProbe  # noqa: PLC0415
 
-    links_auto = board.links.auto
+    links_auto = results.links_auto
     if not links_auto:
         return results
     probe = LinkProbe(ctx)

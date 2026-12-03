@@ -767,7 +767,7 @@ mod tests {
         );
         assert!(
             svg.contains(
-                "aria-label=\"⁤Electronics; %: 45%; \u{2060}Revenue: 197,199; \u{2060}⁣Σ: 443,023\""
+                "aria-label=\"⁤Electronics; %: 44.5%; \u{2060}Revenue: 197,199; \u{2060}⁣Σ: 443,023\""
             ),
             "{svg}"
         );
@@ -2236,7 +2236,7 @@ mod tests {
         });
         let svg = render(&make_payload(p), &test_fonts()).expect("renders");
         assert!(
-            svg.contains("aria-label=\"⁤Electronics; %: 45%; \u{2060}Revenue: US$197,199; \u{2060}⁣Σ: US$443,023\""),
+            svg.contains("aria-label=\"⁤Electronics; %: 44.5%; \u{2060}Revenue: US$197,199; \u{2060}⁣Σ: US$443,023\""),
             "{svg}"
         );
     }

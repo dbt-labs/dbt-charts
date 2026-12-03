@@ -12,42 +12,6 @@ import pytest
 from dbt_charts.core.compile.config import get_theme_style
 
 
-def test_additive_padding_default_zero_yields_card_padding_on_all_sides():
-    """With default charts.padding={0,0,0,0}, final padding == card_pad on all sides."""
-    from dbt_charts.core.compile.models.style.theme import PaddingStyle
-    from dbt_charts.core.render.chart.spec_builders import additive_padding
-
-    chart_padding = PaddingStyle(left=0, right=0, top=0, bottom=0)
-    result = additive_padding(card_pad=16.0, chart_padding=chart_padding)
-
-    assert result == {"left": 16.0, "right": 16.0, "top": 16.0, "bottom": 16.0}
-
-
-def test_additive_padding_stacks_chart_right_on_card_pad():
-    """charts.padding.right=20 + card_padding=16 → right=36, other sides=16."""
-    from dbt_charts.core.compile.models.style.theme import PaddingStyle
-    from dbt_charts.core.render.chart.spec_builders import additive_padding
-
-    chart_padding = PaddingStyle(left=0, right=20, top=0, bottom=0)
-    result = additive_padding(card_pad=16.0, chart_padding=chart_padding)
-
-    assert result["right"] == 36.0
-    assert result["left"] == 16.0
-    assert result["top"] == 16.0
-    assert result["bottom"] == 16.0
-
-
-def test_additive_padding_all_sides_stack():
-    """All 4 sides stack independently."""
-    from dbt_charts.core.compile.models.style.theme import PaddingStyle
-    from dbt_charts.core.render.chart.spec_builders import additive_padding
-
-    chart_padding = PaddingStyle(left=10, right=20, top=5, bottom=8)
-    result = additive_padding(card_pad=16.0, chart_padding=chart_padding)
-
-    assert result == {"left": 26.0, "right": 36.0, "top": 21.0, "bottom": 24.0}
-
-
 def test_compiled_padding_style_all_fields_required():
     """PaddingStyle requires all 4 sides — no defaults."""
     from pydantic import ValidationError

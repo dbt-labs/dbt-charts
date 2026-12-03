@@ -91,6 +91,8 @@ style:
       grid:
         visible: false
         color: *ink
+        torn_baseline:
+          enabled: false
         threshold:
           color: *ink
       labels:
@@ -100,6 +102,9 @@ style:
         font:
           color: *ink
           weight: 400
+    axis_x:
+      ticks:
+        visible: false
 
     key:
       direct:
@@ -213,6 +218,9 @@ style:
     area:
       pattern:
         color: *ink
+      axis_y:
+        ticks:
+          visible: false
       axis_quantitative:
         labels:
           visible: false

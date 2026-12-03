@@ -2108,15 +2108,67 @@ class TestRenderMarkdownPage:
         assert "from --output README.md" in result.stderr
 
 
-@pytest.mark.parametrize("mode", ["legacy", "engine"])
-def test_the_render_engine_option_sets_the_process_mode(
-    mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dbt_charts import agent_api
-    from dbt_charts.core.render import engine_router
+_SPACING_BOARD = "title: Spacing\ntext: Hello\n"
+_SPACING_CLASS = 'class="dbt-debug-spacing"'
 
-    seen: list[object] = []
-    monkeypatch.setattr(agent_api, "set_engine_mode", seen.append)
-    result = runner.invoke(app, ["--render-engine", mode, "examples"])
+
+def _render_svg(args: list[str], tmp_path: Path, **kwargs: Any) -> str:
+    (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
+    out = tmp_path / "out.svg"
+    result = runner.invoke(
+        app,
+        ["render", *args, "--format", "svg", "--output", str(out)],
+        **kwargs,
+    )
     assert result.exit_code == 0, result.output
-    assert seen == [engine_router.EngineMode(mode)]
+    return out.read_text()
+
+
+class TestDebugSpacing:
+    def test_file_board_overlay_only_with_flag(self, tmp_path: Path) -> None:
+        board = tmp_path / "board.yml"
+        board.write_text(_SPACING_BOARD)
+        args = [str(board), "--project-dir", str(tmp_path)]
+        assert _SPACING_CLASS in _render_svg([*args, "--debug-spacing"], tmp_path)
+        assert _SPACING_CLASS not in _render_svg(args, tmp_path)
+
+    def test_stdin_overlay_only_with_flag(self, tmp_path: Path) -> None:
+        args = ["-", "--project-dir", str(tmp_path)]
+        with_flag = _render_svg(
+            [*args, "--debug-spacing"], tmp_path, input=_SPACING_BOARD
+        )
+        assert _SPACING_CLASS in with_flag
+        assert _SPACING_CLASS not in _render_svg(args, tmp_path, input=_SPACING_BOARD)
+
+    def test_multi_board_overlay(self, tmp_path: Path) -> None:
+        (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
+        for name in ("a", "b"):
+            (tmp_path / f"{name}.yml").write_text(_SPACING_BOARD)
+        result = runner.invoke(
+            app,
+            [
+                "render",
+                str(tmp_path / "a.yml"),
+                str(tmp_path / "b.yml"),
+                "--format",
+                "svg",
+                "--output",
+                str(tmp_path / "{stem}.svg"),
+                "--debug-spacing",
+                "--project-dir",
+                str(tmp_path),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        for name in ("a", "b"):
+            assert _SPACING_CLASS in (tmp_path / f"{name}.svg").read_text()
+
+    def test_md_format_rejected(self, tmp_path: Path) -> None:
+        page = tmp_path / "page.md"
+        page.write_text("# Page\n")
+        result = runner.invoke(
+            app,
+            ["render", str(page), "--format", "md", "--debug-spacing"],
+        )
+        assert result.exit_code != 0
+        assert "the spacing overlay has nothing to box" in result.output

@@ -9,7 +9,7 @@ inline charts their error positions.
 
 from __future__ import annotations
 
-from dbt_charts import compile as compile_board
+from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.models.board.normalized import Board, LayoutItem
 from dbt_charts.core.compile.parse.source_map import build_source_index
 

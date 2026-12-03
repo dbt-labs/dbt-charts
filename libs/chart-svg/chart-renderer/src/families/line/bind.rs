@@ -94,8 +94,6 @@ pub(super) struct XAxis {
     pub(super) is_dates: bool,
     /// Nominal or ordinal after the x-type law.
     pub(super) is_band: bool,
-    /// The labeled buckets and years the law rewrote to their ISO start.
-    pub(super) rows_rewritten: bool,
     /// Every distinct x of the rows and of the layers' own columns, read once.
     pub(super) time: TimeAxis,
     /// The first x value no date parses from, on an axis that is not a time scale (a time scale refuses it).
@@ -265,7 +263,6 @@ fn x_axis(r: &LineResolved, payload: &Payload, overlays: &[OverlayLayer], draw_a
         .map(|(normalized, raw)| (row_str(raw, x_field), row_str(normalized, x_field)))
         .filter(|(raw, normalized)| raw != normalized)
         .collect();
-    let rows_rewritten = law_rows.iter().zip(&payload.rows).any(|(normalized, raw)| normalized.get(x_field) != raw.get(x_field));
     // A null x on a date axis is no bucket: production's ordinal scaffold places rows
     // by their bucket and drops the rest, though the row still counts toward the y domain.
     let is_dates = !x_axis.is_nominal()
@@ -330,7 +327,7 @@ fn x_axis(r: &LineResolved, payload: &Payload, overlays: &[OverlayLayer], draw_a
         // seats its buckets left to right whatever order the query returned them in.
         time.sort(&mut domain);
     }
-    Ok(XAxis { law, is_dates, is_band, rows_rewritten, time, unparsed, domain })
+    Ok(XAxis { law, is_dates, is_band, time, unparsed, domain })
 }
 
 /// A quarterly date a fiscal start places inside another quarter's bucket is keyed by the
@@ -446,7 +443,7 @@ fn unfold_wide(r: &mut LineResolved, payload: &Payload) -> Result<WideFold, Stri
 /// `layered_warning` for a layered one). Whether a legend names them or the end rail does is the card's width's to settle (`series_on_rail`),
 /// which only this bind sees. The warning carries the `path` and `field` its sink reads.
 pub fn unresolved_legend_values(payload: &Payload, draw_areas: bool) -> Result<Option<Diagnostic>, Diagnostic> {
-    use ::bind::legend::{layered_warning, series_warning, LayerEntry, LayeredBase, SeriesSource};
+    use ::bind::legend::{layered_warning, series_warning, wide_entries, LayerEntry, LayeredBase, SeriesSource};
     let bound = bind_chart(payload, draw_areas, false)?;
     let r = &bound.r;
     let layered = !bound.overlays.is_empty();
@@ -456,10 +453,8 @@ pub fn unresolved_legend_values(payload: &Payload, draw_areas: bool) -> Result<O
     };
     let chart_id = payload.chart_id()?;
     let wide = !r.wide_measures.is_empty();
+    let dimension = r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD);
     let (warning, field) = if layered {
-        if wide {
-            return Ok(None);
-        }
         let labels = &r.field_labels;
         let mut entries = Vec::with_capacity(bound.overlays.len());
         for overlay in &bound.overlays {
@@ -469,10 +464,10 @@ pub fn unresolved_legend_values(payload: &Payload, draw_areas: bool) -> Result<O
         }
         let name = crate::common::axis_title_text(&r.y, None, labels)?;
         let color = r.color.as_deref().map(|field| (field, ::bind::rows::color_domain_of(&bound.payload.rows, field)));
-        let base = LayeredBase { chart_id, color, name: &name, y: &r.y, quantitative_y: true };
-        (layered_warning(&base, Some(authored), &entries, labels)?, Some(r.color.as_deref().unwrap_or(&r.y)))
+        let wide_base = wide.then(|| wide_entries(&r.wide_measures, dimension, &r.prefold_rows, labels)).transpose()?;
+        let base = LayeredBase { chart_id, wide: wide_base, color, name: &name, y: &r.y, quantitative_y: true };
+        (layered_warning(&base, Some(authored), &entries, labels)?, if wide { None } else { Some(r.color.as_deref().unwrap_or(&r.y)) })
     } else {
-        let dimension = r.link_color.as_deref().filter(|field| *field != ::bind::wide::WIDE_KEY_FIELD);
         let source = match (wide, r.color.as_deref()) {
             (true, _) => SeriesSource::Wide { measures: &r.wide_measures, dimension, rows: &r.prefold_rows, field_labels: &r.field_labels },
             (false, Some(field)) => SeriesSource::Color { field, rows: &bound.payload.rows },

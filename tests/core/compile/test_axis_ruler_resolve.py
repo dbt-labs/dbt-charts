@@ -1721,7 +1721,7 @@ def test_non_compacting_bake_does_not_touch_an_authored_expr():
 def test_non_compacting_ladder_native_formatter_key_does_not_crash():
     """A ``PREDEFINED_NATIVE`` key (``percent_number``) is not d3-format
     grammar. Compile rejects it on authored axis format slots
-    (``ERR-FORMAT-NATIVE-IN-VEGA-SLOT``); this test checks that
+    (``ERR-FORMAT-NATIVE-IN-CHART-SLOT``); this test checks that
     ``build_resolved_axis`` also handles it gracefully when the resolved
     model carries it (e.g. a theme default written before the compile
     guard was added). The SI check that gates the plain-digit bake must

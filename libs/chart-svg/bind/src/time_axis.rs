@@ -54,7 +54,7 @@ impl Unreadable {
                 ],
             ),
             // Production's draw raises on the instant, which is that chart's error card.
-            Self::OutsideYears(_) => Diagnostic::from(diagnostic::refuse!(
+            Self::OutsideYears(_) => Diagnostic::from(format!(
                 "{family}: a timestamp whose UTC instant falls outside years 0001 to 9999 on a time x axis is not supported"
             ))
             .with_sink_param("raised", serde_json::json!(true)),
@@ -215,6 +215,11 @@ impl TimeAxis {
     /// The instant of a key `add` read.
     pub fn get(&self, key: &str) -> Option<&Instant> {
         self.instants.get(key)
+    }
+
+    /// The calendar date a text leads with, read by the axis's own parser; `None` for text that leads with none.
+    pub fn leading_date(text: &str) -> Option<(i32, u8, u8)> {
+        parse_iso_date(text)
     }
 
     /// The UTC instant of a key read already; `None` for one the axis could not read.

@@ -6,7 +6,9 @@ pub mod point_map;
 pub mod projection;
 pub mod vega;
 
+use board_model::style::legend::LegendStyleBase;
 use diagnostic::{diag, Diagnostic};
+use measure::shaped::FontBook;
 use scene::Node;
 
 use crate::board::band::TitleShift;
@@ -40,4 +42,43 @@ pub(super) fn lay_out_map(
     let (plot, node, diagnostics) = at(height, pad, lift)?;
     let insets = Insets { top: plot.y, right: c.width - plot.x - plot.width, bottom: height - plot.y - plot.height, left: plot.x };
     Ok(Layout { nodes: vec![node], data_box: plot, insets, min_height, title: title.map(|title| title.metrics), decisions: (), diagnostics })
+}
+
+/// A legend's label face as production's measurer weighs it: what a strip key, a baseline size key and a named point set their
+/// text in.
+pub(super) struct LabelFace {
+    family: String,
+    size: f64,
+    weight: String,
+    color: String,
+    axis: Option<f32>,
+}
+
+impl LabelFace {
+    pub(super) fn of(base: &LegendStyleBase) -> Result<Self, Diagnostic> {
+        let font = &base.label.element.font;
+        let weight = crate::families::failed::Weight::of(&font.weight).attr();
+        let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
+        Ok(Self { family: font.family.as_ref().to_string(), size: font.size, weight, color: font.color.as_ref().to_string(), axis })
+    }
+
+    pub(super) fn advance(&self, book: &FontBook, text: &str) -> Result<f64, String> {
+        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, self.axis)
+    }
+
+    pub(super) fn face(&self) -> crate::plot::strip_key::Face<'_> {
+        crate::plot::strip_key::Face { family: &self.family, size: self.size, weight: &self.weight, color: &self.color }
+    }
+
+    /// `body` as a label with its baseline at `at`, ending there when `end_anchored`.
+    pub(super) fn text(&self, at: (f64, f64), body: &str, end_anchored: bool) -> Node {
+        let attrs = scene::Attrs::new().vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("fill", self.color.as_str());
+        let attrs = if end_anchored { attrs.set("text-anchor", "end") } else { attrs };
+        Node::text(scene::Role::Label, at, attrs, body)
+    }
+}
+
+/// Vega's `circle` symbol radius for a mark of area `size`: its bounding square's, `sqrt(size) / 2`, not d3-shape's disc.
+pub fn symbol_radius(size: f64) -> f64 {
+    size.sqrt() / 2.0
 }

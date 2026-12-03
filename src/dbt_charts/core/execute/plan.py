@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cache, partial
 from pathlib import (
@@ -39,6 +39,7 @@ from dbt_charts.cli.filesystem_project import (
     FilesystemProject,  # tach-ignore(core->cli: host-type guard; needs a non-cli signal on Project — deferred)
 )
 from dbt_charts.core.board_listings import resolve_listings
+from dbt_charts.core.compile.host_facts import HostFacts, parse_host_facts
 from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.cache import CachePolicy
 from dbt_charts.core.compile.models.query.normalized import AnyQuery, is_sql_query
@@ -84,6 +85,7 @@ from dbt_charts.core.execute.plan_reader import (
     planned_project_sources,
     reachable,
     resolve_planned_source,
+    unset_plan,
 )
 from dbt_charts.core.execute.plan_sources import effective_source
 from dbt_charts.core.execute.planned import Planned
@@ -130,6 +132,9 @@ class PlanMemo:
         field(default_factory=dict)
     )
     query_keys: dict[str, str] | None = None
+    host_facts: HostFacts | None = None
+    # The context type probes run under (``probe_context``), made once per render.
+    probe: ExecContext | None = None
 
 
 @dataclass(frozen=True)
@@ -179,6 +184,13 @@ def query_keys(ctx: ExecContext) -> dict[str, str]:
     if ctx.memo.query_keys is None:
         ctx.memo.query_keys = document_keys(ctx.compiled)
     return ctx.memo.query_keys
+
+
+def host_facts(ctx: ExecContext) -> HostFacts:
+    """The engine's host facts of the board the plan was made from, read once."""
+    if ctx.memo.host_facts is None:
+        ctx.memo.host_facts = parse_host_facts(ctx.compiled.host_facts_json())
+    return ctx.memo.host_facts
 
 
 def make_context(
@@ -242,14 +254,10 @@ class QueryRun:
     # Whether a stored incremental hit may be refreshed by a tail. False for any
     # query reading a file source, whatever its route.
     tailable: bool
-    # The options query of each untyped choice variable the query binds, by
-    # variable name: run first, so its declared column type types the value.
+    # The type probe of each untyped choice variable the query binds, by
+    # variable name: its options query planned under ``probe_context``, whose
+    # declared column type types the value. Probes run before any wave.
     option_types: dict[str, QueryRun]
-
-    @property
-    def prerequisites(self) -> list[QueryRun]:
-        """The runs a wave settles before this one."""
-        return [*self.upstreams.values(), *self.option_types.values()]
 
 
 def cache_policy(entry: PlannedQuery) -> CachePolicy:
@@ -355,7 +363,7 @@ def plan(
     ``use_cache`` overrides the context's store participation for this call; a
     query whose own policy is disabled never uses the store either way. A
     ``{{ queries.X.cache }}`` query carries its upstreams' runs, and a query
-    binding an untyped choice variable its options query's run.
+    binding an untyped choice variable the type probe of its options query.
 
     Raises:
         ExecutionError: A query is not in the plan, or a file source's version
@@ -369,9 +377,11 @@ def plan(
             source = cache(partial(resolve_source, ctx, name))
             key = cache_key(ctx, name, source)
             refs = cache_refs(ctx.plan, name) if entry["type"] == "sql" else ()
+            # Under the probe context no value is text, so this never recurses.
             options = untyped_choice_options(ctx.plan, name)
             option_runs = {
-                run.name: run for run in plan(ctx, options.values(), use_cache)
+                run.name: run
+                for run in plan(probe_context(ctx), options.values(), use_cache)
             }
             planned[name] = QueryRun(
                 name,
@@ -385,6 +395,26 @@ def plan(
                 {variable: option_runs[query] for variable, query in options.items()},
             )
     return list(planned.values())
+
+
+def probe_context(ctx: ExecContext) -> ExecContext:
+    """*ctx* with every board variable unset: an options query run under it
+    reads no variable, so its column types never wait on another dropdown.
+
+    Its memo shares only what no variable value changes.
+    """
+    if ctx.memo.probe is None:
+        ctx.memo.probe = replace(
+            ctx,
+            plan=unset_plan(ctx.plan),
+            memo=PlanMemo(
+                source_versions=ctx.memo.source_versions,
+                semantic_versions=ctx.memo.semantic_versions,
+                manifest_versions=ctx.memo.manifest_versions,
+                query_keys=ctx.memo.query_keys,
+            ),
+        )
+    return ctx.memo.probe
 
 
 def untyped_choice_options(query_plan: QueryPlan, name: str) -> dict[str, str]:
@@ -530,11 +560,12 @@ def cache_key(
         upstream_keys.append(
             cache_key(ctx, ref_name, partial(resolve_source, ctx, ref_name))
         )
-    # The options queries that type its values: their column types decide what
-    # it binds, so a change there is a change here.
+    # The type probes of its values: their column types decide what it binds,
+    # so a change there is a change here.
+    probe = probe_context(ctx)
     for options in untyped_choice_options(ctx.plan, query_name).values():
         upstream_keys.append(
-            cache_key(ctx, options, partial(resolve_source, ctx, options))
+            cache_key(probe, options, partial(resolve_source, probe, options))
         )
     version = (
         source_version(ctx, entry, resolve_source_thunk)

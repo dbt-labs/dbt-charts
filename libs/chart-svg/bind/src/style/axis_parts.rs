@@ -182,25 +182,51 @@ impl AxisLadder<'_> {
 
     /// The board's tiers laid over `scope` rung by rung.
     fn laid(&self, scope: &Resolved<Style>, horizontal_ruler: bool) -> Result<Resolved<Style>, Diagnostic> {
-        let mut resolved = scope.clone();
+        if let Some((.., laid)) = self.laid.borrow().iter().find(|(over, ruler, _)| over.is(scope) && *ruler == horizontal_ruler) {
+            return Ok(laid.clone());
+        }
+        let laid = self.laid_afresh(scope, horizontal_ruler)?;
+        self.laid.borrow_mut().push((scope.clone(), horizontal_ruler, laid.clone()));
+        Ok(laid)
+    }
+
+    fn laid_afresh(&self, scope: &Resolved<Style>, horizontal_ruler: bool) -> Result<Resolved<Style>, Diagnostic> {
         let mut ruler = horizontal_ruler.then(|| self.ruler_face(scope)).flatten();
+        let mut layers = Vec::new();
         for layer in self.rungs.lowest_first() {
             // The board's layers are the overlays below the first rung that is not.
             if !layer.overlay && !matches!(layer.rung, AxisRung::Total(_)) {
-                if let Some(swap) = ruler.take() {
-                    resolved = lay(&resolved, swap)?;
-                }
+                layers.extend(ruler.take());
             }
             let Some(mut shared) = layer.rung.shared() else { continue };
             if layer.overlay {
                 shared.drop_nulls();
             }
-            resolved = lay(&resolved, shared)?;
+            layers.push(shared);
         }
-        if let Some(swap) = ruler {
-            resolved = lay(&resolved, swap)?;
+        layers.extend(ruler);
+        // Layers that each apply incrementally lay as their merge, in one cascade pass; one that restarts the cascade lays alone.
+        let mut resolved = scope.clone();
+        let mut run: Option<Patch<Style>> = None;
+        for axis in layers {
+            let mut upper = Patch::<Style>::default();
+            upper.charts.axis = axis;
+            if !resolved.applies_incrementally(&upper) {
+                if let Some(merged) = run.take() {
+                    resolved = lay(&resolved, &merged)?;
+                }
+                resolved = lay(&resolved, &upper)?;
+                continue;
+            }
+            match &mut run {
+                Some(merged) => merged.merge(upper),
+                None => run = Some(upper),
+            }
         }
-        Ok(resolved)
+        match run {
+            Some(merged) => lay(&resolved, &merged),
+            None => Ok(resolved),
+        }
     }
 
     /// What decides whether the ladder `format` labels takes a magnitude ruler and where it anchors
@@ -348,11 +374,9 @@ fn label_crowding(charts: &ChartsStyle, authored_tilt: Option<Vec<f64>>, ticks_c
     Ok(LabelCrowding { skip: overlap.skip, tilt, usable_ratio: charts.label_usable_ratio, ticks_count, hours24, tick_cadence, label_unit, values })
 }
 
-fn lay(scope: &Resolved<Style>, axis: Patch<BaseAxisStyle>) -> Result<Resolved<Style>, Diagnostic> {
-    let mut upper = Patch::<Style>::default();
-    upper.charts.axis = axis;
+fn lay(scope: &Resolved<Style>, upper: &Patch<Style>) -> Result<Resolved<Style>, Diagnostic> {
     scope
-        .apply_as_written(&upper)
+        .apply_as_written(upper)
         .map_err(|e| diag::err_internal(format!("an axis rung failed to lay over its scope: {e:?}")))
 }
 

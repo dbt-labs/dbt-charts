@@ -5,11 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from dbt_charts.core.board import render_dashboard
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router
 
 from ...conftest import InMemoryProject
 
@@ -26,16 +23,10 @@ width: 200
 """
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 def test_a_cut_callout_with_an_image_reports_the_text_as_written() -> None:
     project = InMemoryProject(
         Path("/proj"), {"sales.yml": _YAML, "charts/shot.svg": _SVG}
     )
-    before = engine_router.routing_counts()["engine"]
     result = render_dashboard(
         board=project.path("sales.yml").read_board(),
         variables=None,
@@ -44,7 +35,6 @@ def test_a_cut_callout_with_an_image_reports_the_text_as_written() -> None:
         result_cache=None,
         format="svg",
     )
-    assert engine_router.routing_counts()["engine"] == before + 1
     (warning,) = [w for w in result.warnings if w.code == "WARN-CALLOUT-TEXT-TRUNCATED"]
     assert "![m](/shot.svg)" in warning.message
     assert "data:" not in warning.message

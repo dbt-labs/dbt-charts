@@ -611,12 +611,11 @@ fn point_mark_reach(size: f64, line_mark: &LineMark) -> f64 {
     layout_point_mark_reach(size, line_mark.halo_multiplier, line_mark.stroke.width.unwrap_or(4.0))
 }
 
-/// A series' `stroke-dasharray` list (`""` for a solid line): Vega's ordinal
-/// strokeDash scale cycles its range by the series' index in the palette
-/// domain. The marks and the legend sample both read it.
-fn series_dash(palette_domain: &[String], dashes: &[Vec<f64>], series: &str) -> String {
-    let i = palette_domain.iter().position(|s| s == series).unwrap_or(0);
-    dashes[i % dashes.len()].iter().map(f64::to_string).collect::<Vec<_>>().join(",")
+/// A series' `stroke-dasharray` list (`""` for a solid line): the list its color's slot places it at, cycling (`style_ranks_by_series`).
+/// The marks and the legend sample both read it.
+fn series_dash(style_ranks: &HashMap<String, usize>, dashes: &[Vec<f64>], series: &str) -> String {
+    let rank = style_ranks.get(series).copied().unwrap_or(0);
+    dashes[rank % dashes.len()].iter().map(f64::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// Mirror ghost label x (`style.axis_y.mirror: true`, `mirror_axis.py`):
@@ -1712,6 +1711,10 @@ fn render_facet(mut bound: bind::Bound, fonts: &FontBook) -> Result<String, Diag
                 order.push(key.clone());
             }
         }
+        // The base's series first, in the order of their colors' slots, then the layers' as first seen.
+        if let Some(first) = fitted.first() {
+            order.sort_by_key(|series| first.ranks.get(series).map_or((1, 0), |rank| (0, *rank)));
+        }
         let per_panel: Vec<Vec<::layout::plot::line_styles::Trace>> =
             fitted.iter().map(|panel| order.iter().map(|series| panel.traces.get(series).cloned().unwrap_or_default()).collect()).collect();
         let slots = ::layout::plot::line_styles::assign_slots(&per_panel, bound.r.style.line_styles.len());
@@ -1839,6 +1842,7 @@ fn bare_label_ink(
     widths: &[f64],
     angle: f64,
     parity: bool,
+    log: Option<&crate::families::scatter::LogTicks>,
     separation: f64,
     font_size: f64,
     x_at: impl Fn(f64) -> f64,
@@ -1859,16 +1863,12 @@ fn bare_label_ink(
         })
         .collect();
     // A boundary tick that paints no label neither blocks nor survives the parity pass.
-    let labeled: Vec<usize> = (0..ink.len()).filter(|&i| ticks[i].mark != BareMark::TickOnly).collect();
-    let mut visible = vec![false; ink.len()];
-    let kept = if parity {
-        vega_fit::parity_visible(&labeled.iter().map(|&i| ink[i].clone()).collect::<Vec<_>>(), separation)
+    let visible = if parity {
+        let labels: Vec<String> = ticks.iter().map(|t| if t.mark == BareMark::TickOnly { String::new() } else { t.text.clone() }).collect();
+        crate::families::scatter::visible_tick_labels(&labels, separation, log, |i| ink[i].clone())
     } else {
-        vec![true; labeled.len()]
+        ticks.iter().map(|t| t.mark != BareMark::TickOnly).collect()
     };
-    for (&i, keep) in labeled.iter().zip(kept) {
-        visible[i] = keep;
-    }
     (ink, visible)
 }
 
@@ -4263,6 +4263,31 @@ mod tests {
             changed.extend(arias(Some("")).into_iter().filter(|a| !plain.contains(a)).map(|a| format!("{name}: {a}")));
         }
         assert!(changed.is_empty(), "{changed:#?}");
+    }
+
+    /// Every hover row a layer writes (its marks' and its value labels') reads
+    /// the value through the layer's format, never the raw number.
+    #[test]
+    fn a_layer_hover_paints_its_value_in_the_layer_format() {
+        let mut line = layered_line_payload_with_cross_query_layer();
+        line["resolved"]["layers"][0]["line_mark"]["labels"] = serde_json::json!({"visible": true});
+        for (row, trend) in line["datasets"]["trend_query"].as_array_mut().unwrap().iter_mut().zip([79.987654, 80.0, 76.765432]) {
+            row["trend"] = serde_json::json!(trend);
+        }
+        let mut bar = year_below_100_bar_layer_payload(&[2024, 2025, 2026]);
+        bar["resolved"]["layers"][0]["bar_mark"]["labels"]["visible"] = serde_json::json!(true);
+        for (row, trend) in bar["rows"].as_array_mut().unwrap().iter_mut().zip([79.987654, 80.0, 76.765432]) {
+            row["trend"] = serde_json::json!(trend);
+        }
+        for (name, mut p) in [("line layer", line), ("bar layer", bar)] {
+            p["resolved"]["style"]["tooltip_format"] = serde_json::json!(",.0f");
+            p["resolved"]["layers"][0]["axis_y"]["labels"] = serde_json::json!({"format": ",.1f"});
+            let svg = render(&serde_json::from_value::<Payload>(p).unwrap(), &test_fonts()).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let arias: Vec<String> = crate::contract::aria_labels(&svg).into_iter().filter(|a| a.contains("Trend")).collect();
+            crate::contract::assert_layer_hover_digits(name, &arias);
+            // A value label's hover heads its x as the mark's hover does, never the raw date.
+            assert!(!arias.iter().any(|a| a.contains("-01-")), "{name}: {arias:#?}");
+        }
     }
 
     /// A log axis bakes no ladder, so the layers' share of the one y scale
@@ -6734,7 +6759,7 @@ mod tests {
         assert!(near(b_top[1].1, plot_top) && near(b_bottom[1].1, plot_bottom), "week 2, B: {svg}");
         assert!(svg.contains("%: 100%; Signups: 150"), "{svg}");
         assert!(svg.contains("%: 100%; Signups: −60"), "{svg}");
-        assert!(svg.contains("%: 71%; Signups: 100; ⁣Σ: 140"), "{svg}");
+        assert!(svg.contains("%: 71.4%; Signups: 100; ⁣Σ: 140"), "{svg}");
         assert!(!svg.contains("%: -"), "{svg}");
     }
 
@@ -7001,13 +7026,13 @@ mod tests {
             render_inner(&serde_json::from_value::<Payload>(p).unwrap(), &test_fonts(), true).expect("renders");
         // Week 1 (A=100, B=40, total=140) and week 2 (A=150, B=60,
         // total=210) share the SAME 100:40 ratio, so both weeks' %
-        // percentages coincide (71%/29%) while the Σ footer differs —
+        // percentages coincide (71.4%/28.6%) while the Σ footer differs —
         // distinguishing a correct per-column division from a constant or
         // globally-wrong one.
-        assert!(svg.contains("%: 71%; Signups: 100; ⁣Σ: 140"), "{svg}");
-        assert!(svg.contains("%: 29%; Signups: 40; ⁣Σ: 140"), "{svg}");
-        assert!(svg.contains("%: 71%; Signups: 150; ⁣Σ: 210"), "{svg}");
-        assert!(svg.contains("%: 29%; Signups: 60; ⁣Σ: 210"), "{svg}");
+        assert!(svg.contains("%: 71.4%; Signups: 100; ⁣Σ: 140"), "{svg}");
+        assert!(svg.contains("%: 28.6%; Signups: 40; ⁣Σ: 140"), "{svg}");
+        assert!(svg.contains("%: 71.4%; Signups: 150; ⁣Σ: 210"), "{svg}");
+        assert!(svg.contains("%: 28.6%; Signups: 60; ⁣Σ: 210"), "{svg}");
     }
 
     /// The endpoint rail anchors each series at its own stacked SHARE
@@ -15277,7 +15302,7 @@ mod tests {
         use crate::families::temporal::BareTick;
         let tick = |frac| BareTick { day: 0.0, frac, text: String::new(), row2: None, mark: crate::families::temporal::BareMark::Both };
         let ticks = [tick(0.1), tick(0.2)];
-        let (ink, visible) = bare_label_ink(&ticks, &[90.0, 90.0], 45.0, true, 0.0, 11.0, |f| 100.0 * f, 100.0, 0.0, crate::common::XEdge::Bottom, Some(1.0));
+        let (ink, visible) = bare_label_ink(&ticks, &[90.0, 90.0], 45.0, true, None, 0.0, 11.0, |f| 100.0 * f, 100.0, 0.0, crate::common::XEdge::Bottom, Some(1.0));
         let reach = 90.0 * std::f64::consts::FRAC_1_SQRT_2;
         assert!((ink[0].x2 - (10.0 + reach)).abs() < 1e-9, "{:?}", ink[0]);
         assert_eq!(visible.len(), 2);
@@ -16664,12 +16689,12 @@ mod tests {
     /// data extent's own log10 to base-10 powers) draws a GRIDLINE at
     /// every one of the log scale's 19 decade multiples regardless of label
     /// visibility (matches the linear axis's own law: only the LABEL mask
-    /// is selective, never the grid), while the LABEL text only survives
-    /// `greedy_visible`'s forward pass — hiding at least one candidate
-    /// under `min_gap: 16.0` — with the domain's own endpoints always kept
-    /// (a greedy pass never drops the first candidate).
+    /// is selective, never the grid), while the LABELS are the mantissa
+    /// cadence over the whole axis (`log_cadence_visible`): the first set of
+    /// 1-2-5, 1-3 or the powers of ten whose labels clear 32px (1-2-5 here), so a decade
+    /// is never skipped for a minor.
     #[test]
-    fn log_scale_y_axis_draws_every_decade_gridline_and_greedy_hides_some_labels() {
+    fn log_scale_y_axis_draws_every_decade_gridline_and_labels_by_cadence() {
         let p = make_log_line_payload();
         let svg = render(&serde_json::from_value::<Payload>(p).unwrap(), &test_fonts())
             .expect("renders");
@@ -16678,29 +16703,13 @@ mod tests {
         let gridlines = svg.matches(&format!("stroke=\"{grid_color}\" stroke-width=\"1\"")).count();
         assert_eq!(gridlines, 19, "one gridline per decade multiple in [1e8, 1e10]: {svg}");
 
-        // `greedy_visible` always keeps the FIRST candidate (the domain
-        // floor) — never the last, which is only kept when it clears
-        // whatever the pass last kept before it.
-        assert!(svg.contains(">100M<"), "the domain floor stays visible: {svg}");
-
         let candidates = [
             "100M", "200M", "300M", "400M", "500M", "600M", "700M", "800M", "900M", "1B", "2B",
             "3B", "4B", "5B", "6B", "7B", "8B", "9B", "10B",
         ];
         let drawn: Vec<&str> =
             candidates.iter().filter(|c| svg.contains(&format!(">{c}<"))).copied().collect();
-        // 400M/600M/700M/800M/900M/4G/6G/7G/8G/9G never draw at all — d3's
-        // mantissa blanking removes them from the ladder before greedy ever
-        // sees them (k = 10·10/19 ≈ 5.263: mantissas 1..5 survive, 6..9
-        // don't) — leaving 11 survivors, of which greedy then hides two
-        // more (700M/7G's neighbors drop out at THIS payload's own fitted
-        // plot height under `min_gap: 16.0`, distinguishing `greedy_visible`
-        // from `parity_visible`'s every-other halving).
-        assert_eq!(
-            drawn,
-            vec!["100M", "200M", "300M", "500M", "1B", "2B", "3B", "5B", "10B"],
-            "{svg}"
-        );
+        assert_eq!(drawn, vec!["100M", "200M", "500M", "1B", "2B", "5B", "10B"], "{svg}");
     }
 
     /// A log-typed axis skips the zero/unity baseline rules outright

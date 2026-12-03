@@ -781,7 +781,7 @@ class TestSidebar:
         assert ">Regional Overview<" in sidebar
         assert "{{" not in sidebar
 
-    def test_single_board_has_no_sidebar(
+    def test_single_board_shows_a_sidebar(
         self, tmp_path: Path, local_project: Callable[..., Project]
     ) -> None:
         html = self._nav(
@@ -792,8 +792,9 @@ class TestSidebar:
             True,
             folders=(),
         )
-        assert 'class="dbt-sidebar"' not in html
-        assert 'id="dbt-nav-file-menu"' in html
+        sidebar = html[html.index('class="dbt-sidebar"') :]
+        assert ">Alpha<" in sidebar
+        assert 'id="dbt-nav-file-menu"' not in html
 
     def test_one_board_and_one_folder_show_a_sidebar(
         self, tmp_path: Path, local_project: Callable[..., Project]

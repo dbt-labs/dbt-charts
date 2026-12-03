@@ -97,7 +97,7 @@ def _slot_for(scale: CategoryColorScale, value: str, palette: Sequence[str]) -> 
     ``scale.slots`` covers every value any chart on the board draws for
     ``scale.field`` (the planner unions across charts, and poisons the whole
     field out of the plan when a chart's own values can't be unioned — see
-    ``execute/category_colors.py``). A value missing here means the caller
+    the board-wide plan). A value missing here means the caller
     passed a value outside that union — a real bug upstream.
 
     The slot is planned against the board's palette, but a caller may index

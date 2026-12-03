@@ -193,6 +193,7 @@ _ROLE_FAMILY = {
     "category": "categorical",
     "sequence": "sequential",
     "diverge": "diverging",
+    "fill_category": "pattern",
 }
 
 

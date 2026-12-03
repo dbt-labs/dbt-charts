@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use column_types::ColumnTypes;
-use diagnostic::py_str_repr;
+use diagnostic::{py_str_repr, Diagnostic};
 use serde_json::{Map, Value};
 
 use crate::rows::{py_scalar_key, PyKey};
@@ -205,6 +205,16 @@ fn iso_clock(text: &str) -> Option<bool> {
         _ => return None,
     }
     Some(hour != 0 || minute != 0 || second != 0)
+}
+
+/// An x law's error as a diagnostic: the timeUnit detection raises a `ValueError` out of production's resolve, which is the
+/// chart's own error card; any other text is a shape the engine does not model.
+pub fn x_law_error(message: String) -> Diagnostic {
+    if message.starts_with("Couldn't auto-detect timeUnit") {
+        Diagnostic::raised_by_resolve(format!("ValueError: {message}"))
+    } else {
+        Diagnostic::refused(message)
+    }
 }
 
 /// `detect_time_unit` over the distinct non-null cells: raises at 10% or more unparseable ones, naming up to five.

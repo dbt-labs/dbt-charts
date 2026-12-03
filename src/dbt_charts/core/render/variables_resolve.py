@@ -63,7 +63,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-    from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
     from dbt_charts.core.compile.models.chart.normalized import Chart
     from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
     from dbt_charts.core.compile.models.primitives import ResolvedFontStyle
@@ -431,9 +430,9 @@ def _option_query(var_def: Variable) -> str | None:
     return None
 
 
-def board_tree(board: Board | ResolvedBoard) -> list[Board | ResolvedBoard]:
+def board_tree(board: Board) -> list[Board]:
     """The board and every board nested under it, breadth first."""
-    boards: list[Board | ResolvedBoard] = [board]
+    boards: list[Board] = [board]
     for each in boards:
         boards.extend(  # noqa: B909 — queue growth: BFS over the board tree
             item.board for item in each.layout.items if item.board is not None
@@ -441,7 +440,7 @@ def board_tree(board: Board | ResolvedBoard) -> list[Board | ResolvedBoard]:
     return boards
 
 
-def board_variable_defs(board: Board | ResolvedBoard) -> dict[str, Variable]:
+def board_variable_defs(board: Board) -> dict[str, Variable]:
     """Every variable the board tree declares. Names are board-global."""
     return {
         name: var for each in board_tree(board) for name, var in each.variables.items()
@@ -492,7 +491,7 @@ def empty_filters(
 
 
 def linked_variable_options(
-    board: Board | ResolvedBoard,
+    board: Board,
     results: ChartDataProvider | None,
     values: VariableValues,
 ) -> dict[str, LinkedOptions]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import warnings
 
 from dbt_charts.core.compile.compiler import compile
@@ -12,7 +13,7 @@ from dbt_charts.core.compile.migrations import (
 from dbt_charts.core.compile.migrations.migrations import package_schemas
 from dbt_charts.core.compile.parse.parser import load_yaml_mapping
 
-from .._board_utils import apply_static_layout
+from .._svg_render import render_board_to_svg
 
 
 def test_the_key_labels_the_tab_and_title_heads_the_pane() -> None:
@@ -80,7 +81,7 @@ tabs:
 
 
 def test_a_pane_takes_its_authored_width_and_height() -> None:
-    result = compile(
+    svg = render_board_to_svg(
         """
 queries:
   q:
@@ -102,17 +103,15 @@ tabs:
       - c
   B:
     text: there
-""",
-        file="f.yaml",
+"""
     )
 
-    assert not result.errors
-    assert result.board is not None
-    board = apply_static_layout(result.board)
-    pane, other = board.layout.items
-    assert pane.width == 300
-    assert pane.height == 120
-    assert other.width > 300
+    chart = re.search(
+        r'data-chart-id="c"[^>]*data-chart-width="([\d.]+)" data-chart-height="([\d.]+)"',
+        svg,
+    )
+    assert chart
+    assert (float(chart[1]), float(chart[2])) == (300, 120)
 
 
 def test_an_empty_tab_is_refused_like_an_empty_board() -> None:

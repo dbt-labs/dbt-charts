@@ -13,7 +13,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style_and_context,
 )
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -54,6 +54,13 @@ def test_an_all_null_layer_color_is_refused_by_name(make_chart: Any) -> None:
     ctx = resolve_chart_style_context(get_theme_style("stark"))
     resolved = resolve(chart, rows, chart_style_context=ctx)
     with pytest.raises(ChartDataError) as err:
-        render_resolved_chart(resolved, rows_result(rows), _STYLE, width=400)
+        render_native(
+            resolved,
+            rows_result(rows),
+            width=400,
+            height=300.0,
+            padding=None,
+            board_style=_STYLE,
+        )
     assert err.value.code is not None
     assert err.value.code.code == "ERR-LAYER-COLOR-ALL-NULL"

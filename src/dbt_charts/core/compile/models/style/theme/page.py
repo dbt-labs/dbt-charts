@@ -153,8 +153,7 @@ class FooterStyle(ConstrainedModel):
         description="Footer text font style (size and color required).",
     )
     y_offset: float = Field(description="Vertical offset from bottom edge in pixels.")
-    # Only 500 and 600 have a static font face for vl-convert to swap in: any
-    # other weight renders heavier in a browser and flat in every PNG/PDF export.
+    # Only 500 and 600 have a static face in the font registry (core/fonts.py).
     brand_weight: Literal[500, 600] = Field(
         description="Font weight of the footer brand phrase."
     )

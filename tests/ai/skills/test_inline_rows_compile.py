@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts import compile
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.project import CHARTS_SUBDIR
+from dbt_charts.core.compile.engine import engine_compile_board
+from dbt_charts.core.project import CHARTS_SUBDIR, InMemoryBoard
 
 _BOARD = """\
 title: Inline rows
@@ -39,9 +39,11 @@ def test_record_shape_rows_compile(
     local_project: Callable[..., FilesystemProject],
 ) -> None:
     (tmp_path / CHARTS_SUBDIR).mkdir()
-    result = compile(
-        _BOARD.format(query=query),
-        base_dir=local_project(tmp_path).directory(CHARTS_SUBDIR),
+    project = local_project(tmp_path)
+    board = InMemoryBoard(
+        _BOARD.format(query=query), path=project.directory(CHARTS_SUBDIR) / "b.yml"
     )
 
-    assert result.success, result.errors
+    compiled = engine_compile_board(board, project)
+
+    assert [d for d in compiled.diagnostics() if d["level"] == "error"] == []

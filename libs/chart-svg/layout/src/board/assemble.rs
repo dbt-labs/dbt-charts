@@ -22,7 +22,10 @@ use board_model::style::style::Style;
 use diagnostic::{diag, refuse, Diagnostic};
 use model_core::{Leaf, Tri};
 
+use crate::board::align::{align_plots, Reading};
+use crate::geom::Rect;
 use crate::board::band::TitleShift;
+use crate::family::Align;
 use crate::board::height::{boxes, measure, Boxed, NaturalPlan};
 use crate::board::prose::Source;
 use crate::board::prose_plan::{plan_board_prose, ProsePlans};
@@ -53,7 +56,8 @@ impl NestedBand {
     pub const NONE: Self = Self { band: 0.0, title: Title::None };
 }
 
-/// The measured and data-derived facts the tree holds but the board does not.
+/// The measured and data-derived facts the tree holds but the board does not: board layout's only questions to the host
+/// about a chart. A new cross-chart decision adds a method here, never a composer pass.
 pub trait Facts {
     /// The effective style patch `body` lays out with.
     fn style(&self, body: &BoardBody) -> Result<&StylePatch, Diagnostic>;
@@ -82,6 +86,9 @@ pub trait Facts {
     /// The height of the details summary bar of a section inside the board or pane at `container`, which reads the
     /// container's style (`details_chrome_height`).
     fn summary_height(&mut self, container: &ItemId) -> Result<f64, Diagnostic>;
+    /// The box `placed` draws its plot at in its cell when unaligned, and how the plot reads; `None` for a chart that
+    /// cannot take its neighbors' shared edges and keeps its own.
+    fn alignable_plot(&mut self, placed: &Placed) -> Result<Option<(Rect, Reading)>, Diagnostic>;
 }
 
 /// The tree's item ids beside its items, nested as the tree nests.
@@ -120,6 +127,8 @@ pub struct Placed {
     pub in_grid: bool,
     /// Where sizing's frame puts it above its drawn place (`height::Boxed::sized_dy`).
     pub sized_dy: f64,
+    /// The plot edges its column or row shares with it ([`align_plots`]); none when it keeps its own.
+    pub align: Align,
 }
 
 /// One board's drawn items in layout order, each in the box its layout gives it.
@@ -130,6 +139,8 @@ pub struct LaidBoard {
     pub kind: Kind,
     /// What separates one item's edge from the next: the board's gap and the card gap.
     pub pitch: f64,
+    /// The board's own part of `pitch`; the card gap is the rest.
+    pub gap: f64,
     pub items: Vec<LaidItem>,
 }
 
@@ -228,7 +239,8 @@ pub fn lay_out(board: &Board, drawn: &DrawnSet, facts: &mut impl Facts) -> Resul
     let mut natural = |chart: &Chart, at: f64| facts.natural(chart, at);
     let measured = measure(&root, available, card_gap, &mut natural)?;
     let laid = boxes(&root, &measured, measured.height, card_gap);
-    let root = collect(&root, &ItemId::root(), &ids, &laid.items, card_gap, false);
+    let mut root = collect(&root, &ItemId::root(), &ids, &laid.items, card_gap, false);
+    align_plots(&mut root, facts)?;
     Ok(Laid { width, height: measured.height, root, prose, diagnostics: laid.diagnostics })
 }
 
@@ -282,6 +294,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                 in_cols: facts.in_cols,
                 in_grid: facts.in_grid,
                 sized_dy: boxed.sized_dy,
+                align: Align::default(),
             })),
             (Content::Board(inner_node), Held::Board(inner_ids), Some(inner_boxes)) => {
                 items.push(LaidItem::Board(PlacedBoard {
@@ -305,13 +318,13 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                     height: boxed.height,
                     shift: boxed.shift,
                     sized_dy: boxed.sized_dy,
-                    layout: LaidBoard { at: id.clone(), kind: inner_node.kind, pitch: inner_node.gap + card_gap, items: Vec::new() },
+                    layout: LaidBoard { at: id.clone(), kind: inner_node.kind, pitch: inner_node.gap + card_gap, gap: inner_node.gap, items: Vec::new() },
                 }))
             }
             _ => {}
         }
     }
-    LaidBoard { at: at.clone(), kind: node.kind, pitch: node.gap + card_gap, items }
+    LaidBoard { at: at.clone(), kind: node.kind, pitch: node.gap + card_gap, gap: node.gap, items }
 }
 
 /// What a container reserves above a details section's content (`details_chrome_height`): the summary bar of the

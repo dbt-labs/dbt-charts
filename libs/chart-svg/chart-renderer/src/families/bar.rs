@@ -1569,6 +1569,67 @@ mod tests {
             assert!(changed.is_empty(), "{changed:#?}");
         }
 
+        /// Every hover row a layer writes (its marks' and its value labels') reads
+        /// the value through the layer's format, never the raw number.
+        #[test]
+        fn a_layer_hover_paints_its_value_in_the_layer_format() {
+            let cats = [("Jan", 120.0, 79.987654), ("Feb", 150.0, 80.0)];
+            let mut line = line_layer_json("#dea628");
+            line["line_mark"]["labels"]["visible"] = serde_json::json!(true);
+            let mut bar = bar_layer_json(None);
+            bar["x"] = serde_json::Value::Null;
+            let labels = serde_json::json!({
+                "visible": true, "field": null, "format": null, "dx": null, "dy": null, "font": null, "position": null
+            });
+            let variants = [
+                ("line layer", payload_with_layer(&cats, line)),
+                ("bar layer", {
+                    let mut p = payload_with_layer(&cats, bar.clone());
+                    p["resolved"]["layers"][0]["bar_mark"]["labels"] = labels.clone();
+                    p
+                }),
+                ("scatter layer", payload_with_layer(&cats, scatter_layer_json(true))),
+                ("date-x line layer", {
+                    let mut line = line_layer_json("#dea628");
+                    line["line_mark"]["labels"]["visible"] = serde_json::json!(true);
+                    payload_with_layer(&[("2026-01-01", 120.0, 79.987654), ("2026-02-01", 150.0, 80.0)], line)
+                }),
+                ("horizontal bar layer", {
+                    let mut p = horizontal_bar_layer_payload(bar.clone(), &cats);
+                    p["resolved"]["layers"][0]["bar_mark"]["labels"] = labels.clone();
+                    p
+                }),
+                ("quantitative-x layer", {
+                    let xs: Vec<(f64, f64)> = (0..6).map(|h| (h as f64, 100.0 + h as f64)).collect();
+                    let mut p = super::make_continuous_payload(&xs);
+                    for (row, target) in p["rows"].as_array_mut().unwrap().iter_mut().zip([79.987654, 80.0].into_iter().cycle()) {
+                        row["target"] = serde_json::json!(target);
+                    }
+                    let mut layer = bar.clone();
+                    layer["bar_mark"].as_object_mut().unwrap().extend(
+                        [("gap", serde_json::json!(3.0)), ("min_size", serde_json::json!(4.0)), ("max_size", serde_json::json!(20.0)), ("size", serde_json::Value::Null)]
+                            .map(|(k, v)| (k.to_string(), v)),
+                    );
+                    p["resolved"]["layers"] = serde_json::json!([layer, scatter_layer_json(true)]);
+                    p["resolved"]["legend"]["visible"] = serde_json::json!(true);
+                    p
+                }),
+            ];
+            for (name, mut p) in variants {
+                p["resolved"]["style"]["tooltip_format"] = serde_json::json!(",.0f");
+                for layer in p["resolved"]["layers"].as_array_mut().unwrap() {
+                    layer["axis_y"]["labels"] = serde_json::json!({"format": ",.1f"});
+                }
+                let svg = render(&make_payload(p), &test_fonts()).unwrap_or_else(|err| panic!("{name}: {err}"));
+                let arias = crate::contract::aria_labels(&svg);
+                crate::contract::assert_layer_hover_digits(name, &arias);
+                // Every hover row names its x: a numeric x's caption reads the x column, not one named for its title.
+                assert!(!arias.iter().any(|a| a.contains(": ;")), "{name}: {arias:#?}");
+                // A date x heads every hover row as the bars' own hover heads it, never the raw date.
+                assert!(!arias.iter().any(|a| !a.contains("-axis for") && a.contains("2026-0")), "{name}: {arias:#?}");
+            }
+        }
+
         /// A layer's marks are not degenerate, so production renders the chart
         /// and the engine must not claim it paints no marks.
         #[test]

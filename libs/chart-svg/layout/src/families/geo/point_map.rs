@@ -10,7 +10,7 @@
 //! The color legend (a symbol legend or a color bar), then the size legend, stack on the right strip a margin apart
 //! (`stack_legends`).
 
-use bind::bound::{MapKey, PointMap};
+use bind::bound::{MapKey, PointMap, SizeKey};
 use board_model::style::style::Style;
 use d3rs::geojson::{Feature, FeatureCollection, GeoJson, Geometry};
 use diagnostic::{diag, Diagnostic};
@@ -18,7 +18,8 @@ use measure::shaped::FontBook;
 use scene::{Attrs, Extent, Node, PathData, Role, Shape};
 use serde_json::Value;
 
-use super::geoshape::{vega_projection, legend_of};
+use super::geoshape::{legend_of, vega_projection, Tinted};
+use super::{symbol_radius, LabelFace};
 use crate::plot::key::Key;
 use super::projection::{is_fit, Fitter};
 use crate::family::{Constraints, Family, Layout};
@@ -27,6 +28,7 @@ use crate::knockout::placed_scope;
 use crate::plot::legend::right_origin;
 use crate::plot::negotiate::{body, negotiate};
 use crate::plot::size_legend::SizeLegend;
+use crate::vega_bounds::Bounds;
 use crate::scene_path::scene_path;
 use crate::title::{chart_title, ChartTitle};
 
@@ -59,7 +61,7 @@ impl Legends {
     fn of(card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
         let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
         let color = card.map.color_key.as_ref().map(|key: &MapKey| legend_of(key, &gradient_id, book, card_width, plot)).transpose()?;
-        let size = card.map.size_key.as_ref().map(|key| SizeLegend::lay_out(key, book)).transpose()?;
+        let size = card.map.size_key.as_ref().filter(|_| card.map.baseline_key.is_none()).map(|key| SizeLegend::lay_out(key, book)).transpose()?;
         Ok(Self { color, size })
     }
 
@@ -80,7 +82,6 @@ impl Legends {
 }
 
 /// A solved map: the title block, the plot box in the card, every circle's place and the basemap's paths in it.
-#[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     title: Option<ChartTitle>,
     /// The title block's top left, the card's padding corner.
@@ -92,8 +93,12 @@ pub struct Plan {
     paths: Vec<Option<PathData>>,
     /// The projection is fitted to the data, which draws unclipped.
     fit: bool,
+    /// The named points' labels and the baseline size key, in the card's frame.
+    notes: Vec<Node>,
     /// The legends' nodes in the card's frame.
     legends: Vec<Node>,
+    /// Under `tints`: the flat tint the basemap fills with.
+    basemap_tint: Option<String>,
     /// The "No results" card that stands in for the map.
     no_results: Option<Vec<Node>>,
 }
@@ -116,7 +121,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
         // `no_results::render`: the plot box is the card inside its padding and under the title.
         let filters = empty.empty.filters.as_deref().map(|line| (&card.placed.charts.title.base.subtitle.font, line));
         let no_results = crate::plot::empty::body(&empty.headline, filters, area, book)?;
-        return Ok(Plan { title, title_at: (pad.0, pad.2), plot: area, places: Vec::new(), paths: Vec::new(), fit: true, legends: Vec::new(), no_results: Some(no_results) });
+        return Ok(Plan { title, title_at: (pad.0, pad.2), plot: area, places: Vec::new(), paths: Vec::new(), fit: true, notes: Vec::new(), legends: Vec::new(), basemap_tint: None, no_results: Some(no_results) });
     }
     let (name, params) = vega_projection(&map.projection)?;
     let fit = is_fit(params.as_ref());
@@ -132,12 +137,17 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     let has_layers = !layers.is_empty();
     let fitter = Fitter::new(&name, params.as_ref(), layers);
     let stroke_reach = if map.basemap.as_ref().is_some_and(|basemap| basemap.stroke.is_some()) { 1.0 } else { 0.0 };
+    let baseline = match (&map.baseline_key, &map.size_key) {
+        (Some(ink), Some(sizes)) => Some((BaselineKey::new(sizes, book)?.fits(w - pad.0 - pad.1)?, ink)),
+        _ => None,
+    };
+    let key_h = baseline.as_ref().map_or(0.0, |(key, _)| key.height);
     let fitted = negotiate(area, |plot| {
-        let mut reach = Insets::ZERO;
+        let mut reach = Insets { top: key_h, ..Insets::ZERO };
         if fit && has_basemap {
             let [[x0, y0], [x1, y1]] = fitter.layer_bounds((plot.width, plot.height))?;
             if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
-                reach = Insets { top: stroke_reach - y0, right: x1 + stroke_reach - plot.width, bottom: y1 + stroke_reach - plot.height, left: stroke_reach - x0 };
+                reach = Insets { top: (stroke_reach - y0).max(key_h), right: x1 + stroke_reach - plot.width, bottom: y1 + stroke_reach - plot.height, left: stroke_reach - x0 };
             }
         }
         let legends = Legends::of(card, book, w, Size { width: plot.width, height: plot.height })?;
@@ -151,7 +161,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     let plot = fitted.plot;
     // With nothing to fit (no basemap, no coordinates) no mark needs the projection.
     let projection = if has_layers { Some(fitter.at((plot.width, plot.height))?) } else { None };
-    let places = map
+    let places: Vec<[f64; 2]> = map
         .points
         .iter()
         .map(|point| match point.at {
@@ -185,7 +195,19 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
         let top = offsets.next().ok_or_else(|| diag::err_internal("one offset per legend"))?;
         strip.extend(legend.nodes((plot.x + x, plot.y + top), map.opacity));
     }
-    Ok(Plan { title, title_at: (pad.0, pad.2), plot, places, paths, fit, legends: strip, no_results: None })
+    let mut notes = Vec::new();
+    if let Some(sizes) = map.size_key.as_ref().filter(|_| map.named > 0) {
+        notes = named_labels(card, sizes, &places, plot, w, book)?;
+    }
+    if let Some((key, ink)) = &baseline {
+        let face = LabelFace::of(&map.size_key.as_ref().ok_or_else(|| diag::err_internal("a baseline size key keys a size ladder"))?.base)?;
+        notes.extend(key.nodes((pad.0, plot.y - KEY_GAP), ink, &face));
+    }
+    let basemap_tint = match (&map.tints, &map.basemap) {
+        (Some(pattern), Some(_)) => Some(Tinted::new(card.chart_id, pattern)?.tint(0)?),
+        _ => None,
+    };
+    Ok(Plan { title, title_at: (pad.0, pad.2), plot, places, paths, fit, notes, legends: strip, basemap_tint, no_results: None })
 }
 
 /// A card's root `<svg class="marks">` of `(w, h)`: the background, the title, the basemap, the circles and the legends.
@@ -220,7 +242,7 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
             .enumerate()
             .filter_map(|(i, d)| d.as_ref().map(|d| (i, d)))
             .map(|(i, d)| {
-                let mut attrs = Attrs::new().set("fill", basemap.fill.as_str());
+                let mut attrs = Attrs::new().set("fill", plan.basemap_tint.as_deref().unwrap_or(basemap.fill.as_str()));
                 if let Some(stroke) = &basemap.stroke {
                     attrs = attrs.set("stroke", stroke.as_str());
                 }
@@ -231,7 +253,13 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         layers.push(group("layer_0_marks", "shape", (!plan.fit).then_some(clip_ids[0].as_str()), "graphics-symbol", shapes)?);
     }
     let mut circles = Vec::new();
-    for (i, (point, xy)) in map.points.iter().zip(&plan.places).enumerate() {
+    // Ringed circles draw largest first, so a small one sits on top with its whole ring showing.
+    let mut order: Vec<usize> = (0..map.points.len()).collect();
+    if map.halo.is_some() {
+        order.sort_by(|&a, &b| map.points[b].area.total_cmp(&map.points[a].area));
+    }
+    for i in order {
+        let (point, xy) = (&map.points[i], &plan.places[i]);
         // A pole projects to an infinite position, which Vega writes as `translate(x,Infinity)` and draws nowhere; a
         // coordinate cannot print it, so that circle is left out.
         if !xy.iter().all(|c| c.is_finite()) {
@@ -256,6 +284,10 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         if glyph.bounds().is_some_and(|b| b.x2 + xy[0] + reach < 0.0 || b.y2 + xy[1] + reach < 0.0 || b.x1 + xy[0] - reach > plot_w || b.y1 + xy[1] - reach > plot_h) {
             continue;
         }
+        if let Some(halo) = map.halo {
+            let ring = Attrs::new().set("fill", map.canvas.as_str()).set("stroke", map.canvas.as_str()).num("stroke-width", 2.0 * halo).set("pointer-events", "none");
+            circles.push(Node::path(Role::Chrome, glyph.clone(), ring).translate(xy[0], xy[1]));
+        }
         let path = Node::path(Role::Mark { layer: usize::from(layered), series: None, datum: Some(i) }, glyph, attrs).translate(xy[0], xy[1]);
         circles.push(match &point.href {
             Some(url) => crate::contract::link(Attrs::new().set("href", url.as_str()), map.link_open, vec![path]),
@@ -265,6 +297,7 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
     let points_clip = &clip_ids[usize::from(layered)];
     layers.push(group(if layered { "layer_1_marks" } else { "marks" }, "symbol", Some(points_clip), "graphics-object", circles)?);
     nodes.push(Node::group(Role::Chrome, Attrs::new(), layers).translate(plan.plot.x, plan.plot.y));
+    nodes.extend(plan.notes.iter().cloned());
     nodes.extend(plan.legends.iter().cloned());
 
     let clip_of = |id: &String| {
@@ -297,4 +330,106 @@ impl Family for PointMapCard<'_> {
             Ok((plan.plot, node, plan.diagnostics().to_vec()))
         })
     }
+}
+
+/// The gap between a named point's dot and its name, and between a baseline key and the map.
+const NAME_GAP: f64 = 4.0;
+const KEY_GAP: f64 = 8.0;
+/// The space after a baseline key entry's label before the next circle.
+const KEY_ENTRY_GAP: f64 = 16.0;
+
+/// The size key as open circles standing on one baseline: the smallest, middle and largest rungs of the size ladder, each labeled
+/// to its right.
+struct BaselineKey {
+    /// Each rung's circle radius, label and label width.
+    entries: Vec<(f64, String, f64)>,
+    width: f64,
+    height: f64,
+}
+
+impl BaselineKey {
+    fn new(sizes: &SizeKey, book: &FontBook) -> Result<Self, Diagnostic> {
+        let face = LabelFace::of(&sizes.base)?;
+        let n = sizes.areas.len();
+        if n == 0 {
+            return Err(Diagnostic::refused("point_map: a baseline size key needs a size ladder".to_string()));
+        }
+        let mut picks = vec![0, n / 2, n - 1];
+        picks.dedup();
+        let entries = picks
+            .into_iter()
+            .map(|i| Ok((symbol_radius(sizes.areas[i]), sizes.labels[i].clone(), face.advance(book, &sizes.labels[i])?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(diag::err_internal)?;
+        let tallest = entries.iter().map(|(r, ..)| 2.0 * r).fold(face.size, f64::max);
+        let width = entries.iter().map(|(r, _, w)| 2.0 * r + NAME_GAP + w).sum::<f64>() + KEY_ENTRY_GAP * (entries.len() - 1) as f64;
+        Ok(BaselineKey { entries, width, height: tallest + KEY_GAP })
+    }
+
+    /// Refuses a key wider than the `avail` px its card gives it.
+    fn fits(self, avail: f64) -> Result<Self, Diagnostic> {
+        if self.width > avail {
+            return Err(Diagnostic::refused(diagnostic::refuse!("a baseline size key wider than its card ({:.0} px of {avail:.0}) is not supported", self.width)));
+        }
+        Ok(self)
+    }
+
+    /// The key with its baseline at `y` and its left edge at `x`: circles in `ink`, open.
+    fn nodes(&self, (x, y): (f64, f64), ink: &str, face: &LabelFace) -> Vec<Node> {
+        let mut at = x;
+        let mut nodes = Vec::new();
+        for (r, label, w) in &self.entries {
+            let ring = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0);
+            nodes.push(Node::circle(Role::Legend, (at + r, y - r), *r, ring));
+            nodes.push(face.text((at + 2.0 * r + NAME_GAP, y), label, false));
+            at += 2.0 * r + NAME_GAP + w + KEY_ENTRY_GAP;
+        }
+        nodes
+    }
+}
+
+/// The `named` largest circles' sizes, each right of its dot, else left; a spot past the card or on another dot or label is taken.
+/// When neither side is free the label is dropped, as an auto value label is.
+fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot: Rect, card_width: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
+    let map = card.map;
+    let face = LabelFace::of(&sizes.base)?;
+    let mut ranked: Vec<usize> = (0..map.points.len()).filter(|&i| map.points[i].name.is_some()).collect();
+    ranked.sort_by(|&a, &b| map.points[b].value.partial_cmp(&map.points[a].value).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.truncate(map.named);
+    let size = face.size;
+    let dot_at = |i: usize| (plot.x + places[i][0], plot.y + places[i][1], symbol_radius(map.points[i].area));
+    let drawn: Vec<usize> = (0..map.points.len()).filter(|&i| places[i].iter().all(|c| c.is_finite())).collect();
+    let mut taken: Vec<Bounds> = Vec::new();
+    let named_points: Vec<usize> = ranked.iter().copied().filter(|i| drawn.contains(i)).collect();
+    let (mut dropped, mut nodes) = (0, Vec::new());
+    for &i in &named_points {
+        let text = map.points[i].name.as_deref().ok_or_else(|| diag::err_internal("a ranked point carries its name"))?;
+        let width = face.advance(book, text).map_err(diag::err_internal)?;
+        let (cx, cy, radius) = dot_at(i);
+        let baseline = cy + size * 0.35;
+        let spots = [(cx + radius + NAME_GAP, false), (cx - radius - NAME_GAP, true)].map(|(edge, to_the_left)| {
+            let (x0, x1) = if to_the_left { (edge - width, edge) } else { (edge, edge + width) };
+            (edge, to_the_left, Bounds::new(x0, baseline - size * 0.8, x1, baseline + size * 0.25))
+        });
+        let in_card = |b: &Bounds| b.x1 >= 0.0 && b.x2 <= card_width;
+        if !spots.iter().any(|(_, _, b)| in_card(b)) {
+            return Err(Diagnostic::refused(diagnostic::refuse!("a named point's label past its card ({width:.0} px of {card_width:.0}) is not supported")));
+        }
+        let on_a_dot = |b: &Bounds| {
+            drawn.iter().filter(|&&j| j != i).any(|&j| {
+                let (x, y, dot) = dot_at(j);
+                (x - x.clamp(b.x1, b.x2)).hypot(y - y.clamp(b.y1, b.y2)) < dot + crate::plot::placement::LABEL_PAD
+            })
+        };
+        let free = spots.iter().find(|(_, _, b)| in_card(b) && !on_a_dot(b) && taken.iter().all(|o| crate::plot::placement::intersection(b, o) == 0.0));
+        match free {
+            Some((edge, to_the_left, b)) => {
+                nodes.push(face.text((*edge, baseline), text, *to_the_left));
+                taken.push(b.expand(crate::plot::placement::LABEL_GAP));
+            }
+            None => dropped += 1,
+        }
+    }
+    crate::plot::placement::warn_value_labels_thinned(card.chart_id, dropped, named_points.len());
+    Ok(nodes)
 }

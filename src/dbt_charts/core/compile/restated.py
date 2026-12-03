@@ -372,6 +372,10 @@ def _data_type_restated(var: Variable, here: str) -> list[Diagnostic]:
     effective = _inferred_input(var) if var.input == "auto" else var.input
     if effective not in ("select", "radio", "multiselect"):
         return []
+    # Query or column options type the value by their column, so `data_type`
+    # there always decides something.
+    if var.get_option_query() is not None or var.column is not None:
+        return []
     bare = var.model_copy(update={"data_type": None})
     if choice_member_type(var) != choice_member_type(bare):
         return []

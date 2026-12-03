@@ -898,6 +898,19 @@ ERR_VARIABLE_VALUE_NOT_IN_OPTIONS = REGISTRY.register(
     )
 )
 
+ERR_VARIABLE_OPTIONS_TYPE_CHANGED = REGISTRY.register(
+    ErrorCode(
+        code="ERR-VARIABLE-OPTIONS-TYPE-CHANGED",
+        domain="execute",
+        title="Variable's options column changes type with other variables",
+        message_template="Variable {variable!r}: column {column!r} of options query {query!r} is {probed} with every variable unset but {actual} under the current values.",
+        fix_template="Set data_type on the variable, or keep the column's type the same for every value.",
+        doc="Fired when a select, radio or multiselect without a `data_type` takes its options from a query whose value column has one type with every variable unset and another under the current values. The value's type is read from the query with every variable unset, so the column must not change type with them.",
+        summary="Fired when a variable's options column changes type with other variables.",
+        docs_topic="variables",
+    )
+)
+
 ERR_VARIABLE_VALUE_INVALID = REGISTRY.register(
     ErrorCode(
         code="ERR-VARIABLE-VALUE-INVALID",

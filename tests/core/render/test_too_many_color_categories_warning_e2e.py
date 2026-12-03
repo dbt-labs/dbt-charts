@@ -1,26 +1,23 @@
-"""End-to-end: WARN-TOO-MANY-COLOR-CATEGORIES surfaces from render() on the whole-board engine and on the
-current renderer, for each cartesian family that colors by a category, wide folds included."""
+"""End-to-end: WARN-TOO-MANY-COLOR-CATEGORIES surfaces from render() on the whole-board engine, for each cartesian family that colors by a category, wide folds included."""
 
 from __future__ import annotations
 
 import datetime
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 from .test_area_unstacked_reads_as_stacked_warning_e2e import (
     ScriptedBackend,
     scripted_env,
 )
 
 _CODE = "WARN-TOO-MANY-COLOR-CATEGORIES"
-_MODES = [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
 
 
 def _rows(series: int) -> list[dict[str, Any]]:
@@ -53,14 +50,7 @@ queries:
 """
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-def _found(mode: engine_router.EngineMode, board: str, rows: list[dict[str, Any]]):
-    engine_router.set_engine_mode(mode)
+def _found(board: str, rows: list[dict[str, Any]]):
     result = compile(board)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
@@ -68,22 +58,16 @@ def _found(mode: engine_router.EngineMode, board: str, rows: list[dict[str, Any]
     return [w for w in rendered.warnings if w.code == _CODE]
 
 
-@pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize("chart_type", ["bar", "line", "area", "scatter"])
-def test_more_series_than_the_palette_reads_warns_once(
-    mode: engine_router.EngineMode, chart_type: str
-) -> None:
-    [found] = _found(mode, _board(chart_type), _rows(20))
+def test_more_series_than_the_palette_reads_warns_once(chart_type: str) -> None:
+    [found] = _found(_board(chart_type), _rows(20))
     assert (found.chart, found.path, found.field) == ("c1", "charts.c1.color", "s")
     assert "20" in found.message
 
 
-@pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize("chart_type", ["bar", "line"])
-def test_few_series_do_not_warn(
-    mode: engine_router.EngineMode, chart_type: str
-) -> None:
-    assert _found(mode, _board(chart_type), _rows(6)) == []
+def test_few_series_do_not_warn(chart_type: str) -> None:
+    assert _found(_board(chart_type), _rows(6)) == []
 
 
 _FOUR = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"]
@@ -190,11 +174,6 @@ _TABLE["pie, 6 slices"] = (
 )
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
-    assert (
-        found(_TABLE[case], _CODE, mode) == recorded("too_many_color_categories")[case]
-    )
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+    assert found(_TABLE[case], _CODE) == recorded("too_many_color_categories")[case]

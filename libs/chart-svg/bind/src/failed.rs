@@ -96,13 +96,32 @@ pub fn display_message(message: String, query: Option<&str>) -> String {
     }
 }
 
-/// A failed chart's authored title (a KPI's label, a callout's title), filled from the board's
-/// variables alone as production fills it (`title_band.py::failed_title_text`): none when it has
-/// none, and none when filling it fails (it reads a query result), because the card reports the
-/// failure and raw template text is never drawn. A construct the engine does not fill stays the
-/// chart's refusal, as a healthy chart's title does.
-pub fn title(chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String>, Diagnostic> {
-    let authored = match chart {
+/// The authored texts production resolves when it resolves `chart`, in the order its family does (`_resolve_text`): a table's, pie's,
+/// cartesian's and custom chart's title then subtitle, a KPI's label then its support label, a callout's message then title. A pie
+/// resolves its slice labels first ([`crate::run::Ledger::Labels`]). A family with no templated text of its own here resolves none.
+pub fn resolve_texts(chart: &Chart) -> Vec<&str> {
+    fn texts<'a>(title: Option<&'a DisplayText>, subtitle: Option<&'a DisplayText>) -> Vec<&'a str> {
+        [title, subtitle].into_iter().flatten().map(DisplayText::as_str).collect()
+    }
+    match chart {
+        Chart::Kpi(kpi) => [kpi.label.as_ref(), kpi.support.as_ref().and_then(|support| support.label.as_ref())].into_iter().flatten().map(DisplayText::as_str).collect(),
+        Chart::Callout(callout) => [Some(&callout.message), callout.title.as_ref()].into_iter().flatten().map(DisplayText::as_str).collect(),
+        Chart::Table(table) => texts(table.shared.title.as_ref(), table.shared.subtitle.as_ref()),
+        Chart::Pie(pie) | Chart::Donut(pie) => texts(pie.radial.shared.title.as_ref(), pie.radial.shared.subtitle.as_ref()),
+        Chart::Scatter(scatter) => texts(scatter.cartesian.shared.title.as_ref(), scatter.cartesian.shared.subtitle.as_ref()),
+        Chart::Bar(bar) | Chart::Histogram(bar) | Chart::Funnel(bar) => texts(bar.cartesian.shared.title.as_ref(), bar.cartesian.shared.subtitle.as_ref()),
+        Chart::Line(line) => texts(line.cartesian.shared.title.as_ref(), line.cartesian.shared.subtitle.as_ref()),
+        Chart::Area(area) => texts(area.cartesian.shared.title.as_ref(), area.cartesian.shared.subtitle.as_ref()),
+        Chart::Heatmap(heatmap) => texts(heatmap.cartesian.shared.title.as_ref(), heatmap.cartesian.shared.subtitle.as_ref()),
+        Chart::SparkBar(spark) => texts(spark.shared.title.as_ref(), spark.shared.subtitle.as_ref()),
+        Chart::Custom(custom) => texts(custom.shared.title.as_ref(), custom.shared.subtitle.as_ref()),
+        Chart::Geoshape(_) | Chart::Map(_) | Chart::PointMap(_) | Chart::BubbleMap(_) => Vec::new(),
+    }
+}
+
+/// The authored title a failed chart draws above its card, as it is written.
+pub fn authored_title(chart: &Chart) -> Option<&str> {
+    match chart {
         Chart::Kpi(kpi) => kpi.label.as_ref().map(DisplayText::as_str),
         Chart::Callout(callout) => callout.title.as_ref().map(DisplayText::as_str),
         Chart::Table(table) => table.shared.title.as_ref().map(DisplayText::as_str),
@@ -113,11 +132,21 @@ pub fn title(chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String
         Chart::Heatmap(heatmap) => heatmap.cartesian.shared.title.as_ref().map(DisplayText::as_str),
         Chart::SparkBar(spark) => spark.shared.title.as_ref().map(DisplayText::as_str),
         _ => None,
-    };
+    }
+}
+
+/// A failed chart's authored title (a KPI's label, a callout's title), filled from the board's
+/// variables alone as production fills it (`title_band.py::failed_title_text`): none when it has
+/// none, and none when filling it fails (it reads a query result), because the card reports the
+/// failure and raw template text is never drawn. A construct the engine does not fill stays the
+/// chart's refusal, as a healthy chart's title does.
+pub fn title(id: &board_model::ids::ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String>, Diagnostic> {
+    let authored = authored_title(chart);
     let Some(text) = authored.filter(|text| !text.is_empty()) else { return Ok(None) };
     match crate::display_text::render_text_in(text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new()) {
         Ok(filled) => {
-            run.env.charge_text(text, &filled)?;
+            let chunks = crate::display_text::text_chunks(text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
+            run.env.record(crate::run::Ledger::FailedTitle(id.clone()), chunks);
             Ok(Some(filled).filter(|filled| !filled.is_empty()))
         }
         Err(refusal) if refusal.code == codes::ERR_ENGINE_REFUSED.id => Err(refusal),

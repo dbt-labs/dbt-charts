@@ -7,9 +7,8 @@ from dbt_charts.core.compile.config import (
 )
 from dbt_charts.core.compile.models.style.authored import BarChartStylePatch
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.vega_lite import render_chart
 
-from ...._results import rows_result
+from ..._engine_render import render_chart_svg
 
 _BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
 
@@ -23,12 +22,11 @@ def test_horizontal_bar_svg_includes_every_category_label(make_chart) -> None:
         y="count",
         style=BarChartStylePatch.model_validate({"orientation": "horizontal"}),
     )
-    svg = render_chart(
+    svg = render_chart_svg(
         chart,
-        _BOARD_STYLE,
-        _BOARD_CTX,
-        rows_result(data),
-        format="svg",
+        data,
+        board_style=_BOARD_STYLE,
+        chart_style_context=_BOARD_CTX,
         width=400,
         height=300,
     )

@@ -16,12 +16,12 @@ use board_model::primitives::DividerStyle;
 use board_model::style::font::{FontSlant, FontStyle};
 use board_model::style::table::{SupportTablePosition, SupportTableStyle as SupportStyle};
 use model_core::Engine;
-use crate::plot::support_table::{LabelStyle, RowPadding, RowStyle, clear_left_stubs, clear_right_stubs, band_columns, axis_offset, composed_ink, composed_left_overhang, composed_rows_nodes, fit_strip, strip_height, strip_rows, thinned_strip, warn_cell_overflow, CellAria, Column, ComposedRow, SupportTableStyle};
+use crate::plot::support_table::{LabelStyle, RowPadding, RowStyle, clear_left_stubs, clear_right_stubs, band_columns, axis_offset, composed_ink, composed_left_bound, composed_left_overhang, composed_rows_nodes, fit_strip, strip_height, strip_rows, thinned_strip, warn_cell_overflow, CellAria, Column, ComposedRow, SupportTableStyle};
 use crate::vega_bounds::Bounds;
 use bind::bound::{Mark, Orient, Plane, Pos, ScaleKind};
 use crate::plot::points::x_at;
 use bind::support_table::SupportStrip;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
 use crate::contract::link;
 use scene::{Attrs, Node};
@@ -43,7 +43,10 @@ pub(crate) struct StripPlan<'a> {
     pub(crate) height: f64,
     /// The padding between the value axis and the row labels standing in its gutter.
     label_padding: f64,
+    /// Whether the row labels stand past the plot's right edge: a right value axis, or the column of a line's endpoint rail.
     on_right: bool,
+    /// A line's rail stands its row labels in the rail's column, past pane 0's ink (a left value axis's line only).
+    in_rail_column: bool,
     /// For a strip below the plot, the gap between the plot's bottom edge and its first row before tilted labels grow
     /// it (`support_table_axis_offset`, which production's compile bakes).
     below: Option<f64>,
@@ -52,6 +55,12 @@ pub(crate) struct StripPlan<'a> {
     /// Whether the cells crowded their columns: production drew the chart again as authored without a strip, in the
     /// margins a padded plot keeps, so the plan holds no height, rows or ink.
     hidden: bool,
+    /// The width an endpoint rail's pane and its spacing take right of the plot, which the strip's concat counts as pane ink (0 with no rail).
+    rail_w: f64,
+    /// The rail pane's own width, whose left edge a line's row labels in the rail's column stand at.
+    rail_pane_w: f64,
+    /// A rail's concat sizes the value axis's gutter once, from the strip at the uncorrected width, and every later pass clears the row labels by it.
+    reserved_left: std::cell::Cell<Option<f64>>,
     /// The link each category's first datum carries, by `(category, "")`: what a plain entry's cell reads. `None` on a
     /// chart whose marks do not link.
     links: Option<HashMap<(String, String), String>>,
@@ -113,7 +122,7 @@ pub(crate) fn first_datum_links(plane: &Plane, domain: &[String]) -> Result<Opti
 impl<'a> StripPlan<'a> {
     /// The plan of `plane`'s strip, `label_padding` the value axis's label padding, `on_right` whether
     /// that axis stands on the right, and `x_axis` the category axis the strip clears below the plot.
-    pub(crate) fn of(plane: &'a Plane, strip: &'a SupportStrip, hidden: bool, label_padding: f64, on_right: bool, x_axis: XAxisInk) -> Result<StripPlan<'a>, Diagnostic> {
+    pub(crate) fn of(plane: &'a Plane, strip: &'a SupportStrip, hidden: bool, label_padding: f64, on_right: bool, (rail_pane_w, rail_spacing): (f64, f64), x_axis: XAxisInk) -> Result<StripPlan<'a>, Diagnostic> {
         if plane.orient() == Orient::Horizontal {
             return Err(diag::err_internal("a horizontal bar's strip is a column block"));
         }
@@ -128,13 +137,6 @@ impl<'a> StripPlan<'a> {
             (ScaleKind::Point { .. } | ScaleKind::Plateau { .. } | ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Padded(_), true) => {}
             _ => return Err(diag::err_internal("a strip's category axis is a band or a point scale")),
         }
-        // A bar's rail beside a strip shares the margins in a way that is not ported.
-        if !line && plane.naming().rail.is_some() {
-            return Err(Diagnostic::refused(refuse!("a bar with an endpoint rail and `support_table:` is not supported")));
-        }
-        if line && plane.naming().rail.is_some() {
-            return Err(Diagnostic::refused(refuse!("a line with an endpoint rail and `support_table:` is not supported")));
-        }
         let style = style_of(&strip.style)?;
         let below = match style.position.as_str() {
             "top" => None,
@@ -142,7 +144,8 @@ impl<'a> StripPlan<'a> {
             _ => return Err(diag::err_internal("a support table beside the plot belongs to a horizontal bar, which draws no strip plan")),
         };
         let (height, below) = if hidden { (0.0, None) } else { (strip_height(&style, strip.body.row_count()), below) };
-        Ok(StripPlan { plane, strip, style, height, label_padding, on_right, below, label_size: x_axis.label_size, hidden, links: first_datum_links(plane, &strip.body.domain)? })
+        let in_rail_column = line && !on_right && rail_pane_w > 0.0;
+        Ok(StripPlan { plane, strip, style, height, label_padding, on_right: on_right || in_rail_column, in_rail_column, below, label_size: x_axis.label_size, hidden, rail_w: rail_pane_w + rail_spacing, rail_pane_w, reserved_left: std::cell::Cell::new(None), links: first_datum_links(plane, &strip.body.domain)? })
     }
 
     /// Where each category stands on a plot `width` wide: a bar's band center, a line's point.
@@ -206,8 +209,9 @@ impl<'a> StripPlan<'a> {
         let aria = CellAria { x: self.aria_x()?, color_title: self.strip.color_title.clone() };
         rows.iter_mut().for_each(|row| row.describe(&aria));
         // A grouped bar's strip layers inherit its `xOffset` channel: a series-less row stands in the sub-band the missing value
-        // opens ahead of the series, a `per_series` row's cells in their own series' sub-band.
-        if let (true, ScaleKind::Band(_)) = (self.plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some()), &self.plane.x().kind) {
+        // opens ahead of the series, a `per_series` row's cells in their own series' sub-band. A rail's concat builds its strip
+        // without the offsets (`vertical.rs`'s `rail_strip_rows`).
+        if let (true, ScaleKind::Band(_), true) = (self.plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some()), &self.plane.x().kind, self.rail_w == 0.0) {
             let (band, _) = band_of(self.plane, 0, width)?;
             let (offsets, step) = (sub_band_center_offsets(band.bandwidth, self.plane.series().len() + 1, false), sub_band_step(band.bandwidth, self.plane.series().len() + 1, false));
             for row in rows.iter_mut() {
@@ -220,10 +224,18 @@ impl<'a> StripPlan<'a> {
             }
         }
         let (mut rows, gap) = if ordered { thinned_strip(&rows, keep) } else { (rows, f64::INFINITY) };
-        if self.on_right {
+        if self.in_rail_column {
+            // `pad_strip` stands them at the rail's column once the concat's margins settle.
+        } else if self.on_right {
             clear_right_stubs(&mut rows, width);
         } else {
-            let reach = composed_left_overhang(&rows);
+            let reach = if self.rail_w > 0.0 {
+                let reserved = self.reserved_left.get().unwrap_or_else(|| composed_left_bound(&rows, 0.0));
+                self.reserved_left.set(Some(reserved));
+                reserved
+            } else {
+                composed_left_overhang(&rows)
+            };
             clear_left_stubs(&mut rows, reach);
         }
         Ok((rows, gap))
@@ -232,23 +244,27 @@ impl<'a> StripPlan<'a> {
     /// Each bucket's description, led by the x axis's title: a category by its text, a date as its grain prints it.
     fn aria_x(&self) -> Result<Vec<String>, Diagnostic> {
         // A time axis that dropped its grain has no unit to print a bucket in: a bar's description is a bare date, as Vega-Lite's default prints it; a line's is the text the row has.
+        // A line's dated point scale (an authored `type: ordinal`) texts a bucket as its grain prints it; a bar's dated band keeps the
+        // bucket's ISO start, except under value labels, where its dates stand on a point scale by instant and print as the bare date.
+        let point_grain = match &self.plane.x().kind {
+            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } if domain.grain().is_some() => Some(domain.grain()),
+            _ if self.plane.mark_style().bars.as_ref().and_then(|bars| bars.point.as_ref()).is_some_and(|point| point.instants) => Some(None),
+            _ => None,
+        };
+        if let Some(grain) = point_grain {
+            return self
+                .strip
+                .body
+                .domain
+                .iter()
+                .map(|text| {
+                    let date = bind::time_axis::parse_iso_date(text).ok_or_else(|| diag::err_internal(format!("a dated point scale's bucket {text:?} is no ISO date")))?;
+                    Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(date, grain).map_err(diag::err_internal)?))
+                })
+                .collect();
+        }
         let domain = match &self.plane.x().kind {
             ScaleKind::Time(domain) if domain.grain_drop.is_none() || matches!(self.plane.layers()[0].mark, Mark::Bars) => domain,
-            // A line's dated point scale (an authored `type: ordinal`) texts a bucket as its grain prints it; a bar's dated band
-            // keeps the bucket's ISO start.
-            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } if domain.grain().is_some() => {
-                let grain = domain.grain();
-                return self
-                    .strip
-                    .body
-                    .domain
-                    .iter()
-                    .map(|text| {
-                        let date = bind::time_axis::parse_iso_date(text).ok_or_else(|| diag::err_internal(format!("a dated point scale's bucket {text:?} is no ISO date")))?;
-                        Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(date, grain).map_err(diag::err_internal)?))
-                    })
-                    .collect();
-            }
             _ => return Ok(self.strip.body.domain.iter().map(|category| format!("{}: {category}", self.strip.x_title)).collect()),
         };
         self.strip
@@ -284,7 +300,8 @@ impl<'a> StripPlan<'a> {
         let gap = self.axis_gap(label_block);
         composed_ink(&mut ink, rows, &self.style, self.label_padding, size.width, self.on_right, if self.below.is_some() { size.height } else { 0.0 }, gap);
         let ink = Insets { top: (-ink.y1).max(0.0), right: (ink.x2 - size.width).max(0.0), bottom: (ink.y2 - size.height).max(0.0), left: (-ink.x1).max(0.0) };
-        Reach { ink, bottom_box: if self.below.is_some() { gap + self.height } else { 0.0 } }
+        // A rail's concat holds no box for a strip below the plot: the margin is the ink alone (`vertical.rs`'s `bottom_margin`).
+        Reach { ink, bottom_box: if self.below.is_some() && self.rail_w == 0.0 { gap + self.height } else { 0.0 } }
     }
 
     /// The strip's nodes under a plot box `plot` in the canvas, over x labels `label_block` tall.
@@ -353,7 +370,8 @@ pub(crate) fn pad_strip(
     mut axes_at: impl FnMut(Size) -> Result<AxisPass, Diagnostic>,
 ) -> Result<Padded, Diagnostic> {
     let titled = title_at(cell.width)?.is_some();
-    let padding = if titled || plan.below.is_some() { padding } else { Insets { top: padding.top + plan.height, ..padding } };
+    // A rail's concat carries no padding bump for an untitled strip: its ink alone sets the top margin.
+    let padding = if titled || plan.below.is_some() || plan.rail_w > 0.0 { padding } else { Insets { top: padding.top + plan.height, ..padding } };
     let last = RefCell::new(None);
     let passes = std::cell::Cell::new(0_usize);
     let padded = pad(cell, padding, held_width, None, |view| {
@@ -371,11 +389,16 @@ pub(crate) fn pad_strip(
             plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)?
         };
         let strip = plan.reach(&rows, view, label_block);
-        let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(strip.ink.right) + legend_right, bottom: axes.bottom.max(strip.ink.bottom) + legend_bottom, left: axes.left.max(strip.ink.left) };
+        let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(if plan.in_rail_column { 0.0 } else { strip.ink.right }) + legend_right + plan.rail_w, bottom: axes.bottom.max(strip.ink.bottom) + legend_bottom, left: axes.left.max(strip.ink.left) };
         *last.borrow_mut() = Some((rows, gap, ink, title, label_block, (strip.ink.top, strip.ink.right, (strip.ink.bottom - axes.bottom).max(0.0))));
         Ok(Reach { ink, bottom_box: strip.bottom_box })
     })?;
-    let (rows, gap, ink, title, label_block, (strip_top, strip_right, strip_below_axes)) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
+    let (mut rows, gap, ink, title, label_block, (strip_top, strip_right, strip_below_axes)) = last.into_inner().ok_or_else(|| diag::err_internal("a pad ran no pass"))?;
+    if plan.in_rail_column {
+        // The rail's pane stands at the canvas's right, inside its padding: a line's row labels start at its left edge.
+        let rail_x = padded.canvas.width - padding.right - plan.rail_pane_w - padded.plot.x;
+        rows.iter_mut().for_each(|row| row.stub_dx = rail_x - padded.plot.width - plan.label_padding);
+    }
     plan.warn_crowded(chart_id, gap);
     let nodes = plan.nodes(&rows, padded.plot, label_block)?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { padded.margins.top - ink.top.max(0.0) } else { 0.0 });

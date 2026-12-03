@@ -21,7 +21,7 @@ use scene::{Attrs, Node, PathCommand, PathData, Role};
 use diagnostic::Diagnostic;
 
 use crate::geom::Size;
-use crate::plot::value_axis::fraction;
+use crate::plot::value_axis::{fraction, pixel};
 
 /// Where a rule snaps: Vega's crisp half pixel (`AXIS_CRISP`).
 const CRISP: f64 = 0.5;
@@ -88,8 +88,8 @@ impl LineTear {
         }
         let bounds = domain.bounds.extent;
         let edge = torn_edge_value(bounds.lo(), bounds.hi())?;
-        let padded = domain.authored.is_none().then(|| 1.0 - fraction(domain, edge) > 0.5);
-        Some(Self { scale, amplitude: baseline.amplitude, edge, padded, down: 1.0 - fraction(domain, edge) })
+        let padded = domain.authored.is_none().then(|| pixel(domain, edge, 1.0, 0.0) > 0.5);
+        Some(Self { scale, amplitude: baseline.amplitude, edge, padded, down: pixel(domain, edge, 1.0, 0.0) })
     }
 
     /// The tear of a ranged bar's value axis: no range padding, and the domain end the paper stands on draws unlabeled.
@@ -98,7 +98,7 @@ impl LineTear {
         let ScaleKind::Linear(value) = &plot.y().first()?.kind else { return None };
         let domain = &value.domain;
         let edge = torn_edge_value(domain.bounds.extent.lo(), domain.bounds.extent.hi())?;
-        Some(Self { scale: 0, amplitude: baseline.amplitude, edge, padded: None, down: 1.0 - fraction(domain, edge) })
+        Some(Self { scale: 0, amplitude: baseline.amplitude, edge, padded: None, down: pixel(domain, edge, 1.0, 0.0) })
     }
 
     /// The tear of a scatter's x axis under an authored domain, which tears on its own end and leaves that rung unlabeled. An
@@ -152,9 +152,9 @@ impl LineTear {
         match self.padded {
             Some(bottom) => {
                 let paper = pad(self.amplitude);
-                (if bottom { 0.0 } else { paper }) + (1.0 - fraction(domain, value)) * (height - paper)
+                if bottom { pixel(domain, value, height - paper, 0.0) } else { pixel(domain, value, height, paper) }
             }
-            None => (1.0 - fraction(domain, value)) * height,
+            None => pixel(domain, value, height, 0.0),
         }
     }
 }
@@ -163,7 +163,7 @@ impl LineTear {
 pub fn down(tear: Option<&LineTear>, domain: &ValueDomain, value: f64, height: f64) -> f64 {
     match tear {
         Some(tear) => tear.down(domain, value, height),
-        None => (1.0 - fraction(domain, value)) * height,
+        None => pixel(domain, value, height, 0.0),
     }
 }
 
@@ -205,12 +205,11 @@ impl Tear {
             Edge::Horizontal => (plot.width, plot.height),
             Edge::Vertical => (plot.height, plot.width),
         };
-        let frac = fraction(domain, value);
         let position = match (edge, padded) {
             (Edge::Horizontal, Some(bottom)) => if bottom { across } else { 0.0 },
-            (Edge::Horizontal, None) => across * (1.0 - frac),
+            (Edge::Horizontal, None) => pixel(domain, value, across, 0.0),
             (Edge::Vertical, Some(far)) if crisp => if far { across } else { 0.0 },
-            (Edge::Vertical, _) => across * frac,
+            (Edge::Vertical, _) => pixel(domain, value, 0.0, across),
         };
         let (origin, at) = if crisp { (CRISP, snap(position)) } else { (0.0, position) };
         let inward = torn_inward(at, origin, across);

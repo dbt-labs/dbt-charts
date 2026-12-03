@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from dbt_charts.core.compile.host_facts import HostFacts
 from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
 from dbt_charts.core.compile.models.chart.normalized import Chart
 from dbt_charts.core.compile.template.listings import ListingCall, TextListings
@@ -23,19 +24,23 @@ from dbt_charts.core.execute.lookup import Ledger, Lookup, cache_hit_ats, lookup
 from dbt_charts.core.execute.plan import (
     ExecContext,
     base_column_formats,
+    host_facts,
     make_context,
     query_keys,
     render_with_range_filters,
     text_listings,
     utc_now,
 )
-from dbt_charts.core.execute.plan_names import plan_key
+from dbt_charts.core.execute.plan_names import document_keys, plan_key
+from dbt_charts.core.execute.planned import Planned
+from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_results import QueryResults, execute
 from dbt_charts.core.execute.run import Outcome, run_misses
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 
 from ._compile import plan_of  # noqa: E402
+from ._scripted_env import ScriptedBackend, scripted_env  # noqa: E402
 
 
 class Run:
@@ -146,6 +151,18 @@ class Run:
         )
 
     @property
+    def plan(self) -> QueryPlan:
+        return self.ctx.plan
+
+    @property
+    def facts(self) -> HostFacts:
+        return host_facts(self.ctx)
+
+    @property
+    def links_auto(self) -> bool:
+        return self.facts["links_auto"]
+
+    @property
     def column_format_errors(self) -> dict[str, DbtChartsError]:
         return self.ledger.column_format_errors
 
@@ -177,6 +194,23 @@ class Run:
 
     def run_misses(self, found: Lookup, max_workers: int) -> dict[str, Outcome]:
         return run_misses(self.ctx, self.ledger, found, max_workers)
+
+
+def planned(board: Board, variables: VariableValues | None = None) -> Planned:
+    """The engine's all-tabs plan of *board*, over an env no query runs on."""
+    return plan_of(
+        board, scripted_env(ScriptedBackend()), utc_now(), variables, all_queries=True
+    )
+
+
+def read_names(board: Board) -> set[str]:
+    """The queries a render of *board* reads, as plan keys and as the names the board's
+    document stores them under."""
+    found = planned(board)
+    reads = set(found.plan["reads"])
+    return reads | {
+        name for name, key in document_keys(found.compiled).items() if key in reads
+    }
 
 
 def render_run(board: Board, run: Run, **options: Any) -> RenderResult:

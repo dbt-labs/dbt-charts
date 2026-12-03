@@ -1,5 +1,5 @@
 """End-to-end: the chart-shape warnings (scatter columns of dots, a dominant pie slice, a second y scale,
-a tick under every bar, a centered stack) surface from render() on both routes exactly as main's Python
+a tick under every bar, a centered stack) surface from render() exactly as main's Python
 detectors gave them. One table per code; each value is that code's findings for the board."""
 
 from __future__ import annotations
@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _MONTHS = ["Jan", "Feb", "Mar"]
 _CODES = {
@@ -247,9 +245,6 @@ _TABLES: dict[str, dict[str, Case]] = {
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(("stem", "case"), _CASES)
-def test_the_warning_is_what_the_python_detector_gave(
-    stem: str, case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_TABLES[stem][case], _CODES[stem], mode) == recorded(stem)[case]
+def test_the_warning_is_what_the_python_detector_gave(stem: str, case: str) -> None:
+    assert found(_TABLES[stem][case], _CODES[stem]) == recorded(stem)[case]

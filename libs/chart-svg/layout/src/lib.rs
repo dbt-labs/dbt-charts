@@ -24,6 +24,7 @@ pub mod pattern;
 pub mod placeholder;
 pub mod plot;
 pub mod selected;
+pub mod spacing;
 pub mod scene_path;
 pub mod text;
 pub mod text_ink;

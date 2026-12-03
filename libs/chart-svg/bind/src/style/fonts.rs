@@ -5,6 +5,7 @@
 use board_model::style::board::ChartTitleStyle;
 use board_model::style::font::NamedFont;
 use board_model::style::legend::LegendStyleBase;
+use board_model::style::marks::SeriesLabelFontStyle;
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use model_core::{Engine, Patch, Tri};
@@ -53,4 +54,11 @@ pub fn expand_legend(legend: &Patch<LegendStyleBase>, fonts: &Registry, at: &str
     expand_font!(legend.label.element.font, fonts, &format!("{at}.label.font"); engine: []; plain: [family, color, size, weight, style, decoration, case, line_height]);
     expand_font!(legend.title.element.font, fonts, &format!("{at}.title.font"); engine: []; plain: [family, color, size, weight, style, decoration, case, line_height]);
     Ok(legend)
+}
+
+/// A direct key's `font` with its named font expanded; `at` is the authored path of the slot.
+pub fn expand_direct_font(font: &Patch<SeriesLabelFontStyle>, fonts: &Registry, at: &str) -> Result<Patch<SeriesLabelFontStyle>, Diagnostic> {
+    let mut font = font.clone();
+    expand_font!(font.font, fonts, at; engine: []; plain: [family, color, size, weight, style, decoration, case, line_height]);
+    Ok(font)
 }

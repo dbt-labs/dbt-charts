@@ -1,0 +1,3 @@
+kind: Fixes
+body: A bad default on a daterange, select, radio or multiselect variable now reports `ERR-VARIABLE-DEFAULT-INVALID`, the code `dct validate` uses, instead of `ERR-VALIDATION-FIELD`.
+time: 2026-12-01T23:30:03.000000000Z

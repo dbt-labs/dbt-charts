@@ -1,8 +1,8 @@
 """A chart whose query failed is its error card on the engine path: the warehouse's
 classified errors (`ERR-BINDER-UNKNOWN-RELATION`, ...) reach the engine with their text
-as the template's `detail`, so the engine words the card as the current renderer does.
+as the template's `detail`, so the engine words the card with it.
 An error that arrives without its text (one the failure cache holds without it, or a
-file-source error whose message is the operation's) is the current renderer's to draw."""
+file-source error whose message is the operation's) refuses the board."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from dbt_charts.core.execute import run as run_stage
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
 from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.project import Project
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -50,45 +50,16 @@ rows:
 """
 
 
-@pytest.fixture(autouse=True)
-def auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-def _drawn(
-    board_yaml: str,
-    local_project: Callable[..., Project],
-    mode: engine_router.EngineMode,
-) -> tuple[Any, int, int]:
-    """The board rendered in `mode`, with the engine and fallback draws it counted."""
+def _same_error_card(
+    board_yaml: str, local_project: Callable[..., Project], code: str
+) -> None:
     project = local_project(_SOURCES_DIR)
     result = compile_board(board_yaml, project_sources=project.sources)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=build_exec_env(project))
-    engine_router.set_engine_mode(mode)
-    before = engine_router.routing_counts()
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    after = engine_router.routing_counts()
     assert rendered.board_error is None, rendered.board_error
-    return (
-        rendered,
-        after["engine"] - before["engine"],
-        after["fallback"] - before["fallback"],
-    )
-
-
-def _same_error_card(
-    board_yaml: str, local_project: Callable[..., Project], code: str
-) -> None:
-    legacy, _, _ = _drawn(board_yaml, local_project, engine_router.EngineMode.LEGACY)
-    rendered, engine, fallback = _drawn(
-        board_yaml, local_project, engine_router.EngineMode.AUTO
-    )
-    assert (engine, fallback) == (1, 0)
     assert [e.code for e in rendered.chart_errors] == [code]
-    assert [e.message for e in rendered.chart_errors] == [
-        e.message for e in legacy.chart_errors
-    ]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
 
 
@@ -109,7 +80,7 @@ def test_a_query_error_with_a_sql_position_is_the_engines_error_card(
     _same_error_card(_SYNTAX_ERROR, local_project, "ERR-UNPARSEABLE-SQL")
 
 
-def test_a_failed_query_no_chart_reads_does_not_send_the_board_to_the_current_renderer(
+def test_a_failed_query_no_chart_reads_fails_neither_the_board_nor_a_chart(
     local_project: Callable[..., Project],
 ) -> None:
     board = _BOARD.replace(
@@ -120,9 +91,9 @@ def test_a_failed_query_no_chart_reads_does_not_send_the_board_to_the_current_re
     result = compile_board(board, project_sources=project.sources)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=build_exec_env(project))
-    drawn = engine_router.routing_counts()["engine"]
-    render(result.board, run.ctx, run.ledger, format="svg")
-    assert engine_router.routing_counts()["engine"] == drawn + 1
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert rendered.chart_errors == []
 
 
 def test_a_query_that_failed_unexpectedly_is_its_error_card_the_engine_draws_and_the_board_is_partial(
@@ -141,9 +112,7 @@ def test_a_query_that_failed_unexpectedly_is_its_error_card_the_engine_draws_and
 
     monkeypatch.setattr(run_stage, "run_planned", timing_out)
     run = Run(result.board, env=build_exec_env(project))
-    before = engine_router.routing_counts()["engine"]
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert [e.code for e in rendered.chart_errors] == ["ERR-INTERNAL"]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
-    assert engine_router.routing_counts()["engine"] == before + 1

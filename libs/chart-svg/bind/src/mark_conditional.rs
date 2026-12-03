@@ -62,10 +62,6 @@ pub trait Rule: Clone {
     fn leaves(&self) -> Vec<&'static str>;
     /// Sets the mark leaves of the rule on `patch`, a later rule overwriting an earlier per leaf.
     fn paint(&self, patch: &mut MarkPatch);
-    /// Raises the error a rule holds that only a datum it applies to meets (an unreadable dasharray).
-    fn applies(&self) -> Result<(), Diagnostic> {
-        Ok(())
-    }
     /// Whether the rule has a mark that restyles the line or the area drawn between points, whichever leaves it sets.
     fn restyles_run(&self) -> bool {
         false
@@ -213,7 +209,6 @@ impl<R: Rule> MarkRules<R> {
                 continue;
             }
             for entry in self.hits(entries, column, row.get(column.as_str()).filter(|cell| !cell.is_null()))? {
-                entry.rule.applies()?;
                 entry.rule.paint(&mut patch);
                 patch.label_color = entry.label.0.as_ref().map(|color| color.as_str().to_string()).or(patch.label_color);
                 if let Some(weight) = &entry.label.1 {
@@ -246,6 +241,21 @@ impl<R: Rule> MarkRules<R> {
     /// The first column whose rules color the x-axis labels: an axis that does not draw its labels per value refuses it.
     pub fn label_column(&self) -> Option<&str> {
         self.by_column.iter().find(|(_, entries)| entries.iter().any(|entry| entry.axis_color.is_some())).map(|(column, _)| column.as_str())
+    }
+
+    /// The rules that color a time axis' labels, a column at a time in name order, over the source `rows` standing on `row_days`.
+    pub fn time_label_rules(&self, family: &'static str, x: &str, rows: &[Map<String, Value>], (row_days, data_unit): (Vec<f64>, Option<crate::temporal::TimeUnit>)) -> crate::bound::TimeLabelRules {
+        let mut colored: Vec<&String> = self.by_column.iter().filter(|(_, entries)| entries.iter().any(|entry| entry.axis_color.is_some())).map(|(column, _)| column).collect();
+        colored.sort();
+        let columns = colored
+            .into_iter()
+            .map(|column| crate::bound::TimeLabelColumn {
+                column: column.clone(),
+                rules: self.label_rules(column),
+                cells: if column == x { Vec::new() } else { rows.iter().map(|row| (!self.other_series(row, column)).then(|| row.get(column.as_str()).cloned())).collect() },
+            })
+            .collect();
+        crate::bound::TimeLabelRules { x_field: x.to_string(), family, columns, row_days, data_unit }
     }
 
     /// `column`'s rules as a time axis' labels read them, in rule order: each rule's predicate and the color it paints a label.

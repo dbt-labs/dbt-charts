@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use chart_renderer::families::table::width::{measure_natural_width, MeasurePayload};
-use chart_renderer::{board, render_fitted, render_measured, Payload};
+use chart_renderer::{board, rasterize, render_fitted, render_measured, Payload};
 use measure::FontBook;
 
 /// Resolve a payload-relative `fonts_dir` against the directory holding
@@ -237,24 +237,6 @@ fn read_svg_input(svg_arg: &str) -> Vec<u8> {
     }
 }
 
-/// `render/converters/png.py`/`pdf.py` both call `normalize_svg_font_
-/// families_for_vl_convert(svg)` before handing the SVG to resvg (HIGH 4):
-/// resvg cannot bind a variable font's `wght` axis from a numeric
-/// `font-weight` attribute, so a `500`/`600` run rasterizes with the wrong
-/// face without this rewrite. `run_png`/`run_pdf` use the same resvg, so
-/// they need the same rewrite — never a silent divergence between what a
-/// browser paints and what a static export does. Refuses (never silently
-/// rasterizes mojibake) when the SVG bytes are not UTF-8, which real board
-/// output never produces.
-fn normalize_for_rasterization(svg_bytes: Vec<u8>) -> Vec<u8> {
-    let svg_text = String::from_utf8(svg_bytes).unwrap_or_else(|e| {
-        eprintln!("render error: svg input is not valid utf-8: {e}");
-        std::process::exit(1);
-    });
-    chart_renderer::font_normalize::normalize_svg_font_families_for_rasterization(&svg_text)
-        .into_bytes()
-}
-
 /// Write `bytes` to `out_arg` (stdout when `out_arg == "-"`, else the file)
 /// — the same `-`-means-stdout convention `run_board` established.
 fn write_output(out_arg: &str, bytes: &[u8]) {
@@ -265,100 +247,14 @@ fn write_output(out_arg: &str, bytes: &[u8]) {
     }
 }
 
-/// Load `--fonts-dir`'s TTFs into a fresh `fontdb::Database` for `usvg` to
-/// shape text with — the same font FILES `measure::FontBook::load_dir` loads
-/// for the port's own measurement, into the font-matching structure `usvg`/
-/// `resvg`/`svg2pdf` need instead (their own text layout, not this crate's).
-///
-/// HIGH 5: an omitted `--fonts-dir`, or one that resolves no faces, REFUSES
-/// rather than handing `usvg` an empty database — an empty database has no
-/// face to shape any `<text>` with, so `usvg`/`resvg` paint every glyph
-/// invisible and still exit 0, a silent wrong result (a real `png`/`pdf` of
-/// a chart board always carries text) rather than a loud failure. An
-/// earlier version of this function's own doc comment claimed this
-/// refusal without the code actually raising it.
-fn build_fontdb(fonts_dir: Option<&str>) -> Result<usvg::fontdb::Database, String> {
-    let Some(dir) = fonts_dir else {
-        return Err(
-            "png/pdf refuses to render with no --fonts-dir: an empty font database has \
-             no face to shape any <text> with, which would silently paint every glyph \
-             invisible instead of failing loudly"
-                .to_string(),
-        );
-    };
-    let mut db = usvg::fontdb::Database::new();
-    db.load_fonts_dir(dir);
-    if db.is_empty() {
-        return Err(format!("png/pdf: --fonts-dir {dir:?} resolved no font faces"));
-    }
-    // Production rasterizes through vl-convert, which resolves the CSS generic
-    // families (`monospace`, `serif`, `sans-serif`) onto real faces itself —
-    // `init_font_db()`/`setup_default_fonts()` in vl-convert-rs's `text.rs`.
-    // The vendored fonts dir above never claims those generic names, so
-    // without this step `usvg` leaves them unresolved and drops the glyphs.
-    // Port vl-convert's own algorithm: load the OS's fonts too, then run its
-    // exact first-present-wins candidate cascades (no cursive/fantasy — it
-    // doesn't set those either).
-    db.load_system_fonts();
-    set_default_generic_families(&mut db);
-    Ok(db)
-}
-
-/// Transliteration of vl-convert-rs `text.rs::setup_default_fonts` (v1.9.0).
-///
-/// Deliberately incomplete relative to vl-convert's own `init_font_db`
-/// (`text.rs:50-65`), which `load_font_data`s four vendored Liberation Sans
-/// style files *before* running this cascade, "so that there is always a
-/// fallback" for the sans-serif default even with zero system fonts — this
-/// port relies entirely on `load_system_fonts()` (R3 review round, MEDIUM
-/// 1). Left unvendored: the shipped images install no font package, so in them
-/// the generic cascade finds nothing on EITHER side — parity holds
-/// (the badge simply doesn't paint), and the gap only bites a host with
-/// system fonts installed that still lacks Liberation Sans specifically.
-fn set_default_generic_families(db: &mut usvg::fontdb::Database) {
-    let families: std::collections::HashSet<String> = db
-        .faces()
-        .flat_map(|face| face.families.iter().map(|(fam, _lang)| fam.clone()))
-        .collect();
-
-    for family in ["Arial", "Helvetica", "Liberation Sans"] {
-        if families.contains(family) {
-            db.set_sans_serif_family(family);
-            break;
-        }
-    }
-    for family in ["Courier New", "Courier", "Liberation Mono", "DejaVu Sans Mono"] {
-        if families.contains(family) {
-            db.set_monospace_family(family);
-            break;
-        }
-    }
-    for family in ["Times New Roman", "Times", "Liberation Serif", "DejaVu Serif"] {
-        if families.contains(family) {
-            db.set_serif_family(family);
-            break;
-        }
-    }
-}
-
-/// `chart-renderer png <svg.svg|-> <out.png|-> [--scale N] [--fonts-dir DIR]`
-/// — item (c). Parses the SVG with `usvg`, rasterizes with `resvg` at
-/// `--scale` (default 1), and writes a PNG. `--fonts-dir` should be the same
-/// directory `chart-renderer board`/the bare per-chart form load fonts from
-/// (`get_fonts_dir()` in production) — `usvg` re-shapes every `<text>` run
-/// from the SVG's own `font-family`/`font-size` attributes rather than
-/// trusting the positions the SVG already baked in, so a missing or
-/// mismatched font directory changes what text renders, not just whether
-/// it's pixel-identical to the SVG source.
-fn run_png(args: &[String]) {
+/// `chart-renderer png <svg.svg|-> <out.png|-> [--scale N] --fonts-dir DIR` and
+/// `chart-renderer pdf <svg.svg|-> <out.pdf|-> --fonts-dir DIR`: the library's
+/// `rasterize` exports. `--fonts-dir` is `get_fonts_dir()` in production.
+fn run_export(format: &str, args: &[String]) {
     if args.len() < 2 {
-        eprintln!(
-            "usage: chart-renderer png <svg.svg|-> <out.png|-> [--scale N] [--fonts-dir DIR]"
-        );
+        eprintln!("usage: chart-renderer {format} <svg.svg|-> <out|-> [--scale N] --fonts-dir DIR");
         std::process::exit(2);
     }
-    let svg_arg = args[0].as_str();
-    let out_arg = args[1].as_str();
     let scale: f32 = flag_value(args, "--scale")
         .map(|v| {
             v.parse().unwrap_or_else(|_| {
@@ -367,91 +263,24 @@ fn run_png(args: &[String]) {
             })
         })
         .unwrap_or(1.0);
-    let fonts_dir = flag_value(args, "--fonts-dir");
-
-    let svg_data = normalize_for_rasterization(read_svg_input(svg_arg));
-    let scale = pattern_safe_scale(&svg_data, scale);
-    let mut opt = usvg::Options::default();
-    *opt.fontdb_mut() = build_fontdb(fonts_dir).unwrap_or_else(|e| {
-        eprintln!("error: {e}");
+    let Some(fonts_dir) = flag_value(args, "--fonts-dir") else {
+        eprintln!("error: {format} refuses to render with no --fonts-dir");
+        std::process::exit(1);
+    };
+    let svg = String::from_utf8(read_svg_input(&args[0])).unwrap_or_else(|e| {
+        eprintln!("render error: svg input is not valid utf-8: {e}");
         std::process::exit(1);
     });
-    let tree = usvg::Tree::from_data(&svg_data, &opt).unwrap_or_else(|e| {
-        eprintln!("render error: {e}");
-        std::process::exit(1);
-    });
-
-    let size = tree.size();
-    let (px_w, px_h) = png_pixel_dimensions(size.width(), size.height(), scale);
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(px_w, px_h).unwrap_or_else(|| {
-        eprintln!("render error: png dimensions {px_w}x{px_h} not representable");
-        std::process::exit(1);
-    });
-    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    let png_bytes = pixmap.encode_png().expect("encode png");
-    write_output(out_arg, &png_bytes);
-}
-
-/// Tiles are multiples of 4 px, so at a scale that is a multiple of 0.25 every tile edge lands
-/// on a whole device pixel; at any other scale the repeat blurs across a pixel boundary. An SVG
-/// that carries a `<pattern>` is rasterized at the nearest such scale.
-fn pattern_safe_scale(svg: &[u8], scale: f32) -> f32 {
-    if svg.windows(8).any(|window| window == b"<pattern") {
-        ((scale * 4.0).round() / 4.0).max(0.25)
-    } else {
-        scale
+    let fonts_dir = std::path::Path::new(fonts_dir);
+    let bytes = match format {
+        "png" => rasterize::svg_to_png(&svg, scale, fonts_dir),
+        _ => rasterize::svg_to_pdf(&svg, fonts_dir),
     }
-}
-
-/// MEDIUM: production's own PNG dimension law (`vlc.svg_to_png`, resvg
-/// underneath) FLOORS `width * scale`/`height * scale` — empirically pinned
-/// against the real `vl-convert` binary (`0 0 1200 571.15` at scale 1 comes
-/// back `1200x571`, and `571.6`/`571.9` both still floor to `571`; every
-/// tested fraction floors, none round). `ceil` (this port's own earlier
-/// law) or `round` (the fixed test's own earlier, equally wrong,
-/// assumption) both diverge from that on a fractional viewBox.
-fn png_pixel_dimensions(width: f32, height: f32, scale: f32) -> (u32, u32) {
-    let px_w = (width * scale).floor().max(1.0) as u32;
-    let px_h = (height * scale).floor().max(1.0) as u32;
-    (px_w, px_h)
-}
-
-/// `chart-renderer pdf <svg.svg|-> <out.pdf|-> [--fonts-dir DIR]` — item
-/// (c). Same font-loading reasoning as `run_png`; `svg2pdf` embeds real
-/// selectable text (`ConversionOptions::embed_text`, on by default) rather
-/// than rasterizing it, so a missing font directory produces missing/wrong
-/// glyphs, never a silent fallback.
-fn run_pdf(args: &[String]) {
-    if args.len() < 2 {
-        eprintln!("usage: chart-renderer pdf <svg.svg|-> <out.pdf|-> [--fonts-dir DIR]");
-        std::process::exit(2);
-    }
-    let svg_arg = args[0].as_str();
-    let out_arg = args[1].as_str();
-    let fonts_dir = flag_value(args, "--fonts-dir");
-
-    let svg_data = normalize_for_rasterization(read_svg_input(svg_arg));
-    let mut opt = usvg::Options::default();
-    *opt.fontdb_mut() = build_fontdb(fonts_dir).unwrap_or_else(|e| {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    });
-    let tree = usvg::Tree::from_data(&svg_data, &opt).unwrap_or_else(|e| {
-        eprintln!("render error: {e}");
-        std::process::exit(1);
-    });
-
-    let pdf_bytes = svg2pdf::to_pdf(
-        &tree,
-        svg2pdf::ConversionOptions::default(),
-        svg2pdf::PageOptions::default(),
-    )
     .unwrap_or_else(|e| {
         eprintln!("render error: {e}");
         std::process::exit(1);
     });
-    write_output(out_arg, &pdf_bytes);
+    write_output(&args[1], &bytes);
 }
 
 /// `chart-renderer capitalize-dump` — prints the compiled `titlecase_
@@ -517,11 +346,11 @@ fn main() {
         return;
     }
     if args.len() >= 2 && args[1] == "png" {
-        run_png(&args[2..]);
+        run_export("png", &args[2..]);
         return;
     }
     if args.len() >= 2 && args[1] == "pdf" {
-        run_pdf(&args[2..]);
+        run_export("pdf", &args[2..]);
         return;
     }
     if args.len() < 3 {
@@ -614,19 +443,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_patterned_svg_snaps_the_export_scale_to_a_quarter() {
-        let patterned = br#"<svg><defs><pattern id="p" width="8" height="8"/></defs></svg>"#;
-        assert_eq!(pattern_safe_scale(patterned, 1.3), 1.25);
-        assert_eq!(pattern_safe_scale(patterned, 2.0), 2.0);
-        assert_eq!(pattern_safe_scale(patterned, 0.1), 0.25, "a scale never snaps to nothing");
-    }
-
-    #[test]
-    fn an_svg_without_a_pattern_keeps_the_scale_it_was_given() {
-        assert_eq!(pattern_safe_scale(b"<svg><rect/></svg>", 1.3), 1.3);
-    }
-
-    #[test]
     fn flag_value_finds_the_argument_right_after_the_flag_name() {
         let args: Vec<String> = ["board", "in.json", "out.svg", "--report", "r.json"]
             .map(String::from)
@@ -641,121 +457,5 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert_eq!(flag_value(&args, "--report"), None);
-    }
-
-    /// Item (c): PNG dimensions are the SVG's own `viewBox` scaled by
-    /// `--scale` — pinned directly against `usvg`/`resvg` rather than only
-    /// through the CLI (the Python subprocess contract test,
-    /// `tests/test_png_pdf_cli.py`, covers the CLI's own arg/flag wiring).
-    #[test]
-    fn png_dimensions_are_the_viewbox_scaled_by_the_scale_flag() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="red"/></svg>"#;
-        let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
-        let size = tree.size();
-        let scale = 2.0_f32;
-        let (px_w, px_h) = png_pixel_dimensions(size.width(), size.height(), scale);
-        assert_eq!((px_w, px_h), (200, 100));
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(px_w, px_h).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::from_scale(scale, scale),
-            &mut pixmap.as_mut(),
-        );
-        assert_eq!(pixmap.width(), 200);
-        assert_eq!(pixmap.height(), 100);
-    }
-
-    /// MEDIUM regression: production's own PNG dimension law FLOORS a
-    /// fractional `viewBox` height rather than ceiling it — pinned against
-    /// `vl_convert.svg_to_png`'s real, empirically-observed behavior
-    /// (`0 0 1200 571.15` at scale 1 comes back `1200x571`, never `572`).
-    /// This case is chosen specifically because it DISCRIMINATES: `floor`
-    /// gives 571, `ceil` gives 572, and `round`/`round-half-up` also give
-    /// 571 here but would give 572 for `571.6` (a fraction this port's own
-    /// earlier, wrong test assumption — `round(vb * scale)` — never tested
-    /// against production for).
-    #[test]
-    fn png_dimensions_floor_a_fractional_viewbox_height_like_production() {
-        assert_eq!(png_pixel_dimensions(1200.0, 571.15, 1.0), (1200, 571));
-        assert_eq!(png_pixel_dimensions(1200.0, 571.6, 1.0), (1200, 571));
-        assert_eq!(png_pixel_dimensions(300.6, 100.0, 2.0), (601, 200));
-    }
-
-    #[test]
-    fn pdf_bytes_start_with_the_pdf_magic_number() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="red"/></svg>"#;
-        let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
-        let pdf = svg2pdf::to_pdf(
-            &tree,
-            svg2pdf::ConversionOptions::default(),
-            svg2pdf::PageOptions::default(),
-        )
-        .unwrap();
-        assert!(pdf.starts_with(b"%PDF"), "{:?}", &pdf[..pdf.len().min(16)]);
-    }
-
-    /// HIGH 5: no `--fonts-dir` refuses by name rather than handing `usvg`
-    /// an empty database (which would paint every glyph invisible and
-    /// still exit 0).
-    #[test]
-    fn build_fontdb_refuses_with_no_fonts_dir() {
-        let err = build_fontdb(None).unwrap_err();
-        assert!(err.contains("--fonts-dir"), "{err}");
-    }
-
-    /// R2-H1: `usvg`'s generic CSS families (`monospace`/`serif`/
-    /// `sans-serif`) must resolve onto a real face, not usvg's own
-    /// unresolvable defaults (`"Courier New"` etc., absent from the
-    /// vendored fonts dir) — production rasterizes through vl-convert,
-    /// which runs this exact cascade (`setup_default_fonts` in
-    /// vl-convert-rs's `text.rs`). Paints the same text once with
-    /// `font-family="monospace"` and once with the family
-    /// `Database::family_name` says that generic resolved to; the two
-    /// must ink identically pixel-for-pixel, and neither may be blank.
-    #[test]
-    fn build_fontdb_resolves_generic_families_to_a_real_face() {
-        let fonts_dir = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../src/dbt_charts/core/render/fonts"
-        );
-        let db = build_fontdb(Some(fonts_dir)).unwrap();
-        let resolved = db.family_name(&usvg::fontdb::Family::Monospace).to_string();
-
-        let ink = |family: &str| -> u32 {
-            let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60">
-                     <rect width="300" height="60" fill="white"/>
-                     <text x="5" y="35" font-family="{family}" font-size="28" fill="black">Hello World</text>
-                   </svg>"#
-            );
-            let mut opt = usvg::Options::default();
-            opt.fontdb = std::sync::Arc::new(db.clone());
-            let tree = usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(300, 60).unwrap();
-            resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
-            pixmap.data().chunks(4).filter(|px| px[3] > 0).count() as u32
-        };
-
-        let generic_ink = ink("monospace");
-        let named_ink = ink(&resolved);
-        assert!(generic_ink > 0, "font-family=\"monospace\" painted nothing");
-        assert_eq!(generic_ink, named_ink);
-    }
-
-    /// HIGH 5: a `--fonts-dir` that resolves no faces (a typo'd or empty
-    /// directory) refuses the same way an omitted flag does — never a
-    /// silently textless render.
-    #[test]
-    fn build_fontdb_refuses_when_the_directory_has_no_font_files() {
-        let tmp = std::env::temp_dir().join(format!(
-            "chart-renderer-build-fontdb-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let err = build_fontdb(Some(&tmp.to_string_lossy())).unwrap_err();
-        assert!(err.contains("no font faces"), "{err}");
-        std::fs::remove_dir_all(&tmp).ok();
     }
 }

@@ -1,0 +1,3 @@
+kind: Fixes
+body: Series names inside a stacked area and heatmap cell labels on pattern fills sit on a clear ground, names in their series' color and values in the text color.
+time: 2026-12-01T13:10:12.091058-08:00

@@ -695,11 +695,6 @@ fn structure_found(
     layout.prose_imports.extend(prose_imports);
     layout.imported_boards = imported_boards;
     let deps = dependencies(&patch, path, &queries, &index);
-    if let Some(cycle) = deps.cycle() {
-        return Err(CompileError::Invalid(vec![diag::err_variable_cycle(
-            cycle.join(" \u{2192} "),
-        )]));
-    }
     let declared: BTreeSet<String> = deps.variables.keys().cloned().collect();
     let unknown = crate::undeclared_variables::check(&patch, &queries, &index, &declared, &layout)?;
     if !unknown.is_empty() {

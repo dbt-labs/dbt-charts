@@ -50,16 +50,12 @@ from dbt_charts.core.render.warnings.base import (
 )
 from dbt_charts.core.render.warnings.chart_facts import ChartFacts
 
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
-
 _ROWS = [{"cat": "a", "val": 1}, {"cat": "b", "val": 2}]
 
 
 def _ctx(code: WarningCode, params: dict[str, Any]) -> WarningContext:
     authored = BarChart(id="c1", type="bar", query_name="q", x="cat", y="val")
-    chart = make_test_resolved_chart(authored, _ROWS)
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={"c1": chart}),
         charts={
             "c1": ChartFacts(
                 id="c1",
@@ -92,9 +88,7 @@ def test_engine_warnings_yield_every_record_for_a_code() -> None:
 
 
 def test_a_chart_the_engine_raised_nothing_for_has_no_diagnostic() -> None:
-    ctx = WarningContext(
-        board_spec=make_test_resolved_board(), chart_results={}, geometry_warnings={}
-    )
+    ctx = WarningContext(chart_results={}, geometry_warnings={})
     for detector in (
         annotation_note_moved,
         annotation_rule_labels_numbered,
@@ -220,9 +214,7 @@ def test_colliding_series_names_name_the_series_and_recommend_auto() -> None:
 
 
 def _bare_ctx() -> WarningContext:
-    return WarningContext.model_construct(
-        board_spec=make_test_resolved_board(), chart_results={}
-    )
+    return WarningContext.model_construct(chart_results={})
 
 
 _CODE = WARN_VALUE_LABELS_CROWD_WIDTH

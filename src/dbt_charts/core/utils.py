@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from copy import deepcopy
 from datetime import date, datetime
@@ -558,21 +557,6 @@ def series_totals(data: Rows, series_field: str, y_field: str) -> dict[str, floa
         )  # type-state: silent_fallback — accumulator init, not masked bad input
         totals[key] = running + float(y)
     return totals
-
-
-def series_means(data: Rows, series_field: str, y_field: str) -> dict[str, float]:
-    """Each series' mean of *y_field*, in first-seen row order; a series with no
-    value has none."""
-    sums: defaultdict[str, float] = defaultdict(float)
-    counts: defaultdict[str, int] = defaultdict(int)
-    for row in data:
-        s = row.get(series_field)
-        y = row.get(y_field)
-        if s is None or y is None:
-            continue
-        sums[str(s)] += float(y)
-        counts[str(s)] += 1
-    return {key: total / counts[key] for key, total in sums.items()}
 
 
 def sorted_by_series_order(

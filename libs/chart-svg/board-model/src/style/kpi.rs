@@ -29,7 +29,15 @@ string_enum!(
     KpiAlign { Left = "left", Center = "center", Right = "right" }
 );
 
-/// A KPI text slot styled by its font alone (affix, headline glyph).
+/// A KPI headline's prefix and suffix, in the value's font unless set.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct KpiAffixStyle {
+    /// Affix font.
+    #[model(inherit_slot = "Style.charts.kpi.value.font")]
+    pub font: SingleLineFontStyle,
+}
+
+/// A KPI text slot styled by its font alone (headline glyph).
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct KpiTextSlotStyle {
     /// Slot font.
@@ -87,7 +95,7 @@ pub struct KpiValueStyle {
     /// Compaction applied to an unformatted headline number.
     pub compact: KpiCompactStyle,
     /// Currency or percent sign written around the headline number.
-    pub affix: KpiTextSlotStyle,
+    pub affix: KpiAffixStyle,
     /// Indicator glyph drawn before the headline value.
     pub glyph: KpiValueGlyphStyle,
 }

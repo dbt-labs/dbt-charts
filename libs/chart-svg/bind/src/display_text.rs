@@ -88,7 +88,7 @@ pub fn filled_chart_text(id: &board_model::ids::ChartId, text: Option<&str>, sty
     }
     let queries = crate::display_text::text_datasets(text, Some(id), styles, run)?;
     let words = crate::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?;
-    run.env.charge_text(text, &words)?;
+    run.env.record(crate::run::Ledger::Chart(id.clone(), text.to_string()), text_chunks(text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?);
     Ok(Some(words).filter(|words| !words.is_empty()))
 }
 
@@ -113,7 +113,139 @@ pub fn render_text_in(
     listings: &TextListings,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
-    template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, listings, formats))
+    template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, listings, formats, None))
+}
+
+/// The byte length of each piece production draws against the template output budget when it resolves `text`
+/// (`render_with_budget` draws down one chunk per value the Jinja environment's generator yields). Jinja's code generator
+/// yields one value per run between block tags, a loop body once per iteration, except that each expression that reads a name
+/// is a value of its own and a literal run keeps the constant expressions around it (it folds them in). A text with no
+/// template syntax draws nothing. The fenced blocks are masked as tokens, so a token's length is what production charges for
+/// its block.
+///
+/// The chunks are read off one render of the text: a call to [`CHUNK_CUT`] stands at each boundary and the render's own
+/// top-level writes are summed between the cuts, so a loop's iterations and an `if`'s branches are chunked as the template runs
+/// and a value a block captures is one chunk where it is printed. The call prints nothing, so no value sees it.
+pub fn text_chunks(
+    text: &str,
+    variables: &IndexMap<String, VariableValue>,
+    builtins: &serde_json::Map<String, Json>,
+    queries: &IndexMap<String, Dataset>,
+    listings: &TextListings,
+    formats: &IndexMap<String, Alias>,
+) -> Result<Vec<usize>, Diagnostic> {
+    let probe = Arc::new(ChunkProbe::default());
+    template::mask::resolve_outside_fences(text, |masked| {
+        if !masked.contains("{{") && !masked.contains("{%") {
+            return Ok(String::new());
+        }
+        probe.cut();
+        render_masked(&with_chunk_cuts(masked)?, variables, builtins, queries, listings, formats, Some(&probe))
+    })?;
+    let lengths = probe.lengths();
+    Ok(lengths.iter().copied().filter(|len| *len > 0).collect())
+}
+
+/// The bytes the render writes to its output between the cuts the template calls.
+#[derive(Default)]
+struct ChunkProbe(Mutex<Vec<usize>>);
+
+impl ChunkProbe {
+    fn lengths(&self) -> std::sync::MutexGuard<'_, Vec<usize>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn cut(&self) {
+        let mut lengths = self.lengths();
+        if lengths.last().is_some_and(|len| *len > 0) {
+            lengths.push(0);
+        }
+    }
+}
+
+impl std::io::Write for &ChunkProbe {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut lengths = self.lengths();
+        match lengths.last_mut() {
+            Some(open) => *open += bytes.len(),
+            None => lengths.push(bytes.len()),
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The function a template calls where a chunk ends; it prints nothing.
+const CHUNK_CUT: &str = "__chunk_cut__";
+
+/// The end of the tag that opens at the start of `tag`, past its closer. Outside a `raw` body, a closer inside a string
+/// literal ends nothing.
+fn tag_end(tag: &str, raw: bool) -> Result<usize, Diagnostic> {
+    let closer = match &tag[..2] {
+        "{{" => "}}",
+        "{%" => "%}",
+        _ => "#}",
+    };
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in tag.char_indices().skip(2) {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if !raw && closer != "#}" && (c == '"' || c == '\'') => quote = Some(c),
+            None if tag[at..].starts_with(closer) => return Ok(at + closer.len()),
+            None => {}
+        }
+    }
+    Err(diag::err_internal("a display text opens a tag it never closes"))
+}
+
+/// `source` with a [`CHUNK_CUT`] call around each block tag and each expression that reads a name: where Jinja's generator
+/// ends one value and starts the next. A `-` whitespace control strips the whitespace beside its tag, so the cut sits outside
+/// that run. A `raw` block's body is text, so the tags in it are not tags.
+fn with_chunk_cuts(source: &str) -> Result<String, Diagnostic> {
+    let cut = format!("{{{{ {CHUNK_CUT}() }}}}");
+    let mut out = String::with_capacity(source.len() + 16);
+    let mut rest = source;
+    let mut raw = false;
+    while let Some(open) = ["{{", "{%", "{#"].iter().filter(|opener| !raw || **opener == "{%").filter_map(|opener| rest.find(opener)).min() {
+        out.push_str(&rest[..open]);
+        let tag = &rest[open..];
+        let (whole, after) = tag.split_at(tag_end(tag, raw)?);
+        let name = whole[2..whole.len() - 2].trim_matches(|c: char| c == '-' || c == '+' || c.is_whitespace()).split_whitespace().next();
+        let cut_here = match &whole[..2] {
+            "{%" if raw => {
+                raw = name != Some("endraw");
+                !raw
+            }
+            _ if raw => false,
+            "{#" => false,
+            "{%" => {
+                raw = name == Some("raw");
+                true
+            }
+            _ => !template::parse(whole, Kind::Text).map_err(|_| diag::err_internal("a display text expression does not parse"))?.variables.is_empty(),
+        };
+        if cut_here {
+            let before = if whole[2..].starts_with('-') { out.trim_end().len() } else { out.len() };
+            out.insert_str(before, &cut);
+            out.push_str(whole);
+            let blank = if whole[..whole.len() - 2].ends_with('-') { after.len() - after.trim_start().len() } else { 0 };
+            out.push_str(&after[..blank]);
+            out.push_str(&cut);
+            rest = &after[blank..];
+        } else {
+            out.push_str(whole);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn render_masked(
@@ -123,6 +255,7 @@ fn render_masked(
     queries: &IndexMap<String, Dataset>,
     listings: &TextListings,
     formats: &IndexMap<String, Alias>,
+    probe: Option<&Arc<ChunkProbe>>,
 ) -> Result<String, Diagnostic> {
     if !masked.contains("{{") && !masked.contains("{%") {
         return Ok(masked.to_string());
@@ -395,7 +528,17 @@ fn render_masked(
         }
     });
 
-    let rendered = env.render_str(&source, Value::from_iter(context));
+    let rendered = match probe {
+        None => env.render_str(&source, Value::from_iter(context)),
+        Some(probe) => {
+            let cutter = probe.clone();
+            env.add_function(CHUNK_CUT, move || {
+                cutter.cut();
+                ""
+            });
+            env.template_from_str(&source).and_then(|template| template.render_captured_to(Value::from_iter(context), &mut &**probe).map(|_| String::new()))
+        }
+    };
     if let Some(error) = raised.take() {
         return Err(error);
     }
@@ -464,8 +607,8 @@ fn literal_entries(value: &Value) -> Option<Vec<(Value, Value)>> {
     value.try_iter().ok()?.map(|key| value.get_item(&key).ok().map(|item| (key, item))).collect()
 }
 
-/// Python's `left op right` (`py_arith`), a failure raised as production words it: a `TypeError` is `ERR-TEXT-TYPE-ERROR`, and the
-/// exceptions `resolve_jinja_template` does not catch are the uncoded errors its caller stamps `ERR-INTERNAL`.
+/// Python's `left op right` (`py_arith`); a `TypeError` is `ERR-TEXT-TYPE-ERROR`, an `ArithmeticError` (zero division, overflow,
+/// any `decimal` signal) is `ERR-TEXT-ARITHMETIC`.
 fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
     let kinds = |value: &Value| match value.kind() {
         ValueKind::Undefined => "an undefined name in arithmetic",
@@ -484,9 +627,7 @@ fn arithmetic(raised: &Raised, left: &Value, op: &str, right: &Value) -> Value {
     };
     match failure {
         py_arith::Failure::Type(detail) => raised.raise(diag::err_text_type_error(detail)),
-        py_arith::Failure::ZeroDivision(message) => raised.raise(diag::err_internal(format!("ZeroDivisionError: {message}"))),
-        py_arith::Failure::Overflow(message) => raised.raise(diag::err_internal(format!("OverflowError: {message}"))),
-        py_arith::Failure::Raised(text) => raised.raise(diag::err_internal(text)),
+        py_arith::Failure::ZeroDivision(_) | py_arith::Failure::Overflow(_) | py_arith::Failure::Raised(_) => raised.raise(diag::err_text_arithmetic()),
         py_arith::Failure::Unmodeled(what) => return unordered(raised, py_cell::Unordered::Unmodeled(what.to_string())),
     }
     Value::UNDEFINED

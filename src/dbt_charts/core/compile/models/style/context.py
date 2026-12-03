@@ -309,7 +309,7 @@ class ChartStyleContext:
     # ``category_color_pins``), this one is NOT knowable at
     # ``resolve_chart_style_context()`` time — enumerating a field's values
     # needs executed rows — so it defaults to empty and is filled in after
-    # execute by ``execute.category_colors.with_category_colors()``. Empty is
+    # execute. Empty is
     # the honest "no board binding" state: a data-free resolve, or a board
     # with no `color:` field to bind.
     category_colors: tuple[CategoryColorScale, ...] = ()

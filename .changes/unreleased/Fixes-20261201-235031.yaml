@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`key.legend.values` now names a layer''s entry, and each measure, on a chart with a `y:` list, instead of warning that the values did not resolve.'
+time: 2026-12-01T23:50:31.360952163Z
+custom:
+    DbtChartsIssue: "161"

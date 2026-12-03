@@ -166,6 +166,12 @@ Also exist: `connect`, `disconnected_cap`, `disconnected_width`, `halo_multiplie
 
 `marks.point`: `size`, `color`, `shape`, `opacity`, `filled`, `fill`, `stroke_width`, `labels`.
 
+With a `size:` column, `style.size` sizes the points and `marks.point.size` is ignored.
+
+`size`:
+- `range` (tuple[float, float]): Mark area in px² for the smallest and largest value, as [low, high] with 0 <= low < high (same unit as `style.marks.point.size`)
+- `type` (linear|sqrt|log): How a value maps onto the area range
+
 `marks.area`: `color`, `opacity`, `curve`, `backdrop`, `stacked`.
 
 ### Key and color

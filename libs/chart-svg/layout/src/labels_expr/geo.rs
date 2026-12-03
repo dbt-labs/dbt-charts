@@ -121,7 +121,7 @@ pub fn call(name: &str, vals: &[Val], projection: Res<()>) -> Res<Val> {
     match name {
         "geoArea" => Ok(Val::Num(streamed(object, Area::default())?.result())),
         "geoBounds" => {
-            let [[west, south], [east, north]] = streamed(object, Bounds::default())?.result().or_else(|message| throws(message))?;
+            let [[west, south], [east, north]] = streamed(object, Bounds::default())?.result().or_else(throws)?;
             let pair = |a: f64, b: f64| Val::Array(vec![Val::Num(a), Val::Num(b)]);
             Ok(Val::Array(vec![pair(west, south), pair(east, north)]))
         }

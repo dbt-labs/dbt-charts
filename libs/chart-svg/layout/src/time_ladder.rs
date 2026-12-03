@@ -92,7 +92,7 @@ pub fn every_instants(
         Interval::every(unit, step as f64, zone).expect("a tick interval steps at least 1");
     // d3 keeps stepping dates JavaScript holds to year 275760; the calendar here ends at year 9999.
     let range = interval.range(ms_of(lo), ms_of(hi) + 1).map_err(|why| {
-        diagnostic::refuse!("a tick step of {step} {unit:?} reaching past the year 9999 the calendar holds is not supported: {why}")
+        format!("a tick step of {step} {unit:?} reaching past the year 9999 the calendar holds is not supported: {why}")
     })?;
     Ok(range.into_iter().map(|at| at as f64 / MS_PER_DAY).collect())
 }

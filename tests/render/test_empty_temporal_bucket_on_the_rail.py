@@ -6,12 +6,10 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
-import pytest
-
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -41,22 +39,18 @@ style:
 """
 
 
-def _render(mode: engine_router.EngineMode, y: str, tmp_path: Path) -> str:
+def _render(y: str, tmp_path: Path) -> str:
     values = "\n".join(
         f"      - ['2026-11-{day:02d}', {10 + day}, {20 + 2 * day}]" for day in _DAYS
     )
-    engine_router.set_engine_mode(mode)
-    try:
-        result = compile_board(_BOARD.format(values=values, y=y))
-        assert result.success and result.board is not None, result.errors
-        run = Run(
-            result.board,
-            build_exec_env(FilesystemProject(tmp_path)),
-            clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
-        )
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    result = compile_board(_BOARD.format(values=values, y=y))
+    assert result.success and result.board is not None, result.errors
+    run = Run(
+        result.board,
+        build_exec_env(FilesystemProject(tmp_path)),
+        clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
+    )
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert "ERR-ENGINE-REFUSED" not in rendered.output, rendered.output[:400]
@@ -94,14 +88,11 @@ def _gridline_xs(svg: str) -> list[float]:
     return sorted(xs)
 
 
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.AUTO, engine_router.EngineMode.LEGACY]
-)
 def test_the_rail_arm_draws_the_day_no_row_fills_as_a_single_measure_does(
-    mode: engine_router.EngineMode, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
-    rail_svg = _render(mode, "[p50, p90]", tmp_path)
-    fit_svg = _render(mode, "p50", tmp_path)
+    rail_svg = _render("[p50, p90]", tmp_path)
+    fit_svg = _render("p50", tmp_path)
     rail, fit = _x_labels(rail_svg), _x_labels(fit_svg)
     assert [str(day) for day in range(1, 11)] == [x for x in fit if x.isdigit()], fit
     assert rail == fit, (rail, fit)

@@ -94,8 +94,11 @@ def test_data_type_number_with_a_word_default_is_refused_at_compile() -> None:
     var = Variable.model_validate(
         {"input": "select", "data_type": "number", "options": {"query": "q"}}
     )
-    with pytest.raises(CompilationError, match="numeric"):
+    with pytest.raises(CompilationError, match="numeric") as exc:
         validate_variable_value("v", var, "a")
+    assert exc.value.code is not None
+    assert exc.value.code.code == "ERR-VARIABLE-DEFAULT-INVALID"
+    assert exc.value.to_diagnostic().path == "variables.v.default"
 
 
 def test_data_type_boolean_default_is_accepted() -> None:

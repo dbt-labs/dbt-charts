@@ -236,7 +236,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
             for (series_idx, n, href) in runs {
                 // A count axis with no label format prints the bare number.
                 let count = match y_fmt_spec {
-                    _ if affixed_card => r.style.tooltip_format.paint(&active_number_locale(), n as f64)?,
+                    _ if affixed_card => r.style.tooltip_format.paint_hover(&active_number_locale(), n as f64)?,
                     Some(spec) => fmt(spec, n as f64)?,
                     None => n.to_string(),
                 };

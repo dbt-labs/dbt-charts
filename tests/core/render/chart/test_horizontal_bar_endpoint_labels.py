@@ -28,7 +28,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style,
 )
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -116,10 +116,15 @@ def _two_series_two_row_data() -> list[dict[str, Any]]:
     ]
 
 
-def _render(rc, data: list[dict[str, Any]], width: float = 400.0) -> dict[str, Any]:
-    artifact = render_resolved_chart(rc, rows_result(data), _BOARD_STYLE, width=width)
-    assert artifact.kind == "vega_spec"
-    return artifact.payload
+def _render(rc, data: list[dict[str, Any]], width: float = 400.0) -> str:
+    return render_native(
+        rc,
+        rows_result(data),
+        width=width,
+        height=300,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
 
 
 # ---------------------------------------------------------------------------

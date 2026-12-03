@@ -162,7 +162,7 @@ impl Nat {
 /// What an operation does not answer.
 #[derive(Debug, PartialEq)]
 pub enum Raise {
-    /// An exception CPython raises, as `<type>: <message>` (an uncoded error to the caller).
+    /// An exception CPython raises, as `<type>: <message>`.
     Raised(String),
     /// A case this module does not evaluate, named.
     Unmodeled(&'static str),

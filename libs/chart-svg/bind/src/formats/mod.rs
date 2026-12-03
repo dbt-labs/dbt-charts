@@ -17,6 +17,7 @@
 pub mod locale;
 mod lanes;
 mod paint;
+pub use paint::hover_share;
 pub mod ruler;
 mod wire;
 
@@ -284,12 +285,6 @@ impl<'a> Formats<'a> {
 
     fn get(&self, name: &str) -> Option<&'a Alias> {
         self.aliases?.get(name)
-    }
-
-    /// Whether the board redefines one of the engine's per-grain date names (`date_month` and its kin) into a spec of its own
-    /// (`grain_is_redefined`): a time axis then labels that grain with the spec, which production reads off `grain_formats`.
-    pub fn redefines_a_grain(&self) -> bool {
-        d3rs::format_spec::GRAIN_NAMES.iter().any(|name| self.defines(name) && d3rs::format_spec::resolve_spec(name, &|alias| self.get(alias).map(Alias::spec)).is_ok_and(|spec| !spec.is_empty()))
     }
 
     /// Whether the board's `style.formats` defines `name`.

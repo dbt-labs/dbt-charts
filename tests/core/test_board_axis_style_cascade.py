@@ -46,9 +46,8 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style_and_context,
 )
-from dbt_charts.core.render.chart.vega_lite import render_chart
 
-from .._results import rows_result
+from ._engine_render import render_chart_svg
 
 _DATA = [
     {"date": "2024-01-01", "revenue": 0},
@@ -90,14 +89,13 @@ def test_board_level_axis_y_si_format_matches_chart_level_render():
         {"charts": {"axis_y": {"labels": {"format": "$,.3~s"}}}}
     )
     board_style, board_ctx = resolve_style_and_context(get_theme_style(), board_patch)
-    board_svg = render_chart(
+    board_svg = render_chart_svg(
         _line_chart("board_level"),
-        board_style,
-        board_ctx,
-        rows_result(_DATA),
-        format="svg",
+        _DATA,
         width=400,
         height=250,
+        board_style=board_style,
+        chart_style_context=board_ctx,
     )
 
     chart_style, chart_ctx = resolve_style_and_context(get_theme_style())
@@ -107,14 +105,13 @@ def test_board_level_axis_y_si_format_matches_chart_level_render():
             axis_y=AxisYStylePatch(labels=AxisYLabelStylePatch(format="$,.3~s"))
         ),
     )
-    chart_svg = render_chart(
+    chart_svg = render_chart_svg(
         chart_local,
-        chart_style,
-        chart_ctx,
-        rows_result(_DATA),
-        format="svg",
+        _DATA,
         width=400,
         height=250,
+        board_style=chart_style,
+        chart_style_context=chart_ctx,
     )
 
     board_labels = _dollar_labels(board_svg)
@@ -255,7 +252,7 @@ def test_column_layer_format_beats_board_axis_y():
 def test_board_family_axis_y_beats_board_axis_y():
     """board charts.<family>.axis_y wins over board charts.axis_y.
 
-    Routed through render_chart rather than calling _merge_axis_cascade with a
+    Routed through a render rather than calling _merge_axis_cascade with a
     hand-supplied chart_type, because the only thing that makes the family layer
     reachable in production is `chart_type=chart_type` in
     compile/resolve/chart/_axes.py. A direct call supplies that argument itself,
@@ -271,14 +268,13 @@ def test_board_family_axis_y_beats_board_axis_y():
         }
     )
     style, ctx = resolve_style_and_context(get_theme_style(), patch)
-    svg = render_chart(
+    svg = render_chart_svg(
         _line_chart("fam"),
-        style,
-        ctx,
-        rows_result(_DATA),
-        format="svg",
+        _DATA,
         width=400,
         height=250,
+        board_style=style,
+        chart_style_context=ctx,
     )
 
     assert not _dollar_labels(svg), (
@@ -446,7 +442,7 @@ def test_board_family_axis_x_beats_board_axis_x():
     quantitative x-axis (scatter, whose x channel is a measure).
 
     The axis_x mirror of test_board_family_axis_y_beats_board_axis_y. Routed
-    through render_chart because `chart_type=chart_type` at
+    through a render because `chart_type=chart_type` at
     compile/resolve/chart/_axes.py is the only thing that makes the board
     family scope reach the emitted x-axis; a direct _merge_axis_cascade call
     supplies chart_type itself and passes even if that wiring is deleted.
@@ -476,14 +472,13 @@ def test_board_family_axis_x_beats_board_axis_x():
         query=SqlQuery(sql="SELECT 1", source="test_profile"),
         query_name="q",
     )
-    svg = render_chart(
+    svg = render_chart_svg(
         chart,
-        style,
-        ctx,
-        rows_result(scatter_data),
-        format="svg",
+        scatter_data,
         width=400,
         height=250,
+        board_style=style,
+        chart_style_context=ctx,
     )
 
     assert not _dollar_labels(svg), (

@@ -16,7 +16,7 @@ import pytest
 from dbt_charts.core.column_types import ColumnType, TypedRows
 from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.cache_backend import TruncationInfo
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -437,28 +437,19 @@ rows:
             cache.close()
 
 
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.AUTO, engine_router.EngineMode.LEGACY]
-)
-def test_a_drawn_chart_reports_its_cut_the_same_on_both_routes(
-    mode: engine_router.EngineMode,
-) -> None:
-    engine_router.set_engine_mode(mode)
-    try:
-        yaml = _BOARD_YAML.replace(
-            "type: table\n    columns:\n      - x", "type: bar\n    x: x\n    y: x"
-        )
-        result = compile(yaml)
-        assert result.success and result.board is not None, result.errors
-        executor = Run(
-            result.board, env=scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}]))
-        )
-        executor.ledger.truncations["q"] = TruncationInfo(
-            query_name="q", kept_row_count=2, reason="max_rows"
-        )
-        rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
-    finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+def test_a_drawn_chart_reports_its_cut() -> None:
+    yaml = _BOARD_YAML.replace(
+        "type: table\n    columns:\n      - x", "type: bar\n    x: x\n    y: x"
+    )
+    result = compile(yaml)
+    assert result.success and result.board is not None, result.errors
+    executor = Run(
+        result.board, env=scripted_env(ScriptedBackend([{"x": 1}, {"x": 2}]))
+    )
+    executor.ledger.truncations["q"] = TruncationInfo(
+        query_name="q", kept_row_count=2, reason="max_rows"
+    )
+    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
     [found] = [w for w in rendered.warnings if w.code == _CODE]
     assert (found.chart, found.path, found.message) == (
         "c",

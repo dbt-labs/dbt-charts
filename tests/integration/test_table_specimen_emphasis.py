@@ -31,6 +31,7 @@ from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 
 from .._compile import remember
 from .._paths import DBT_CHARTS_DIR
+from .._results import rows_result
 from .._run import Run
 
 EXAMPLES_DIR = DBT_CHARTS_DIR / "examples"
@@ -79,20 +80,20 @@ def _compile_and_render(
     )
 
     from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.render.chart.rendering import render_chart_item
+    from dbt_charts.core.render.engine import render_native
 
     data = executor.execute_chart(chart, {})
     resolved = resolve(
         board.charts[chart_id], data, chart_style_context=board.chart_style_context
     )
-    svg, _ = render_chart_item(
+    svg, _ = render_native(
         resolved,
-        executor,
-        {},
-        800.0,
-        2000.0,
-        resolved_style=board.resolved_style,
-        render_cache={},
+        rows_result(data),
+        width=800.0,
+        height=2000.0,
+        padding=None,
+        board_style=board.resolved_style,
+        variables={},
     )
     return svg
 

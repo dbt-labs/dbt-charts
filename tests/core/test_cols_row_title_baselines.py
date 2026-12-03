@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
 
 import pytest
 
 from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.models.board.normalized import TitleShift
 from dbt_charts.core.compile.resolve.style.board import resolve_style
-from dbt_charts.core.render import layout_sizing
-from dbt_charts.core.render.title_band import TitleMetrics
 
 from .._svg_normalize import normalize_same_run_svg
 from ._svg_render import render_board_to_svg
@@ -163,19 +160,6 @@ def test_untitled_item_keeps_its_top_edge() -> None:
     assert beside_tops["0"] == alone_tops["0"]
 
 
-def test_row_of_equal_titles_renders_as_if_no_band_were_computed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = "  - cols:\n      - narrow\n      - narrow\n"
-    banded = normalize_same_run_svg(render_board_to_svg(_board(rows)))
-    monkeypatch.setattr(
-        layout_sizing,
-        "row_title_shifts",
-        lambda metrics: [TitleShift() for _ in metrics],
-    )
-    assert normalize_same_run_svg(render_board_to_svg(_board(rows))) == banded
-
-
 def test_table_beside_chart_shares_baseline_and_keeps_every_row() -> None:
     svg = render_board_to_svg(
         _board(
@@ -191,19 +175,6 @@ def test_table_beside_chart_shares_baseline_and_keeps_every_row() -> None:
     baselines, _ = _baselines_and_plot_tops(svg)
     assert abs(baselines["Wide title"] - baselines["Table title"]) <= 0.5 + 1e-6
     assert "1.13M" in baselines and any(k.startswith("1.8") for k in baselines)
-
-
-def test_kpi_has_no_title_slot_and_joins_no_band(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = "  - cols:\n      - stat\n      - wide\n"
-    banded = normalize_same_run_svg(render_board_to_svg(_board(rows)))
-    monkeypatch.setattr(
-        layout_sizing,
-        "row_title_shifts",
-        lambda metrics: [TitleShift() for _ in metrics],
-    )
-    assert normalize_same_run_svg(render_board_to_svg(_board(rows))) == banded
 
 
 def test_spark_bar_beside_chart_shares_baseline() -> None:
@@ -278,33 +249,6 @@ def test_one_chart_in_two_rows_gets_each_rows_own_band() -> None:
     assert narrow_gap(svg, last=True) == narrow_gap(second_row_only, last=True)
 
 
-@pytest.mark.legacy_render(
-    reason="spies on the Python sizing pass's title band, which the engine route does not run"
-)
-def test_hidden_cell_does_not_join_the_band(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = """
-  - cols:
-      - wide
-      - narrow
-      - visible: false
-        title: A hidden board title that would set the tallest tail in the row
-        rows:
-          - bare
-"""
-    seen: list[int] = []
-    original = layout_sizing.row_title_shifts
-
-    def spy(metrics: Sequence[TitleMetrics | None]) -> list[TitleShift]:
-        seen.append(len(metrics))
-        return original(metrics)
-
-    monkeypatch.setattr(layout_sizing, "row_title_shifts", spy)
-    render_board_to_svg(_board(rows))
-    assert seen == [2]
-
-
 def test_title_shift_rejects_unknown_fields() -> None:
     with pytest.raises(ValueError, match="bodydy"):
         TitleShift.model_validate({"title_dy": 3.0, "bodydy": 5.0})
@@ -320,82 +264,6 @@ def _chart_block(svg: str, chart_id: str) -> str:
         if depth == 0:
             return normalize_same_run_svg(svg[start : start + tag.end()])
     raise AssertionError(f"chart {chart_id} block never closes")
-
-
-def _unbanded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        layout_sizing, "row_title_shifts", lambda m: [TitleShift() for _ in m]
-    )
-
-
-@pytest.mark.legacy_render(
-    reason="spies on the Python sizing pass's title band, which the engine route does not run"
-)
-def test_hidden_leading_item_in_a_wrapper_does_not_set_the_band(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = """
-  - cols:
-      - wide
-      - rows:
-          - visible: false
-            title: A hidden board title that would set the tallest tail in the row
-            rows:
-              - bare
-          - narrow
-"""
-    seen: list[list[TitleShift]] = []
-    original = layout_sizing.row_title_shifts
-
-    def spy(metrics: Sequence[TitleMetrics | None]) -> list[TitleShift]:
-        seen.append(original(metrics))
-        return seen[-1]
-
-    monkeypatch.setattr(layout_sizing, "row_title_shifts", spy)
-    render_board_to_svg(_board(rows))
-    assert seen == [[TitleShift(), TitleShift()]]
-
-
-def test_attached_table_pie_stays_out_of_the_band(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rows = "  - cols:\n      - donut\n      - title: Board title\n        rows:\n          - bare\n"
-    banded = _chart_block(render_board_to_svg(_board(rows)), "donut")
-    _unbanded(monkeypatch)
-    assert _chart_block(render_board_to_svg(_board(rows)), "donut") == banded
-
-
-@pytest.mark.legacy_render(
-    "its unshifted reference patches the legacy title-band function, which the engine ignores"
-)
-def test_spark_bar_title_and_bars_follow_their_shift(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Beside a chart whose title is much larger (29px) the spark's own ascent is the
-    smaller one, so its title moves by a large, unmistakable amount; the bars
-    below it move with the band and the card grows."""
-    big = "style:\n  title:\n    sizes: [24, 29, 14, 14, 11, 11]"
-    rows = "  - cols:\n      - width: 66%\n        rows:\n          - wide\n      - spark\n"
-    banded = render_board_to_svg(_board(rows, style=big))
-    _unbanded(monkeypatch)
-    plain = render_board_to_svg(_board(rows, style=big))
-
-    def card(markup: str) -> tuple[float, float, float]:
-        block = _chart_block(markup, "spark")
-        height = float(re.search(r'data-chart-height="([\d.]+)"', block)[1])
-        first_bar = float(re.search(r'<rect[^>]*?y="([\d.]+)"[^>]*rx=', block)[1])
-        return height, first_bar, _baselines_and_plot_tops(markup)[0]["Spark title"]
-
-    shifted = card(banded)
-    unshifted = card(plain)
-    title_dy = shifted[2] - unshifted[2]
-    assert title_dy > 5
-    baselines = _baselines_and_plot_tops(banded)[0]
-    assert abs(baselines["Wide title"] - baselines["Spark title"]) <= 0.5 + 1e-6
-    assert shifted[0] - unshifted[0] >= title_dy
-    assert shifted[1] - unshifted[1] == pytest.approx(
-        shifted[0] - unshifted[0], abs=0.5
-    )
 
 
 def _chart_bottoms(svg: str, chart_id: str) -> list[float]:

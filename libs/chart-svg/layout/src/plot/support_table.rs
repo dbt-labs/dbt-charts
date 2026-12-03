@@ -385,7 +385,6 @@ pub(crate) fn build_cells(
 /// resolves a color scale itself; a `per_series:` entry with no
 /// `color_field` or an empty `series_order` refuses by name, mirroring
 /// production's own guard (`attach_support_table`, :1910-1921).
-#[allow(clippy::too_many_arguments)]
 pub fn strip_rows(
     strip: &StripBody,
     columns: &[Column],
@@ -474,8 +473,7 @@ pub fn strip_rows(
     Ok(out)
 }
 
-//// [`strip_rows`] over a payload's support table: its entries resolved against `rows` first.
-#[allow(clippy::too_many_arguments)]
+/// [`strip_rows`] over a payload's support table: its entries resolved against `rows` first.
 pub fn build_rows_composed(
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
@@ -514,7 +512,6 @@ fn entry_label(entry: &SupportTableEntry) -> Result<String, String> {
 /// The widest row label the strip would paint, unit included, as `build_rows_composed`
 /// truncates and measures it: a chart that parks the labels in another
 /// column sizes that column before any row is built.
-#[allow(clippy::too_many_arguments)]
 pub fn widest_stub(
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
@@ -908,7 +905,6 @@ pub fn composed_left_overhang(rows: &[ComposedRow]) -> f64 {
 /// stubs are what follow `stubs_on_right`: they start at
 /// `plot_w + axis_y.labels.padding` on the right and end at
 /// `−axis_y.labels.padding` on the left.
-#[allow(clippy::too_many_arguments)]
 pub fn composed_rows_nodes(
     rows: &[ComposedRow],
     style: &SupportTableStyle,
@@ -1017,7 +1013,7 @@ mod tests {
     use super::*;
     use bind::constants::SUPPORT_TABLE_MAX_X_TICKS;
     use bind::formats::ResolvedFormat;
-    use bind::support_table::{parse_config, validate_against_data, visual_row_count};
+    use bind::support_table::{parse_config, visual_row_count};
     use chart_renderer::common::predefined_number_spec;
 
     /// A divider payload: a zero width stands for "not visible" here, since the
@@ -1063,7 +1059,6 @@ mod tests {
         label: String,
         cells: Vec<(f64, String, String)>,
         label_color: Option<String>,
-        series: Option<String>,
     }
 
     impl TestRow {
@@ -1073,7 +1068,6 @@ mod tests {
     }
 
     /// The composed builder with every cell spelling its own full spec.
-    #[allow(clippy::too_many_arguments)]
     fn build_rows(
         config: &SupportTableConfig,
         rows: &[serde_json::Map<String, Value>],
@@ -1094,7 +1088,6 @@ mod tests {
                     label: r.label,
                     cells: r.cells.into_iter().map(|c| (c.x, c.text, c.aria)).collect(),
                     label_color: r.label_color,
-                    series: r.series,
                 })
                 .collect()
         })
@@ -2161,26 +2154,6 @@ mod tests {
         assert!(out[0].cells[1].x > plot_w, "the last cell centers past the plot: {}", out[0].cells[1].x);
         let (holds, warnings) = diagnostic::collect(|| gutter_holds("c", &out, f64::INFINITY, plot_w));
         assert!(holds && warnings.is_empty(), "its bucket is on the plot: {warnings:?}");
-    }
-
-    /// Fourteen daily buckets at 14px, rows in `values` order; `None` is no row at all.
-    fn skipped_strip(config: &SupportTableConfig, series: &[(&str, Vec<Option<f64>>)]) -> Vec<ComposedRow> {
-        let domain: Vec<String> = (1..=14).map(|d| format!("2024-01-{d:02}")).collect();
-        let positions: Vec<f64> = (0..14).map(|i| 14.0 * i as f64).collect();
-        let rows: Vec<serde_json::Map<String, Value>> = series
-            .iter()
-            .flat_map(|(name, values)| {
-                domain.iter().zip(values).filter_map(move |(day, v)| {
-                    v.map(|v| serde_json::json!({"week": day, "category": name, "revenue": v}).as_object().unwrap().clone())
-                })
-            })
-            .collect();
-        let order: Vec<String> = series.iter().map(|(name, _)| name.to_string()).collect();
-        let ink = vec!["#111111".to_string(); order.len()];
-        let mut out = build_rows_composed( config, &rows, "week", &domain, &centered(&positions), &test_fonts(), &label_style(), Some("category"), &order, &ink, None, true)
-        .unwrap();
-        skip_strip("c", &mut out, None, 4.0);
-        out
     }
 
     fn house(name: &str) -> ResolvedFormat {

@@ -1,6 +1,6 @@
 """Tests for consolidated query execution into one pre-render stage.
 
-Pin: collect_all_query_names includes options.query, bool probe queries,
+Pin: the plan's reads include options.query, bool probe queries,
 and promoted column-option queries; option queries are cache-hits during
 the render walk after pre-execution.
 """
@@ -12,13 +12,9 @@ from unittest.mock import Mock
 
 from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.compile import compile
-from dbt_charts.core.execute.collect import (
-    collect_all_query_names,
-    collect_layout_chart_query_names,
-)
 from dbt_charts.core.execute.query_result import QueryResult
 
-from .._run import Run
+from .._run import Run, planned, read_names
 from .._scripted_env import ScriptedBackend, backend_of, scripted_env
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -116,41 +112,41 @@ def _compile(yaml_text: str):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# collect_all_query_names
+# the plan's reads
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestCollectAllQueryNames:
+class TestPlannedReads:
     def test_includes_chart_queries(self) -> None:
         result = _compile(FILTERED_DASHBOARD_YAML)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "sales" in names
 
     def test_includes_variable_options_query(self) -> None:
         result = _compile(FILTERED_DASHBOARD_YAML)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "city_opts" in names
         assert "country_opts" in names
 
     def test_includes_bool_probe_enabled_query(self) -> None:
         result = _compile(FILTERED_DASHBOARD_YAML)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "active_flag" in names
 
     def test_excludes_static_only_variables(self) -> None:
         result = _compile(FILTERED_DASHBOARD_YAML)
-        chart_names = collect_layout_chart_query_names(result.board)
-        all_names = collect_all_query_names(result.board)
-        # all_names must be a strict superset — it includes option/probe queries beyond chart queries
-        assert all_names > chart_names
+        found = planned(result.board).plan
+        chart_keys = {queries["query"] for queries in found["chart_queries"].values()}
+        # reads must be a strict superset — it includes option/probe queries beyond chart queries
+        assert set(found["reads"]) > chart_keys
 
     def test_includes_layout_item_visible_probe(self) -> None:
         result = _compile(BOOL_PROBE_VISIBLE_YAML)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "panel_flag" in names
 
     def test_simple_board_no_options_same_as_chart_names(self) -> None:
-        """Board with no variable options returns same set as chart-name collector."""
+        """A board with no variable options reads only its charts' queries."""
         yaml = """\
 title: Simple
 source: duckdb
@@ -167,14 +163,15 @@ rows:
   - c
 """
         result = _compile(yaml)
-        assert collect_all_query_names(
-            result.board
-        ) == collect_layout_chart_query_names(result.board)
+        found = planned(result.board).plan
+        assert set(found["reads"]) == {
+            queries["query"] for queries in found["chart_queries"].values()
+        }
 
     def test_includes_promoted_column_option_queries(self) -> None:
         """Column-bound options are promoted to named queries and included."""
         result = _compile(COLUMN_BOUND_YAML)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "_var_options_region" in names
         assert "_var_options_city" in names
 
@@ -197,7 +194,7 @@ class TestPreExecutionCacheHits:
         )
 
         # Pre-execution: run all queries including options queries
-        all_names = collect_all_query_names(result.board)
+        all_names = executor.ctx.plan["reads"]
         executor.run_misses(executor.lookup(all_names), 8)
 
         calls_after_pre_exec = backend_of(registry).execute.call_count
@@ -219,7 +216,7 @@ class TestPreExecutionCacheHits:
             data=[{"name": "East"}], schema=literal_schema([{"name": "East"}])
         )
 
-        all_names = collect_all_query_names(result.board)
+        all_names = executor.ctx.plan["reads"]
         executor.run_misses(executor.lookup(all_names), 8)
 
         calls_after_first = backend_of(registry).execute.call_count
@@ -268,7 +265,7 @@ rows:
   - c
 """
         result = _compile(yaml)
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "opts_q" in names
 
     def test_top_level_var_column_promoted_to_named_query(self) -> None:
@@ -295,5 +292,5 @@ rows:
         result = _compile(yaml)
         # Promoted to board.queries at compile time
         assert "_var_options_region" in result.board.queries
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "_var_options_region" in names

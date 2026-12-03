@@ -345,3 +345,25 @@ def test_a_bar_layer_gets_a_palette_ink_too() -> None:
     rows = [{"region": "East", "revenue": 1.0, "cost": 2.0}]
     resolved = resolve(bar, rows, CTX, rendered_at=NOW)
     assert resolved.layers[0].ink == PALETTE[1]
+
+
+def test_an_authored_bar_color_is_the_bar_layers_ink() -> None:
+    bar = BarChart.model_validate(
+        {
+            "id": "b",
+            "type": "bar",
+            "x": "region",
+            "y": "revenue",
+            "query_name": "q",
+            "layers": [
+                {
+                    "type": "bar",
+                    "y": "cost",
+                    "style": {"marks": {"bar": {"color": "#c0ffee"}}},
+                }
+            ],
+        }
+    )
+    rows = [{"region": "East", "revenue": 1.0, "cost": 2.0}]
+    resolved = resolve(bar, rows, CTX, rendered_at=NOW)
+    assert resolved.layers[0].ink == "#c0ffee"

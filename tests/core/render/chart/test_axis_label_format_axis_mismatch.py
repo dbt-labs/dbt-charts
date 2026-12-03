@@ -58,7 +58,7 @@ from dbt_charts.core.diagnostics.codes_render import (
     ERR_TIME_FORMAT_NOT_TEMPORAL,
 )
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -75,12 +75,15 @@ def _x_format(fmt: str) -> AxisXStylePatch:
     return AxisXStylePatch(labels=DimensionLabelStylePatch(format=fmt))
 
 
-def _render(chart: Chart, data: list[dict[str, Any]]) -> dict[str, Any]:
-    return render_resolved_chart(
+def _render(chart: Chart, data: list[str]) -> dict[str, Any]:
+    return render_native(
         resolve(chart, data, chart_style_context=_BOARD_CTX),
         rows_result(data),
-        _BOARD_STYLE,
-    ).payload
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
 
 
 class TestNumberFormatOnCategoryAxisRaises:
@@ -223,10 +226,13 @@ class TestNumberFormatOnCategoryAxisRaises:
             "revenue": ColumnType(kind="float"),
         }
         with pytest.raises(ChartDataError) as exc:
-            render_resolved_chart(
+            render_native(
                 resolve(chart, data, chart_style_context=_BOARD_CTX),
                 ResultRows(data, declared),
-                _BOARD_STYLE,
+                width=600.0,
+                height=300.0,
+                padding=None,
+                board_style=_BOARD_STYLE,
             )
         assert exc.value.code is ERR_CHART_CELL_TYPE_MISMATCH
 

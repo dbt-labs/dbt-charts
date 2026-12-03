@@ -4,11 +4,9 @@ Verifies that a KPI rendered with the editorial theme's font stack
 (''Source Serif 4', Georgia, ...) produces a PNG where the digit cluster
 width is proportional-serif narrow, NOT Noto Emoji emoji-grid wide.
 
-Root cause guard: normalize_svg_font_families_for_vl_convert must NOT
-rename 'Source Serif 4' to 'Source Serif 4 Variable'.  When the rename
-was active, vl-convert failed to bind the renamed family, fell through
-to Noto Emoji in the stack, and rendered digits with ~1.27em monospaced
-advances instead of ~0.5em proportional-serif advances.
+Root cause guard: when the first family in the stack fails to bind, text falls
+through to Noto Emoji and digits render with ~1.27em monospaced advances instead of
+~0.5em proportional-serif advances.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ def test_kpi_editorial_font_digits_are_proportional_width_not_emoji_grid() -> No
     digits at ~0.5em, so '40' occupies ~1em.  The threshold 1.5 * font_size
     admits proportional-serif while rejecting emoji-grid.
     """
-    pytest.importorskip("vl_convert")
     Image = pytest.importorskip("PIL.Image")
 
     from dbt_charts.core.render.converters.png import to_png
@@ -86,7 +83,6 @@ def test_kpi_editorial_font_digits_are_proportional_width_not_emoji_grid() -> No
     assert digit_span_svg_units < threshold, (
         f"Digit cluster width {digit_span_svg_units:.1f} svg-units "
         f"exceeds threshold {threshold:.1f} svg-units (font_size={font_size}). "
-        f"This indicates vl-convert fell through to Noto Emoji instead of "
-        f"Source Serif 4 — check that normalize_svg_font_families_for_vl_convert "
-        f"is NOT renaming 'Source Serif 4' to 'Source Serif 4 Variable'."
+        f"This indicates the export fell through to Noto Emoji instead of "
+        f"Source Serif 4."
     )

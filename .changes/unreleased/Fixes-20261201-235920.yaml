@@ -1,0 +1,5 @@
+kind: Fixes
+body: A bar layer now draws in the `style.marks.bar.color` set on its own style or on its chart, instead of the next palette color.
+time: 2026-12-01T23:59:20.979660022Z
+custom:
+    DbtChartsIssue: "173"

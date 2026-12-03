@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
-
 from ._svg_render import legend_label_order, render_board_to_svg
 
 _BASES = {
@@ -48,15 +46,6 @@ rows:
 """
 
 
-@pytest.fixture(params=[EngineMode.AUTO, EngineMode.LEGACY])
-def engine_mode(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
-    """The bind/layout engine, then the chart-renderer path a refused board falls back to."""
-    set_engine_mode(request.param)
-    yield request.param
-    set_engine_mode(EngineMode.AUTO)
-
-
-@pytest.mark.usefixtures("engine_mode")
 @pytest.mark.parametrize("family", _BASES)
 def test_y_label_leaves_the_base_legend_entry_on_its_column_name(family: str) -> None:
     plain = render_board_to_svg(_board(family, None))

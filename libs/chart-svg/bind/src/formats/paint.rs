@@ -15,17 +15,6 @@ impl ResolvedFormat {
         !self.prefix.is_empty() || !self.suffix.is_empty() || self.notation.is_some()
     }
 
-    /// Whether production's axis carries a `labelExpr` that reads `datum.value` for this format (`compose_axis_format`):
-    /// an affix, a currency symbol, an SI notation, or one of the two natives with a Vega arm. Such an axis paints every
-    /// tick itself, so a log axis keeps the labels d3's `tickFormat` would have blanked.
-    pub fn composes_numeral_expr(&self) -> bool {
-        let parts = d3rs::format::parse_parts(&self.spec).ok();
-        self.has_affix_text()
-            || matches!(self.spec.as_str(), "bytes" | "duration")
-            || parts.as_ref().is_some_and(|p| p.symbol)
-            || (self.notation.is_some() && parts.is_some_and(|p| p.type_ == 's'))
-    }
-
     /// Whether the format authors a prefix or suffix text (no notation).
     pub fn has_affix_text(&self) -> bool {
         !self.prefix.is_empty() || !self.suffix.is_empty()
@@ -140,6 +129,13 @@ impl ResolvedFormat {
         self.paint_as(locale, &self.spec, self.notation, value)
     }
 
+    /// A hover's number: one digit past the spec's precision, its trailing zeros trimmed, so a hover tells more than the
+    /// axis or a value label and never pads a value past the digits it carries (`80`, not `80.0`). A spec with no
+    /// precision, a currency spec (money reads to its cents) or a native one paints as [`Self::paint`].
+    pub fn paint_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        self.paint_as(locale, &hover_spec(&self.spec), self.notation, value)
+    }
+
     /// `format_mark_label` with production's house register (`_house_register_expr`,
     /// `value_labels.py`): a predefined SI format paints a sub-1 value through its plain
     /// significant-digit sibling, or its exponential one below `SUB_UNIT_SCIENTIFIC_FLOOR`, and
@@ -182,21 +178,16 @@ impl ResolvedFormat {
         Ok(self.wear(self.placement(), sign, body))
     }
 
-    /// `sign_affixed_expr` (`vl_field_maps.py:208`): a magnitude with `sign` placed
-    /// against the prefix (a ranged bar's signed difference).
-    pub fn paint_signed(&self, locale: &NumberLocale, sign: char, magnitude: f64) -> Result<String, Diagnostic> {
-        let digits = self.digits(locale, &self.spec, self.notation, magnitude)?;
-        Ok(self.wear(self.placement(), &sign.to_string(), &digits))
-    }
-
     /// A numeric span's `Δ` row (`_tooltip.py::span_tooltip_rows`): the unsigned extent when no bar runs backwards
-    /// (`rises_only`), else the signed move.
+    /// (`rises_only`), else the signed move with its sign against the prefix (`sign_affixed_expr`, `vl_field_maps.py:208`), at a
+    /// hover's digits ([`Self::paint_hover`]).
     pub fn span_difference(&self, locale: &NumberLocale, rises_only: bool, start: f64, end: f64) -> Result<String, Diagnostic> {
         let magnitude = (end - start).abs();
         if rises_only {
-            return self.paint(locale, magnitude);
+            return self.paint_hover(locale, magnitude);
         }
-        self.paint_signed(locale, if end >= start { '+' } else { '\u{2212}' }, magnitude)
+        let digits = self.digits(locale, &hover_spec(&self.spec), self.notation, magnitude)?;
+        Ok(self.wear(self.placement(), if end >= start { "+" } else { "\u{2212}" }, &digits))
     }
 
     /// A plain value-axis tick (`compose_axis_format`, `vl_field_maps.py:217`): the zero
@@ -409,4 +400,23 @@ pub fn split_si_suffix(s: &str) -> (&str, &str) {
         Some((i, _)) => s.split_at(i + 1),
         None => (s, ""),
     }
+}
+
+/// A hover's share of its whole (`%: 49.5%`): the `.0%` a share's axis reads, at a hover's digits ([`ResolvedFormat::paint_hover`]).
+pub fn hover_share(share: f64) -> Result<String, Diagnostic> {
+    ResolvedFormat { spec: ".0%".into(), ..ResolvedFormat::default() }.paint_hover(&super::locale::active_number_locale(), share)
+}
+
+/// `spec` at one more digit of precision, trimmed (`,.1f` -> `,.2~f`): [`ResolvedFormat::paint_hover`]'s spec. A spec with no
+/// precision, a currency spec or a native one is its own; one d3 cannot read fails where it paints.
+fn hover_spec(spec: &str) -> String {
+    if matches!(spec, "bytes" | "duration") || spec.contains('$') {
+        return spec.to_string();
+    }
+    // The precision is the spec's last `.` with digits after it: a `.` fill sits ahead of the precision and has none.
+    let Some(dot) = spec.rfind('.') else { return spec.to_string() };
+    let digits = spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+    let Ok(precision) = spec[dot + 1..dot + 1 + digits].parse::<usize>() else { return spec.to_string() };
+    let tail = spec[dot + 1 + digits..].trim_start_matches('~');
+    format!("{}.{}~{tail}", &spec[..dot], precision + 1)
 }

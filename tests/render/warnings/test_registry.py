@@ -13,12 +13,9 @@ from dbt_charts.core.render.warnings import (
     run_all,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _make_ctx() -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(),
         chart_results={"c1": [{"x": 1}]},
         geometry_warnings={},
         bound_diagnostics=[],

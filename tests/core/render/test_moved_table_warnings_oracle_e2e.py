@@ -1,6 +1,6 @@
 """End-to-end: the table warnings this branch moved from Python policy into the engine
 (WARN-TABLE-COLUMNS-OVERFLOW, -PAGE-SQUEEZED, -TEXT-TRUNCATED, -NUMERIC-ALIGN-LEFT, -ALIGN-NO-VISIBLE-EFFECT
-and WARN-SUPPORT-TABLE-CELL-OVERFLOW) surface from render() on both routes exactly as main's Python detectors
+and WARN-SUPPORT-TABLE-CELL-OVERFLOW) surface from render() exactly as main's Python detectors
 gave them, with `fields`."""
 
 from __future__ import annotations
@@ -9,9 +9,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _CODES = {
     "table_columns_overflow": "WARN-TABLE-COLUMNS-OVERFLOW",
@@ -186,9 +184,6 @@ _TABLES = {
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(("stem", "case"), _CASES)
-def test_the_warning_is_what_the_python_detector_gave(
-    stem: str, case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_TABLES[stem][case], _CODES[stem], mode) == recorded(stem)[case]
+def test_the_warning_is_what_the_python_detector_gave(stem: str, case: str) -> None:
+    assert found(_TABLES[stem][case], _CODES[stem]) == recorded(stem)[case]

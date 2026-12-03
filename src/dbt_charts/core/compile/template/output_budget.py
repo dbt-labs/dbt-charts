@@ -148,6 +148,21 @@ def template_output_budget(ceiling: int) -> Generator[None]:
         _budget.reset(token)
 
 
+@contextmanager
+def unmetered() -> Generator[None]:
+    """Draw nothing from the open budget inside the block.
+
+    For a host's own bookkeeping that evaluates board text the render pass
+    draws down itself: counting it too would charge the render for text it
+    resolved once.
+    """
+    token = _budget.set(None)
+    try:
+        yield
+    finally:
+        _budget.reset(token)
+
+
 def render_with_budget(
     jinja_template: jinja2.Template,
     context: dict[str, Any],  # type-state: explicit_any — runtime value
@@ -192,6 +207,23 @@ def remaining_template_output_bytes() -> int:
         return resolve_max_template_output_bytes()
     with budget._lock:
         return max(budget.ceiling - budget.consumed, 0)
+
+
+def template_output_state() -> tuple[int, int]:
+    """The open render's ceiling and what it has already drawn from it; the
+    whole ceiling and nothing drawn with no scope open.
+
+    The engine continues this render's accounting from here, so its
+    `ERR-TEMPLATE-OUTPUT-TOO-LARGE` names the same ceiling and running total
+    this module's own raise would.
+    """
+    from dbt_charts.core.compile.config import resolve_max_template_output_bytes
+
+    budget = _budget.get()
+    if budget is None:
+        return resolve_max_template_output_bytes(), 0
+    with budget._lock:
+        return budget.ceiling, budget.consumed
 
 
 def draw_down_template_output(nbytes: int) -> None:

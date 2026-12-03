@@ -797,26 +797,6 @@ def ordinal_scaffold_within_budget(
     return total_bands - occupied <= max(occupied, MAX_ORDINAL_BUCKETS)
 
 
-def range_extension_keeps_band_axis(
-    panels: list[list[Any]],  # type-state: explicit_any — raw x cells
-    time_unit: str,
-    date_range: tuple[dt.date, dt.date],
-) -> bool:
-    """Whether scaffolding *panels* out to *date_range* leaves the band axis a band axis.
-
-    The extended axis must pass the scaffold budget, and a coarse grain, which
-    bar also flips to continuous time past ``MAX_ORDINAL_BUCKETS`` bands, must
-    stay under that count in total.
-    """
-    extended = [[*values, *date_range] for values in panels]
-    if not ordinal_scaffold_within_budget(extended, time_unit):
-        return False
-    if time_unit in FINE_BUCKET_UNITS:
-        return True
-    total_bands, _ = _band_counts(extended, time_unit)
-    return total_bands <= MAX_ORDINAL_BUCKETS
-
-
 def _band_counts(
     panels: list[list[Any]],  # type-state: explicit_any — raw x cells
     time_unit: str,
@@ -1170,20 +1150,6 @@ def canonicalize_ordinal_x(data: ChartRenderData, x_field: str) -> ChartRenderDa
         else {**row, x_field: _ordinal_bucket_key(row[x_field])}
         for row in data
     ]
-
-
-def canonicalize_and_sort_ordinal_x(
-    data: ChartRenderData, x_field: str
-) -> ChartRenderData:
-    """``canonicalize_ordinal_x``, then sort chronologically.
-
-    Used when a bucketed calendar grain resolves to a continuous temporal
-    scale and no missing-bucket synthesis is needed, but the other two
-    ``complete_ordinal_time_series`` side effects still must apply.
-    """
-    return sorted(
-        canonicalize_ordinal_x(data, x_field), key=lambda row: str(row.get(x_field))
-    )
 
 
 def complete_ordinal_time_series(

@@ -1,11 +1,10 @@
-"""End-to-end: WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH on both routes. Each case's warning, or silence, is the Python
+"""End-to-end: WARN-LAYERED-CHART-SHARED-Y-AXIS-SCALE-MISMATCH Each case's warning, or silence, is the Python
 detector's recorded output (layered_chart_shared_y_axis_scale_mismatch_main.json): its path, field, message, fix and related
 location. The cases carry every behavior the deleted unit tests asserted, plus the boards the engine refuses."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -15,7 +14,7 @@ import yaml
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -374,12 +373,6 @@ _ORACLE = json.loads(
     ).read_text()
 )
 
-# Boards the engine refuses: AUTO sends them to chart-renderer, so they pin the refused path.
-_REFUSED: set[str] = {
-    "an all-null layer column",
-}
-
-
 _FAILING = {"silent: a layer query that fails"}
 
 
@@ -389,9 +382,7 @@ def _answer(_source: Any, query: Any) -> list[dict[str, Any]]:
     return _CASES["silent: a layer query that fails"][1]
 
 
-def _warnings(
-    case: str, mode: engine_router.EngineMode
-) -> tuple[list[Diagnostic], bool]:
+def _warnings(case: str) -> list[Diagnostic]:
     fields, rows = _CASES[case]
     own: dict[str, Any] = {}
     if case in _LAYER_QUERIES:
@@ -403,7 +394,6 @@ def _warnings(
         "charts": {"c": {"query": "q", **fields}},
         "rows": ["c"],
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     backend = (
@@ -412,11 +402,9 @@ def _warnings(
         else ScriptedBackend(rows)
     )
     run = Run(result.board, env=scripted_env(backend))
-    before = engine_router.routing_counts()["fallback"]
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    refused = engine_router.routing_counts()["fallback"] > before
     assert rendered.board_error is None and rendered.output
-    return [w for w in rendered.warnings if w.code == _CODE], refused
+    return [w for w in rendered.warnings if w.code == _CODE]
 
 
 def _wire(warning: Diagnostic) -> dict[str, Any]:
@@ -430,18 +418,7 @@ def _wire(warning: Diagnostic) -> dict[str, Any]:
     }
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
-        warnings, refused = _warnings(case, mode)
-        assert [_wire(w) for w in warnings] == (
-            [_ORACLE[case]] if _ORACLE[case] else []
-        ), mode
-        if mode is engine_router.EngineMode.AUTO:
-            assert refused == (case in _REFUSED)
+    warnings = _warnings(case)
+    assert [_wire(w) for w in warnings] == ([_ORACLE[case]] if _ORACLE[case] else [])

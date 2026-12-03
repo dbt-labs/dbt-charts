@@ -30,7 +30,6 @@ from dbt_charts.core.compile.resolve.style.board import resolve_style_and_contex
 from dbt_charts.core.compile.resolve.style.palette import UnknownColorError
 from dbt_charts.core.diagnostics import WARN_LOW_TEXT_CONTRAST
 from dbt_charts.core.execute.env import ExecEnv
-from dbt_charts.core.render import engine_router
 
 from .._scripted_env import ScriptedBackend, scripted_env
 from ._svg_render import render_board_svg_result
@@ -208,10 +207,34 @@ def test_the_fill_category_palette_draws_the_series_patterns() -> None:
     assert pattern.ladder == "one-ink" and pattern.motifs is None
 
 
+_MIXED_BOARD = """title: T
+style:
+  palettes:
+    fill_category: {bound}
+queries:
+  q:
+    type: values
+    rows:
+      - {{x: a, g: u, v: 1}}
+      - {{x: b, g: v, v: 2}}
+charts:
+  bars: {{query: q, type: bar, x: x, y: v, color: g}}
+  pie: {{query: q, type: pie, theta: v, color: g}}
+  trend: {{query: q, type: line, x: x, y: v}}
+rows:
+  - bars
+  - pie
+  - trend
+"""
+
+
 @pytest.mark.parametrize("bound", ["vivid-10", "line-one-ink"])
-def test_a_fill_category_that_is_not_a_pattern_palette_is_refused(bound: str) -> None:
-    with pytest.raises(ValueError, match=r"palettes\.fill_category"):
-        _resolve(_bar(y="value", color="series"), _ctx(bound))
+def test_a_fill_category_that_is_not_a_pattern_palette_is_refused_once_per_board(
+    bound: str,
+) -> None:
+    result = compile(_MIXED_BOARD.format(bound=bound))
+    assert [e.code for e in result.errors] == ["ERR-PALETTE-REBIND-UNSATISFIED"]
+    assert "style.palettes.fill_category" in result.errors[0].message
 
 
 def test_an_authored_pattern_defaults_to_the_pattern_category_role() -> None:
@@ -349,7 +372,6 @@ def test_a_layer_axis_text_in_the_ink_is_the_ink_byte_for_byte() -> None:
 
 @pytest.mark.parametrize("base", ["bar", "line"])
 def test_series_header_inks_in_the_ink_are_the_ink_byte_for_byte(base: str) -> None:
-    before = engine_router.routing_counts()
     svg = _weak_ink_svg(
         {
             "charts": {
@@ -365,7 +387,6 @@ def test_series_header_inks_in_the_ink_are_the_ink_byte_for_byte(base: str) -> N
         r'<text [^>]*fill="(#[0-9a-fA-F]{6})"[^>]*>(?:Plan|Actual)<', svg
     )
     assert headers == [NAVY, NAVY]
-    assert engine_router.routing_counts()["engine"] == before["engine"] + 1
 
 
 def test_a_pattern_motif_in_the_ink_is_the_ink_below_the_motif_floor() -> None:

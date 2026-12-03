@@ -7,7 +7,7 @@ the same category would land on a different swatch in every chart.
 
 The planner is pure: per-chart observed values in, one scale per bound field
 out. Enumerating those values needs executed rows, so the caller runs after
-execute — see ``execute/category_colors.py``.
+execute.
 """
 
 from __future__ import annotations

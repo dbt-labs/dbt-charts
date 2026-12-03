@@ -6,7 +6,11 @@ import re
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style, reset_config
+from dbt_charts.core.compile.config import (
+    get_theme_style,
+    list_built_in_themes,
+    reset_config,
+)
 from dbt_charts.core.compile.resolve.style.board import resolve_style
 from dbt_charts.core.render.chart_interactivity import (
     _build_hover_emphasis_dict,
@@ -14,7 +18,9 @@ from dbt_charts.core.render.chart_interactivity import (
     hover_runtime_source,
 )
 
-from .render.test_theme_weight_face_coverage import _PRODUCTION_THEMES
+_PRODUCTION_THEMES = [
+    name for name in list_built_in_themes() if not name.startswith("diagnostics-")
+]
 
 
 @pytest.fixture(autouse=True)

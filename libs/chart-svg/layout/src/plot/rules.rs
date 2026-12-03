@@ -19,7 +19,7 @@ use crate::plot::cartesian::NestedRule;
 use crate::scene_path::scene_path;
 use crate::plot::points::linear;
 use crate::plot::tear::{self, snap};
-use crate::plot::value_axis::fraction;
+use crate::plot::value_axis::pixel;
 
 /// A rule's position along the axis it crosses and its stroke.
 struct Rule {
@@ -95,7 +95,8 @@ pub(crate) fn layer_rule(plot: &Plane, index: usize, size: Size, at: usize, past
     let values = datums.iter().filter(|datum| datum.defined).map(|datum| datum.y1);
     let reaches = values.clone().fold(f64::INFINITY, f64::min) <= 0.0 && 0.0 <= values.fold(f64::NEG_INFINITY, f64::max);
     let fires = matches!(layer.mark, Mark::Areas(_) | Mark::BarLayer(_)) || reaches;
-    if !fires || datums.is_empty() || style.grid.is_none() || style.threshold.is_none() || style.side == plot.axis_styles().y[0].side {
+    // A bar layer's rows that read as no number (dates) draw no mark and still rule zero: production's `rows` are the layer's whole query.
+    if !fires || (datums.is_empty() && !matches!(layer.mark, Mark::BarLayer(_))) || style.grid.is_none() || style.threshold.is_none() || style.side == plot.axis_styles().y[0].side {
         return Ok(None);
     }
     let domain = &linear(&plot.y()[layer.y_scale], "y")?.domain;
@@ -137,7 +138,7 @@ impl Rules {
                 .map(|(_, datum)| {
                     let (color, width) = stroke(&styles.y[0].threshold)?;
                     let domain = &linear(&plot.y()[0], "y")?.domain;
-                    Ok(Rule { at: fraction(domain, datum) * size.width, color, width, zero: datum == 0.0 })
+                    Ok(Rule { at: pixel(domain, datum, 0.0, size.width), color, width, zero: datum == 0.0 })
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
             return Ok(Self { horizontal: Vec::new(), vertical, under: false, first_layer: plot.layers().iter().filter(|layer| layer.mark == Mark::Bars).count() + usize::from(plot.mark_style().bars.as_ref().is_some_and(|bars| bars.sign_layers)), numbered: true, nested: Vec::new(), points: Vec::new() });
@@ -161,7 +162,7 @@ impl Rules {
                     ScaleKind::Padded(padded) => padded.domain_at(size.width)?,
                     _ => linear(plot.x(), "x")?.domain.clone(),
                 };
-                Ok(Rule { at: fraction(&domain, datum) * size.width, color, width, zero: datum == 0.0 })
+                Ok(Rule { at: pixel(&domain, datum, 0.0, size.width), color, width, zero: datum == 0.0 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         let under = plot.layers().iter().all(|layer| layer.mark != Mark::Bars);

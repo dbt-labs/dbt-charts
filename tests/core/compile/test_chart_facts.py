@@ -307,3 +307,71 @@ def test_a_bar_orientation_is_exported_where_the_style_decides_it(
     assert facts["tall"]["orientation"] == "horizontal"
     assert facts["plain"]["orientation"] is None
     assert "orientation" not in facts["plain"]["unavailable"]
+
+
+AUTHORED_SHAPE_BOARD = """\
+queries:
+  q:
+    source: wh
+    sql: select a, b, c from t
+charts:
+  overlaid:
+    type: bar
+    query: q
+    x: a
+    y: b
+    layers:
+      - type: line
+        y: c
+        axis_y:
+          position: right
+      - type: line
+        y: b
+  split:
+    type: line
+    query: q
+    x: a
+    y: b
+    multiples:
+      columns: c
+  floating:
+    type: bar
+    query: q
+    x: a
+    y: b
+    y_start: c
+  ring:
+    type: donut
+    query: q
+    theta: b
+    color: a
+  disk:
+    type: pie
+    query: q
+    theta: b
+    color: a
+rows:
+  - overlaid
+  - split
+  - floating
+  - ring
+  - disk
+"""
+
+
+def test_the_authored_shape_of_a_chart_is_exported(tmp_path: Path) -> None:
+    got = chart_facts(
+        engine_compile(
+            FilesystemProject(_write(tmp_path, AUTHORED_SHAPE_BOARD)).path("a.yml")
+        )
+    )
+    assert got["overlaid"]["layer_axis_positions"] == ["right", None]
+    assert got["split"]["multiples"] is True
+    assert got["overlaid"]["multiples"] is False
+    assert got["floating"]["y_start"] is True
+    assert got["overlaid"]["y_start"] is False
+    assert got["ring"]["chart_type"] == "pie"
+    assert got["overlaid"]["chart_type"] == "bar"
+    assert got["ring"]["inner_radius"] > 0
+    assert got["disk"]["inner_radius"] == 0
+    assert got["overlaid"]["inner_radius"] is None

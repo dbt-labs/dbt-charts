@@ -26,7 +26,7 @@ impl Kind {
         match self {
             Kind::Linear => "linear",
             Kind::Log => "log",
-            Kind::Pow(e) if e == 0.5 => "sqrt",
+            Kind::Pow(0.5) => "sqrt",
             Kind::Pow(_) => "pow",
             Kind::Symlog(_) => "symlog",
             Kind::Time => "time",

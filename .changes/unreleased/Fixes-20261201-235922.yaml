@@ -1,0 +1,5 @@
+kind: Fixes
+body: A bar chart with `y_start:` on a numeric x now draws each bar from its start to its end instead of from the bottom of the plot.
+time: 2026-12-01T23:59:22.208454573Z
+custom:
+    DbtChartsIssue: "174"

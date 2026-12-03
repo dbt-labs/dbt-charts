@@ -49,12 +49,13 @@ use crate::texts::ReadsData;
 use layout::board::{bands, chrome};
 use layout::board::band::TitleShift;
 use layout::families::failed::ChartTitle;
-use layout::geom::Insets;
+use layout::geom::{Insets, Rect, Size};
 use layout::title::TitleMetrics;
 use measure::shaped::FontBook;
 use bind::run::RunResult;
 use bind::variables::Controls;
-use layout::board::assemble::{board_geometry, leaf, Facts, NestedBand, Own, StylePatch};
+use layout::board::align::Reading as PlotReading;
+use layout::board::assemble::{board_geometry, leaf, Facts, NestedBand, Own, Placed, StylePatch};
 use layout::board::height::NaturalPlan;
 use layout::board::prose::{self, Reading, Source};
 use layout::board::prose_plan::ProsePlans;
@@ -897,7 +898,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
             let Some(text) = prose::board_text(&pane.tab.body) else { return Ok(NestedBand::NONE) };
             let geometry = board_geometry(self.facts.pane_style(&pane.id)?)?;
             let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), self.slots.title_kind(at, false)?, TitleShift::default(), HeaderPath::Root);
-            let none = Controls { list: Vec::new(), reset_enabled: false, language: None };
+            let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None };
             let header = Header::of(&Words { title: None, text: Some(text), total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, &none, content_width, prose.get(at), self.pictures, &mut mdsvg::StyleScope::default())?;
             return Ok(NestedBand { band: header.band(), title: Title::None });
         }
@@ -915,7 +916,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         let kind = self.slots.title_kind(at, false)?;
         let total = total_style(body)?;
         let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), kind, TitleShift::default(), HeaderPath::Root);
-        let none = Controls { list: Vec::new(), reset_enabled: false, language: None };
+        let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None };
         let header = Header::of(&Words { title: title_text(body), text: prose::board_text(body), total, trusted_raw: prose::trusts_raw_html(body) }, &frame, self.book, controls.unwrap_or(&none), content_width, prose.get(at), self.pictures, &mut mdsvg::StyleScope::default())?;
         let title = match title_text(body) {
             // A title that shares a band with its controls sizes itself and is not aligned.
@@ -998,6 +999,15 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
 
     fn summary_height(&mut self, container: &ItemId) -> Result<f64, Diagnostic> {
         Ok(chrome::summary_height(self.slots.style_of(container)?))
+    }
+
+    /// A chart that fails to measure keeps its own edges; its draw raises what failed. The placement only names the plot's
+    /// clip scope, never its geometry.
+    fn alignable_plot(&mut self, placed: &Placed) -> Result<Option<(Rect, PlotReading)>, Diagnostic> {
+        let slot = self.slots.get(&placed.item)?;
+        let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
+        let cell = Size { width: placed.width, height: placed.height };
+        Ok(crate::plot::alignable_plot(slot.bound, (placed.chart.as_str(), 0), cell, placed.shift, self.book, &self.slots.draws, slot.placed, card_padding, placed.in_cols, slot.tier()?).ok().flatten())
     }
 
     fn natural(&mut self, chart: &Chart, width: f64) -> Result<NaturalPlan, Diagnostic> {
@@ -1107,7 +1117,7 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
             // failure) leaves the configured width. A check only the draw raises keeps the table it bound, which the hug measures.
             Err(failure) if slot.resolve_failed || bind::checks::raised_at_table_measure(&failure.diagnostic) || bind::checks::raised_at_table_resolve(&failure.diagnostic) => return Ok(None),
             Err(Failure { table: Some(table), .. }) => table,
-            Err(_) => return Err(Diagnostic::refused(diagnostic::refuse!("a table that failed, on a board with no `width:`, is not supported"))),
+            Err(failure) => return Err(diag::err_internal(format!("a table failed with {} before its bind, which no measure raises", failure.diagnostic.code))),
             Ok(_) => return Err(diag::err_internal("a table chart draws a table")),
         };
         let chart_style = &slot.placed.charts.table;

@@ -1119,10 +1119,9 @@ pub(super) fn render_vertical_continuous_x_panel(
             axis.tooltip_format_or(tooltip_fmt), val, None, None, &[], native.as_ref(),
         )
     };
-    let layer_caption = |x_field: &str, name: &str, row: &serde_json::Map<String, Value>, val: f64| {
-        tooltip_labels.then(|| {
-            crate::contract::native_label(&[(x_field, row_str(row, x_field)), (name, val.to_string())])
-        })
+    let layer_caption = |axis: &OverlayAxisY, (x_title, x_field): (&str, &str), name: &str, row: &serde_json::Map<String, Value>, val: f64| {
+        let x = (x_title, row_str(row, x_field));
+        tooltip_labels.then(|| crate::families::layers::layer_hover_label(x, name, axis.tooltip_format_or(tooltip_fmt), val)).transpose()
     };
     let layer_undercoat = std::cell::RefCell::new(Vec::new());
     let paint_layer = |out: &mut Vec<Node>, i: usize, scale: &Continuous| -> Result<(), Diagnostic> {
@@ -1169,7 +1168,7 @@ pub(super) fn render_vertical_continuous_x_panel(
                     &marks.iter().map(|mark| x_pos(row_num(mark.row, x_field).expect("marks keep rows with an x"))).collect::<Vec<_>>(),
                     &|v| scale.scale(v),
                     plot_h,
-                    |mark| layer_caption(x_title, &name, mark.row, mark.value),
+                    |mark| layer_caption(&bl.axis_y, (x_title, x_field), &name, mark.row, mark.value),
                     crate::families::layers::layer_link(link.as_ref(), (bl.query_name.as_deref(), r.query_name.as_deref())),
                     (board_style, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(out, r.canvas.as_str())?),
                     (crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts }, &vec![bw; marks.len()]),
@@ -1195,7 +1194,7 @@ pub(super) fn render_vertical_continuous_x_panel(
                             describe_layer(&l.axis_y, x_field, &name, color_value.as_deref(), row, val)
                         },
                         board_style,
-                        |row, val| Ok(layer_caption(x_title, &name, row, val)),
+                        |row, val| layer_caption(&l.axis_y, (x_title, x_field), &name, row, val),
                         None,
 crate::families::layers::layer_link(link.as_ref(), (l.query_name.as_deref(), r.query_name.as_deref())),
 crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
@@ -1244,7 +1243,7 @@ crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
                     },
                     r.canvas.as_str(),
                     board_style,
-                    |row, val| Ok(layer_caption(x_title, &name, row, val)),
+                    |row, val| layer_caption(&sl.axis_y, (x_title, x_field), &name, row, val),
 crate::families::layers::layer_link(link.as_ref(), (sl.query_name.as_deref(), r.query_name.as_deref())), layer_clipped.then_some(((plot_w, plot_h), &clips)),
 crate::families::layers::LabelCrowd { chart_id: &r.id, layer: i, fonts },
 &under,

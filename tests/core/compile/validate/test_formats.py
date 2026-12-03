@@ -97,17 +97,16 @@ def test_valid_raw_d3_spec_compiles_clean() -> None:
     assert result.success, f"Compile failed: {result.errors}"
 
 
-def test_native_formatter_rejected_on_vega_axis_y_format() -> None:
-    """percent_number on axis_y.labels.format (Vega-painted) must fail at compile.
+def test_native_formatter_rejected_on_chart_axis_y_format() -> None:
+    """percent_number on axis_y.labels.format (chart-painted) must fail at compile.
 
-    The axis is rendered by Vega, which has no equivalent for the
-    Python-only native formatter. Compile must reject it before Vega crashes.
+    The axis paints through d3, which cannot paint a native formatter.
     """
     result = compile_board(_board_with_format("percent_number"))
     assert not result.success, (
         "percent_number on axis_y.labels.format must fail compile"
     )
-    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-VEGA-SLOT"
+    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-CHART-SLOT"
 
 
 def test_native_formatter_remedy_never_names_a_percent_spec_without_the_division() -> (
@@ -127,13 +126,13 @@ def test_year_alias_compiles_clean() -> None:
     assert result.success, f"Compile failed: {result.errors}"
 
 
-def test_percentage_points_delta_rejected_on_vega_axis_y_format() -> None:
-    """percentage_points_delta on axis_y.labels.format (Vega-painted) must fail at compile."""
+def test_percentage_points_delta_rejected_on_chart_axis_y_format() -> None:
+    """percentage_points_delta on axis_y.labels.format (chart-painted) must fail at compile."""
     result = compile_board(_board_with_format("percentage_points_delta"))
     assert not result.success, (
         "percentage_points_delta on axis_y.labels.format must fail compile"
     )
-    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-VEGA-SLOT"
+    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-CHART-SLOT"
 
 
 def test_percent_number_valid_on_kpi_format() -> None:
@@ -513,11 +512,11 @@ def _assert_format_invalid(yaml: str, needle: str) -> None:
     assert needle in result.errors[0].message
 
 
-def test_affix_with_accounting_sign_flag_compiles_clean_on_every_vega_painted_slot() -> (
+def test_affix_with_accounting_sign_flag_compiles_clean_on_every_chart_painted_slot() -> (
     None
 ):
     """A FormatConfig prefix/suffix combined with a "(" d3 sign flag used to fail
-    compile on every Vega-painted slot.
+    compile on every chart-painted slot.
     """
     board = """
 title: T
@@ -560,8 +559,8 @@ rows:
     assert svg.count("(100) EUR") >= 3, svg
 
 
-def test_affix_with_plus_sign_flag_compiles_clean_on_a_vega_painted_slot() -> None:
-    """A "+" sign flag composes correctly on a Vega-painted slot too, for the same
+def test_affix_with_plus_sign_flag_compiles_clean_on_a_chart_painted_slot() -> None:
+    """A "+" sign flag composes correctly on a chart-painted slot too, for the same
     reason as the accounting "(" flag above.
     """
     board = """
@@ -774,7 +773,7 @@ def test_affix_with_native_dollar_suffix_compiles_clean() -> None:
 
 
 def test_affix_with_native_dollar_prefix_compiles_clean_on_a_kpi() -> None:
-    """The symbol conflict is scoped to Vega-painted slots, like the sign check above
+    """The symbol conflict is scoped to chart-painted slots, like the sign check above
     it.
     """
     result = compile_board(
@@ -801,11 +800,11 @@ rows:
     assert result.success, result.errors
 
 
-def test_affix_with_native_dollar_prefix_paints_consistently_on_every_vega_slot() -> (
+def test_affix_with_native_dollar_prefix_paints_consistently_on_every_chart_slot() -> (
     None
 ):
     """ "$,.0f" + prefix: "US " must compile and paint prefix-then-sign-then-native-
-    symbol-body identically on every Vega-painted slot.
+    symbol-body identically on every chart-painted slot.
     """
     board = """
 title: T
@@ -889,7 +888,9 @@ rows:
     assert "US $196,000" in svg
 
 
-def test_affix_with_spec_less_format_config_falls_back_on_a_vega_painted_slot() -> None:
+def test_affix_with_spec_less_format_config_falls_back_on_a_chart_painted_slot() -> (
+    None
+):
     """A spec-less FormatConfig ({prefix: "EUR "} alone) has no digit format for a Vega
     painter to compose the affix around.
     """
@@ -1940,17 +1941,17 @@ def test_style_formats_alias_may_target_a_preset(alias_target: str) -> None:
     assert result.success, [e.message for e in result.errors]
 
 
-def test_alias_to_a_native_preset_is_rejected_in_a_vega_slot() -> None:
+def test_alias_to_a_native_preset_is_rejected_in_a_chart_slot() -> None:
     """The alias is judged as if its preset were written in the slot."""
     result = compile_board(_board_with_alias("percent_number"))
-    assert [e.code for e in result.errors] == ["ERR-FORMAT-NATIVE-IN-VEGA-SLOT"]
+    assert [e.code for e in result.errors] == ["ERR-FORMAT-NATIVE-IN-CHART-SLOT"]
 
 
-# Boards used to pin native-in-Vega rejection for every _VEGA_PAINTED_PARENTS entry.
-# Each board puts "percent_number" in a different Vega-painted slot.  The test
-# parametrizes over (description, yaml_str) so that a future _VEGA_PAINTED_PARENTS
+# Boards used to pin native-in-chart rejection for every _CHART_PAINTED_PARENTS entry.
+# Each board puts "percent_number" in a different chart-painted slot.  The test
+# parametrizes over (description, yaml_str) so that a future _CHART_PAINTED_PARENTS
 # gap produces an explicit failure naming the missed slot.
-_NATIVE_IN_VEGA_CASES: list[tuple[str, str]] = [
+_NATIVE_IN_CHART_CASES: list[tuple[str, str]] = [
     (
         "axis.labels.format",
         """
@@ -2062,7 +2063,7 @@ rows:
 """,
     ),
     (
-        "marks.bar.labels.format (via _VEGA_PAINTED_PARENTS[labels])",
+        "marks.bar.labels.format (via _CHART_PAINTED_PARENTS[labels])",
         """
 title: T
 queries:
@@ -2085,7 +2086,7 @@ rows:
 """,
     ),
     (
-        "marks.bar.total_label.format (via _VEGA_PAINTED_PARENTS[total_label])",
+        "marks.bar.total_label.format (via _CHART_PAINTED_PARENTS[total_label])",
         """
 title: T
 queries:
@@ -2108,7 +2109,7 @@ rows:
 """,
     ),
     (
-        "donut total.format (via _VEGA_PAINTED_PARENTS[total])",
+        "donut total.format (via _CHART_PAINTED_PARENTS[total])",
         """
 title: T
 queries:
@@ -2128,7 +2129,7 @@ rows:
 """,
     ),
     (
-        "axis_y.mirror.format (via _VEGA_PAINTED_PARENTS[mirror])",
+        "axis_y.mirror.format (via _CHART_PAINTED_PARENTS[mirror])",
         """
 title: T
 queries:
@@ -2150,7 +2151,7 @@ rows:
 """,
     ),
     (
-        "tooltip.format (via _VEGA_PAINTED_PARENTS[tooltip])",
+        "tooltip.format (via _CHART_PAINTED_PARENTS[tooltip])",
         """
 title: T
 style:
@@ -2172,7 +2173,7 @@ rows:
 """,
     ),
     (
-        "support_table.format (via _VEGA_PAINTED_PARENTS[support_table])",
+        "support_table.format (via _CHART_PAINTED_PARENTS[support_table])",
         """
 title: T
 queries:
@@ -2197,33 +2198,32 @@ rows:
 
 @pytest.mark.parametrize(
     ("slot", "board_yaml"),
-    _NATIVE_IN_VEGA_CASES,
-    ids=[s for s, _ in _NATIVE_IN_VEGA_CASES],
+    _NATIVE_IN_CHART_CASES,
+    ids=[s for s, _ in _NATIVE_IN_CHART_CASES],
 )
-def test_native_formatter_rejected_on_vega_painted_slot(
+def test_native_formatter_rejected_on_chart_painted_slot(
     slot: str, board_yaml: str
 ) -> None:
-    """ERR-FORMAT-NATIVE-IN-VEGA-SLOT is raised for every _VEGA_PAINTED_PARENTS entry.
+    """ERR-FORMAT-NATIVE-IN-CHART-SLOT is raised for every _CHART_PAINTED_PARENTS entry.
 
-    Covers every field name in the allowlist so a future gap (a new Vega-painted
-    slot added to the model without a corresponding _VEGA_PAINTED_PARENTS entry)
-    is caught by CI rather than surfacing as a Vega runtime crash.
+    Covers every field name in the allowlist so a future gap (a new chart-painted
+    slot added to the model without a corresponding _CHART_PAINTED_PARENTS entry)
+    is caught by CI rather than reaching a chart slot that cannot paint it.
     """
     result = compile_board(board_yaml)
     assert not result.success, (
-        f"percent_number on {slot} must fail compile with ERR-FORMAT-NATIVE-IN-VEGA-SLOT"
+        f"percent_number on {slot} must fail compile with ERR-FORMAT-NATIVE-IN-CHART-SLOT"
     )
-    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-VEGA-SLOT", (
-        f"Expected ERR-FORMAT-NATIVE-IN-VEGA-SLOT on {slot}, got {result.errors[0].code}"
+    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-CHART-SLOT", (
+        f"Expected ERR-FORMAT-NATIVE-IN-CHART-SLOT on {slot}, got {result.errors[0].code}"
     )
 
 
 def test_native_formatter_rejected_on_donut_total_format_regression() -> None:
     """Regression: percent_number on donut total.format must fail compile.
 
-    ChartTotal.format is a Vega text-mark encoding (pie.py emits it directly
-    into vl-convert). This was NOT in _VEGA_PAINTED_PARENTS initially and
-    passed compile clean, then crashed Vega with 'invalid format: percent_number'.
+    ChartTotal.format paints through d3. It was not in _CHART_PAINTED_PARENTS
+    at first, so percent_number there compiled clean and failed at render.
     """
     board = """
 title: T
@@ -2244,7 +2244,7 @@ rows:
 """
     result = compile_board(board)
     assert not result.success, "percent_number on donut total.format must fail compile"
-    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-VEGA-SLOT"
+    assert result.errors[0].code == "ERR-FORMAT-NATIVE-IN-CHART-SLOT"
 
 
 # ── A date axis's format: strftime directives are gated at compile ───────────
@@ -2358,8 +2358,8 @@ def test_unsupported_strftime_directive_fails_compile_not_at_render() -> None:
     assert "%b" in error.message, "the accepted directives should be listed"
 
 
-def test_vega_slot_lists_only_directives_that_compile_there() -> None:
-    """A Vega-painted slot's ERR-FORMAT-INVALID lists VEGA_SAFE_TIME_DIRECTIVES,
+def test_chart_slot_lists_only_directives_that_compile_there() -> None:
+    """A chart-painted slot's ERR-FORMAT-INVALID lists VEGA_SAFE_TIME_DIRECTIVES,
     so every letter it offers compiles on the same slot (no second failed compile).
     """
     result = compile_board(_board_with_axis_x_format('"%K"'))
@@ -2543,7 +2543,7 @@ rows:
 def test_alias_spec_less_affix_compiles_clean_through_bare_alias_spelling_on_a_kpi() -> (
     None
 ):
-    """The alias-indirection fix must not flip vega_painted for a Python-painted slot."""
+    """The alias-indirection fix must not flip chart_painted for a Python-painted slot."""
     result = compile_board(
         """
 title: T
@@ -2571,7 +2571,7 @@ rows:
 
 
 # ── Time directive vocabulary: only directives Vega paints identically ───────
-# An axis format is Vega-painted (axis.labels.format) — the x-axis
+# An axis format is chart-painted (axis.labels.format) — the x-axis
 # overlap resolver also measures it with portable_strftime. A directive Vega
 # renders differently than portable_strftime computes (or doesn't recognize
 # at all) must fail compile, not silently mismeasure a live label.
@@ -2621,7 +2621,7 @@ def test_style_formats_alias_on_axis_x_format_cannot_bypass_the_directive_gate()
 ):
     """A `style.formats` alias targeting a Vega-unsafe directive must fail
     compile the same as authoring the directive inline -- the alias is just
-    another spelling of the same Vega-painted axis_x format slot, and
+    another spelling of the same chart-painted axis_x format slot, and
     `%C` is not d3-time-format grammar at all (Vega paints the literal
     letter while portable_strftime computes an unrelated value).
     """
@@ -2633,11 +2633,11 @@ def test_style_formats_alias_on_axis_x_format_cannot_bypass_the_directive_gate()
     assert "%C" in result.errors[0].message
 
 
-def test_style_formats_alias_on_a_non_vega_slot_is_unaffected_by_the_directive_gate() -> (
+def test_style_formats_alias_on_a_non_chart_slot_is_unaffected_by_the_directive_gate() -> (
     None
 ):
     """The same alias is legitimate in a Python-painted slot (a table column)
-    -- the directive gate is keyed to the *use* site being Vega-painted, not
+    -- the directive gate is keyed to the *use* site being chart-painted, not
     to the alias definition.
     """
     board = """

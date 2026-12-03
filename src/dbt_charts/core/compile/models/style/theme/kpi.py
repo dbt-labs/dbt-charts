@@ -36,14 +36,25 @@ from dbt_charts.core.compile.models.style.theme._chart_base import (
 )
 
 _KPI_FONT = InheritSlot(from_path="Style.charts.kpi.font")
+_KPI_VALUE_FONT = InheritSlot(from_path="Style.charts.kpi.value.font")
 _KPI_VALUE_INK_FONT = InheritSlot(
     from_path="Style.charts.kpi.font",
     links={"color": "Style.charts.kpi.value.font.color"},
 )
 
 
+class KpiAffixStyle(BaseModel):
+    """A KPI headline's prefix and suffix, in the value's font unless set."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    font: Annotated[SingleLineFontStyle, _KPI_VALUE_FONT] = Field(
+        default_factory=SingleLineFontStyle, description="Affix font."
+    )
+
+
 class KpiTextSlotStyle(BaseModel):
-    """A KPI text slot styled by its font alone (affix, headline glyph)."""
+    """A KPI text slot styled by its font alone (headline glyph)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -113,8 +124,8 @@ class KpiValueStyle(BaseModel):
     compact: KpiCompactStyle = Field(
         description="Compaction applied to an unformatted headline number."
     )
-    affix: KpiTextSlotStyle = Field(
-        default_factory=KpiTextSlotStyle,
+    affix: KpiAffixStyle = Field(
+        default_factory=KpiAffixStyle,
         description="Currency or percent sign written around the headline number.",
     )
     glyph: KpiValueGlyphStyle = Field(

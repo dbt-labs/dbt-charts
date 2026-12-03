@@ -6,20 +6,15 @@ from collections.abc import Container, Mapping
 from typing import TYPE_CHECKING
 
 from dbt_charts.core.column_lineage import lineage_column_formats
-from dbt_charts.core.compile.host_facts import SqlHostQuery, parse_host_facts, sql_texts
-from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-from dbt_charts.core.compile.models.chart.normalized import Chart
-from dbt_charts.core.compile.models.chart.normalized._base import _BaseChartFields
-from dbt_charts.core.compile.models.query.normalized import SqlQuery
+from dbt_charts.core.compile.host_facts import SqlHostQuery, sql_texts
+from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.sql_guard import dialect_for_source, sqlglot_dialect
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
 from dbt_charts.core.execute.query_results import QueryResults
 
 if TYPE_CHECKING:
-    from dbt_charts import _engine
-    from dbt_charts.core.execute.query_plan import JsonValue, QueryPlan
+    from dbt_charts.core.execute.query_plan import JsonValue
 
 
 def reads_dbt_node(sql: str, setup_sql: str | None) -> bool:
@@ -28,10 +23,7 @@ def reads_dbt_node(sql: str, setup_sql: str | None) -> bool:
 
 
 def dbt_column_formats(
-    compiled: _engine.CompiledBoard,
-    plan: QueryPlan,
-    results: QueryResults,
-    variables: VariableValues,
+    results: QueryResults, variables: VariableValues
 ) -> dict[str, dict[str, str]]:
     """The formats lineage derives for each dbt-reading query a drawn chart reads that the
     query's own ``formats:`` does not set, by plan key.
@@ -40,7 +32,8 @@ def dbt_column_formats(
     board resolves (the root's ``style.formats`` and the engine's; nested boards inherit them):
     a name outside those fails the query's charts in every placement.
     """
-    facts = parse_host_facts(compiled.host_facts_json())
+    plan = results.plan
+    facts = results.facts
     known = frozenset(facts["format_names"])
     sources = {**plan["sources"]["project"], **plan["sources"]["inline"]}
     queries = sql_texts(facts["queries"])
@@ -62,59 +55,6 @@ def dbt_column_formats(
         if usable:
             gained[key] = usable
     return gained
-
-
-def with_derived_formats(
-    board: Board, gained: Mapping[str, dict[str, str]], results: ResolveDataProvider
-) -> Board:
-    """The board with each query in *gained* (``dbt_column_formats``) widened by its formats."""
-
-    def widen(node: Board) -> Board:
-        items = []
-        for item in node.layout.items:
-            if item.board is not None:
-                nested = widen(item.board)
-                if nested is not item.board:
-                    item = item.model_copy(update={"board": nested})
-            chart = item.chart
-            if (
-                isinstance(chart, _BaseChartFields)
-                and isinstance(chart.query, SqlQuery)
-                and chart.query_name is not None
-                and (key := results.key_of(chart.query_name)) in gained
-            ):
-                authored = {} if chart.query.formats is None else chart.query.formats
-                query = chart.query.model_copy(
-                    update={"formats": {**gained[key], **authored}}
-                )
-                item = item.model_copy(
-                    update={"chart": chart.model_copy(update={"query": query})}
-                )
-            items.append(item)
-        # Sizing mutates the layout in place; an untouched board stays the caller's.
-        if all(new is old for new, old in zip(items, node.layout.items, strict=True)):
-            return node
-        return node.model_copy(
-            update={"layout": node.layout.model_copy(update={"items": items})}
-        )
-
-    return widen(board)
-
-
-def raise_column_format_error(chart: Chart, results: ResolveDataProvider) -> None:
-    """Raise the lineage failure recorded for the chart's query, if any.
-
-    Called where a chart resolves, so a bad ``meta.format`` fails the charts
-    that read the column and no others.
-    """
-    if (
-        isinstance(chart, _BaseChartFields)
-        and isinstance(chart.query, SqlQuery)
-        and reads_dbt_node(chart.query.sql, chart.query.setup_sql)
-        and chart.query_name is not None
-        and results.key_of(chart.query_name) in results.column_format_errors
-    ):
-        raise results.column_format_errors[results.key_of(chart.query_name)]
 
 
 def _derive(

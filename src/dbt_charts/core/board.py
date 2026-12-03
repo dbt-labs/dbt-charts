@@ -394,8 +394,8 @@ def plan_for_board(
 
     *focus* is the one chart or top-level layout item (a markdown fence) the caller draws alone: the engine
     compiles the board narrowed to it (`focus_on_chart`, `focus_on_item`). One the engine cannot narrow to (a
-    chart a nested board declares, or reading a variable one declares) is compiled with the whole board, and
-    the plan stays restricted to it, which the router sends to the current renderer.
+    chart reading a variable a nested board declares) is compiled with the whole board, and
+    the plan stays restricted to it, which the router refuses (`ERR-ENGINE-REFUSED`).
 
     *sources* is the registry to compile against when the caller connects (``env_sources``); the
     plan carries it.
@@ -804,17 +804,21 @@ def render_dashboard(
             ignore_codes,
             _warnings_ignore,
         )
-        # A stored board's file slug goes on every cache entry it writes.
-        ctx = make_context(
-            planned,
-            env,
-            use_cache=use_cache,
-            result_cache=result_cache,
-            clock=clock,
-            board_slug=board_identity(file_path.relpath)
-            if file_path is not None
-            else None,
-        )
+
+        def context_of(planned: Planned) -> ExecContext:
+            # A stored board's file slug goes on every cache entry it writes.
+            return make_context(
+                planned,
+                env,
+                use_cache=use_cache,
+                result_cache=result_cache,
+                clock=clock,
+                board_slug=board_identity(file_path.relpath)
+                if file_path is not None
+                else None,
+            )
+
+        ctx = context_of(planned)
         # Category colors rank on the board's default view, so a filtered render
         # needs its plan under the defaults too.
         default_view_ctx: ExecContext | None = None
@@ -840,23 +844,41 @@ def render_dashboard(
         if link_context is not None:
             render_options["link_context"] = link_context
         _t_execute_start = time.perf_counter()
-        with image_scope(project):
-            render_result = render(
-                compiled_board,
-                ctx,
-                ledger,
-                format=format,
-                variables=variables
-                or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
-                ignore_codes=ignore_codes,
-                builtin_variables=_builtin_variables,
-                max_workers=max_workers,
-                warnings_ignore=_warnings_ignore,
-                max_rows_per_query=max_rows_per_query,
-                strict_variables=strict_variables,
-                default_view_ctx=default_view_ctx,
-                **render_options,
+        dropped: list[str] = []
+        while True:
+            with image_scope(project):
+                render_result = render(
+                    compiled_board,
+                    ctx,
+                    ledger,
+                    format=format,
+                    variables=variables
+                    or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
+                    ignore_codes=ignore_codes,
+                    builtin_variables=_builtin_variables,
+                    max_workers=max_workers,
+                    warnings_ignore=_warnings_ignore,
+                    max_rows_per_query=max_rows_per_query,
+                    strict_variables=strict_variables,
+                    default_view_ctx=default_view_ctx,
+                    dropped=frozenset(dropped),
+                    **render_options,
+                )
+            stale = render_result.stale_variable
+            if stale is None:
+                break
+            # Each pass drops one value the caller set, so the loop ends. The
+            # plan is redrawn without it, and a fresh ledger keeps no row read
+            # under it.
+            dropped.append(stale)
+            kept = (
+                variables
+                or {}  # type-state: silent_fallback — a stale value implies values were set
             )
+            variables = {name: value for name, value in kept.items() if name != stale}
+            planned = plan_job()
+            ctx = context_of(planned)
+            ledger = Ledger()
         _t_done = time.perf_counter()
         # Render-side diagnostics (a chart runtime error's path, a from-query warning's
         # queries.<name> path, ...) are located by the engine's compile of the board file.

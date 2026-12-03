@@ -14,9 +14,9 @@ from dbt_charts.core.compile.models.primitives import PieMode
 from dbt_charts.core.compile.models.style.authored import PieChartStylePatch
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.pie_layout import sized_pie_mode
 
 from ...._results import rows_result
+from ..._pie_box import sized_pie_mode
 
 _ROWS = [{"n": n, "v": v} for n, v in [("A", 40), ("B", 30), ("C", 20), ("D", 10)]]
 

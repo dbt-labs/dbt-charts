@@ -842,15 +842,6 @@ def _resolve_theme_tokens(style: Style) -> Style:
     return expand_palette_refs(style, path="style")
 
 
-# The family each theme-expanded role needs: the theme reads `category` as an
-# ordered categorical stop list, `sequence` and `diverge` as continuous ramps.
-_ROLE_FAMILY = {
-    "category": "categorical",
-    "sequence": "sequential",
-    "diverge": "diverging",
-}
-
-
 def _require_theme_role_addresses(role_rebinds: Mapping[str, str]) -> None:
     """Refuse a role bound to ``single_series[N]``: that slot is a chart-level
     ink, still unresolved while the theme loads its roles."""
@@ -878,12 +869,24 @@ def _require_role_families(palette_rebinds: Mapping[str, str]) -> None:
     a binding another refuses.
     """
     from dbt_charts.core.compile.errors import CompilationError
-    from dbt_charts.core.compile.resolve.style.palette import _get_index
+    from dbt_charts.core.compile.resolve.style.palette import (
+        FILL_CATEGORY,
+        _get_index,
+    )
     from dbt_charts.core.diagnostics.codes_compile import ERR_PALETTE_REBIND_UNSATISFIED
 
+    # The theme reads `category` as an ordered categorical stop list, `sequence`
+    # and `diverge` as continuous ramps; a chart patterned by `fill_category`
+    # draws its series from a pattern palette.
+    role_family = {
+        "category": "categorical",
+        "sequence": "sequential",
+        "diverge": "diverging",
+        FILL_CATEGORY: "pattern",
+    }
     index = _get_index()
     for role, bound in palette_rebinds.items():
-        required = _ROLE_FAMILY.get(role)
+        required = role_family.get(role)
         family = index[bound.partition(".")[0]]["family"]
         if required is not None and family != required:
             raise CompilationError.from_code(

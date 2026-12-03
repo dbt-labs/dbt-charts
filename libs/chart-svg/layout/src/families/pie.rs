@@ -34,7 +34,6 @@
 use board_model::style::legend::LegendEdge;
 use std::convert::Infallible;
 
-use board_model::primitives::LinkOpen;
 use bind::bound::{ColumnWidth, EmptyCard, Href, Listed, Pie, PieLabeled, PieTable, SlicePatch, TableCell, TableColumn};
 use board_model::style::legend::LegendAlign;
 use board_model::style::pie::PieChartStyle;
@@ -51,7 +50,7 @@ use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run, Shape};
 
 use super::failed::Weight;
 use super::table::{Cell, TableCard, TableFaces};
-use crate::contract::{aria_attrs, hidden_mark_group, link, mark_group, ItemRole};
+use crate::contract::{aria_attrs, hidden_mark_group, linked_receded, mark_group, ItemRole};
 use crate::knockout::{knock_out, placed_scope};
 use crate::pattern::{inner_rule_nodes, Paint, PatternPlan};
 use crate::selected::{settled, Recede, Selection};
@@ -838,22 +837,6 @@ fn beside(right: bool, w: f64, pad: (f64, f64), table_w: f64, ink: (f64, f64)) -
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::beside;
-
-    /// `compose`'s `beside` pins: a centered wheel the sides mirror around, and on a tight card the
-    /// far ink kept inside it (700px, a 246px reach away from a left table: the center stops at 438).
-    #[test]
-    fn a_table_beside_the_wheel_mirrors_and_keeps_the_far_ink_in_the_card() {
-        let (pad, ink) = ((16.0, 16.0), (156.0, 246.0));
-        assert_eq!(beside(true, 1200.0, pad, 200.0, ink), (600.0, 870.0));
-        assert_eq!(beside(false, 1200.0, pad, 200.0, ink), (600.0, 130.0));
-        assert_eq!(beside(false, 700.0, pad, 200.0, ink), (438.0, 16.0));
-        assert_eq!(beside(true, 700.0, pad, 200.0, (246.0, 156.0)), (262.0, 484.0));
-    }
-}
-
 /// The wheel solved in its frame as a plan; a table pie's height is what the wheel and table stack to
 /// (`compose`): the table under the wheel (the gap between), or beside it aligned down the wheel's
 /// ink box. A side table that would ride above the plot's top, into the title, stays there and the
@@ -938,7 +921,7 @@ fn draw_once(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
             true => {
                 let placeholder = &card.placed.placeholder;
                 let family = placeholder.overlay.font.family.as_str();
-                let overlay = crate::placeholder::overlay(placeholder, None, &family)?;
+                let overlay = crate::placeholder::overlay(placeholder, None, family)?;
                 crate::placeholder::faded(wheel, (w, h), &overlay)
             }
             false => wheel,
@@ -965,26 +948,6 @@ fn draw_once(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
 /// A card's `<svg class="marks">` of `(w, h)`, the only root of the chart's nodes.
 fn root(w: f64, h: f64, children: Vec<Node>) -> Node {
     Node::new(Role::Chrome, Attrs::new().set("class", "marks"), Shape::Svg { extent: Extent { width: w, height: h }, children })
-}
-
-/// `href::linked`: a mark inside its slice's `<a>`, as the shared `href` encoding paints every layer. A slice
-/// the board's selection does not name has the `paints` of its mark mixed toward the canvas.
-fn linked(href: Option<&Href>, open: LinkOpen, recede: Option<Recede>, paints: &[&str], mark: Node) -> Node {
-    match href {
-        Some(href) => {
-            let anchor = Attrs::new().quick("href", href.as_str());
-            match recede {
-                // `Anchor::attrs` writes `data-dbt-receded` after how the link opens.
-                Some(recede) => {
-                    let mut node = link(anchor, open, vec![mark.map_attrs(&|attrs| recede.recede_attrs(attrs, paints))]);
-                    node.attrs = node.attrs.set("data-dbt-receded", "true");
-                    node
-                }
-                None => link(anchor, open, vec![mark]),
-            }
-        }
-        None => mark,
-    }
 }
 
 /// The selection the chart's `?name={{ color }}` link makes over its variable; none when it links nowhere else.
@@ -1067,7 +1030,7 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<No
         let role = Role::Mark { layer: 0, series: None, datum: Some(wedge.index) };
         let outline = scene_path(&arc.path());
         let path = Node::path(role, outline.clone(), attrs);
-        wedges.push(mark_group("arc", "layer_0_marks", vec![linked(bound.href.as_ref(), pie_.link_open, recede_of(bound), wedge_paints(&bound.patch), path)]).map_err(internal)?);
+        wedges.push(mark_group("arc", "layer_0_marks", vec![linked_receded(bound.href.as_ref(), pie_.link_open, recede_of(bound), wedge_paints(&bound.patch), path)]).map_err(internal)?);
         if mark.ink.is_some() {
             // A stroke of no color knocks nothing out, so it leaves no gap for the ink line to sit beside.
             let gap_w = gap.filter(|(color, ..)| *color != "none").map_or(0.0, |(_, width, _)| width);
@@ -1083,11 +1046,11 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<No
         let href = pie_.slices.first().and_then(|slice| slice.href.as_ref());
         let value_y = plan.cy + baseline_shift("bottom", faces.value.size);
         let value = Node::text(Role::Label, (plan.cx, value_y), faces.value.attrs("middle"), center.value.as_str());
-        nodes.push(hidden_mark_group("text", "layer_1_marks", vec![linked(href, pie_.link_open, None, &[], value)]));
+        nodes.push(hidden_mark_group("text", "layer_1_marks", vec![linked_receded(href, pie_.link_open, None, &[], value)]));
         if let Some(text) = &center.caption {
             let caption_y = plan.cy + baseline_shift("top", faces.caption.size);
             let caption = Node::text(Role::Label, (plan.cx, caption_y), faces.caption.attrs("middle"), text.as_str());
-            nodes.push(hidden_mark_group("text", "layer_2_marks", vec![linked(href, pie_.link_open, None, &[], caption)]));
+            nodes.push(hidden_mark_group("text", "layer_2_marks", vec![linked_receded(href, pie_.link_open, None, &[], caption)]));
         }
     }
 
@@ -1117,10 +1080,26 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Vec<No
         let attrs = face.attrs(if right { "start" } else { "end" }).extend(aria_attrs(Some(&bound.aria), ItemRole::TextMark).map_err(internal)?).extend(crate::contract::owner_attrs(Some(&bound.aria)));
         let at = (x, y + baseline_shift("top", faces.label.size));
         let text = Node::new(Role::Label, attrs, Shape::Text { at, bounds: None, runs: tspans });
-        nodes.push(mark_group("text", "layer_3_marks", vec![linked(bound.href.as_ref(), pie_.link_open, recede_of(bound), &["fill"], text)]).map_err(internal)?);
+        nodes.push(mark_group("text", "layer_3_marks", vec![linked_receded(bound.href.as_ref(), pie_.link_open, recede_of(bound), &["fill"], text)]).map_err(internal)?);
     }
     if let Some(defs) = paints.plan.finish(true)? {
         nodes.insert(1, defs);
     }
     Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+
+    /// `compose`'s `beside` pins: a centered wheel the sides mirror around, and on a tight card the
+    /// far ink kept inside it (700px, a 246px reach away from a left table: the center stops at 438).
+    #[test]
+    fn a_table_beside_the_wheel_mirrors_and_keeps_the_far_ink_in_the_card() {
+        let (pad, ink) = ((16.0, 16.0), (156.0, 246.0));
+        assert_eq!(beside(true, 1200.0, pad, 200.0, ink), (600.0, 870.0));
+        assert_eq!(beside(false, 1200.0, pad, 200.0, ink), (600.0, 130.0));
+        assert_eq!(beside(false, 700.0, pad, 200.0, ink), (438.0, 16.0));
+        assert_eq!(beside(true, 700.0, pad, 200.0, (246.0, 156.0)), (262.0, 484.0));
+    }
 }

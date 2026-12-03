@@ -35,6 +35,8 @@ pub struct Maps<'a> {
     pub chart_id: &'a str,
     /// The facet panel drawing, which numbers its clip so no two panels share an id (`panel_ordinal`).
     pub panel: usize,
+    /// `panel` as the key a computed annotation names its panel by.
+    pub panel_key: String,
     pub canvas: &'a str,
     /// The namespace the plot's ids are minted in (`knockout::placed_scope`).
     pub scope: &'a str,
@@ -58,8 +60,8 @@ pub enum XMap<'a> {
     Time { time: &'a TimeDomain, extent: (f64, f64), grained: bool },
     /// A number axis, from the number at one end of the plot to the number at the other.
     Linear { extent: (f64, f64), scale: bound::ValueScale },
-    /// A text axis: each category and the pixel it sits at.
-    Points { domain: &'a [String], positions: Vec<f64> },
+    /// A text axis: each category and the pixel it sits at, and the day each calendar bucket starts on.
+    Points { domain: &'a [String], positions: Vec<f64>, days: Option<Vec<f64>> },
     /// A bar's category axis: each category's band, running across the plot, or down it when `horizontal`; `days` the day each
     /// band's date text names, when every one is a date (a date anchor lands between their centers).
     Bands { domain: &'a [String], geometry: Band, horizontal: bool, days: Option<Vec<f64>> },
@@ -155,7 +157,7 @@ fn annotation(ann: &bound::Annotation, maps: &Maps) -> Result<Annotation, Diagno
             AnnotationPlane::Background => Plane::Background,
             AnnotationPlane::Foreground => Plane::Foreground,
         },
-        panel: None,
+        panel: ann.panel.map(|panel| panel.to_string()),
         series: None,
         y_axis: ann.layer.map_or(YAxis::Base, YAxis::Layer),
         x: ann.x.as_ref().map(anchor).transpose()?,
@@ -208,6 +210,7 @@ fn annotation(ann: &bound::Annotation, maps: &Maps) -> Result<Annotation, Diagno
             }),
             text: text_style(&ann.style.text, maps)?,
         },
+        tip: ann.tip.as_ref().map(|(x, y)| Ok::<_, Diagnostic>([x.as_ref().map(anchor).transpose()?, y.as_ref().map(anchor).transpose()?])).transpose()?,
         numbered: ann.numbered.clone(),
     })
 }
@@ -235,7 +238,7 @@ fn x_axis(maps: &Maps) -> AxisMap {
             bound::ValueScale::Log { .. } => AxisMap::Log { domain: *extent, range: (0.0, w) },
             scale => AxisMap::Bent { transform: scale.transform(), domain: *extent, range: (0.0, w) },
         },
-        XMap::Points { domain, positions } => AxisMap::Point { domain: domain.to_vec(), positions: positions.clone(), days: None, range: (0.0, w) },
+        XMap::Points { domain, positions, days } => AxisMap::Point { domain: domain.to_vec(), positions: positions.clone(), days: days.clone(), range: (0.0, w) },
         XMap::Bands { domain, geometry, horizontal, days } => AxisMap::Band { domain: domain.to_vec(), geometry: *geometry, days: days.clone(), range: (0.0, if *horizontal { h } else { w }) },
     }
 }
@@ -268,7 +271,7 @@ fn context<'a>(maps: &'a Maps, annotations: &'a [Annotation], occupied: Vec<Data
     AnnotationCtx {
         annotations,
         chart_id: maps.chart_id,
-        panel: None,
+        panel: Some(maps.panel_key.as_str()),
         plot: PlotRect { x: 0.0, y: 0.0, w, h },
         reach: maps.reach,
         x,
@@ -376,7 +379,7 @@ fn bar_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach, 
     } else {
         Vec::new()
     };
-    Ok(Some(Maps { x, pad: 0.0, y: YMap::Value(y), layers, tear: None, point: None, size, chart_id, panel, canvas, scope, book, reserved: plot.naming().rail.is_some().then_some(Reserved { top: false, right: !horizontal }), reach }))
+    Ok(Some(Maps { x, pad: 0.0, y: YMap::Value(y), layers, tear: None, point: None, size, chart_id, panel, panel_key: panel.to_string(), canvas, scope, book, reserved: plot.naming().rail.is_some().then_some(Reserved { top: false, right: !horizontal }), reach }))
 }
 
 /// How far a bar or scatter plot's annotation text reaches past each edge of a plot of `size`: the room its margin
@@ -419,7 +422,7 @@ fn point_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach
         bound::ScaleKind::Point { domain, padding, as_band, round, inset, .. } => {
             let geometry = crate::plot::band_axis::BandGeometry::point(*padding, *as_band, *round, *inset);
             let positions = (0..domain.keys().len()).map(|slot| geometry.center(domain.keys().len(), slot, size.width)).collect();
-            (XMap::Points { domain: domain.text(), positions }, 0.0)
+            (XMap::Points { domain: domain.text(), positions, days: None }, 0.0)
         }
         kind => {
             let x_domain = match kind {
@@ -437,7 +440,7 @@ fn point_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach
         }
         _ => YMap::Value(&crate::plot::points::linear(y_scale, "y")?.domain),
     };
-    Ok(Some(Maps { x, pad, y, layers: Vec::new(), tear: None, point: Some(crate::plot::points::annotated_area(plot)?), size, chart_id, panel, canvas, scope, book, reserved: None, reach }))
+    Ok(Some(Maps { x, pad, y, layers: Vec::new(), tear: None, point: Some(crate::plot::points::annotated_area(plot)?), size, chart_id, panel, panel_key: panel.to_string(), canvas, scope, book, reserved: None, reach }))
 }
 
 /// A scatter plot's annotations laid over its `painted` points: the background plane ahead of the baseline rules and the

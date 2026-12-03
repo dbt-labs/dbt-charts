@@ -1,0 +1,3 @@
+kind: Features
+body: A horizontal bar that runs past the value axis is cut at the card's right edge and ends in the same torn edge as a vertical one, naming its value, under the default torn outlier variant.
+time: 2026-12-01T14:00:00.000000000Z

@@ -1305,7 +1305,7 @@ class TestSiSubUnitFloor:
 
 
 class TestSubUnitFloorVote:
-    """resolve_format_parts_for_values: the Vega-painted analog of TestSiSubUnitFloor.
+    """resolve_format_parts_for_values: the chart-painted analog of TestSiSubUnitFloor.
 
     Vega paints per-datum inside its own runtime, so the per-value floor
     format_value/format_kpi_parts apply cannot run there -- this decides the
@@ -1474,7 +1474,7 @@ class TestSubUnitFloorVoteSpecLessAffix:
 
 
 class TestResolveFormatPartsForValues:
-    """The one vote every Vega-painted slot resolves through."""
+    """The one vote every chart-painted slot resolves through."""
 
     def test_voted_spec_carries_the_authored_affix_and_notation(self) -> None:
         parts = _vote(
@@ -1530,7 +1530,7 @@ class TestResolveLabelFormatValuesAware:
 
     def test_bare_predefined_name_label_below_one_falls_back(self) -> None:
         # Not just the spec-less-affix shape -- an explicit "currency"/"number" label
-        # format is itself a Vega-painted bake with no per-value floor.
+        # format is itself a chart-painted bake with no per-value floor.
         resolved, is_house = resolve_label_format("currency", None, values=[0.42])
         assert resolved.spec == PREDEFINED_SPECS["currency_full"].d3
         assert is_house is True

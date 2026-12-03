@@ -463,6 +463,18 @@ where
         Ok(layer)
     }
 
+    /// Whether `other` is this very style: every part shared, so any layer laid over either resolves the same.
+    pub fn is(&self, other: &Self) -> bool {
+        std::ptr::eq(self.tables, other.tables)
+            && Arc::ptr_eq(&self.folded, &other.folded)
+            && Arc::ptr_eq(&self.raw, &other.raw)
+            && Arc::ptr_eq(&self.pending, &other.pending)
+            && Arc::ptr_eq(&self.inherited, &other.inherited)
+            && Arc::ptr_eq(&self.total, &other.total)
+            && self.canvas == other.canvas
+            && Arc::ptr_eq(&self.colors, &other.colors)
+    }
+
     /// The layers as merged, named fonts unexpanded: what a font change has to start again from.
     pub fn raw(&self) -> std::borrow::Cow<'_, T::Patch> {
         if self.pending.is_empty() {

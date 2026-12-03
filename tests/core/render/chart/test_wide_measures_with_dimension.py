@@ -29,9 +29,8 @@ from dbt_charts.core.diagnostics import (
 )
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import ERR_COLOR_NULL_SERIES
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 
-from ...._results import rows_result
+from ..._engine_render import render_chart_svg
 
 _BOARD_STYLE, _ = resolve_style_and_context(get_theme_style("stark"))
 _CTX = resolve_chart_style_context(get_theme_style("stark"))
@@ -45,28 +44,15 @@ _DATA: list[dict[str, Any]] = [
 ]
 
 
-def _color_domains(node: Any) -> list[list[str]]:
-    """Every color encoding's pinned ``scale.domain``, at any nesting depth."""
-    found: list[list[str]] = []
-    if isinstance(node, dict):
-        color = node.get("color")
-        if isinstance(color, dict) and isinstance(color.get("scale"), dict):
-            domain = color["scale"].get("domain")
-            if isinstance(domain, list):
-                found.append(domain)
-        for value in node.values():
-            found.extend(_color_domains(value))
-    elif isinstance(node, list):
-        for item in node:
-            found.extend(_color_domains(item))
-    return found
-
-
 def _render(chart, data):
-    rc = resolve(chart, data, chart_style_context=_CTX)
-    return rc, render_resolved_chart(
-        rc, rows_result(data), _BOARD_STYLE, width=480
-    ).payload
+    return render_chart_svg(
+        chart,
+        data,
+        width=480,
+        height=300,
+        board_style=_BOARD_STYLE,
+        chart_style_context=_CTX,
+    )
 
 
 class TestCompositeSeries:
@@ -96,9 +82,9 @@ class TestCompositeSeries:
         """``y: [a]`` is wide (the emitters branch on shape, not length), so
         one measure by two lists is two composite series."""
         chart = make_chart("line", x="date", y=["messages"], color="list")
-        _, spec = _render(chart, _DATA)
-        for domain in _color_domains(spec):
-            assert sorted(domain) == ["bugs - Messages", "hackers - Messages"]
+        svg = _render(chart, _DATA)
+        assert "bugs - Messages" in svg
+        assert "hackers - Messages" in svg
 
     def test_null_dimension_is_rejected_whatever_its_dtype(self, make_chart):
         """A null dimension names no series in Python but VL's fold still

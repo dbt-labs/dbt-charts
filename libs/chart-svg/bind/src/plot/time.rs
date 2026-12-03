@@ -133,7 +133,7 @@ pub type XLaw = (XResolution, HashMap<String, String>);
 /// (`step_band.is_band_step`).
 pub fn x_law(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool) -> Result<XLaw, Diagnostic> {
     let (law_rows, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
-    let law = resolve_cartesian_x_type(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, &[]).map_err(Diagnostic::refused)?;
+    let law = resolve_cartesian_x_type(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, &[]).map_err(crate::x_type::x_law_error)?;
     Ok((law, rewritten))
 }
 
@@ -153,7 +153,7 @@ pub fn x_filled(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisL
 /// [`x_filled`] over a chart under `multiples:`: the fill runs per panel, and the law reads the panels' own rows (`panel_fields`).
 pub fn x_filled_by_panel(dataset: &Dataset, x_field: &str, family: &str, x_ladder: &AxisLadder<'_>, band_step: bool, panel_fields: &[&str]) -> Result<(FilledX, HashMap<String, String>), Diagnostic> {
     let (law_rows, rewritten) = rewritten_rows(dataset, x_field, x_ladder)?;
-    let filled = resolve_filled_x(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, panel_fields).map_err(Diagnostic::refused)?;
+    let filled = resolve_filled_x(&dataset.schema, &law_rows, x_field, &law_axis(x_ladder), family, band_step, panel_fields).map_err(crate::x_type::x_law_error)?;
     Ok((filled, rewritten))
 }
 
@@ -346,6 +346,8 @@ pub fn rekey_to_enclosing_buckets(dataset: &Dataset, x_field: &str, family: &str
 pub struct DateBands {
     pub keys: Vec<Key>,
     pub headers: Vec<String>,
+    /// What each row's value label opens its hover with, where it is not the bar's own date: a time part's folded date. Empty: `headers`.
+    pub label_headers: Vec<String>,
     /// The hover header of each band of the domain, by the date its bucket starts at: the head of a bucket no row falls in.
     pub bucket_headers: Vec<String>,
     pub domain: BandDomain,
@@ -413,10 +415,14 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
         let layer_headers = layer_texts.iter().map(|text| Ok((text.clone(), head(at(text)?.date, grain)?))).collect::<Result<_, Diagnostic>>()?;
         // The rows stand at the dates they carry, so a layer date that falls in no bucket start has no place.
         let layer_off_start = layer_buckets.iter().filter(|(_, bucket)| !domain.text().contains(bucket)).map(|(text, _)| text.clone()).collect();
-        return Ok(DateBands { keys: starts.into_iter().map(Key::Text).collect(), headers, bucket_headers, domain, layer_buckets, layer_headers, layer_off_start });
+        return Ok(DateBands { keys: starts.into_iter().map(Key::Text).collect(), headers, label_headers: Vec::new(), bucket_headers, domain, layer_buckets, layer_headers, layer_off_start });
     }
     let input = TimeInput { chart_id, family, x_field, time_unit: TimeUnitSetting::Unit(unit), grain_drop: None, fill_gaps, fiscal_start, rewritten };
-    let domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
+    // No x at all stands on no band, as a bar over no dates draws no mark.
+    let Some(domain) = time_domain(&distinct, &input)? else {
+        let domain = BandDomain::dated(Vec::new(), unit, fiscal_start).map_err(|invalid| diag::err_internal(format!("a dated band domain is invalid: {invalid:?}")))?;
+        return Ok(DateBands { keys: Vec::new(), headers: Vec::new(), label_headers: Vec::new(), bucket_headers: Vec::new(), domain, layer_buckets: HashMap::new(), layer_headers: HashMap::new(), layer_off_start: HashSet::new() });
+    };
     let at = |text: &String| domain.axis.get(text).ok_or_else(|| diag::err_internal(format!("the time axis read every x, but not {text:?}")));
     let keys = texts.iter().map(|text| Ok(Key::Text(at(text)?.key.clone()))).collect::<Result<Vec<_>, Diagnostic>>()?;
     let headers = texts.iter().map(|text| head(at(text)?.date, unit)).collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -425,7 +431,7 @@ pub fn date_bands(chart_id: &str, family: &str, x_field: &str, texts: &[String],
     let layer_buckets = layer_texts.iter().map(|text| Ok((text.clone(), at(text)?.key.clone()))).collect::<Result<_, Diagnostic>>()?;
     let layer_off_start = layer_texts.iter().map(|text| Ok((text, at(text)?))).collect::<Result<Vec<_>, Diagnostic>>()?.into_iter().filter(|(_, instant)| !instant.starts_its_bucket()).map(|(text, _)| text.clone()).collect();
     let layer_headers = layer_texts.iter().map(|text| Ok((text.clone(), head(at(text)?.date, unit)?))).collect::<Result<_, Diagnostic>>()?;
-    Ok(DateBands { keys, headers, bucket_headers, domain, layer_buckets, layer_headers, layer_off_start })
+    Ok(DateBands { keys, headers, label_headers: Vec::new(), bucket_headers, domain, layer_buckets, layer_headers, layer_off_start })
 }
 
 /// The rows with each year or labeled bucket of `x_field` at its ISO start, and that rewrite by raw text.
@@ -467,7 +473,7 @@ pub fn law_axis(x_ladder: &AxisLadder<'_>) -> XAxis<'static> {
 /// grain it settles on, dropped for the scaffold budget or authored `time_unit: none`.
 pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: &str, x_ladder: &AxisLadder<'_>, (label_format, formats): (Option<&str>, crate::formats::Formats<'_>), texts: &[&str]) -> Result<TimeDomain, Diagnostic> {
     // An ordinal date no calendar grain explains draws on the time scale as a bare temporal one (`ordinal_bucketing`).
-    if !matches!((law.vl_type, law.grain), (VegaType::Temporal, _) | (VegaType::Ordinal, XGrain::None)) {
+    if !matches!((law.vl_type, law.grain), (VegaType::Temporal, _) | (VegaType::Ordinal | VegaType::Nominal, XGrain::None)) {
         return Err(diag::err_internal(format!("a {family} time x reads a law that is not temporal")));
     }
     let time_unit = match law.grain {
@@ -479,7 +485,11 @@ pub fn x_domain(chart_id: &str, family: &str, (law, rewritten): &XLaw, x_field: 
     let distinct: Vec<String> = texts.iter().filter(|text| seen.insert(**text)).map(|text| text.to_string()).collect();
     // The grain is still read into the domain (`unit`); the reason says why production labels the
     // axis without it.
-    let grain_drop = (law.grain == XGrain::None).then_some(if x_ladder.time_unit_none() { GrainDrop::AuthoredNone } else { GrainDrop::ScaffoldBudget });
+    let grain_drop = (law.grain == XGrain::None).then_some(match () {
+        _ if law.vl_type == VegaType::Nominal => GrainDrop::AuthoredNominal,
+        _ if x_ladder.time_unit_none() => GrainDrop::AuthoredNone,
+        _ => GrainDrop::ScaffoldBudget,
+    });
     let input = TimeInput { chart_id, family, x_field, time_unit, grain_drop, fill_gaps: false, fiscal_start: x_ladder.fiscal_start(), rewritten: rewritten.clone() };
     let mut domain = time_domain(&distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
     // An authored `scale.continuous.domain` pins the extent the scale spans (`authored_day_domain`).
@@ -538,6 +548,13 @@ pub struct ClockExtent {
 }
 
 impl TimeDomain {
+    /// Whether production's axis has no extent to span: no grain detected over fewer than two distinct instants. Its scale is
+    /// d3's degenerate one, which centers the datum, and the line family insets no edge pad over it (`bare_temporal` needs an extent).
+    pub fn is_lone(&self) -> bool {
+        let mut days = self.buckets.iter().filter(|bucket| !bucket.nan).map(|bucket| bucket.pos);
+        self.unit.is_none() && days.next().is_none_or(|first| days.all(|day| day == first))
+    }
+
     /// Joins the days annotations place at a point on x (`days`) to the axis as data: it spans them, and a grained
     /// axis gains the bucket of each past its data's first and last (`dates_outside`).
     pub fn widen(&mut self, days: &[f64]) -> Result<(), Diagnostic> {
@@ -569,7 +586,7 @@ impl TimeDomain {
         if let Some(detected) = self.header_unit {
             return detected;
         }
-        self.unit.filter(|_| self.grain_drop != Some(GrainDrop::AuthoredNone))
+        self.unit.filter(|_| !matches!(self.grain_drop, Some(GrainDrop::AuthoredNone | GrainDrop::AuthoredNominal)))
     }
 
     /// The text a datum's hover names for `date`: the board's redefined `date_<grain>` format, else the grain's own header.

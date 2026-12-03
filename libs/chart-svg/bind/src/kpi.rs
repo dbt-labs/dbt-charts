@@ -56,7 +56,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
     let query = crate::hoisted(chart.base.query.as_ref())?;
     let dataset: &Dataset = run.rows_of(query, id)?;
     let failure = |diagnostic: Diagnostic| {
-        Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }))
+        Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", json!(id.as_str())).with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }))
     };
     // `channel_error`: a KPI naming no `value` and holding no query has no column to bind by position.
     if chart.value.is_none() && query.is_none() {

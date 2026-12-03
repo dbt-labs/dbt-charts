@@ -21,7 +21,7 @@ from dbt_charts.core.compile.models.chart.normalized import (
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 from ..._kpi_board import kpi_svg
@@ -100,7 +100,14 @@ def test_heatmap_chart_local_palette_overrides_theme_for_colorless_rect_fill():
         {"col": "B", "row": "2"},
     ]
     resolved = resolve(chart, data, chart_style_context=_BOARD_CONTEXT)
-    svg = render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE).payload
+    svg = render_native(
+        resolved,
+        rows_result(data),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
     expected_stop_0 = resolve_palette("dbt-seq-rust")[0]
     assert isinstance(svg, str)
     assert svg.count(f'fill="{expected_stop_0}" opacity="1"') == len(data)
@@ -424,7 +431,14 @@ def test_link_template_with_color_channel():
     )
     resolved = resolve(chart, _data, chart_style_context=_BOARD_CONTEXT)
     # Must not raise — resolved_channels has color
-    spec = render_resolved_chart(resolved, rows_result(_data), _BOARD_STYLE).payload
+    spec = render_native(
+        resolved,
+        rows_result(_data),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
     assert spec is not None
 
 

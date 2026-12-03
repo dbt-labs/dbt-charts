@@ -1,11 +1,10 @@
-"""End-to-end: WARN-LEGEND-VALUES-UNRESOLVED on both routes. Each case's warning, or silence, is the Python detector's recorded
+"""End-to-end: WARN-LEGEND-VALUES-UNRESOLVED Each case's warning, or silence, is the Python detector's recorded
 output (legend_values_unresolved_main.json): its path, field, message and fix."""
 
 from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +15,7 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -509,28 +508,6 @@ for _kind in ("line", "area"):
         ),
         [{**row, "score": 1.5 + i} for i, row in enumerate(_REGIONS)],
     )
-# A board with a chart the engine refuses sends every chart through chart-renderer (the `auto` fallback), so a drawable chart that warns
-# is seen by the engine's bind and by chart-renderer both: one of them speaks. (The unlayered line is a pin: its default key rails.)
-_BESIDE_REFUSED: set[str] = set()
-for _kind in ("line", "area"):
-    for _layered in (False, True):
-        _name = f"a {'layered ' if _layered else ''}{_kind} entry that matches no series, beside a refused chart"
-        _CASES[_name] = (
-            _legend(
-                ["Nowhere"],
-                key_type="legend",
-                type=_kind,
-                x="month",
-                y="revenue",
-                color="region",
-                **({"layers": [{"type": "line", "y": "cost"}]} if _layered else {}),
-            ),
-            [{**row, "cost": 3} for row in _REGIONS],
-        )
-        _BESIDE_REFUSED.add(_name)
-_REFUSED_COMPANION = _legend(
-    None, type="line", x="month", y="revenue", color="region", mirror=True
-)
 _ORACLE = json.loads(
     (Path(__file__).parent / "legend_values_unresolved_main.json").read_text()
 )
@@ -539,10 +516,8 @@ _ORACLE = json.loads(
 def _warnings(
     fields: dict[str, Any],
     rows: list[dict[str, Any]],
-    mode: engine_router.EngineMode,
     layer_queries: dict[str, list[dict[str, Any]]] | None = None,
     width: int = 600,
-    beside_refused: bool = False,
 ) -> list[Diagnostic]:
     own = {
         name: {"type": "values", "rows": layer_rows}
@@ -559,12 +534,10 @@ def _warnings(
         },
         "charts": {
             "c": {"query": "q", **fields},
-            **({"d": {"query": "q", **_REFUSED_COMPANION}} if beside_refused else {}),
         },
-        "rows": ["c", "d"] if beside_refused else ["c"],
+        "rows": ["c"],
         "width": width,
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     env = (
@@ -578,31 +551,22 @@ def _warnings(
     return [w for w in rendered.warnings if w.code == _CODE]
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
     fields, rows = _CASES[case]
-    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
-        found = [
-            {
-                "path": w.path,
-                "field": w.field,
-                "message": w.message,
-                "fix": w.fix,
-                "fields": dict(w.fields),
-            }
-            for w in _warnings(
-                fields,
-                rows,
-                mode,
-                _LAYER_QUERIES.get(case),
-                _WIDTHS.get(case, 600),
-                case in _BESIDE_REFUSED,
-            )
-        ]
-        assert found == ([_ORACLE[case]] if _ORACLE[case] else []), mode
+    found = [
+        {
+            "path": w.path,
+            "field": w.field,
+            "message": w.message,
+            "fix": w.fix,
+            "fields": dict(w.fields),
+        }
+        for w in _warnings(
+            fields,
+            rows,
+            _LAYER_QUERIES.get(case),
+            _WIDTHS.get(case, 600),
+        )
+    ]
+    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])

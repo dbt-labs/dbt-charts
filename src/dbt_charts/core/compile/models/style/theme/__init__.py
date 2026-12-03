@@ -161,6 +161,7 @@ from dbt_charts.core.compile.models.style.theme.key import (
     PieKeyStyle,
 )
 from dbt_charts.core.compile.models.style.theme.kpi import (
+    KpiAffixStyle,
     KpiBackgroundGradient,
     KpiChartStyle,
     KpiLabelStyle,
@@ -369,6 +370,7 @@ __all__ = [
     "InputStyle",
     "InputWidths",
     "KpiBackgroundGradient",
+    "KpiAffixStyle",
     "KpiChartStyle",
     "KpiLabelStyle",
     "KpiSupportGlyphStyle",

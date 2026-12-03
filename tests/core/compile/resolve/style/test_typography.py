@@ -29,8 +29,7 @@ from dbt_charts.core.compile.resolve.style.typography import (
     _TINY_MAX,
     chart_title_spec,
 )
-
-from ...._board_utils import apply_static_layout
+from dbt_charts.core.compile.sizing import get_board_gap
 
 _TWO_COLUMN_BOARD_YAML = """
 extends: clarity
@@ -76,12 +75,12 @@ class TestBoardMarginRegression:
         assert result.success, f"Compile failed: {result.errors}"
         assert result.board is not None
 
-        board = apply_static_layout(result.board)
-        assert len(board.layout.items) == 2
-        card_width = board.layout.items[0].width
-        assert card_width == board.layout.items[1].width
+        assert len(result.board.layout.items) == 2
 
         editorial = get_theme_style("clarity")
+        frame = resolve_style(editorial).frame
+        content_width = frame.max_width - 2 * frame.margin
+        card_width = (content_width - get_board_gap(result.board)) / 2
         charts_style = resolve_chart_style_context(editorial)
         _, _, family = chart_title_spec(card_width, chart_style_context=charts_style)
 

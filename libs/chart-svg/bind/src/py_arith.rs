@@ -18,7 +18,7 @@ pub enum Failure {
     ZeroDivision(&'static str),
     /// `OverflowError: <message>`.
     Overflow(&'static str),
-    /// Any other exception, as `<type>: <message>`.
+    /// A `decimal` signal, as `<type>: <message>`.
     Raised(String),
     /// A pair of kinds this module does not evaluate, named.
     Unmodeled(&'static str),

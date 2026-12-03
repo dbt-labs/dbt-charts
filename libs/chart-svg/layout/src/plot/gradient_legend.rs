@@ -167,7 +167,6 @@ impl GradientLegend {
     /// A bar over a ladder the family already bound: `colors` paints it, `values` are labeled `labels`
     /// (a heatmap's own ticks, formatted by its tooltip format), under `title` in the walked `base` faces, on `side`
     /// upright or `across` it, beside a `plot`.
-    #[allow(clippy::too_many_arguments)]
     pub fn over_ladder((colors, range): (&GradientColors, (f64, f64)), (values, labels): (&[f64], &[String]), (base, title): (&LegendStyleBase, Option<&str>), (placement, across): (Placement, bool), id: &str, book: &FontBook, plot: Size) -> Result<Self, Diagnostic> {
         let label_ink = ink(&base.label.element.font)?.plain(true);
         let title = title.map(|text| Ok::<_, Diagnostic>((ink(&base.title.element.font)?.plain(true), text.to_string()))).transpose()?;
@@ -179,13 +178,11 @@ impl GradientLegend {
         Self::assemble((placement, across), base, id, stops, range, (values.to_vec(), labels.to_vec()), (label_ink, base.label.element.padding), title, book, length)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build((scale, ends, format): (&ContinuousColor, Option<&[f64]>, Option<&ResolvedFormat>), (placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, ink: (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         let ladder = ladder(scale, ends, format, length)?;
         Self::assemble((placement, across), base, id, stops(scale)?, (scale.lo, scale.hi), ladder, ink, title, book, length)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn assemble((placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<String>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         // Production shapes every run of the bar at the face's default weight, a bold title included (`measure_shaped`).
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);

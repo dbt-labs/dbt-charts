@@ -2,10 +2,8 @@
 //! already draws with. Pixels are plot-relative along the screen axis the
 //! channel occupies.
 
-use serde_json::Value;
 
 use super::model::{payload_error, Anchor, Scalar};
-use diagnostic::codes;
 use diagnostic::{self, Diagnostic};
 use ::bind::temporal::{bucket_days, floor_day, TimeUnit};
 use d3rs::scale::{Band, Continuous, Transform};

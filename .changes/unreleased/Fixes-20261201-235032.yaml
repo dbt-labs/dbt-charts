@@ -1,0 +1,5 @@
+kind: Fixes
+body: A chart `link:` under a layer now links the base chart's marks on a bucketed date x, not only the layer's.
+time: 2026-12-01T23:50:32.586547234Z
+custom:
+    DbtChartsIssue: "169"

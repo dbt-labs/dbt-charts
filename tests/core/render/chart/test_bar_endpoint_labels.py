@@ -24,7 +24,7 @@ from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -87,10 +87,15 @@ def resolve_bar_chart(make_chart, seed_with_bar_endpoint_labels):
     return _build
 
 
-def _render(rc, data: list[dict[str, Any]]) -> dict[str, Any]:
-    artifact = render_resolved_chart(rc, rows_result(data), _BOARD_STYLE, width=400)
-    assert artifact.kind == "vega_spec"
-    return artifact.payload
+def _render(rc, data: list[dict[str, Any]]) -> str:
+    return render_native(
+        rc,
+        rows_result(data),
+        width=400,
+        height=300,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
 
 
 # ---------------------------------------------------------------------------

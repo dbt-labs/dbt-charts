@@ -6,7 +6,7 @@ use board_model::chart::{BarChart, Columns};
 use board_model::style::bar::StackMode;
 use color::Rgba;
 use diagnostic::diag::{err_annotation_unsupported, err_internal};
-use diagnostic::{py_str, refuse, Diagnostic};
+use diagnostic::{py_str, Diagnostic};
 use serde_json::Value;
 
 use crate::annotation::{self, Point, XKind};
@@ -14,9 +14,11 @@ use crate::bound::{self, BandDomain, Key, Pos};
 use crate::category_colors::CategoryColorScale;
 use crate::column_kind::ChannelType;
 use crate::derived::Placed;
-use crate::families::cartesian::{unsupported, ColorSeries};
+use crate::families::cartesian::ColorSeries;
 use crate::formats::{Formats, ResolvedFormat};
+use crate::rows::row_str;
 use crate::run::RunResult;
+use crate::time_axis::TimeAxis;
 use column_types::Dataset;
 
 /// What a bar's annotations read of it.
@@ -31,6 +33,8 @@ pub struct Plotted<'a> {
     pub(crate) time_x: Option<&'a [Option<Pos>]>,
     /// Where each row sits when the x draws on a continuous number scale (`bar/continuous.rs`).
     pub(crate) number_x: Option<&'a [Option<Pos>]>,
+    /// The dates stand on the point scale value labels give them: production still reads them as a time axis (`vertical.rs`: `time`).
+    pub(crate) on_point: bool,
     pub x_field: &'a str,
     pub y_field: &'a str,
     pub y_format: &'a ResolvedFormat,
@@ -44,6 +48,8 @@ pub struct Plotted<'a> {
     pub y_values: &'a [Option<f64>],
     /// The `color:` field, its series, the palette they paint in and the board's scales for it.
     pub color: Option<(&'a str, &'a ColorSeries, &'a [String], &'a [CategoryColorScale])>,
+    /// Each layer's y column an annotation can name, over the layer's own rows.
+    pub layer_columns: &'a [annotation::LayerColumn<'a>],
 }
 
 /// The chart's annotations baked, and the gaps they draw nothing in.
@@ -52,48 +58,37 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     if chart.annotations.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // A rule's hover under `multiples:` names the value its first panel computed in every panel, which the bake does not carry.
-    // Its label's headroom above the panels is production's for a y rule on a vertical bar alone.
-    let beyond = |annotation: &board_model::chart::annotation::Annotation| match annotation {
-        board_model::chart::annotation::Annotation::Rule(rule) => rule.base.text.is_some() && (plotted.horizontal || rule.x.is_some()),
-        board_model::chart::annotation::Annotation::Note(_) => true,
-        board_model::chart::annotation::Annotation::Band(_) | board_model::chart::annotation::Annotation::Trend(_) => false,
-    };
-    if plotted.panels.len() > 1 && chart.annotations.iter().any(|annotation| annotation::reads(annotation).computes_on_y || beyond(annotation)) {
-        return Err(unsupported(refuse!("a bar with a computed or labeled annotation under `multiples:` is not supported")));
-    }
     // A numeric x lands on a category axis as strings, which a number anchor cannot name (`bar/vertical.rs` and `bar/horizontal.rs`,
     // `refuse_numeric_x_on_bands`): any annotation placing a number on x, an anchor, a range's bound or a trend's samples (the numeric x column).
     if plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Quantitative && chart.annotations.iter().any(places_a_number_on_x) {
         return Err(err_annotation_unsupported(plotted.placed.public_id, "numeric-x category-axis bar"));
     }
-    // A date x stands on a band whose cells are the rows' own text: its anchors are dates, which the band's axis places between
-    // the bands' dates. A trend fits over it and a computed x reads its cells: the bake follows neither.
-    let dated_band = plotted.time_x.is_none() && plotted.x_type == ChannelType::Temporal;
-    if dated_band && chart.annotations.iter().any(|annotation| matches!(annotation, board_model::chart::annotation::Annotation::Trend(_)) || annotation::reads(annotation).computes_on_x) {
-        return Err(unsupported(refuse!("a bar with a trend or an `x` anchor on a date x is not supported")));
-    }
-    let band_dates = crate::time_axis::TimeAxis::over(plotted.categories.listed());
     // A category is the cell's `str()` (`_annotations.py`: `str(cell)`), so a null reads `None` and a boolean `True`, where a
     // band is keyed by its Vega text (`row_str`): the slot is the band the row stands in.
+    // A date x on a band reads each row's date as a time x does (`_annotations.py`: `_x_days`), so a date anchor, a range, a computed
+    // `min()`/`max()` and a trend's samples are dates the layout places by interpolating over the bands' own days. A row whose x
+    // reads as no date stands in no band and anchors nothing.
+    let dated_band = plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Temporal;
+    let dates = dated_band.then(|| TimeAxis::over(plotted.dataset.rows.iter().map(|row| row_str(row, plotted.x_field))));
     let point = |row: usize, y: f64| {
         if let Some(number) = plotted.number_x {
             let Some(Pos::Num(at)) = number[row] else { return Err(err_internal("every row of a number x has a number")) };
             return Ok(Point { x: at, cell: py_str(plotted.dataset.rows[row].get(plotted.x_field).unwrap_or(&Value::Null)), y });
         }
-        if let Some(time) = plotted.time_x {
-            let instant = match &time[row] { Some(Pos::Time(instant)) => Some(instant), _ => None }.ok_or_else(|| err_internal("every row of a time x has an instant"))?;
+        if dates.is_some() || plotted.time_x.is_some() {
+            let instant = match (&dates, plotted.time_x) {
+                (Some(dates), _) => dates.get(&row_str(&plotted.dataset.rows[row], plotted.x_field)),
+                (None, Some(time)) => match &time[row] { Some(Pos::Time(instant)) => Some(instant), _ => None },
+                (None, None) => None,
+            }
+            .ok_or_else(|| err_internal("every row of a time x has an instant"))?;
             return Ok(Point { x: instant.at, cell: annotation::time_cell(&plotted.xs[row], instant)?, y });
         }
         let slot = plotted.categories.keys().iter().position(|band| band == &plotted.xs[row]).ok_or_else(|| err_internal("a row's category is a band"))?;
-        if dated_band {
-            let Key::Text(text) = &plotted.xs[row] else { return Err(err_internal("every row of a time x has an instant")) };
-            let instant = band_dates.get(text).ok_or_else(|| err_internal("every row of a time x has an instant"))?;
-            return Ok(Point { x: slot as f64, cell: annotation::time_cell(&plotted.xs[row], instant)?, y });
-        }
         Ok(Point { x: slot as f64, cell: py_str(plotted.dataset.rows[row].get(plotted.x_field).unwrap_or(&Value::Null)), y })
     };
-    let rows = |rows: &mut dyn Iterator<Item = usize>| rows.filter_map(|row| plotted.y_values[row].map(|y| point(row, y))).collect::<Result<Vec<_>, Diagnostic>>();
+    let dated_row = |row: usize| dates.as_ref().is_none_or(|dates| dates.get(&row_str(&plotted.dataset.rows[row], plotted.x_field)).is_some());
+    let rows = |rows: &mut dyn Iterator<Item = usize>| rows.filter(|&row| dated_row(row)).filter_map(|row| plotted.y_values[row].map(|y| point(row, y))).collect::<Result<Vec<_>, Diagnostic>>();
     // A list `y:` folds its measures into one series each; its annotations are one ink's, its base scope reads the first measure's rows
     // alone, and each measure its own when a `y_column` names it.
     let wide_measures: Vec<&str> = match &chart.cartesian.y {
@@ -149,14 +144,18 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let layers = crate::layers::drawn_layers(&chart.layers);
+    let shared_ink = crate::derived::secondary_ink(plotted.placed.style)?;
     let columns_by_panel: Vec<Vec<annotation::PlottedColumn>> = measure_points
         .iter()
-        .map(|per_measure| match ink.one() {
-            Some(one) if !wide_measures.is_empty() => annotation::wide_columns(annotation::plotted_columns(chart.cartesian.y.as_ref(), plotted.y_field, &layers), per_measure, one),
-            _ => annotation::plotted_columns(chart.cartesian.y.as_ref(), plotted.y_field, &layers),
+        .map(|per_measure| {
+            let y_columns = annotation::plotted_columns(chart.cartesian.y.as_ref(), plotted.y_field, false);
+            let y_columns = match ink.one() {
+                Some(one) if !wide_measures.is_empty() => annotation::wide_columns(y_columns, per_measure, one),
+                _ => y_columns,
+            };
+            y_columns.into_iter().chain(plotted.layer_columns.iter().map(|column| column.column(None, &shared_ink))).collect()
         })
         .collect();
-    let refuse = |annotation: &board_model::chart::annotation::Annotation| super::line::refuse_layered_annotations("a bar", &layers, annotation, true);
     let panels: Vec<annotation::Plotted> = panel_points
         .iter()
         .zip(series)
@@ -166,9 +165,9 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
             panel: key.as_deref(),
             chart_id: plotted.placed.public_id,
             columns,
-            refuse: Some(&refuse),
-            area: false,
+            x_more: &[],
             horizontal: plotted.horizontal,
+            band: plotted.x_type == ChannelType::Temporal,
             points,
             x: match (plotted.time_x, plotted.number_x) { (Some(_), _) => XKind::Time, _ if dated_band => XKind::Time, (_, Some(_)) => XKind::Number, _ => XKind::Category(&categories) },
             y_categories: None,
@@ -194,7 +193,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     }
     // Production resolves every annotation first, then draws none over a vertical bar on a time axis (`vertical.rs`); the
     // horizontal one never gets here.
-    if plotted.time_x.is_some() {
+    if plotted.time_x.is_some() || plotted.on_point {
         return Err(err_annotation_unsupported(plotted.placed.public_id, "time-axis bar"));
     }
     Ok(baked)

@@ -139,6 +139,29 @@ rows:
     assert board.chart_styles["outer"].palette == paper.palette
 
 
+def test_focusing_a_nested_boards_chart_keeps_the_style_of_the_board_that_places_it() -> (
+    None
+):
+    board = _board(
+        f"""\
+theme: paper
+charts:
+  outer: {{type: bar, x: m, y: r, {_QUERY}}}
+  inner: {{type: bar, x: m, y: r, {_QUERY}}}
+rows:
+  - outer
+  - theme: stark
+    rows:
+      - inner
+"""
+    )
+    nested = board.layout.items[1].board
+    assert nested is not None
+    focused = focus_on_chart(board, "inner")
+    assert focused.chart_styles["inner"] == nested.chart_styles["inner"]
+    assert focused.chart_styles["inner"] != board.chart_styles["outer"]
+
+
 def test_chart_styles_round_trip_through_json() -> None:
     board = _board(_ALL_TYPES)
     dumped = board.model_dump(mode="json")

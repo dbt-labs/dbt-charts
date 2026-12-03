@@ -10,7 +10,7 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -33,13 +33,7 @@ text: "{{{{ name }}}}"
 """
 
 
-@pytest.fixture(autouse=True)
-def auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-def _draw(tmp_path: Path, enabled: str, mode: engine_router.EngineMode) -> str:
-    engine_router.set_engine_mode(mode)
+def _draw(tmp_path: Path, enabled: str) -> str:
     result = compile_board(_BOARD.format(enabled=enabled))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
@@ -52,20 +46,18 @@ def _draw(tmp_path: Path, enabled: str, mode: engine_router.EngineMode) -> str:
 
 
 @pytest.mark.parametrize(
-    "enabled",
-    ["false", "name == 'x'", "name == 'z'", "{query: gate, column: open}"],
+    ("enabled", "disabled_markers"),
+    [
+        ("false", 2),
+        ("name == 'x'", 1),
+        ("name == 'z'", 2),
+        ("{query: gate, column: open}", 1),
+    ],
     ids=["static", "expression-true", "expression-false", "probe"],
 )
 def test_an_input_field_and_a_computed_enabled_are_the_engines_draw(
-    tmp_path: Path, enabled: str
+    tmp_path: Path, enabled: str, disabled_markers: int
 ) -> None:
-    legacy = _draw(tmp_path, enabled, engine_router.EngineMode.LEGACY)
-    before = engine_router.routing_counts()
-    engine = _draw(tmp_path, enabled, engine_router.EngineMode.AUTO)
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
+    engine = _draw(tmp_path, enabled)
     assert 'data-dbt-input="input"' in engine
-    assert engine.count('data-dbt-enabled="false"') == legacy.count(
-        'data-dbt-enabled="false"'
-    )
+    assert engine.count('data-dbt-enabled="false"') == disabled_markers

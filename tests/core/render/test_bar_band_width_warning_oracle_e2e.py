@@ -1,6 +1,5 @@
 """WARN-BAR-BAND-WIDTH-TOO-NARROW on bars over dates: what main's Python gave for each x shape at a narrow
-and a wide card (`bar_band_width_warning_main.json`: path, field, message, fix and `fields`, or silence).
-Both routes must give the same list."""
+and a wide card (`bar_band_width_warning_main.json`: path, field, message, fix and `fields`, or silence)."""
 
 from __future__ import annotations
 
@@ -9,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _CODE = "WARN-BAR-BAND-WIDTH-TOO-NARROW"
 _DAYS = [date(2026, 1, 1) + timedelta(days=i) for i in range(100)]
@@ -80,9 +77,6 @@ _CASES: dict[str, Case] = {
 }
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_CASES[case], _CODE, mode) == recorded("bar_band_width_warning")[case]
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+    assert found(_CASES[case], _CODE) == recorded("bar_band_width_warning")[case]

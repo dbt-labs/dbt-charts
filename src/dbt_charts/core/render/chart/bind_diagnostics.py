@@ -1,7 +1,6 @@
 """The finished diagnostics the engine's bind raises about a board, relayed once per render.
 
-The engine's whole-board draw returns them with its warnings; a board it does not draw (the `legacy`
-mode, a refusal) gets them from `_engine.bind_diagnostics`, so every route reports the same ones.
+The engine's whole-board draw returns them with its warnings.
 `WarningContext.bound_diagnostics` carries the result to the detectors, which only relay them.
 """
 
@@ -111,9 +110,3 @@ def record_bound_diagnostics(found: list[_engine.CellDiagnostic]) -> None:
             for d in found
             if d["code"] in BOUND_CODES
         ]
-
-
-def bound_diagnostics_wanted() -> bool:
-    """Whether the render in progress collects the bind's diagnostics and no route has recorded them yet."""
-    sink = _sinks.get()
-    return sink is not None and sink.found is None

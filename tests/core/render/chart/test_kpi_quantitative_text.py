@@ -204,50 +204,6 @@ class TestKpiValidation:
 # ---------------------------------------------------------------------------
 
 
-class TestKpiNewFieldsRoundTripThroughSerializers:
-    """The headline glyph is a chart root field; tone lives only on
-    style.support.tone. Verify JSON serialization routes them correctly, and
-    that yaml_format lists glyph but not tone as a chart root field."""
-
-    def _kpi(self):
-        from dbt_charts.core.compile.models.style.authored import KpiChartStylePatch
-
-        return KpiChart(
-            id="t",
-            query=_DUMMY_QUERY,
-            query_name="q",
-            type="kpi",
-            label="Revenue",
-            value="revenue",
-            glyph="●",
-            style=KpiChartStylePatch.model_validate({"support": {"tone": "positive"}}),
-            support=KpiSupportConfig(
-                value="delta_pct",
-                label="vs LQ",
-                glyph="▲",
-            ),
-        )
-
-    def test_json_emit_preserves_all_kpi_fields(self):
-        from dbt_charts.core.render.chart.serialization import build_dbt_charts_json
-
-        chart = self._kpi()
-        data = [{"revenue": 1_500_000, "delta_pct": 0.124}]
-        out = build_dbt_charts_json(chart, data)
-        assert out["value"] == "revenue"
-        assert out["glyph"] == "●"
-        assert "tone" not in out
-        assert out["style"]["support"]["tone"] == "positive"
-        # value_color and glyph_color were removed — must NOT be emitted.
-        assert "value_color" not in out
-        assert "glyph_color" not in out
-        # Support is a Pydantic model — must serialize to a plain dict.
-        assert out["support"]["value"] == "delta_pct"
-        assert out["support"]["label"] == "vs LQ"
-        assert out["support"]["glyph"] == "▲"
-        assert "tone" not in out["support"]
-
-
 class TestKpiVariantDispatch:
     """Cross-variant invariants."""
 

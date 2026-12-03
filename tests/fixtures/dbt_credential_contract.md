@@ -6,7 +6,7 @@ This snapshot is the review boundary for dbt-adapter upgrades. dbt charts' stric
 
 ## bigquery
 
-dbt-bigquery 1.12.3
+dbt-bigquery 1.12.4
 
 ### `dbt.adapters.bigquery.credentials.BigQueryCredentials`
 

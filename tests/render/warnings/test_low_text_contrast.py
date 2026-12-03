@@ -134,8 +134,8 @@ def test_alpha_container_still_warns_with_the_full_composite_depth(
     ``_bg_rect`` the SVG actually stacks (the container's own nested-board-level
     paint plus its layout-level paint; the leaf board wrapping the bare
     ``text:`` paints nothing) -- any other count reports the wrong canvas."""
+    from dbt_charts.core.colors import composite_over, parse_css_color, rgb01_to_hex
     from dbt_charts.core.diagnostics import WARN_LOW_TEXT_CONTRAST
-    from dbt_charts.core.render.contrast_warning import composite_over_canvas
 
     result = _render_alpha_container(container_key, "#FFFFFF", tmp_path, local_project)
     svg = result.data
@@ -144,9 +144,10 @@ def test_alpha_container_still_warns_with_the_full_composite_depth(
 
     expected_canvas = "#ffffff"
     for _ in range(layer_count):
-        composited = composite_over_canvas("#0B1F3A50", expected_canvas)
-        assert composited is not None
-        expected_canvas = composited
+        red, green, blue, _ = composite_over(
+            parse_css_color("#0B1F3A50"), parse_css_color(expected_canvas)
+        )
+        expected_canvas = rgb01_to_hex(red, green, blue)
 
     matches = [w for w in result.warnings if w.code == WARN_LOW_TEXT_CONTRAST.code]
     assert len(matches) == 1, (
@@ -275,29 +276,3 @@ rows:
     assert WARN_LOW_TEXT_CONTRAST.code not in codes, (
         f"expected a skip, not a check against the wrong background: {result.warnings}"
     )
-
-
-# ── unit-level: check_text_contrast / config threshold ──────────────────────
-
-
-def test_composite_over_canvas_transparent_layer_falls_through_to_parent() -> None:
-    from dbt_charts.core.render.contrast_warning import composite_over_canvas
-
-    assert composite_over_canvas("transparent", "#0b1f3a") == "#0b1f3a"
-
-
-def test_composite_over_canvas_unparseable_layer_makes_the_result_unknown() -> None:
-    """A pattern/gradient/url() reference this engine's parser cannot read
-    leaves no basis to assume either its own paint or whatever is behind
-    it — the result is None, not a silent fall-through to the parent."""
-    from dbt_charts.core.render.contrast_warning import composite_over_canvas
-
-    assert composite_over_canvas("linear-gradient(#000,#111)", "#ffffff") is None
-    assert composite_over_canvas("linear-gradient(#000,#111)", None) is None
-
-
-def test_composite_over_canvas_opaque_layer_ignores_the_parent() -> None:
-    from dbt_charts.core.render.contrast_warning import composite_over_canvas
-
-    assert composite_over_canvas("#0b1f3a", None) == "#0b1f3a"
-    assert composite_over_canvas("#0b1f3a", "#ffffff") == "#0b1f3a"

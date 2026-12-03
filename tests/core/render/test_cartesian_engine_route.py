@@ -72,6 +72,7 @@ def test_a_bar_time_part_axis_renders_the_part_labels(
         _chart("bar", x="d", y="y", style={"axis_x": {"time_unit": time_unit}}),
         rows,
         width=600,
+        height=300,
     )
     assert f">{label}</text>" in svg
 
@@ -90,6 +91,7 @@ def test_an_ordered_support_table_strip_past_forty_ticks_renders() -> None:
         ),
         rows,
         width=900,
+        height=300,
     )
     assert "<svg" in svg
 
@@ -104,5 +106,6 @@ def test_a_line_mirror_expr_speaks_the_ghost_axis() -> None:
         ),
         _ROWS,
         width=600,
+        height=300,
     )
     assert "%</text>" in svg

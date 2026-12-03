@@ -89,7 +89,7 @@ impl RangedBars {
                 ]
             }
             None => {
-                let fmt = |v: f64| value_format.paint(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
+                let fmt = |v: f64| value_format.paint_hover(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
                 vec![
                     row(&self.start_title, fmt(start)?, false),
                     row(value_title, fmt(end)?, false),
@@ -242,7 +242,7 @@ impl SpanBlock {
             muted,
             swatch: block.swatch.clone(),
         };
-        let paint = |v: f64| format.paint(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
+        let paint = |v: f64| format.paint_hover(&active_number_locale(), v).map_err(|e| format!("bar: tooltip value {e}"));
         let mut rows = Vec::with_capacity(self.rows.len() + 2);
         for block in &self.rows {
             let value = number(&block.field)?;

@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -105,7 +105,7 @@ def test_domain_must_be_a_pair(domain: str) -> None:
 
 
 # The table below holds main's own Python detector output for each board (path, field, message, fix),
-# recorded in the main oracle worktree; both routes must give it.
+# recorded in the main oracle worktree; the engine must give it.
 _TABLE_ROWS = [
     {"month": "2026-01", "revenue": 5.0, "temp": 250, "g": "a"},
     {"month": "2026-02", "revenue": 6.0, "temp": 167, "g": "a"},
@@ -242,19 +242,8 @@ _MAIN = json.loads(
 )
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Any:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_is_what_the_python_detector_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
     fields, rows = _CASES[case]
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
@@ -262,7 +251,6 @@ def test_the_warning_is_what_the_python_detector_gave(
         "rows": ["c"],
         "width": 700,
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))

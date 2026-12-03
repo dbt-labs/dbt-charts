@@ -758,6 +758,16 @@
         return allVars;
     }
 
+    /*{# The server dropped these values because their refreshed options no #}*/
+    /*{# longer hold them; out of the URL, the next commit cannot carry them back. #}*/
+    function dropStaleParams(el) {
+        var url = new URL(window.location);
+        JSON.parse(el.getAttribute('data-dbt-dropped')).forEach(function(name) {
+            url.searchParams.delete(name);
+        });
+        if (url.href !== window.location.href) history.replaceState(history.state, '', url);
+    }
+
     /*{# Restore scroll position saved before a standalone page reload (dct serve). #}*/
     function restoreScrollIfSaved() {
         try {
@@ -2310,6 +2320,7 @@
                 if (bindControl(el)) bound++;
             });
             board.querySelectorAll('[data-dbt-reset]').forEach(bindReset);
+            board.querySelectorAll('[data-dbt-dropped]').forEach(dropStaleParams);
             /*{# The affordance switch: a stylesheet rule under this class #}*/
             /*{# outranks the render's stroke="none" presentation attribute. #}*/
             /*{# Stroke takes no part in SVG layout, so drawing the borders #}*/

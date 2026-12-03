@@ -915,3 +915,23 @@ pub static BASH: LexerDef = LexerDef {
         ] },
     ],
 };
+
+/// `pygments.lexers.diff.DiffLexer`.
+#[rustfmt::skip]
+pub static DIFF: LexerDef = LexerDef {
+    class: "DiffLexer",
+    file: "diff.py",
+    flags: 8,
+    states: &[
+        State { name: "root", rules: &[
+            Rule { pattern: r#"( )(.*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Text.Whitespace"), Grp::Tok("Token.Text"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:34
+            Rule { pattern: r#"(!.*|---)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Strong"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:35
+            Rule { pattern: r#"((?:< |-).*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Deleted"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:36
+            Rule { pattern: r#"((?:> |\+).*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Inserted"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:37
+            Rule { pattern: r#"(@.*|\d(?:,\d+)?(?:a|c|d)\d+(?:,\d+)?)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Subheading"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:38
+            Rule { pattern: r#"((?:[Ii]ndex|diff).*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Heading"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:42
+            Rule { pattern: r#"(=.*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Generic.Heading"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:43
+            Rule { pattern: r#"(.*)(\n)"#, act: Act::Groups(&[Grp::Tok("Token.Text"), Grp::Tok("Token.Text.Whitespace")]), next: Next::Stay }, // diff.py:44
+        ] },
+    ],
+};

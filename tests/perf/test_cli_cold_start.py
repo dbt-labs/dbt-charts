@@ -125,11 +125,7 @@ def _board(index: int) -> str:
 
 
 def _env() -> dict[str, str]:
-    # The cost measured is the default `dct`, whatever renderer mode the caller's shell pins: an
-    # explicit mode makes the CLI load the render package before any subcommand runs.
-    env = {**os.environ, "DO_NOT_TRACK": "1", "DCT_NO_WORKSPACE_GUARD": "1"}
-    env.pop("DCT_RENDER_ENGINE", None)
-    return env
+    return {**os.environ, "DO_NOT_TRACK": "1", "DCT_NO_WORKSPACE_GUARD": "1"}
 
 
 def _forget_index(project: Path) -> None:

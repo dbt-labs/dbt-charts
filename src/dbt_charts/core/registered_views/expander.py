@@ -162,7 +162,9 @@ def _plan_variables(
     # warehouses; raising here would 500 the entity table page.
     identifier_cols = [c for c in all_cols if c.is_valid_variable_id]
     variables = plan_entity_variables(identifier_cols)
-    return [{"name": name, "input": var.input} for name, var in variables.items()]
+    return [
+        {"name": name, "input": input_type} for name, input_type in variables.items()
+    ]
 
 
 def _plan_key_variables(
@@ -193,7 +195,9 @@ def _plan_key_variables(
         c.name for c in all_cols if c.is_valid_variable_id and c.is_identity_keyable
     }
     variables = plan_entity_variables(all_cols, include=key_names)
-    return [{"name": name, "input": var.input} for name, var in variables.items()]
+    return [
+        {"name": name, "input": input_type} for name, input_type in variables.items()
+    ]
 
 
 def _pivot_column_profiles(

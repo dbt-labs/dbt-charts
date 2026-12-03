@@ -14,6 +14,7 @@ from dbt_charts.agent_api._paths import (
     resolution_error_diagnostic,
     resolve_board_path,
 )
+from dbt_charts.core.compile.config import ProjectSourcesConfig
 from dbt_charts.core.compile.document import (
     DocumentQuery,
     DocumentVariable,
@@ -50,7 +51,7 @@ from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.env import ExecEnv
 from dbt_charts.core.execute.plan_names import document_keys, plan_key
-from dbt_charts.core.execute.plan_reader import planned_project_sources
+from dbt_charts.core.execute.plan_reader import env_sources, planned_project_sources
 from dbt_charts.core.execute.plan_sources import (
     resolve_authored_source,
     resolve_source_config,
@@ -169,13 +170,19 @@ class LoadedBoard:
         )
 
 
-def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
+def load_board(
+    path: Path, project: Project, sources: ProjectSourcesConfig | None = None
+) -> LoadedBoard | BoardFailure:
     """Resolve, read and compile the board at *path*.
 
     The one prelude of ``query_board``, ``lookup_board_query_sql`` and
     ``execute_board_sql``. Only the board's own text is read under the
     unreadable-file arm: a sibling the compile reads (``meta.yml``, an
     ``extends:`` base) fails as it always has.
+
+    *sources* is ``engine_compile_board``'s: a caller that runs the board's
+    queries passes its env's (``env_sources``), whose values are rendered; the
+    declared registry it defaults to leaves out every templated value.
     """
     try:
         file_path = resolve_board_path(path, project)
@@ -193,7 +200,7 @@ def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
             display, [_board_unreadable(display)], ERR_BOARD_FILE_UNREADABLE.code
         )
     try:
-        compiled = engine_compile_board(board_file, project)
+        compiled = engine_compile_board(board_file, project, sources=sources)
     except _engine.CompileError as refusal:
         diagnostics = refusal_diagnostics(refusal, str(display))
         return BoardFailure(
@@ -211,10 +218,14 @@ def load_board(path: Path, project: Project) -> LoadedBoard | BoardFailure:
 
 
 def _load_board_query(
-    name: str, path: Path, project: Project
+    name: str,
+    path: Path,
+    project: Project,
+    *,
+    sources: ProjectSourcesConfig | None,
 ) -> LoadedBoard | BoardFailure:
     """``load_board``, then find the query *name* in it."""
-    loaded = load_board(path, project)
+    loaded = load_board(path, project, sources)
     if isinstance(loaded, BoardFailure) or name in loaded.queries:
         return loaded
     available = sorted(loaded.queries)
@@ -316,7 +327,7 @@ def lookup_board_query_sql(
         reachable,
     )
 
-    loaded = _load_board_query(name, path, project)
+    loaded = _load_board_query(name, path, project, sources=None)
     if isinstance(loaded, BoardFailure):
         return BoardQueryLookupResult(
             success=False,
@@ -799,7 +810,7 @@ def _run_over_memory_cache(
     cache: QueryResultCache | None,
 ) -> QueryResult:
     """Run *name* with its prerequisites over *cache*: its ``{{ queries.X.cache }}``
-    upstreams, and the options queries that type its choice values.
+    upstreams, and the type probes of its choice values.
 
     ``None`` means a throwaway in-memory cache, closed on return; a caller's
     cache is left open for it to close.
@@ -859,7 +870,7 @@ def query_board(
 
     limit = min(limit, MAX_QUERY_LIMIT)
 
-    loaded = _load_board_query(name, path, project)
+    loaded = _load_board_query(name, path, project, sources=env_sources(env))
     if isinstance(loaded, BoardFailure):
         return _fail(
             name,

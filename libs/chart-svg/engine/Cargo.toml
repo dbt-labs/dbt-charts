@@ -7,7 +7,7 @@ description = "The render engine: a board, one run of its queries and the caller
 
 [features]
 # `JsonSchema` for the plan wire structs, which the drift test exports; never in a shipped build.
-schema = ["dep:schemars"]
+schema = ["dep:schemars", "bind/schema"]
 
 [dependencies]
 base64 = "0.22"

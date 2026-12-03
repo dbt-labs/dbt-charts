@@ -1,13 +1,8 @@
-"""Crowded, thinned and markerless value labels reach `RenderResult.warnings` on the route the
-board is drawn by: the whole-board engine and the current renderer its refusals fall back to."""
+"""Crowded, thinned and markerless value labels reach `RenderResult.warnings`."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
-
-from dbt_charts.core.render import engine_router
 
 from .._svg_render import render_board_svg_result
 
@@ -35,35 +30,20 @@ _CASES: dict[str, tuple[str, list[str]]] = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 @pytest.mark.parametrize("code", sorted(_CASES))
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_value_label_warning_reaches_the_result_on_both_routes(
-    code: str, mode: engine_router.EngineMode
-) -> None:
+def test_a_value_label_warning_reaches_the_result(code: str) -> None:
     chart, rows = _CASES[code]
     board = "title: T\nqueries:\n  q:\n    type: values\n    rows:\n"
     board += "".join(f"      - {row}\n" for row in rows)
     board += f"charts:\n  c:\n    query: q\n{chart}\nrows:\n  - c\n"
-    engine_router.set_engine_mode(mode)
     result = render_board_svg_result(board)
     assert not result.chart_errors
     assert code in {w.code for w in result.warnings}
 
 
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_crowded_chart_beside_one_that_fails_to_resolve_warns_for_the_drawn_chart_only(
-    mode: engine_router.EngineMode,
-) -> None:
+def test_a_crowded_chart_beside_one_that_fails_to_resolve_warns_for_the_drawn_chart_only() -> (
+    None
+):
     labeled = _CASES["WARN-VALUE-LABELS-CROWD-WIDTH"][0]
     board = "title: T\nqueries:\n  q:\n    type: values\n    rows:\n"
     board += "".join(f"      - {row}\n" for row in _CROWDED)
@@ -72,7 +52,6 @@ def test_a_crowded_chart_beside_one_that_fails_to_resolve_warns_for_the_drawn_ch
         f"  broken:\n    query: q\n{labeled.replace('y: v', 'y: no_such_column')}\n"
     )
     board += "rows:\n  - good\n  - broken\n"
-    engine_router.set_engine_mode(mode)
     result = render_board_svg_result(board)
     assert result.chart_errors
     assert [
@@ -88,9 +67,6 @@ def _board(code: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-@pytest.mark.parametrize(
     ("code", "field"),
     [
         ("WARN-VALUE-LABELS-CROWD-WIDTH", "v"),
@@ -99,9 +75,8 @@ def _board(code: str) -> str:
     ],
 )
 def test_a_value_label_warning_anchors_on_the_labels_style_of_the_mark_that_paints_them(
-    code: str, field: str | None, mode: engine_router.EngineMode
+    code: str, field: str | None
 ) -> None:
-    engine_router.set_engine_mode(mode)
     (found,) = [
         w for w in render_board_svg_result(_board(code)).warnings if w.code == code
     ]
@@ -112,12 +87,7 @@ def test_a_value_label_warning_anchors_on_the_labels_style_of_the_mark_that_pain
     )
 
 
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure(
-    mode: engine_router.EngineMode,
-) -> None:
+def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure() -> None:
     layered = (
         _board("WARN-VALUE-LABELS-CROWD-WIDTH")
         .replace(
@@ -133,7 +103,6 @@ def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure(
             1,
         )
     )
-    engine_router.set_engine_mode(mode)
     found = [
         w
         for w in render_board_svg_result(layered).warnings
@@ -144,12 +113,9 @@ def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure(
     ]
 
 
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors(
-    mode: engine_router.EngineMode,
-) -> None:
+def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors() -> (
+    None
+):
     """A point map names its largest points by `style.named`; when they crowd, the warning anchors there.
     One chart's anchor never costs another chart its warning."""
     points = "".join(
@@ -169,7 +135,6 @@ def test_a_thinned_point_map_and_a_thinned_scatter_both_warn_with_their_anchors(
         "    style:\n      marks:\n        point:\n          labels:\n            visible: true\n"
         "rows:\n  - map\n  - dots\n"
     )
-    engine_router.set_engine_mode(mode)
     result = render_board_svg_result(board)
     assert not result.chart_errors
     found = {

@@ -30,7 +30,7 @@ from ..._scripted_env import ScriptedBackend, scripted_env
 _EXAMPLES_DB: dict[str, ResolvedSourceConfig] = {
     "examples_db": DuckDBSourceConfig(type="duckdb", path=":memory:")
 }
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ...core._board_utils import make_test_resolved_chart
 
 _LONG = "Enterprise Cloud Data Integration Platform — North America Region West"
 
@@ -53,7 +53,6 @@ def _ctx(code: WarningCode | None = None, **params: Any) -> WarningContext:
         {} if code is None else {"c1": {code.code: [{"chart_id": "c1", **params}]}}
     )
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={resolved.id: resolved}),
         chart_results={resolved.id: rows},
         geometry_warnings=geometry,
     )

@@ -1,7 +1,7 @@
-"""End-to-end: a geometry warning the engine decides reaches the user through render() on both routes.
+"""End-to-end: a geometry warning the engine decides reaches the user through render().
 
 One board per code, with a silent twin where one is cheap, recorded from main's render (message, path, field and
-`fields`) in `geometry_warnings_reach_the_user_main.json`. Main's two routes agree on every case here."""
+`fields`) in `geometry_warnings_reach_the_user_main.json`."""
 
 from __future__ import annotations
 
@@ -9,9 +9,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _QUERY = "queries:\n  q:\n    sql: SELECT * FROM t\n    source: test_source\n"
 _STEM = "geometry_warnings_reach_the_user"
@@ -115,9 +113,7 @@ def _torn(orientation: str, stack: str = "") -> dict[str, Any]:
     )
 
 
-# Main's own routes disagree on the horizontal bar: its AUTO warns on a torn bar the chart shape cannot draw and its
-# LEGACY is silent, so each route is pinned to what main gave on that route. (Both warn on the stacked bar; neither
-# does on the vertical one.)
+# Main's AUTO route warns on a torn bar the chart shape cannot draw, so the engine is pinned to what main's AUTO gave.
 _ROUTE_SPLIT: dict[str, Case] = {
     "a torn horizontal bar past the pinned max": (_torn("horizontal"), _SIGNUPS),
     "a torn stacked bar past the pinned max": (
@@ -164,7 +160,7 @@ _CASES: dict[str, tuple[str, Case]] = {
             [],
         ),
     ),
-    "a table of 1001 rows": ("WARN-TABLE-SCROLL-ROWS-CAPPED", _table(1001)),
+    "a table of 3001 rows": ("WARN-TABLE-SCROLL-ROWS-CAPPED", _table(3001)),
     "a table of 3 rows": ("WARN-TABLE-SCROLL-ROWS-CAPPED", _table(3)),
     "a title naming $M over a $K axis": (
         "WARN-TITLE-UNIT-MISMATCH",
@@ -178,21 +174,15 @@ _CASES: dict[str, tuple[str, Case]] = {
 }
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_the_warning_reaches_the_user_as_main_gave_it(
-    case: str, mode: engine_router.EngineMode
-) -> None:
+def test_the_warning_reaches_the_user_as_main_gave_it(case: str) -> None:
     code, board = _CASES[case]
-    assert found(board, code, mode) == recorded(_STEM)[case]
+    assert found(board, code) == recorded(_STEM)[case]
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_ROUTE_SPLIT))
-def test_main_s_route_split_on_an_undrawable_torn_bar_is_kept(
-    case: str, mode: engine_router.EngineMode
-) -> None:
+def test_main_s_route_split_on_an_undrawable_torn_bar_is_kept(case: str) -> None:
     assert (
-        found(_ROUTE_SPLIT[case], "WARN-OUTLIERS-TORN-UNSUPPORTED", mode)
-        == recorded(f"{_STEM}_routes")[case][mode.name]
+        found(_ROUTE_SPLIT[case], "WARN-OUTLIERS-TORN-UNSUPPORTED")
+        == recorded(f"{_STEM}_routes")[case]["AUTO"]
     )

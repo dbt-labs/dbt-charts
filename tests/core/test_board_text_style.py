@@ -23,7 +23,6 @@ from pydantic import ValidationError
 from dbt_charts.core.compile.models.primitives import DividerStyle
 from dbt_charts.core.compile.models.style.theme import TextColumnStyle
 
-from ._prose_plan import full_width_plan
 from ._svg_render import render_board_file
 
 # ---------------------------------------------------------------------------
@@ -397,7 +396,9 @@ style:
         assert "<foreignObject" not in svg
         assert 'text-anchor="middle"' in svg
 
-    def test_svg_columned_text_path_splits_one_paragraph_across_columns(self):
+    def test_svg_columned_text_path_splits_one_paragraph_across_columns(
+        self, tmp_path: Path
+    ):
         """A single long paragraph fills both columns, splitting at a line boundary.
 
         This asserted the opposite until continuous flow landed: whole-block fill
@@ -410,80 +411,24 @@ style:
         each, are not a two-column layout and the renderer will decline to set
         them.
         """
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
+        board = tmp_path / "charts" / "para.yml"
+        board.parent.mkdir(parents=True)
+        board.write_text(
+            f"""\
+width: 900
+text: {"Word " * 200}
+style:
+  text:
+    column:
+      max_number: 2
+"""
         )
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.prose import render_prose_svg
-
-        theme_text = get_theme_style(None).text
-        text_style = theme_text.model_copy(
-            update={"column": theme_text.column.model_copy(update={"max_number": 2})}
-        )
-        long_para = "Word " * 200
-        svg, _ = render_prose_svg(
-            long_para,
-            900.0,
-            text_style,
-            resolve_style(get_theme_style()),
-            authored=long_para,
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolve_style(get_theme_style()), 900.0),
-        )
+        svg = render_board_file(board)
         assert "<text" in svg
-        assert len(_column_x_offsets(svg)) == 1, (
+        second_column = [x for x in _column_x_offsets(svg) if x > 100]
+        assert len(second_column) == 1, (
             "the second column must receive the continuation"
         )
-
-    def test_svg_text_path_produces_svg(self):
-        """SVG multi-column text path must produce valid SVG — no foreignObject."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.boards import _render_text_svg
-
-        theme_text = get_theme_style(None).text
-        text_style = theme_text.model_copy(
-            update={"column": theme_text.column.model_copy(update={"max_number": 3})}
-        )
-        svg, height = _render_text_svg(
-            "Some multi-column text.",
-            {},
-            400.0,
-            text_style=text_style,
-            resolved_style=resolve_style(get_theme_style()),
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolve_style(get_theme_style()), 400.0),
-        )
-        assert "<foreignObject" not in svg
-        assert "<svg" in svg
-        assert height > 0
-
-    def test_prose_text_keeps_full_render_width(self):
-        """Body text renders to the container width it is given."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.boards import _render_text_svg
-
-        resolved_style = resolve_style(get_theme_style())
-        container_width = 1000.0
-        svg, _height = _render_text_svg(
-            " ".join(["Long prose still uses the full slot in PR1."] * 30),
-            {},
-            container_width,
-            text_style=resolved_style.text,
-            resolved_style=resolved_style,
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolved_style, container_width),
-        )
-
-        assert f'width="{container_width:g}"' in svg
 
     def test_html_in_markdown_has_no_execution_context(self, tmp_path: Path):
         """Text layout SVG path must have no HTML execution context for injected markup.
@@ -509,110 +454,3 @@ style:
         assert "<foreignObject" not in svg
         # No unescaped script element that a browser could execute
         assert "<script>window.__xss" not in svg
-
-
-# ---------------------------------------------------------------------------
-# Sizing: multi-column height estimation
-# ---------------------------------------------------------------------------
-
-
-class TestTextSizing:
-    def test_sizing_and_render_heights_agree(self):
-        """Sizing height must match render height within 1px for multi-column text."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.prose import render_prose_svg
-        from dbt_charts.core.render.sizing import (
-            get_markdown_text_height,
-        )
-
-        paragraph = (
-            "This is a paragraph of text with enough words to wrap at column width. "
-            * 8
-        )
-        long_text = "\n\n".join([paragraph] * 3)
-        width = 800.0
-        n_cols = 2
-        theme_text = get_theme_style(None).text
-        text_style = theme_text.model_copy(
-            update={
-                "column": theme_text.column.model_copy(update={"max_number": n_cols})
-            }
-        )
-
-        resolved = resolve_style(get_theme_style(None))
-        sized_height = get_markdown_text_height(
-            long_text,
-            width,
-            text_style=text_style,
-            resolved_style=resolved,
-            base_dir=None,
-            plan=full_width_plan(resolved, width),
-        )
-        _, render_height = render_prose_svg(
-            long_text,
-            width,
-            text_style,
-            resolve_style(get_theme_style()),
-            authored=long_text,
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolve_style(get_theme_style()), width),
-        )
-
-        assert abs(sized_height - render_height) < 2.0, (
-            f"Sizing ({sized_height:.1f}) and render ({render_height:.1f}) heights diverge"
-        )
-
-    def test_column_width_derives_auto_columns(self):
-        """column.max_chars derives column count from container width, not a text clamp.
-
-        A wider container derives more columns for the same column.max_chars target,
-        yielding a shorter total height for the same long text.
-        """
-        import dataclasses
-
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import resolve_style
-        from dbt_charts.core.render.sizing import get_markdown_text_height
-
-        text = ("Some text with enough words to need multiple lines. " * 20).strip()
-        narrow_width = 300.0
-        wide_width = 600.0
-        # Pin the body size instead of inheriting the theme default. The derived
-        # column count is a function of font size, so a default change silently
-        # moves the widths this fixture depends on. The size must go through
-        # resolved_style: get_markdown_text_height reads base_font_size from the
-        # resolved style, and takes only column config from text_style.
-        # At 11px SourceSerif4 (xAvgCharWidth/upm ≈ 0.558), max_chars=40 → col ≈ 245px,
-        # so narrow (300px) → ceil(300/245) = 2 cols; wide (600px) → 3 cols.
-        resolved = resolve_style(get_theme_style())
-        text_style = resolved.text.model_copy(
-            update={
-                "column": resolved.text.column.model_copy(update={"max_chars": 40}),
-                "font": resolved.text.font.model_copy(update={"size": 11.0}),
-            }
-        )
-        resolved = dataclasses.replace(resolved, text=text_style)
-
-        h_narrow = get_markdown_text_height(
-            text,
-            narrow_width,
-            text_style=text_style,
-            resolved_style=resolved,
-            base_dir=None,
-            plan=full_width_plan(resolved, narrow_width),
-        )
-        h_wide = get_markdown_text_height(
-            text,
-            wide_width,
-            text_style=text_style,
-            resolved_style=resolved,
-            base_dir=None,
-            plan=full_width_plan(resolved, wide_width),
-        )
-
-        # Wider container yields more columns → each column shorter → total height smaller
-        assert h_wide < h_narrow

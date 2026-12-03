@@ -138,7 +138,6 @@ pub struct Late {
 /// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel.
 /// `axis` is the value axis the labels stand beside, which repaints a run of them (`value_axis::run_format`); a
 /// nominal y has none.
-#[allow(clippy::too_many_arguments)]
 pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
     let run = match (&labels.run, axis) {
         (Some(run), Some(axis)) => crate::plot::value_axis::run_format(run, axis, size.height)?,
@@ -395,7 +394,7 @@ impl Late {
             let painted = LabelFace { weight: site.patch.as_ref().and_then(|(_, weight)| weight.as_deref()).unwrap_or(face.weight), ..face };
             // A rule's label color is the ink outright; one that sets none leaves the contrast pick over the area's fills alone.
             let picked = match (&self.over, &self.color) {
-                (Some(canvas), None) => crate::plot::annotation::text_over_fills(&crate::plot::annotation::DataMark::plot_marks(plot), canvas, &ink.into(), inherited)?,
+                (Some(canvas), None) => crate::plot::annotation::text_over_fills(&crate::plot::annotation::DataMark::plot_marks(plot), canvas, &ink, inherited)?,
                 _ => inherited,
             };
             let fill = site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(picked);

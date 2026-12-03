@@ -18,11 +18,9 @@ from decimal import Decimal
 import pytest
 
 from dbt_charts.core.compile.models.chart.authored import (
-    ScaleTargetConfig,
     match_predicate,
 )
 from dbt_charts.core.compile.models.conditional_predicate import ConditionalPredicate
-from dbt_charts.core.render.chart.table_support import compute_scale_domain
 from dbt_charts.core.utils import coerce_numeric_cell
 
 from ._engine_render import kpi_gradient_fill
@@ -93,32 +91,6 @@ class TestMatchPredicateDecimal:
 # ---------------------------------------------------------------------------
 # Call site 2: table scale.background domain (compute_scale_domain)
 # ---------------------------------------------------------------------------
-
-
-class TestComputeScaleDomainDecimal:
-    def test_decimal_rows_produce_correct_domain(self) -> None:
-        data = [
-            {"revenue": Decimal("10.00")},
-            {"revenue": Decimal("50.00")},
-            {"revenue": Decimal("30.00")},
-        ]
-        cfg = ScaleTargetConfig(palette=["#000000", "#ffffff"])
-        lo, hi = compute_scale_domain(data, "revenue", cfg)
-        assert lo == pytest.approx(10.0)
-        assert hi == pytest.approx(50.0)
-
-    def test_decimal_booleans_excluded_from_domain(self) -> None:
-        """bool guard: True/False must not inflate the domain past [5, 20]."""
-        data = [
-            {"v": Decimal("5")},
-            {"v": True},
-            {"v": Decimal("20")},
-            {"v": False},
-        ]
-        cfg = ScaleTargetConfig(palette=["#000", "#fff"])
-        lo, hi = compute_scale_domain(data, "v", cfg)
-        assert lo == pytest.approx(5.0)
-        assert hi == pytest.approx(20.0)
 
 
 # ---------------------------------------------------------------------------

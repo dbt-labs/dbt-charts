@@ -1,4 +1,4 @@
-"""Render layer wiring to ResolvedBoard.
+"""Render layer wiring.
 
 Covers:
 1. renderer.render() calls resolve_board() as part of the render pipeline
@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 from unittest.mock import MagicMock
-
-import pytest
 
 from dbt_charts.core.column_types import ColumnType
 from dbt_charts.core.execute.cache_backend import ResultRows
@@ -83,15 +81,6 @@ class TestCompiledVegaConfig:
 class TestRendererWiring:
     """renderer.render() calls resolve_board() as part of the pipeline."""
 
-    def test_renderer_knows_about_resolve_board(self):
-        """build_resolved_board_static is the static resolver callable."""
-        from dbt_charts.core.render.board_resolve import build_resolved_board_static
-
-        assert callable(build_resolved_board_static)
-
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_render_produces_svg(self):
         """End-to-end smoke: render() produces valid SVG after wiring."""
 
@@ -100,9 +89,6 @@ class TestRendererWiring:
         result = render_via(executor, board, format="svg", variables={}).output
         assert isinstance(result, str) and "<svg" in result
 
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_render_produces_html(self):
         """End-to-end: html format still works."""
 
@@ -110,14 +96,3 @@ class TestRendererWiring:
         executor = _make_mock_executor()
         result = render_via(executor, board, format="html", variables={}).output
         assert isinstance(result, str) and "<!DOCTYPE" in result
-
-    def test_resolve_board_result_accessible(self):
-        """build_resolved_board_static() returns a ResolvedBoard."""
-        from dbt_charts.core.compile.config import reset_config
-        from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
-        from dbt_charts.core.render.board_resolve import build_resolved_board_static
-
-        reset_config()
-        board = _compile_board()
-        result = build_resolved_board_static(board)
-        assert isinstance(result, ResolvedBoard)

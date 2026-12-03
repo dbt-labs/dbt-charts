@@ -187,38 +187,41 @@ impl Clock {
     }
 }
 
-/// What the host ships and acts on: whether it ships the page runtime, acts on the controls it draws, and what the board's template output budget has left.
+/// What the host ships and acts on: whether it ships the page runtime, acts on the controls it draws, the board's template output ceiling and what the host's earlier passes already drew from it.
 #[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
 #[derive(Clone)]
 pub struct Host {
     page_runtime: bool,
     interactive_controls: bool,
     template_output_bytes: u64,
+    template_output_consumed: u64,
 }
 
 #[pymethods]
 impl Host {
     #[new]
-    #[pyo3(signature = (*, page_runtime, interactive_controls, template_output_bytes))]
-    fn new(page_runtime: bool, interactive_controls: bool, template_output_bytes: u64) -> Self {
-        Self { page_runtime, interactive_controls, template_output_bytes }
+    #[pyo3(signature = (*, page_runtime, interactive_controls, template_output_bytes, template_output_consumed))]
+    fn new(page_runtime: bool, interactive_controls: bool, template_output_bytes: u64, template_output_consumed: u64) -> Self {
+        Self { page_runtime, interactive_controls, template_output_bytes, template_output_consumed }
     }
 }
 
-/// The values `plan` returned (`{name: tagged value}`, in declaration order), its `variables.presets` and the names the caller set.
+/// The values `plan` returned (`{name: tagged value}`, in declaration order), its `variables.presets`, the names the caller set and the
+/// names whose value the host dropped as outside their options.
 #[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
 #[derive(Clone)]
 pub struct RunVariables {
     values: IndexMap<String, VariableValue>,
     presets: IndexMap<String, String>,
     overridden: Vec<String>,
+    dropped: Vec<String>,
 }
 
 #[pymethods]
 impl RunVariables {
     #[new]
-    #[pyo3(signature = (*, values, presets, overridden))]
-    fn new(values: &Bound<'_, pyo3::types::PyDict>, presets: IndexMap<String, String>, overridden: Vec<String>) -> PyResult<Self> {
+    #[pyo3(signature = (*, values, presets, overridden, dropped))]
+    fn new(values: &Bound<'_, pyo3::types::PyDict>, presets: IndexMap<String, String>, overridden: Vec<String>, dropped: Vec<String>) -> PyResult<Self> {
         let values = values
             .iter()
             .map(|(name, wire)| {
@@ -227,7 +230,7 @@ impl RunVariables {
                 Ok((name, value))
             })
             .collect::<PyResult<_>>()?;
-        Ok(Self { values, presets, overridden })
+        Ok(Self { values, presets, overridden, dropped })
     }
 
     #[getter]
@@ -295,6 +298,7 @@ impl RunFacts {
         facts.variables = run_variables.values.clone();
         facts.presets = run_variables.presets.clone();
         facts.overridden = run_variables.overridden.clone();
+        facts.dropped = run_variables.dropped.clone();
         facts.derived_formats = derived_formats;
         facts.preset_windows = preset_windows;
         facts.geo = bind::geo_source::geo_inputs(geo).map_err(PyValueError::new_err)?;
@@ -324,6 +328,7 @@ impl RunFacts {
         facts.env.page_runtime = host.page_runtime;
         facts.env.interactive_controls = host.interactive_controls;
         facts.env.template_output_bytes = host.template_output_bytes;
+        facts.env.template_consumed = host.template_output_consumed;
         Ok(Self { facts, variables })
     }
 }
@@ -347,7 +352,7 @@ pub enum PageBackground {
 }
 
 /// How one render is painted. `emoji_mode` is the board's (`monochrome`, `system-default` or `disabled`), which the engine writes the board's `<style>` from (the `@font-face` block a host serves, and the board's rules).
-/// `grid` draws the 100-pixel grid pattern as the page's background and `margins` the vertical guides at the page padding.
+/// `grid` draws the 100-pixel grid pattern as the page's background and `margins` the vertical guides at the page padding, and `spacing` a see-through box over every margin, padding and gap, titled with its setting.
 /// `font_files` (served file name to its bytes) makes the render standalone: the `@font-face` block carries the bytes of the faces the board paints; `None` names the files a host serves.
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct Chrome {
@@ -357,13 +362,14 @@ pub struct Chrome {
     background: engine::Background,
     grid: bool,
     margins: bool,
+    spacing: bool,
 }
 
 #[pymethods]
 impl Chrome {
     #[new]
-    #[pyo3(signature = (*, emoji_mode, background, grid, margins, font_files))]
-    fn new(emoji_mode: &str, background: PageBackground, grid: bool, margins: bool, font_files: Option<std::collections::BTreeMap<String, Vec<u8>>>) -> PyResult<Self> {
+    #[pyo3(signature = (*, emoji_mode, background, grid, margins, spacing, font_files))]
+    fn new(emoji_mode: &str, background: PageBackground, grid: bool, margins: bool, spacing: bool, font_files: Option<std::collections::BTreeMap<String, Vec<u8>>>) -> PyResult<Self> {
         let stylesheet = engine::stylesheet::board_stylesheet(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
         let emoji_monochrome = engine::stylesheet::emoji_monochrome(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
         let background = match background {
@@ -371,7 +377,7 @@ impl Chrome {
             PageBackground::Transparent {} => engine::Background::Transparent,
             PageBackground::Override { fill } => engine::Background::Override(fill),
         };
-        Ok(Self { stylesheet, emoji_monochrome, font_files, background, grid, margins })
+        Ok(Self { stylesheet, emoji_monochrome, font_files, background, grid, margins, spacing })
     }
 }
 
@@ -429,7 +435,7 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
         .detach(|| {
             host::check_presets(&board, &run_result)?;
             let mut facts = host::Facts::of(&board, styles, &resolved, nested, chrome.stylesheet.clone());
-            facts.chrome = engine::Chrome { background: chrome.background.clone(), grid: chrome.grid, margins: chrome.margins };
+            facts.chrome = engine::Chrome { background: chrome.background.clone(), grid: chrome.grid, margins: chrome.margins, spacing: chrome.spacing };
             let styles = std::mem::take(&mut facts.styles);
             let mut rendered = engine::render_board(&board, &styles, &run_result, book, &mut facts)?;
             if let Some(files) = &chrome.font_files {

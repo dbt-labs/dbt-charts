@@ -862,7 +862,7 @@ specs shown), or an object with `spec`, `prefix`, `suffix` and `notation`
 keys (see "Currency and other affixes" below). The three `percent_number*` /
 `percentage_points_delta` aliases are native and Python-formatted: valid only
 in KPI value/support and table-cell `format` slots; an axis format (a
-chart-painted slot) rejects them with `ERR-FORMAT-NATIVE-IN-VEGA-SLOT`.
+chart-painted slot) rejects them with `ERR-FORMAT-NATIVE-IN-CHART-SLOT`.
 `duration` and `bytes` are native too but also carry a d3 spec form, so they paint
 on axes, value labels and tooltips as well as in a KPI or table:
 

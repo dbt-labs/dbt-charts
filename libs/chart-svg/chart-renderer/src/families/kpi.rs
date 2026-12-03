@@ -1218,8 +1218,7 @@ fn card_height(arrangement: Variant, vertical: &Vertical, requested: f64) -> f64
 // ── Width ──────────────────────────────────────────────────────────────────
 
 /// The width of the value run, each part in its own slot font; the number is
-/// measured as tabular figures, and the trailing `+2.0` mirrors the `dx="2"`
-/// kern before the suffix tspan.
+/// measured as tabular figures, plus the kern before the suffix tspan.
 fn measure_value_run(b: &Bound, m: &Measure) -> Result<f64, String> {
     let (run, slots) = (&b.value, &b.slots);
     let mut width = 0.0;
@@ -1231,7 +1230,7 @@ fn measure_value_run(b: &Bound, m: &Measure) -> Result<f64, String> {
     }
     width += slots.value.measure(m, &run.number, true)?;
     if run.is_numeric && !run.suffix.is_empty() {
-        width += slots.affix.measure(m, &run.suffix, false)? + 2.0;
+        width += slots.affix.measure(m, &run.suffix, false)? + layout::families::kpi::suffix_kern(slots.affix.size, slots.value.size).unwrap_or(0.0);
     }
     Ok(width)
 }
@@ -1499,7 +1498,7 @@ fn value_tspans(
     }
     nodes.push(value_tspan(&slots.value, value_baseline, None, &colors.value_fill, run.number.clone()));
     if run.is_numeric && !run.suffix.is_empty() {
-        nodes.push(value_tspan(&slots.affix, value_baseline, Some(2.0), &colors.affix_fill, run.suffix.clone()));
+        nodes.push(value_tspan(&slots.affix, value_baseline, layout::families::kpi::suffix_kern(slots.affix.size, slots.value.size), &colors.affix_fill, run.suffix.clone()));
     }
     nodes
 }

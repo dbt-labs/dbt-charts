@@ -11,7 +11,6 @@ import os
 import sys
 import webbrowser
 from collections.abc import Callable
-from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -21,7 +20,7 @@ from rich.console import Console
 from rich.panel import Panel
 from typer.core import TyperGroup
 
-from dbt_charts._render_tz import pin_vl_convert_tz_utc
+from dbt_charts._process_tz import pin_process_tz_utc
 from dbt_charts.agent_api import RenderOutputFormat, set_surface
 from dbt_charts.agent_api._paths import (
     defaults_file_skip_diagnostics,
@@ -67,11 +66,10 @@ from dbt_charts.cli.commands.mcp_init import run_init as _mcp_run_init
 from dbt_charts.cli.commands.skills_init import run_init_skills as _skills_run_init
 from dbt_charts.telemetry.emitter import begin_invocation, command_path
 
-# Pin static rendering (SVG/PNG/PDF export, incl. `dct render`/`dct serve`) to
-# TZ=UTC before any subcommand can reach vl-convert -- see _render_tz.py for
-# why this must happen once, this early, at process startup rather than at
-# the render call site.
-pin_vl_convert_tz_utc()
+# Pin DuckDB's session TimeZone to UTC before any subcommand runs -- see
+# _process_tz.py for why this must happen once, this early, at process startup
+# rather than at the query call site.
+pin_process_tz_utc()
 
 # A native fault in a loaded driver (ADBC, nanoarrow) kills the process; this makes
 # it leave a traceback first.
@@ -946,6 +944,16 @@ def render(
             ),
         ),
     ] = None,
+    debug_spacing: Annotated[
+        bool,
+        typer.Option(
+            "--debug-spacing",
+            help=(
+                "Draw a see-through box over every margin, padding and gap, "
+                "labeled with its setting and pixels. Needs the render engine."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Render one or more dashboards to SVG, HTML, PNG, PDF, or terminal.
 
@@ -1045,6 +1053,12 @@ def render(
                 param_hint="BOARDS",
             )
 
+    if debug_spacing and effective_format == "md":
+        raise typer.BadParameter(
+            "--format md draws each chart on its own; the spacing overlay has nothing to box",
+            param_hint="--debug-spacing",
+        )
+
     # Reject flat --output when rendering multiple boards (ambiguous destination)
     if len(boards) > 1 and output is not None:
         if "{stem}" not in output and "{dir}" not in output:
@@ -1089,6 +1103,7 @@ def render(
             max_workers=max_workers,
             print0=print0,
             chart=chart,
+            spacing=debug_spacing,
         )
         return
 
@@ -1109,6 +1124,7 @@ def render(
         print0=print0,
         fail_fast=fail_fast,
         chart=chart,
+        spacing=debug_spacing,
     )
 
 
@@ -2105,14 +2121,6 @@ def _track_invocation(ctx: typer.Context, no_send: bool) -> None:
         ctx.call_on_close(lambda: _never_fail(invocation.end, sys.exc_info()[1]))
 
 
-class _RenderEngine(StrEnum):
-    """`EngineMode`'s values, here so the CLI loads no render code to parse the flag."""
-
-    AUTO = "auto"
-    LEGACY = "legacy"
-    ENGINE = "engine"
-
-
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -2137,17 +2145,6 @@ def main(
             ),
         ),
     ] = False,
-    render_engine: Annotated[
-        _RenderEngine,
-        typer.Option(
-            "--render-engine",
-            envvar="DCT_RENDER_ENGINE",
-            help=(
-                "Which renderer draws boards: auto (the engine, falling back to "
-                "the current renderer on a refusal), legacy, or engine only."
-            ),
-        ),
-    ] = _RenderEngine.AUTO,
     no_send_anonymous_usage_stats: Annotated[
         bool,
         typer.Option(
@@ -2177,12 +2174,6 @@ def main(
     # Runs before any subcommand, so every warehouse query this process sends is
     # attributed to the CLI. `dct serve` narrows it to "serve" in its own command.
     set_surface("cli")
-    if (
-        render_engine is not _RenderEngine.AUTO
-    ):  # the process default; keeps the engine unloaded
-        from dbt_charts.agent_api import EngineMode, set_engine_mode
-
-        set_engine_mode(EngineMode(render_engine.value))
     if not no_workspace_guard and (mismatch := detect_workspace_mismatch(Path.cwd())):
         print_warning(mismatch)
 

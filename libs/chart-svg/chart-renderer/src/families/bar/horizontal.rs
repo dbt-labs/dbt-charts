@@ -2227,12 +2227,8 @@ pub(super) fn render_horizontal_panel(
                     let geom = LabelGeometry { band: &band, center: &center, linear: &linear };
                     label_layer.warn_if_crowded(&r.id, Some(position), &geom, None);
                     let points = label_layer.points(&geom, &LabelDecors::new(), &crate::selected::Selection::default(), |site| {
-                        Ok(tooltip_labels.then(|| {
-                            crate::contract::native_label(&[
-                                (bl.x.as_deref().unwrap_or(cat_title_text.as_str()), site.cat.clone()),
-                                (layer_name.as_str(), site.value.to_string()),
-                            ])
-                        }))
+                        let x = (bl.x.as_deref().unwrap_or(cat_title_text.as_str()), site.cat.clone());
+                        tooltip_labels.then(|| crate::families::layers::layer_hover_label(x, &layer_name, bl.axis_y.tooltip_format_or(tooltip_fmt), site.value)).transpose()
                     })?;
                     let under = ::layout::plot::annotation::DataMark::plot_marks(&plot);
                     plot.extend(mark_labels(ml, true, false, true, &points, 0, board_style, fonts, 0.0, 0.0, r.canvas.as_str(), &under, &::layout::plot::placement::strikes(&plot, r.canvas.as_str())?, &mut LayerCaptions::default(), r.link_open)?);

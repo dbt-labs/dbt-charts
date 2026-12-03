@@ -29,7 +29,6 @@ from dbt_charts.core.compile.resolve.style.palette import color as resolve_palet
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.render import render
-from dbt_charts.core.render.chart.rendering import render_chart_item
 from dbt_charts.core.render.engine import render_callout_card
 
 from ...._lookup import render_via
@@ -370,42 +369,6 @@ rows:
 """
     )
     assert result.success
-
-
-# --- Runtime ChartDataError fallback ---
-
-
-@pytest.mark.usefixtures("placement_scope")
-def test_chart_data_error_fallback_renders_as_a_quiet_callout_tile(make_chart) -> None:
-    """Runtime ChartDataError fallback is a callout card with no tone color."""
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-    chart = make_chart("bar", x="x", y="y", title="Broken chart")
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.side_effect = ChartDataError(
-        "expects exactly 1 row", chart_id=chart.id
-    )
-    executor.execute_query_result.side_effect = executor.execute_query.side_effect
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    svg, height = render_chart_item(
-        resolve(chart, [], chart_style_context=ctx),
-        executor,
-        variables={},
-        available_width=220,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-    )
-
-    svg_text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", svg)).strip()
-    assert "expects exactly 1 row" in svg_text
-    assert "dbt-chart-callout" in svg
-    assert resolve_palette_color("negative.bg") not in svg
-    assert resolve_palette_color("negative.border") not in svg
-    assert resolve_palette_color("info.bg") not in svg
-    assert height > 60
 
 
 # --- render_callout_card direct API ---
@@ -880,7 +843,7 @@ def _render_board_svg(yaml_src: str) -> str:
 def test_board_with_same_tone_callouts_shares_one_style_block() -> None:
     """End-to-end: two same-tone callouts on one board, rendered through the
     real render() pipeline, share one style block -- pins that
-    boards.legacy_board_svg's style-block dedup pass actually runs on a real
+    the board's style-block dedup pass actually runs on a real
     board (each callout emits its own complete, content-addressed CSS on its
     own, via mdsvg's own class scoping; the pass collapses the two identical
     copies once they land in one document). Resolves the actual cascade

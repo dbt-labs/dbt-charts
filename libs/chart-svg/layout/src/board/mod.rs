@@ -1,5 +1,7 @@
-//! The board layout: one pass over the layout tree for widths, heights and boxes (spec § 6.5).
+//! The board layout: one pass over the layout tree for widths, heights, boxes and the plot edges neighbors share
+//! (spec § 6.5). It asks the host about a chart only through `assemble::Facts`; the engine's composer paints the result.
 
+pub mod align;
 pub mod assemble;
 pub mod band;
 pub mod bands;

@@ -1116,6 +1116,19 @@ class AxisXStyle(BaseAxisStyle):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    __constraints__: ClassVar[tuple[Constraint, ...]] = (
+        Forbids(
+            ("scale.continuous.type",),
+            "axis_x.type: ordinal is incompatible with scale.continuous.type: log — "
+            "ordinal categories have no magnitude to take a logarithm of. Drop the "
+            "log scale, or remove type: ordinal to plot the numbers on a log axis.",
+            when=(
+                ValueIn("type", ("ordinal",)),
+                ValueIn("scale.continuous.type", ("log",)),
+            ),
+        ),
+    )
+
     # Override base's ticks type to add step-anchored cadence's unit field.
     ticks: DimensionTicksStyle = Field(
         default_factory=DimensionTicksStyle,

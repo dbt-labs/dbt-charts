@@ -19,7 +19,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style_and_context,
 )
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -93,10 +93,15 @@ def resolve_area_chart(make_chart, seed_with_area_endpoint_labels):
     return _build
 
 
-def _render_area(rc, data: list[dict[str, Any]]) -> dict[str, Any]:
-    artifact = render_resolved_chart(rc, rows_result(data), _BOARD_STYLE, width=400)
-    assert artifact.kind == "vega_spec"
-    return artifact.payload
+def _render_area(rc, data: list[dict[str, Any]]) -> str:
+    return render_native(
+        rc,
+        rows_result(data),
+        width=400,
+        height=300,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
 
 
 def test_area_negative_values_raise_for_stacked(resolve_area_chart):
@@ -124,7 +129,6 @@ def test_wide_area_truncation_names_the_y_key_not_the_fold_column(make_chart):
     from dbt_charts.core.render.chart.geometry_warnings import (
         collect_geometry_warnings,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 
     board_style, board_ctx = resolve_style_and_context(get_theme_style())
     long_measure = "enterprise_cloud_data_integration_platform_north_america_west"
@@ -136,7 +140,14 @@ def test_wide_area_truncation_names_the_y_key_not_the_fold_column(make_chart):
     resolved = resolve(chart, rows, chart_style_context=board_ctx)
 
     with collect_geometry_warnings() as warnings:
-        render_resolved_chart(resolved, rows_result(rows), board_style, width=400)
+        render_native(
+            resolved,
+            rows_result(rows),
+            width=400,
+            height=300,
+            padding=None,
+            board_style=board_style,
+        )
 
     records = warnings[resolved.id]["WARN-SERIES-LABEL-TRUNCATED"]
     assert [r["authored_field"] for r in records] == ["y"]

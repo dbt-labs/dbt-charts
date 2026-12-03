@@ -79,7 +79,7 @@ impl AxisLabels {
             Value::Number(n) => Val::Num(n.as_f64().ok_or("axis labels.font.weight is not a number")?),
             Value::String(w) => match w.parse() {
                 Ok(n) => Val::Num(n),
-                Err(_) => Val::string(w.clone()).map_err(|e| crate::labels_expr::describe(&e, "axis labels.font.weight", &w))?,
+                Err(_) => Val::string(w.clone()).map_err(|e| crate::labels_expr::describe(&e, "axis labels.font.weight", w))?,
             },
             other => return Err(format!("axis labels.font.weight {other} is neither a number nor a string")),
         };

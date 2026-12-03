@@ -52,7 +52,6 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_UNKNOWN_VARIABLE,
     ERR_VALIDATION_FIELD,
     ERR_VARIABLE_COLUMN_INVALID,
-    ERR_VARIABLE_CYCLE,
     ERR_VARIABLE_DEFAULT_INVALID,
     ERR_VARIABLE_TABLE_INVALID,
 )
@@ -399,7 +398,7 @@ def promote_column_option_queries(
 
         # Rewrite the pointer: ensure options block exists, clear the column
         # field, and set options.query to the synthetic name so both render
-        # and collect_all_query_names reach it through the normal named-query path.
+        # and the plan's reads reach it through the normal named-query path.
         if var.options is None:
             var.options = VariableOptions()
         var.options.query = sname
@@ -679,7 +678,10 @@ _TYPE_VALIDATORS: dict[str, tuple[type | tuple[type, ...], str]] = {
 def _default_invalid(var_name: str, reason: str) -> CompilationError:
     """The registered error `dct validate` also reports for an unreadable default."""
     return CompilationError.from_code(
-        ERR_VARIABLE_DEFAULT_INVALID, name=var_name, reason=reason
+        ERR_VARIABLE_DEFAULT_INVALID,
+        field_path=f"variables.{var_name}.default",
+        name=var_name,
+        reason=reason,
     )
 
 
@@ -719,10 +721,8 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
         try:
             coerce_variable_values({var_name: value}, {var_name: var})
         except ExecutionError as e:
-            raise CompilationError.from_code(
-                ERR_VALIDATION_FIELD,
-                field_path=f"variables.{var_name}.default",
-                pydantic_msg=str(e).removeprefix(f"Variable '{var_name}': "),
+            raise _default_invalid(
+                var_name, str(e).removeprefix(f"Variable '{var_name}': ")
             ) from None
 
     # Special case: daterange needs structural validation (2-element list)
@@ -731,20 +731,12 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
             try:
                 parse_daterange_preset(value)
             except ValueError as e:
-                raise CompilationError.from_code(
-                    ERR_VALIDATION_FIELD,
-                    field_path=f"variables.{var_name}.default",
-                    pydantic_msg=str(e),
-                ) from None
+                raise _default_invalid(var_name, str(e)) from None
             return
         if not isinstance(value, (list, tuple)) or len(value) != 2:
-            raise CompilationError.from_code(
-                ERR_VALIDATION_FIELD,
-                field_path=f"variables.{var_name}.default",
-                pydantic_msg=(
-                    "daterange default must be [start, end], got "
-                    f"{type(value).__name__}"
-                ),
+            raise _default_invalid(
+                var_name,
+                f"daterange default must be [start, end], got {type(value).__name__}",
             )
         for i, v in enumerate(value):
             if v is None:
@@ -757,13 +749,9 @@ def validate_variable_value(var_name: str, var: Variable, value: Any) -> None:
             if isinstance(v, date):
                 continue
             if not isinstance(v, str):
-                raise CompilationError.from_code(
-                    ERR_VALIDATION_FIELD,
-                    field_path=f"variables.{var_name}.default",
-                    pydantic_msg=(
-                        f"Variable '{var_name}': daterange[{i}] must be string, "
-                        f"got {type(v).__name__}"
-                    ),
+                raise _default_invalid(
+                    var_name,
+                    f"daterange[{i}] must be string, got {type(v).__name__}",
                 )
             _validate_date_string(var_name, f"daterange[{i}]", v)
         return
@@ -854,23 +842,18 @@ def compute_variable_dependencies(
     Analyzes each variable's options query SQL to find Jinja references
     to other variables. Updates the variable_dependencies field in-place.
 
-    Also detects circular dependencies and raises an error if found.
+    Variables may read each other in a cycle: each options query runs once with
+    the current values, and a value's type comes from a probe that reads none.
 
     Args:
         variables: Dict of variable definitions to analyze
         query_registry: Query registry to look up options queries
-
-    Raises:
-        CompilationError: If circular variable dependencies detected
 
     Example:
         If variable 'state' has options.query = 'state_options' and the
         state_options query SQL contains {{ filter('country', country) }},
         then state.variable_dependencies will be {'country'}.
     """
-    # Build dependency graph
-    dep_graph: dict[str, set[str]] = {}
-
     for var_name, var in variables.items():
         deps: set[str] = set()
 
@@ -892,49 +875,6 @@ def compute_variable_dependencies(
 
         # Update the variable's dependencies
         var.variable_dependencies = frozenset(deps)
-        dep_graph[var_name] = deps
-
-    # Check for circular dependencies
-    _detect_circular_variable_deps(dep_graph)
-
-
-def _detect_circular_variable_deps(dep_graph: dict[str, set[str]]) -> None:
-    """Detect circular dependencies in variable dependency graph.
-
-    Uses depth-first search to find cycles.
-
-    Args:
-        dep_graph: Dict mapping variable name to set of dependencies
-
-    Raises:
-        CompilationError: If circular dependency found
-    """
-    visited: set[str] = set()
-    rec_stack: set[str] = set()
-
-    def dfs(node: str, path: list[str]) -> None:
-        if node in rec_stack:
-            # Found a cycle - build the cycle path for error message
-            cycle_start = path.index(node)
-            cycle = path[cycle_start:] + [node]
-            raise CompilationError.from_code(
-                ERR_VARIABLE_CYCLE, cycle=" → ".join(cycle)
-            )
-
-        if node in visited:
-            return
-
-        visited.add(node)
-        rec_stack.add(node)
-
-        for dep in dep_graph.get(node, set()):
-            if dep in dep_graph:  # Only follow known variables
-                dfs(dep, path + [node])
-
-        rec_stack.remove(node)
-
-    for var_name in dep_graph:
-        dfs(var_name, [])
 
 
 def get_transitive_variable_dependencies(

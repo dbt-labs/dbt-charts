@@ -10,7 +10,7 @@ use crate::contract::{mark_group, series_label_attrs, SERIES_KEY};
 use crate::geom::Size;
 use crate::plot::endpoint_rail::Face;
 use crate::plot::points::linear;
-use crate::plot::value_axis::fraction;
+use crate::plot::value_axis::pixel;
 
 /// The strip's vertical geometry: the one law the engine's [`TopRail`] and `chart-renderer`'s horizontal bar share.
 pub struct RailStrip {
@@ -70,7 +70,7 @@ impl<'a> TopRail<'a> {
         let plane = self.plane;
         let Some((base, [datums])) = plane.layers().first().map(|base| (base, base.panels.as_slice())) else { return Err(diag::err_internal("a top rail stands over one panel of bars")) };
         let y = &linear(&plane.y()[base.y_scale], "y")?.domain;
-        let at = |value: f64| origin.0 + fraction(y, value) * size.width;
+        let at = |value: f64| origin.0 + pixel(y, value, 0.0, size.width);
         let rail = self.face.rail();
         let baseline = self.strip.baseline(origin.1, pane);
         let mut labels = Vec::new();

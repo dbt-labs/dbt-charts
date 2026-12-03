@@ -17,7 +17,7 @@ use board_model::rule::Auto;
 use board_model::style::axis::{
     FillMode, LabelDates, AxisXStyle, AxisYStyle, BandAxisStyle, BaseAxisStyle, BaseScaleStyle, DomainBound, QuantitativeAxisStyle, ScaleType, TickValue, TimeUnit, XAxisType,
 };
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use crate::bound::{TickCadence, ValueScale};
 use crate::plot::zero::Setting;
 use model_core::{Engine, Leaf, Patch, Spell, Tri};
@@ -316,21 +316,6 @@ impl<'a> AxisRung<'a> {
         }
     }
 
-    /// An x leaf that decides a time or ordinal x ahead of the data (production's x-type law
-    /// reads `type` and `time_unit`), or labels one. A forced `nominal` type is never read: no bind draws it yet. A `time_unit` of `none` is read
-    /// ([`AxisLadder::time_unit_none`]), so it is not unwalked.
-    fn x_type_leaf(&self, reads_x_type: bool, reads_time_leaves: bool) -> Option<&'static str> {
-        let AxisRung::X(p) = self else { return None };
-        [
-            ("type", !reads_x_type && !matches!(p.r#type, Tri::Unset)),
-            ("ticks.time_unit", !reads_time_leaves && !matches!(p.ticks.time_unit, Tri::Unset)),
-            ("labels.time_unit", !reads_time_leaves && !matches!(p.labels.time_unit, Tri::Unset)),
-            ("labels.values", !reads_time_leaves && !matches!(p.labels.values, Tri::Unset)),
-        ]
-        .into_iter()
-        .find_map(|(name, set)| set.then_some(name))
-    }
-
     fn sets_ticks_step(&self) -> bool {
         match self {
             AxisRung::Axis(p) => !matches!(p.ticks.rest.step, Tri::Unset),
@@ -509,49 +494,6 @@ impl<'a> Scale<'a> {
             Scale::Total(t) => t.continuous.as_ref().and_then(|c| c.symlog.as_ref()).map_or(Tri::Unset, |symlog| absent(&symlog.constant)),
         }
     }
-
-    /// The `scale.continuous` leaf no walk reads yet; `reads_value_leaves` says whether this axis's
-    /// family reads `zero`, `domain` and the scale type (a y axis, and a quantitative x).
-    fn unwalked_continuous(&self, reads_value_leaves: bool, reads_dates: bool) -> Option<&'static str> {
-        match self {
-            Scale::Patch(p, _) => match &p.continuous {
-                Tri::Unset => None,
-                Tri::Null => Some("scale.continuous"),
-                Tri::Value(c) => [
-                    ("scale.continuous.domain", matches!(&c.domain, Tri::Value(d) if !reads_value_leaves && !reads_dates || tri_value(d.min.as_ref()).is_some() != tri_value(d.max.as_ref()).is_some()) || matches!(c.domain, Tri::Null)),
-                ]
-                .into_iter()
-                .find_map(|(name, set)| set.then_some(name)),
-            },
-            Scale::Total(t) => t.continuous.as_ref().and_then(|c| {
-                [
-                    ("scale.continuous.domain", c.domain.as_ref().is_some_and(|d| !reads_value_leaves && !reads_dates || d.min.is_some() != d.max.is_some())),
-                ]
-                .into_iter()
-                .find_map(|(name, set)| set.then_some(name))
-            }),
-        }
-    }
-
-    fn unwalked_leaf(&self, reads_value_leaves: bool, reads_values: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
-        let padded = |padding: Option<&f64>| !reads_padding && padding.is_some_and(|p| *p != 0.0);
-        match self {
-            Scale::Patch(p, _) => [
-                ("scale.padding", padded(match &p.padding {
-                    Tri::Value(padding) => Some(padding),
-                    Tri::Null | Tri::Unset => None,
-                })),
-                ("scale.values", !reads_values && !matches!(p.values, Tri::Unset)),
-            ],
-            Scale::Total(t) => [
-                ("scale.padding", padded(t.padding.as_ref())),
-                ("scale.values", !reads_values && t.values.is_some()),
-            ],
-        }
-        .into_iter()
-        .find_map(|(name, set)| set.then_some(name))
-        .or_else(|| self.unwalked_continuous(reads_value_leaves, reads_dates))
-    }
 }
 
 /// A time unit setting's name as authored: a grain, `none` or a time part, or `auto`.
@@ -611,7 +553,14 @@ pub struct AxisLadder<'a> {
     pub(crate) horizontal_bar: bool,
     /// The domain an outlier's tear bakes onto the axis (`_bake_measure_domain`): it seats only the ends the author left open.
     baked_domain: Option<[DomainBound; 2]>,
+    /// The chart whose axis this is, which names it in the errors a one-sided domain raises.
+    pub(crate) chart: String,
+    /// Each scope the rungs were laid over, with the ruler flag, and what they made of it: a chart reads its axis's style
+    /// several times over one scope, and each rung is a cascade pass.
+    pub(super) laid: std::cell::RefCell<Vec<(Scope, bool, Scope)>>,
 }
+
+type Scope = model_core::Resolved<board_model::style::style::Style>;
 
 impl<'a> AxisLadder<'a> {
     /// This axis drawing its labels and tick marks whatever their `visible` says.
@@ -684,6 +633,8 @@ impl<'a> AxisLadder<'a> {
             ignores_visibility: false,
             horizontal_bar: false,
             baked_domain: None,
+            chart: String::new(),
+            laid: Default::default(),
         })
     }
 
@@ -705,6 +656,8 @@ impl<'a> AxisLadder<'a> {
             ignores_visibility: false,
             horizontal_bar: false,
             baked_domain: None,
+            chart: String::new(),
+            laid: Default::default(),
         };
         match only.rungs.walk(Layer::format)? {
             NumberTimeFormatSpec::Name(name) if name.as_str() == "auto" => None,
@@ -862,7 +815,7 @@ impl<'a> AxisLadder<'a> {
     }
 
     /// `scale.padding`, as walked: the share of a step a point scale keeps outside its first and
-    /// last category. Only a 0 ever reaches here, as [`Self::unwalked_leaf`] refuses any other.
+    /// last category. Only a 0 ever reaches here.
     pub fn padding(&self) -> Option<f64> {
         self.rungs
             .walk(|layer| layer.read(|rung| match rung.scale() {
@@ -981,6 +934,33 @@ impl<'a> AxisLadder<'a> {
         self.domain_end(false).is_some() || self.domain_end(true).is_some()
     }
 
+    /// The first rung that authors `scale.continuous.domain: null`, which production rejects where it reads the key: that rung's
+    /// axis key, and whether it is the chart's own.
+    pub fn null_domain(&self) -> Option<(&'static str, bool)> {
+        self.rungs.find_map(|layer| {
+            let Tri::Value(Scale::Patch(scale, _)) = layer.rung.scale() else { return None };
+            let Tri::Value(continuous) = &scale.continuous else { return None };
+            let key = match layer.rung {
+                AxisRung::Axis(_) => "axis",
+                AxisRung::X(_) => "axis_x",
+                AxisRung::Y(_) => "axis_y",
+                AxisRung::Quantitative(_) => "axis_quantitative",
+                AxisRung::Band(_) => "axis_band",
+                AxisRung::Total(_) | AxisRung::Column(_) => return None,
+            };
+            matches!(continuous.domain, Tri::Null).then_some((key, layer.own))
+        })
+    }
+
+    /// The number a one-sided `scale.continuous.domain` pins, and whether the low end is the open one.
+    pub fn open_end(&self) -> Option<(f64, bool)> {
+        match (self.domain_end(false), self.domain_end(true)) {
+            (None, Some(DomainBound::Number(pin))) => Some((*pin, true)),
+            (Some(DomainBound::Number(pin)), None) => Some((*pin, false)),
+            _ => None,
+        }
+    }
+
     /// Whether the walked `scale.continuous.domain` pins one end and leaves the other open.
     pub fn domain_open_end(&self) -> bool {
         self.domain_end(false).is_some() != self.domain_end(true).is_some()
@@ -1008,11 +988,13 @@ impl<'a> AxisLadder<'a> {
     }
 
     /// The walked `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`): a number
-    /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises.
+    /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises, as production words it.
     pub fn day_domain(&self, family: &str) -> Result<Option<(f64, f64)>, Diagnostic> {
+        // Production's bar reads the authored domain through the scatter axis first, which names itself.
+        let family = if family == "bar" { "scatter" } else { family };
         let day = |bound: &DomainBound| match bound {
             DomainBound::Number(ms) => Ok(ms / 864e5),
-            DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| Diagnostic::refused(refuse!("a {family} x axis whose `scale.continuous.domain` names no ISO date is not supported"))),
+            DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| Diagnostic::refused(format!("{family}: the authored date domain value {text:?} is not an ISO date"))),
         };
         match (self.domain_end(false), self.domain_end(true)) {
             (Some(low), Some(high)) => Ok(Some((day(low)?, day(high)?))),
@@ -1044,7 +1026,7 @@ impl<'a> AxisLadder<'a> {
             Some(ScaleType::Pow) => ValueScale::Pow { exponent: walked!(pow_exponent).copied().unwrap_or(1.0) },
             Some(ScaleType::Sqrt) => ValueScale::Sqrt,
             Some(ScaleType::Symlog) => ValueScale::Symlog { constant: walked!(symlog_constant).copied().unwrap_or(1.0) },
-            Some(ScaleType::Temporal) => return Err(Diagnostic::refused(refuse!("a value axis with `scale.continuous.type: temporal` is not supported"))),
+            Some(ScaleType::Temporal) => return Err(Diagnostic::refused(format!("axis aria: no numeric Vega scale named {:?}", "temporal"))),
         })
     }
 
@@ -1102,29 +1084,6 @@ impl<'a> AxisLadder<'a> {
     /// The walked `labels.values`: the dates a label keeps.
     pub fn label_values(&self) -> Option<Vec<serde_json::Value>> {
         self.rungs.walk(|layer| layer.read(AxisRung::labels_values)).map(|dates| dates.0.iter().map(|date| date.as_json().clone()).collect())
-    }
-
-    /// The first `scale` leaf other than `headroom` that a rung sets, by name, or `ticks.step`,
-    /// or an x leaf of a time or ordinal axis (`type`, `time_unit`, the tick and
-    /// label grains, `labels.values`).
-    /// No walk reads them yet, so a family that reads the axis refuses a chart that sets one.
-    /// A `padding` of 0 pads nothing on any scale, so it is not counted.
-    pub fn unwalked_leaf(&self, reads_value_leaves: bool, reads_x_type: bool, reads_step: bool, reads_dates: bool, reads_padding: bool) -> Option<&'static str> {
-        self.rungs.find_map(|layer| {
-            // A non-numeric x axis of a family that runs the x gates reads its tick step and grains
-            // (`check_x`): a step without its unit, a grain on an axis that has none, are production's errors.
-            let reads_time_leaves = self.axis == AxisName::X;
-            if layer.rung.sets_ticks_step() && !(reads_time_leaves && reads_step && matches!(layer.rung, AxisRung::X(_))) {
-                return Some("ticks.step");
-            }
-            if let Some(leaf) = layer.rung.x_type_leaf(reads_x_type, reads_time_leaves) {
-                return Some(leaf);
-            }
-            match layer.rung.scale() {
-                Tri::Value(scale) => scale.unwalked_leaf(reads_value_leaves, self.axis == AxisName::X || reads_value_leaves, reads_dates && self.axis == AxisName::X, self.axis != AxisName::X || reads_padding),
-                Tri::Null | Tri::Unset => None,
-            }
-        })
     }
 
     /// The own keys redundant against what the other rungs answer: for each leaf an own rung sets,

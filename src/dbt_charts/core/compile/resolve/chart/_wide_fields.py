@@ -12,16 +12,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any
 
 from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.chart.normalized import _CartesianChartFields
-from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
 from dbt_charts.core.compile.models.chart.resolved._channel import ResolvedStyleChannel
-from dbt_charts.core.compile.models.chart.resolved.area import ResolvedAreaChart
-from dbt_charts.core.compile.models.chart.resolved.bar import ResolvedBarChart
-from dbt_charts.core.compile.models.chart.resolved.line import ResolvedLineChart
-from dbt_charts.core.compile.models.chart.resolved.scatter import ResolvedScatterChart
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FIELD_LABELS_WIDE_COLLISION,
     ERR_MULTI_Y_COLOR_CONFLICT,
@@ -46,39 +41,6 @@ WIDE_KEY_FIELD = "__dbt_charts_wide_key__"
 WIDE_LABEL_FIELD = "__dbt_charts_wide_label__"
 # Synthetic sort-order field appended when stack != 'none'.
 WIDE_SERIES_SEPARATOR = " - "
-
-# The resolved chart types whose resolver folds an authored y: [a, b] list
-# into `wide_measures` + WIDE_VALUE_FIELD -- heatmap is deliberately excluded
-# (its own, different one-rect-layer-per-measure multi-measure path never
-# populates `wide_measures`). The one place this tuple is spelled; every
-# consumer that needs to gate on "is this chart's y: folded" imports it from
-# here instead of re-spelling it -- a re-spelled copy can drift (add a fifth
-# wide-capable family here and a hand-rolled tuple elsewhere silently stays
-# stale).
-WideMeasureChart = (
-    ResolvedBarChart | ResolvedAreaChart | ResolvedLineChart | ResolvedScatterChart
-)
-WIDE_MEASURE_FAMILIES: Final = (
-    ResolvedBarChart,
-    ResolvedAreaChart,
-    ResolvedLineChart,
-    ResolvedScatterChart,
-)
-
-
-def wide_measure_fields(chart: ResolvedChart) -> tuple[str, ...]:
-    """The real authored measure columns for a folded chart, or `()`.
-
-    `()` both when `chart` isn't a wide-capable family (see
-    `WIDE_MEASURE_FAMILIES`) and when it is one but wasn't authored wide --
-    callers that only need a bool test truthiness; callers that need the
-    actual columns (to read raw query rows instead of the synthetic
-    WIDE_VALUE_FIELD, which is absent from them) get them directly, so a
-    caller can never have the bool right and the field list wrong.
-    """
-    if isinstance(chart, WIDE_MEASURE_FAMILIES):
-        return chart.wide_measures
-    return ()
 
 
 def unfold_wide_rows(

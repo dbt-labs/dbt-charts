@@ -1334,6 +1334,22 @@ register_shorthand(
 )
 
 
+_DASH_DIGITS = r"[0-9](?:_?[0-9])*"
+_DASH_NUMBER = rf"(?:{_DASH_DIGITS}(?:\.(?:{_DASH_DIGITS})?)?|\.{_DASH_DIGITS})(?:[eE][+-]?{_DASH_DIGITS})?"
+_DASH_TOKEN = (
+    rf"[+-]?(?:{_DASH_NUMBER}|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN])"
+)
+
+# What render reads: Python floats separated by whitespace or commas.
+StrokeDasharray = Annotated[
+    str,
+    StringConstraints(
+        pattern=rf"^[\s,]*(?:{_DASH_TOKEN}(?:[\s,]+{_DASH_TOKEN})*[\s,]*)?$"
+    ),
+    one_error("dasharray must be numbers such as '6 3', got {value}"),
+]
+
+
 class StrokeStyle(BaseModel):
     """Stroke appearance sub-block shared across mark families.
 
@@ -1368,7 +1384,7 @@ class StrokeStyle(BaseModel):
         default=None,
         description="How two stroke segments are joined (miter, round, or bevel).",
     )
-    dasharray: Annotated[str | None, Absent("solid line")] = Field(
+    dasharray: Annotated[StrokeDasharray | None, Absent("solid line")] = Field(
         default=None,
         description="Lengths of the dashes and the blanks between them (e.g. '4 2').",
     )

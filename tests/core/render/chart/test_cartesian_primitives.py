@@ -1,10 +1,4 @@
-"""Tests for shared cartesian primitives in v2/emitters/_cartesian.py.
-
-Covers the structural contract of the extracted primitives: the VLDict
-typedef boundary and the named-tuple return shapes (replacing opaque
-positional tuples). Vega-Lite output parity across the refactor
-is covered separately by the render-v2 emitter parity suite.
-"""
+"""Tests for ``x_domain_order``: the categorical x ordering the engine matches."""
 
 from __future__ import annotations
 

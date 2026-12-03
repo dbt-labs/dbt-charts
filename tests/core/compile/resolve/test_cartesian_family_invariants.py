@@ -51,13 +51,7 @@ from dbt_charts.core.compile.models.style.authored import (
 )
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.warnings import (
-    legend_position_width_fallback,
-)
-
-from ..._board_utils import legend_width_fallback_context
 
 _FAMILIES = ("bar", "line", "area", "scatter", "heatmap", "histogram")
 
@@ -525,8 +519,8 @@ class TestAuthoredLegendPositionSurvivesTopLegendRoutes:
         rail -- a card this narrow cannot physically hold a side legend. Pinned
         here so a future change to that policy is a deliberate edit to this
         test, not a silent behavior change. The fallback is no longer silent:
-        the resolved chart carries the overridden position and a render-stage
-        WARN-LEGEND-POSITION-WIDTH-FALLBACK diagnostic fires for it.
+        the resolved chart carries the overridden position for the render-stage
+        WARN-LEGEND-POSITION-WIDTH-FALLBACK producer to read.
         """
         chart = _BUILDERS[family](
             color="series",
@@ -548,14 +542,6 @@ class TestAuthoredLegendPositionSurvivesTopLegendRoutes:
             f"render-stage detector to read "
             f"(position_overridden_by_width={resolved.legend.position_overridden_by_width!r})"
         )
-        ctx = legend_width_fallback_context(resolved, _SERIES_DATA)
-        warnings = legend_position_width_fallback.detect(ctx)
-        assert len(warnings) == 1, (
-            f"{family}: tiny-width legend fallback overrode an authored position "
-            f"but WARN-LEGEND-POSITION-WIDTH-FALLBACK did not fire"
-        )
-        assert warnings[0].code == WARN_LEGEND_POSITION_WIDTH_FALLBACK.code
-        assert "bottom" in warnings[0].message
 
 
 # Two long, realistic entry names chosen so a single top-legend row measures

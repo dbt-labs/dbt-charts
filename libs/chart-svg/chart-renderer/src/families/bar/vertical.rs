@@ -7,7 +7,8 @@ use diagnostic::Diagnostic;
 use crate::families::axis_caption::{AxisCaption, category_axis_caption, date_value_caption, value_axis_caption};
 use crate::families::cartesian::{BandScale, vl_default_tick_count};
 use d3rs::scale::{Band, Continuous};
-use crate::families::layers::{AreaFrame, DomainCut, DualAxisTitles, LayerAxis, LayerAxisFrame, LayerAxisInk, LayerClaim, LayerScale, LayerSide, LayerStack, LayerType, MOVED_BASE_LABEL_PAD, OverlayAxisY, OverlayBarLayer, OverlayLayer, OverlayLineLayer, OverlayScatterLayer, PointColor, YSides, claim_layers, layer_series_swatches, layer_series_text, merged_legend_title, resolve_layer_rows, row_order_stack, scope_group_top, union_x_domain};
+use ::bind::layers::LayerType;
+use crate::families::layers::{AreaFrame, DomainCut, DualAxisTitles, LayerAxis, LayerAxisFrame, LayerAxisInk, LayerClaim, LayerScale, LayerSide, LayerStack, MOVED_BASE_LABEL_PAD, OverlayAxisY, OverlayBarLayer, OverlayLayer, OverlayLineLayer, OverlayScatterLayer, PointColor, YSides, claim_layers, layer_series_swatches, layer_series_text, merged_legend_title, resolve_layer_rows, row_order_stack, scope_group_top, union_x_domain};
 use ::bind::layers::{layer_color_groups, layer_color_of, layer_color_promoted, layer_color_text, layer_color_values, layer_series_order};
 use crate::families::legend::{LegendEntry, LegendSymbol, VegaLegend, drawn_symbol_legend, fold_to_height, folded_entries, legend_fit_bounds, legend_origin, legend_room, legend_slide, legend_title_text, limited_labels, title_only_legend, vega_legend, with_drawn_labels};
 use crate::families::scatter_axis::TemporalXAxis;
@@ -776,10 +777,10 @@ pub(crate) fn render_vertical_panel(
     let y_sides = YSides::of(layers);
     let independent_y = y_sides.is_some();
     let bar_clip = |bl: &OverlayBarLayer, rows: &[serde_json::Map<String, Value>]| {
-        crate::families::layers::layer_clip(crate::families::layers::LayerType::Bar, &bl.y, rows, ax_y, normalize, independent_y)
+        crate::families::layers::layer_clip(LayerType::Bar, &bl.y, rows, ax_y, normalize, independent_y)
     };
     let scatter_clip = |sl: &OverlayScatterLayer, rows: &[serde_json::Map<String, Value>]| {
-        crate::families::layers::layer_clip(crate::families::layers::LayerType::Scatter, &sl.y, rows, ax_y, normalize, independent_y)
+        crate::families::layers::layer_clip(LayerType::Scatter, &sl.y, rows, ax_y, normalize, independent_y)
     };
     let line_clip = |l: &OverlayLineLayer, rows: &[serde_json::Map<String, Value>]| {
         crate::families::layers::layer_clip(l.layer_type(), &l.y, rows, ax_y, normalize, independent_y)
@@ -817,7 +818,7 @@ pub(crate) fn render_vertical_panel(
                 let field = layer.x().unwrap_or(&r.x);
                 let dates: Vec<String> =
                     l_rows.iter().filter(|row| row.get(field).is_some_and(|v| !v.is_null())).map(|row| row_str(row, field)).collect();
-                (!dates.is_empty()).then(|| super::time_x::LayerX { dates, x_field: field.to_string(), on_base_x: field == r.x, spans_buckets: matches!(layer.layer_type(), crate::families::layers::LayerType::Bar) })
+                (!dates.is_empty()).then(|| super::time_x::LayerX { dates, x_field: field.to_string(), on_base_x: field == r.x, spans_buckets: matches!(layer.layer_type(), LayerType::Bar) })
             })
             .collect();
         Some(TimeX::read(&mut x_axis, r, rows, chart_rows, &layer_x, r.style.mark.labels.as_ref().is_some_and(|ml| ml.visible) && r.wide_measures.is_empty())?)
@@ -4463,6 +4464,11 @@ pub(crate) fn render_vertical_panel(
     // the base's header, the layer's name as the series row (prefixed onto the
     // color value when the layer splits by color), and one value row under that
     // name in the layer's own tooltip format.
+    // A layer's x as the bars' own hover heads it (`bar_datum_aria`): a date through the x's header law.
+    let x_hover = |cat: String| -> Result<String, String> {
+        let cat = header_date(cat);
+        crate::contract::tooltip_header_text(&cat, x_axis.date(&cat), tooltip_tu, x_is_standard_date, grain_header_format)
+    };
     let describe_layer = |axis: &OverlayAxisY,
                           x_field: &str,
                           name: &str,
@@ -4527,12 +4533,13 @@ pub(crate) fn render_vertical_panel(
             payload.board_style.as_ref(),
             |row, val| {
                 let name = line_claims[line].label.as_str();
-                Ok(tooltip_labels.then(|| {
-                    crate::contract::native_label(&[
-                        (l.x.as_deref().unwrap_or(hover_cat_title.as_str()), row_str(row, l.x.as_deref().unwrap_or(cat_field))),
-                        (name, val.to_string()),
-                    ])
-                }))
+                let format = l.axis_y.tooltip_format_or(tooltip_fmt);
+                tooltip_labels
+                    .then(|| {
+                        let x = (l.x.as_deref().unwrap_or(hover_cat_title.as_str()), x_hover(super::time_x::tooltip_date(row, l.x.as_deref().unwrap_or(cat_field)))?);
+                        crate::families::layers::layer_hover_label(x, name, format, val)
+                    })
+                    .transpose()
             },
             line_band_step[line].then(|| step_band_of(&band, &cat_domain)),
 crate::families::layers::layer_link(link.as_ref(), (l.query_name.as_deref(), r.query_name.as_deref())),
@@ -4621,10 +4628,9 @@ under,
         let center = |cat: &str, _: f64, _: Option<usize>| band.center(cat).expect("a labeled category is on the band scale");
         let geom = LabelGeometry { band: &band, center: &center, linear };
         label_layer.warn_if_crowded(&r.id, Some(layer), &geom, Some(&|site| bar_width(&site.cat)));
+        let format = bl.axis_y.tooltip_format_or(tooltip_fmt);
         let points = label_layer.points(&geom, &LabelDecors::new(), &crate::selected::Selection::default(), |site| {
-            Ok(tooltip_labels.then(|| {
-                crate::contract::native_label(&[(x_title, site.cat.to_string()), (layer_value_title.as_str(), site.value.to_string())])
-            }))
+            tooltip_labels.then(|| crate::families::layers::layer_hover_label((x_title, x_hover(site.cat.to_string())?), &layer_value_title, format, site.value)).transpose()
         })?;
         Ok(mark_labels(ml, false, false, true, &points, 0, payload.board_style.as_ref(), fonts, 0.0, 0.0, r.canvas.as_str(), under, strikes, &mut LayerCaptions::default(), r.link_open)?)
     };
@@ -4873,12 +4879,13 @@ under,
             payload.board_style.as_ref(),
             |row, val| {
                 let layer_title = crate::common::axis_title_text(&sl.y, sl.label.as_deref(), &r.field_labels)?;
-                Ok(tooltip_labels.then(|| {
-                    crate::contract::native_label(&[
-                        (sl.x.as_deref().unwrap_or(hover_cat_title.as_str()), row_str(row, sl.x.as_deref().unwrap_or(cat_field))),
-                        (layer_title.as_str(), val.to_string()),
-                    ])
-                }))
+                let format = sl.axis_y.tooltip_format_or(tooltip_fmt);
+                tooltip_labels
+                    .then(|| {
+                        let x = (sl.x.as_deref().unwrap_or(hover_cat_title.as_str()), x_hover(super::time_x::tooltip_date(row, sl.x.as_deref().unwrap_or(cat_field)))?);
+                        crate::families::layers::layer_hover_label(x, &layer_title, format, val)
+                    })
+                    .transpose()
             },
             crate::families::layers::layer_link(link.as_ref(), (sl.query_name.as_deref(), r.query_name.as_deref())), scatter_clip(sl, sl_rows).then_some(((plot_w, plot_h), &clips)),
             crate::families::layers::LabelCrowd { chart_id: &r.id, layer: scatter_layer_at[scatter], fonts },

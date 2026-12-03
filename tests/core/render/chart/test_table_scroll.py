@@ -181,7 +181,7 @@ def test_frozen_columns_wider_than_half_the_table_are_an_error() -> None:
 
 
 def test_a_default_table_too_long_to_scroll_pages_and_warns_once() -> None:
-    svg, result = _render(_board(rows=1001, columns=2))
+    svg, result = _render(_board(rows=3001, columns=2))
     capped = [w for w in result.warnings if w.code == "WARN-TABLE-SCROLL-ROWS-CAPPED"]
     assert len(capped) == 1
     assert "data-max-y" not in svg

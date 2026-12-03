@@ -29,12 +29,13 @@ md-5 = "0.11.0"
 regex = "1"
 quick-xml = "0.42"
 roxmltree = "0.20"
-resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
+resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
 serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-svg2pdf = "0.13"
-usvg = { version = "0.45", default-features = false, features = ["text"] }
+krilla = "0.8.2"
+krilla-svg = { path = "../vendor/krilla-svg" }
+usvg = { version = "0.50", default-features = false, features = ["text"] }
 # The board's `regional.time_zone`. The tz database is compiled in, never read
 # from the host, so every host prints the same wall clock.
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }

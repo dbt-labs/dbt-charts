@@ -1024,7 +1024,7 @@ class TestExternalQueryReferences:
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Test that external query references work."""
-        from dbt_charts import compile
+        from dbt_charts.core.compile import compile
 
         # Create a shared queries file
         shared_file = tmp_path / "_shared.yml"
@@ -1071,7 +1071,7 @@ rows:
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Test error when external query name doesn't exist in file."""
-        from dbt_charts import compile
+        from dbt_charts.core.compile import compile
 
         # Create a shared queries file
         shared_file = tmp_path / "_shared.yml"
@@ -1104,7 +1104,7 @@ rows:
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Test error when external query file doesn't exist."""
-        from dbt_charts import compile
+        from dbt_charts.core.compile import compile
 
         dashboard_content = """
 title: Test
@@ -1126,7 +1126,7 @@ rows:
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Test referencing multiple queries from the same external file."""
-        from dbt_charts import compile
+        from dbt_charts.core.compile import compile
 
         # Create a shared queries file
         shared_file = tmp_path / "_shared.yml"
@@ -1180,7 +1180,7 @@ rows:
         self, tmp_path, local_project: Callable[..., FilesystemProject]
     ):
         """Test external query reference with nested directory path."""
-        from dbt_charts import compile
+        from dbt_charts.core.compile import compile
 
         # Create nested directory structure
         queries_dir = tmp_path / "queries"

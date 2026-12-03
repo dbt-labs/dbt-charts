@@ -1,0 +1,3 @@
+kind: Fixes
+body: A line chart with a log x scale spaces its points along that scale, an uncolored scatter layer's legend entry draws a dot, and an ordinal `axis_x` on a log scale is rejected
+time: 2026-12-01T16:16:15.829864-08:00

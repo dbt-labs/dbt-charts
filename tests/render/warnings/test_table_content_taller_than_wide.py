@@ -14,12 +14,9 @@ from dbt_charts.core.render.warnings import (
     table_content_taller_than_wide,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _ctx(*found: dict[str, object]) -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={
             "tickets": {WARN_TABLE_CONTENT_TALLER_THAN_WIDE.code: list(found)}
@@ -62,7 +59,6 @@ def test_one_warning_per_column() -> None:
 
 def test_nothing_recorded_yields_nothing() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={},
         bound_diagnostics=[],

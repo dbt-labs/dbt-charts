@@ -17,9 +17,8 @@ type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
 /// `patch` narrowed to its `chart_focus`, when it names one; the key of the chart it kept.
 ///
-/// The chart is named as users see it (`index.public_ids`), as Python's `board.charts` is keyed.
-/// What Python resolves against the board or file that declares a chart is ported for the root
-/// only, so a chart declared below it or imported is refused by name.
+/// The chart is named as users see it (`index.public_ids`), as Python's `board.charts` is keyed:
+/// a chart a nested board declares is drawn on the root's layout like any other.
 pub fn focus(
     patch: &mut Patch,
     index: &BoardIndex,
@@ -44,11 +43,6 @@ pub fn focus(
             )]));
         }
     };
-    if index.declared_below.contains(key.as_str()) {
-        return Err(CompileError::Invalid(vec![Diagnostic::refused(refuse!(
-            "a `chart_focus` on a chart a nested board or another file declares is not supported"
-        ))]));
-    }
     let needed = all
         .charts
         .get(key.as_str())

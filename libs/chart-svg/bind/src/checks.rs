@@ -547,7 +547,7 @@ pub fn scatter_invalid(id: &str, chart: &ScatterChart, types: &ColumnTypes, rows
     match &chart.cartesian.y {
         Some(Columns::Many(ys)) => {
             for y in ys {
-                if !y_is_numeric(types, rows, y.as_str())? {
+                if !y_is_numeric(types, rows, y.as_str(), id)? {
                     return Ok(Some(diag::err_scatter_multi_y_not_numeric(id, y.as_str())));
                 }
             }
@@ -793,6 +793,8 @@ pub fn raised_at_table_measure(error: &Diagnostic) -> bool {
         &codes::ERR_TABLE_PIVOT_FIELD_NOT_FOUND,
         &codes::ERR_TABLE_PIVOT_NO_MEASURES,
         &codes::ERR_TABLE_PIVOT_ROW_ROLE_CONFLICT,
+        &codes::ERR_TABLE_ROW_ROLE_NOT_FOUND,
+        &codes::ERR_CHART_CELL_TYPE_MISMATCH,
         &codes::ERR_TABLE_TRANSPOSE_ROW_COUNT,
         &codes::ERR_TABLE_TRANSPOSE_VISIBLE_UNKNOWN_COLUMN,
         &codes::ERR_TABLE_VISIBLE_UNKNOWN_COLUMN,
@@ -878,7 +880,9 @@ pub fn normalize_percent_reads_raw(id: &str, format: &str, field: &str, (x_field
         let mut sums: indexmap::IndexMap<String, f64> = indexmap::IndexMap::new();
         for row in panel.iter().map(|&at| &rows[at]) {
             let (Some(x), Some(value)) = (row.get(x_field).filter(|x| !x.is_null()), crate::rows::coerce_numeric_cell(row.get(value_field))) else { continue };
-            *sums.entry(crate::multiples::canonical_key(x)).or_insert(0.0) += value;
+            // Python's dict merges 1 and 1.0 into one group.
+            let group = x.as_f64().map_or_else(|| crate::multiples::canonical_key(x), |number| format!("n{}", number + 0.0));
+            *sums.entry(group).or_insert(0.0) += value;
         }
         sums.into_values().find(|total| total.abs() > ZERO_EPSILON && (total - 1.0).abs() > SUMS_TO_ONE_TOLERANCE)
     })?;
@@ -941,6 +945,22 @@ pub fn one_color_palette(placed: &crate::derived::Placed<'_>, chart_type: &str) 
     }
     let path = format!("charts.{}.style.color.categorical.single_series_palette", placed.public_id);
     Ok(Some(diag::warn_single_series_palette_extra_colors(path, count, chart_type, placed.single_series_ink()?)))
+}
+
+/// WARN-POINT-SIZE-SET-WITH-SIZE-CHANNEL: the chart's own `marks.point.size` on a scatter chart that binds `size:`, whose
+/// column gives each point its own size, so the one constant the key sets is never drawn.
+pub fn point_size_with_size_channel(placed: &crate::derived::Placed<'_>) -> Option<Diagnostic> {
+    use model_core::LeafValues;
+    let Chart::Scatter(chart) = placed.chart else { return None };
+    let field = chart.size.as_ref()?.as_str();
+    let mut authored = None;
+    placed.own.charts.scatter.leaf_values("", &mut |path, value| {
+        if path == "marks.point.size" {
+            authored = Some(value.spell());
+        }
+    });
+    let path = format!("charts.{}.style.marks.point.size", placed.public_id);
+    authored.map(|value| diag::warn_point_size_set_with_size_channel(path, value.to_string(), field))
 }
 
 fn single_series(fields: &CartesianChartFields) -> bool {

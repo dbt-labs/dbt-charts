@@ -18,6 +18,7 @@ use board_model::board::BoardBody;
 use board_model::style::style::Style;
 use board_model::unit::Number;
 use board_model::ids::QueryId;
+use column_types::Dataset;
 use board_model::preset::{self, Kind, Preset};
 use board_model::style::variables::PresetsDisplay;
 use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, StaticOptions, Variable, VariableQuery};
@@ -180,6 +181,9 @@ pub struct Control {
     /// The option values a runtime opens (`ResolvedControl.option_values`), each once in option order. Only a live
     /// board carries them (`RenderEnv::interactive_controls`): the picture draws the committed value alone.
     pub options: Vec<String>,
+    /// Each option's count (`options.count_column`) as the number a count sort compares and the text the menu draws, aligned with
+    /// `options`; empty unless the variable declares one and the board is live.
+    pub option_counts: Vec<(i64, String)>,
     /// What a live calendar opens with; None for a control with no calendar, or a render no runtime opens.
     pub calendar: Option<Calendar>,
 }
@@ -203,6 +207,9 @@ pub struct Controls {
     /// The words the controls runtime prints itself, as the JSON `controls_language()` writes it: the page cannot fetch
     /// the catalog. Only a live board carries it.
     pub language: Option<String>,
+    /// The variables the host dropped as outside their refreshed options, as a JSON list of names: the runtime takes
+    /// them out of the page URL. Only a live board that dropped one carries it.
+    pub dropped: Option<String>,
 }
 
 /// The catalog words `variables.js` prints (`controls.py::_CONTROLS_RUNTIME_WORDS`), each with the placeholders
@@ -270,10 +277,15 @@ pub fn controls(body: &BoardBody, run: &RunResult, style: &Style, styles: &Chart
             .iter()
             .any(|name| name.starts_with(LEGEND_VIEW_PREFIX));
     let language = if run.env.interactive_controls { Some(controls_language()?) } else { None };
+    let dropped = (run.env.interactive_controls && !run.dropped.is_empty()).then(|| {
+        let names: Vec<String> = run.dropped.iter().map(|name| d3rs::py_str::json_string(name)).collect();
+        format!("[{}]", names.join(", "))
+    });
     Ok(Controls {
         list,
         reset_enabled,
         language,
+        dropped,
     })
 }
 
@@ -378,9 +390,10 @@ fn control(
             None => tr(id, None, &[]).map_err(diag::err_internal),
         }
     };
-    if run.env.interactive_controls && variable.options.as_ref().is_some_and(|o| o.count_column.is_some()) {
-        return Err(Diagnostic::refused(refuse!("a select's `options.count_column` is not supported")));
-    }
+    let option_counts = match (&options, static_options(variable)) {
+        (Some(_), None) => query_option_counts(name, variable, run, &styles.root_queries, style)?,
+        _ => Vec::new(),
+    };
     let mut option_list: Vec<String> = Vec::new();
     if run.env.interactive_controls {
         for option in options.clone().or_else(|| static_options(variable).map(|statics| statics.spelled())).unwrap_or_default() {
@@ -404,6 +417,7 @@ fn control(
         unset: None,
         segments: Vec::new(),
         options: option_list,
+        option_counts: if run.env.interactive_controls { option_counts } else { Vec::new() },
         calendar: None,
     };
     match widget {
@@ -835,22 +849,27 @@ pub(crate) fn static_options(variable: &Variable) -> Option<&StaticOptions> {
 fn query_option_values(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<String>, Diagnostic> {
     let mut values: Vec<String> = Vec::new();
     for cell in query_option_cells(name, variable, run, queries)? {
-        let text = match cell {
-            serde_json::Value::String(text) => text.clone(),
-            serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
-                (Some(i), ..) => i.to_string(),
-                (None, Some(u), _) => u.to_string(),
-                (None, None, Some(f)) => float_repr(f),
-                (None, None, None) => return Err(diag::err_internal(format!("the option {n} is not a number"))),
-            },
-            serde_json::Value::Bool(b) => text_of(&Atom::Bool(*b)),
-            _ => return Err(Diagnostic::refused(refuse!("a select option that is not a plain value is not supported"))),
-        };
+        let text = option_text(cell)?;
         if !values.contains(&text) {
             values.push(text);
         }
     }
     Ok(values)
+}
+
+/// An option cell as Python's `str` spells it.
+fn option_text(cell: &serde_json::Value) -> Result<String, Diagnostic> {
+    Ok(match cell {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), ..) => i.to_string(),
+            (None, Some(u), _) => u.to_string(),
+            (None, None, Some(f)) => float_repr(f),
+            (None, None, None) => return Err(diag::err_internal(format!("the option {n} is not a number"))),
+        },
+        serde_json::Value::Bool(b) => text_of(&Atom::Bool(*b)),
+        _ => return Err(Diagnostic::refused(refuse!("a select option that is not a plain value is not supported"))),
+    })
 }
 
 /// Python's `option_value_column`: the column an options query's values come from. `options.column`
@@ -873,10 +892,9 @@ pub fn option_value_column<'a>(columns: &[&'a str], query: &str, variable: &str,
     Ok(columns.first().copied())
 }
 
-/// The non-null cells of the column a select's options query answers with (`_option_cells`): its
-/// `option_value_column`. A variable whose options no query answers has none.
-pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<&'a serde_json::Value>, Diagnostic> {
-    // `_option_query`: `options.query`, else the variable's own `query:` (compile hoists an inline one to a name).
+/// The query a select's options come from and its rows (`_option_query`, `query_option_rows`): `options.query`, else the
+/// variable's own `query:` (compile hoists an inline one to a name). None when no query answers them.
+fn option_rows<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Option<(String, &'a Dataset)>, Diagnostic> {
     let named = match (variable.options.as_ref().and_then(|o| o.query.as_ref()), &variable.query) {
         (Some(OptionsQuery::Name(query)), _) | (None, Some(VariableQuery::Name(query))) => Some(query),
         _ => None,
@@ -886,8 +904,7 @@ pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResul
         if unhoisted_sql || options_queried(variable) {
             return Err(diag::err_internal(format!("the options of variable {name} come from a query compile did not hoist to a name")));
         }
-        // No options at all: `_refine` reads none, so the select stays a select.
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let key = query.as_str().strip_prefix("queries.").unwrap_or(query.as_str());
     let id = queries.get(key).ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} is not one of the board's")))?;
@@ -897,14 +914,62 @@ pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResul
         (None, Some(cause)) => return Err(diag::err_variable_options_failed(name, key, cause.as_str())),
         (None, None) => return Err(diag::err_engine_needs_data(id.to_string())),
     };
+    Ok(Some((key.to_string(), dataset)))
+}
+
+/// The non-null cells of the column a select's options query answers with (`_option_cells`): its
+/// `option_value_column`. A variable whose options no query answers has none.
+pub fn query_option_cells<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<&'a serde_json::Value>, Diagnostic> {
+    // No options at all: `_refine` reads none, so the select stays a select.
+    let Some((key, dataset)) = option_rows(name, variable, run, queries)? else { return Ok(Vec::new()) };
     let Some(first) = dataset.rows.first() else {
         return Ok(Vec::new());
     };
     let columns: Vec<&str> = first.keys().map(String::as_str).collect();
     let declared = variable.options.as_ref().and_then(|o| o.column.as_deref());
-    let column = option_value_column(&columns, key, name, declared)?
+    let column = option_value_column(&columns, &key, name, declared)?
         .ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} returned a row with no columns")))?;
     Ok(dataset.rows.iter().filter_map(|row| row.get(column)).filter(|cell| !cell.is_null()).collect())
+}
+
+/// Each option's count from `options.count_column`, aligned with the options `query_option_values` reads (`resolve_options`):
+/// a repeated option keeps its last row's count, and the text is the board's `integer` format.
+fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>, style: &Style) -> Result<Vec<(i64, String)>, Diagnostic> {
+    let Some(count_column) = variable.options.as_ref().and_then(|o| o.count_column.as_deref()) else { return Ok(Vec::new()) };
+    let Some((key, dataset)) = option_rows(name, variable, run, queries)? else { return Ok(Vec::new()) };
+    let Some(first) = dataset.rows.first() else { return Ok(Vec::new()) };
+    let columns: Vec<&str> = first.keys().map(String::as_str).collect();
+    let count_key = crate::column_refs::match_column(count_column, &columns, &format!("variable {}", diagnostic::py_str_repr(name)))?
+        .ok_or_else(|| diag::err_variable_count_column_missing(name, count_column, key.as_str(), columns.join(", ")))?;
+    let declared = variable.options.as_ref().and_then(|o| o.column.as_deref());
+    let value_key = option_value_column(&columns, &key, name, declared)?
+        .ok_or_else(|| diag::err_internal(format!("the options query {key} of variable {name} returned a row with no columns")))?;
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for row in &dataset.rows {
+        let option = &row[value_key];
+        if option.is_null() {
+            continue;
+        }
+        let cell = &row[count_key];
+        let whole = match cell {
+            serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+            _ => None,
+        };
+        let text = option_text(option)?;
+        let count = whole.ok_or_else(|| diag::err_variable_count_not_a_number(name, count_column, text.as_str(), cell.clone()))?;
+        counts.insert(text, count);
+    }
+    let aliases = crate::formats::aliases(&style.formats);
+    let formats = crate::formats::Formats::new(Some(&aliases));
+    let locale = crate::formats::locale::active_number_locale();
+    let integer = crate::formats::AuthoredFormat::named("integer");
+    query_option_values(name, variable, run, queries)?
+        .iter()
+        .map(|value| {
+            let count = counts[value];
+            Ok((count, crate::formats::format_value(count as f64, &integer, formats, &locale)?))
+        })
+        .collect()
 }
 
 /// Python's `str(value)` of a variable's value.

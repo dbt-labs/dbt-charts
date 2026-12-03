@@ -15,8 +15,6 @@ from dbt_charts.core.render.warnings import (
     legend_position_width_fallback as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _params(authored: str, resolved: str = "top") -> dict[str, object]:
     return {"chart_id": "c1", "authored_edge": authored, "resolved_edge": resolved}
@@ -24,7 +22,6 @@ def _params(authored: str, resolved: str = "top") -> dict[str, object]:
 
 def _ctx(*found: dict[str, object]) -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={
             "c1": {WARN_LEGEND_POSITION_WIDTH_FALLBACK.code: list(found)}
@@ -53,7 +50,6 @@ def test_a_direct_key_names_the_key_type() -> None:
 
 def test_nothing_recorded_yields_nothing() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={},
         bound_diagnostics=[],

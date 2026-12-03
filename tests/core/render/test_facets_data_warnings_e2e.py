@@ -1,17 +1,14 @@
 """The pie and color-series data warnings reach `RenderResult.warnings` from the compiled
-facts on both routes: the whole-board engine and the current renderer."""
+facts."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
-
-import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -63,8 +60,7 @@ rows:
 """
 
 
-def _codes(tmp_path: Path, mode: engine_router.EngineMode) -> set[str]:
-    engine_router.set_engine_mode(mode)
+def _codes(tmp_path: Path) -> set[str]:
     result = compile(_YAML)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
@@ -72,19 +68,8 @@ def _codes(tmp_path: Path, mode: engine_router.EngineMode) -> set[str]:
     return {w.code for w in rendered.warnings}
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_the_data_warnings_of_the_facets_lane_reach_the_result(
-    tmp_path: Path, mode: engine_router.EngineMode
-) -> None:
-    codes = _codes(tmp_path, mode)
+def test_the_data_warnings_of_the_facets_lane_reach_the_result(tmp_path: Path) -> None:
+    codes = _codes(tmp_path)
     assert "WARN-TOO-MANY-COLOR-CATEGORIES" in codes
     assert "WARN-PIE-DOMINANT-SEGMENT" in codes
     assert "WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE" in codes

@@ -14,14 +14,12 @@ from __future__ import annotations
 
 import dataclasses
 import string
-from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache, cached_property
-from typing import NamedTuple
 
 from dbt_charts import _engine
 from dbt_charts.core.compile.errors import CompilationError
@@ -29,22 +27,16 @@ from dbt_charts.core.compile.file_refs import is_local_image
 from dbt_charts.core.compile.image_assets import project_images, resolve_image_ref
 from dbt_charts.core.compile.markdown_blocks import image_urls
 from dbt_charts.core.compile.models.board.normalized import (
-    NO_TITLE_SHIFT,
-    TitleShift,
     VariableValues,
 )
 from dbt_charts.core.compile.models.chart.normalized import CalloutChart, Chart
 from dbt_charts.core.compile.models.chart.resolved import (
     ResolvedCalloutChart,
     ResolvedChart,
-    ResolvedKpiChart,
-    ResolvedSparkBarChart,
 )
-from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError, displayed_fields
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.execute.category_colors import DefaultView
 from dbt_charts.core.execute.link_schema import UnplannedLinkSchemaError
 from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
@@ -52,18 +44,9 @@ from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.render.board_links import LinkContext
-from dbt_charts.core.render.board_variables import (
-    current_board_variables,
-    current_variable_defs,
-)
+from dbt_charts.core.render.board_variables import current_dropped_variables
 from dbt_charts.core.render.controls import ships_page_runtime
-from dbt_charts.core.render.engine import (
-    authored_texts,
-    chart_data_error,
-    record_engine_warnings,
-)
 from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.variables_resolve import empty_filters
 from mdsvg import parse as parse_markdown
 
 
@@ -75,19 +58,6 @@ def failed_query(queries: ChartQueries, failed: Collection[str]) -> str | None:
         if key is not None and key in failed:
             return key
     return None
-
-
-# The families the engine draws in the cell production sized; every other family draws
-# through `render_native`.
-CELL_CHARTS = (ResolvedKpiChart, ResolvedCalloutChart, ResolvedSparkBarChart)
-
-
-def drawn_in_cell(
-    chart: ResolvedChart, queries: ChartQueries, failed: Collection[str]
-) -> bool:
-    """Whether ``chart`` draws through the engine's cell: a chart of `CELL_CHARTS` none
-    of whose queries failed (that chart is its error card)."""
-    return isinstance(chart, CELL_CHARTS) and not failed_query(queries, failed)
 
 
 def _template_params(error: DbtChartsError) -> set[str]:
@@ -120,31 +90,31 @@ def _wire_fields(error: DbtChartsError) -> JsonDict:
 def unwired_fields(error: DbtChartsError) -> str | None:
     """Why the engine's error wire cannot take `error`, or None: the engine words the card
     from the code's template over the wire fields, so it needs every field the template
-    names (`query_name` and `chart_id` it stamps itself) and the template over them must be
-    the error's own text. An error raised without its fields (`plain_error`), one whose text
-    the host extended (a dialect's notes, a memoized error's query suffix), or one whose
-    warehouse text a failure-cache replay could not recover, would print differently."""
+    names (`query_name` and `chart_id` it stamps itself) and the template over them must
+    be the error's own text, past which only the host's `note` may follow (the card's hint).
+    An error raised without its fields (`plain_error`), one whose text the host extended
+    otherwise (a memoized error's query suffix), or one whose warehouse text a failure-cache
+    replay could not recover, would print differently."""
     params = _template_params(error)
     if error.operation is not None and params != {"detail"}:
         return "carries an operation over a code with other fields"
-    if params == {"message"}:
-        wired = error.fields["message"] if "message" in error.fields else str(error)
-        return _unworded(wired, error)
-    fields = _wire_fields(error)
-    if missing := params - fields.keys():
+    if params != {"message"} and (missing := params - _wire_fields(error).keys()):
         return f"carries no {', '.join(sorted(missing))} field"
-    assert error.code is not None
+    worded = _engine_text(error)
+    if str(error) not in (worded, f"{worded} {error.note}"):
+        return "carries text its template does not word"
+    return None
+
+
+def _engine_text(error: DbtChartsError) -> str:
+    """The error's text as the engine words it from the wire."""
+    if _template_params(error) == {"message"}:
+        return error.fields["message"] if "message" in error.fields else str(error)
+    fields = _wire_fields(error)
     if error.operation is not None:
-        return _unworded(
-            _engine.operation_lead(error.operation.value) + str(fields["detail"]), error
-        )
-    return _unworded(
-        error.code.message_template.format(**displayed_fields(fields)), error
-    )
-
-
-def _unworded(text: str, error: DbtChartsError) -> str | None:
-    return None if text == str(error) else "carries text its template does not word"
+        return _engine.operation_lead(error.operation.value) + str(fields["detail"])
+    assert error.code is not None
+    return error.code.message_template.format(**displayed_fields(fields))
 
 
 def failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict:
@@ -167,6 +137,8 @@ def failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict:
     }
     if error.operation is not None:
         wire["operation"] = error.operation.value
+    if error.note is not None:
+        wire["hint"] = error.note
     if query_name is not None:
         wire["query_name"] = query_name
     return wire
@@ -210,9 +182,11 @@ class EngineBoard:
     )
     # What each table's foreign-key lookup raised, by chart id: the table's error card.
     fk_errors: Mapping[str, Exception] = dataclasses.field(default_factory=dict)
-    # The board under its variables' defaults, which ranks the category colors (`DefaultView`); None where the
-    # render runs under the defaults.
-    default_view: DefaultView | None = None
+    # The drawn queries' rows under the board's variable defaults, which rank the category colors; `SameAsRun`
+    # where the render runs under the defaults.
+    default_view: _engine.DefaultView = dataclasses.field(
+        default_factory=_engine.DefaultView.SameAsRun
+    )
     # The formats the host read off the dbt columns each query selects (`dbt_column_formats`), by
     # plan key: set where the render resolves, before the engine's first draw reads them.
     derived_formats: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
@@ -291,6 +265,7 @@ class EngineBoard:
                 },
                 presets=self.plan["variables"]["presets"],
                 overridden=sorted(self.overridden),
+                dropped=sorted(current_dropped_variables()),
             ),
             clock=_engine.Clock(
                 rendered_at=self.rendered_at.isoformat(),
@@ -301,6 +276,7 @@ class EngineBoard:
                 page_runtime=ships_page_runtime(),
                 interactive_controls=False,
                 template_output_bytes=UNLIMITED_TEMPLATE_OUTPUT,
+                template_output_consumed=0,
             ),
             images={},
             image_failures={},
@@ -387,100 +363,6 @@ def current_board() -> EngineBoard:
     return board
 
 
-def in_cell(chart: ResolvedChart) -> bool:
-    """`drawn_in_cell` for ``chart`` in the render in progress."""
-    if not isinstance(chart, CELL_CHARTS):
-        return False
-    board = current_board()
-    return drawn_in_cell(
-        chart, board.plan["chart_queries"][chart.id], board.errors.keys()
-    )
-
-
-_placed: ContextVar[Counter[str] | None] = ContextVar("_placed", default=None)
-
-
-@contextmanager
-def placements() -> Generator[None]:
-    """A layout walk: each chart it reaches takes the next key of its placements."""
-    token = _placed.set(Counter())
-    try:
-        yield
-    finally:
-        _placed.reset(token)
-
-
-def next_placement(chart_id: str) -> str:
-    """The key of `chart_id`'s next placement in the layout walk: `id`, then `id#2`."""
-    placed = _placed.get()
-    if placed is None:
-        raise RenderError.from_code(
-            ERR_INTERNAL, message="a chart is placed outside a layout walk"
-        )
-    placed[chart_id] += 1
-    n = placed[chart_id]
-    return chart_id if n == 1 else f"{chart_id}#{n}"
-
-
-def placement_ordinal(chart_id: str, placement: str) -> int:
-    """The number of `chart_id`'s placement keyed `placement` (`id` 0, `id#2` 1), which
-    the engine scopes the ids it mints by."""
-    if placement == chart_id:
-        return 0
-    prefix = f"{chart_id}#"
-    if not placement.startswith(prefix):
-        raise RenderError.from_code(
-            ERR_INTERNAL, message=f"{placement!r} is not a placement of {chart_id!r}"
-        )
-    return int(placement.removeprefix(prefix)) - 1
-
-
-class CellArgs(NamedTuple):
-    """What `PreparedBoard.draw` takes after the placement, for one chart's cell."""
-
-    empty_filters: list[tuple[str, str]]
-    automatic_link: str | None
-    width: float
-    height: float | None
-    inset: tuple[float, float, float, float]
-    title_shift: tuple[float, float]
-    images: dict[str, str]
-
-
-def cell_args(
-    chart: ResolvedChart,
-    board_style: ResolvedStyle,
-    width: float,
-    height: float | None,
-    padding: Mapping[str, float] | None,
-    title_shift: TitleShift,
-) -> CellArgs:
-    """The cell a placement's sizing gives ``chart``: `width` and `height` (none, or 0,
-    is the chart's own) with the `padding` `render_native` draws it inside (a card the
-    slot was shrunk by, which its background reaches back over), under the cols-row
-    `title_shift`, naming the filters that reach the chart when it has nothing to show
-    (`empty_filters`), with the link production resolved for it (`automatic_link`: the
-    engine reads it only for a chart that authors none), with the `data:` URI of each project image its text writes
-    (`images`): the engine reads no files."""
-    values = current_board_variables()
-    if values is None:
-        raise RenderError.from_code(
-            ERR_INTERNAL,
-            message="a chart is drawn in its cell outside a board's variables",
-        )
-    return CellArgs(
-        empty_filters(chart, current_variable_defs(), values, board_style.variables),
-        chart.link,
-        width,
-        height if height else None,
-        (0.0, 0.0, 0.0, 0.0)
-        if padding is None
-        else (padding["left"], padding["right"], padding["top"], padding["bottom"]),
-        (title_shift.title_dy, title_shift.body_dy),
-        chart_images(chart),
-    )
-
-
 def chart_images(chart: ResolvedChart | Chart) -> dict[str, str]:
     """Each project image ``chart``'s text writes, as `project_images` reads it from the
     project in scope: a callout's title and message are its only markdown. Images are
@@ -523,56 +405,6 @@ def board_text_images(
     )
 
 
-def _draw(placement: str, args: CellArgs) -> _engine.RenderedCell:
-    """The engine's draw of the chart placed as `placement` in the cell `args`; an
-    engine error, a refusal included, raises `ChartDataError`."""
-    try:
-        return current_board().prepared.draw(placement, *args)
-    except _engine.RenderDiagnosticError as exc:
-        raise chart_data_error(exc) from exc
-
-
-def draw_in_cell(chart: ResolvedChart, placement: str, args: CellArgs) -> str:
-    """The `<svg>` of the chart placed as `placement`, drawn by the engine in the cell
-    `args`. Its warnings are recorded; an engine error, a refusal included, raises
-    `ChartDataError`."""
-    cell = _draw(placement, args)
-    record_engine_warnings(
-        chart.id,
-        args.width,
-        cell.diagnostics,
-        authored_texts(chart),
-        record_warnings=True,
-        measuring=False,
-        fallback=False,
-    )
-    return cell.svg
-
-
-def measure_in_cell(
-    chart: ResolvedChart,
-    board_style: ResolvedStyle,
-    width: float,
-    padding: Mapping[str, float] | None,
-) -> float:
-    """The height the engine draws ``chart`` at in a cell `width` wide with no height of
-    its own, inside the `padding` the slot is shrunk by (`cell_args`): sizing's measure
-    of a chart `in_cell`, drawn by its first placement. A sizing probe records no
-    warning; an engine error raises `ChartDataError`."""
-    args = cell_args(chart, board_style, width, None, padding, NO_TITLE_SHIFT)
-    cell = _draw(chart.id, args)
-    record_engine_warnings(
-        chart.id,
-        width,
-        cell.diagnostics,
-        authored_texts(chart),
-        record_warnings=False,
-        measuring=True,
-        fallback=False,
-    )
-    return cell.height
-
-
 def fk_table_links(
     plan: QueryPlan,
     compiled: _engine.CompiledBoard,
@@ -583,7 +415,7 @@ def fk_table_links(
     (`_table.py`): none on the one column that identifies a row. The second is what
     each failed lookup raised, which fails its chart in the resolve. Only the
     charts the link pass plans are asked, as it asks them (`with_link_schema`)."""
-    from dbt_charts.core.compile.resolve.chart.link_keys import (  # noqa: PLC0415
+    from dbt_charts.core.link_keys import (  # noqa: PLC0415
         plan_link_keys,
     )
     from dbt_charts.core.render.chart.automatic_link import (  # noqa: PLC0415

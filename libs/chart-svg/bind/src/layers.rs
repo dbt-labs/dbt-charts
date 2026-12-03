@@ -24,7 +24,32 @@ pub enum Layer<'a> {
     Area(&'a AreaLayer),
 }
 
+/// The mark family of a layer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerType {
+    Line,
+    Area,
+    Scatter,
+    Bar,
+}
+
+impl LayerType {
+    /// Whether the layer's legend entries draw as circles beside a line layer's strokes: an area's fill and a scatter's dots.
+    pub fn legend_circle(self) -> bool {
+        matches!(self, Self::Area | Self::Scatter)
+    }
+}
+
 impl<'a> Layer<'a> {
+    pub fn layer_type(self) -> LayerType {
+        match self {
+            Layer::Line(_) => LayerType::Line,
+            Layer::Scatter(_) => LayerType::Scatter,
+            Layer::Bar(_) => LayerType::Bar,
+            Layer::Area(_) => LayerType::Area,
+        }
+    }
+
     pub fn base(self) -> &'a AuthoredLayerBase {
         match self {
             Layer::Line(layer) => &layer.base,
@@ -653,7 +678,7 @@ impl LayerSeries {
     /// The series of a datum whose color value is `value`.
     pub fn of(&self, value: Option<&str>) -> Result<usize, Diagnostic> {
         match (self, value) {
-            (LayerSeries::PerPanel(_), _) => unreachable!("a per-panel gradient layer reads its series through `in_panel`"),
+            (LayerSeries::PerPanel(_), _) => Err(diag::err_internal("a per-panel gradient names its series through `in_panel`")),
             (LayerSeries::One(series), _) => Ok(*series),
             (LayerSeries::ByValue { values, .. }, Some(value)) => values
                 .iter()
@@ -777,6 +802,14 @@ pub fn claim(
     Ok(Claimed { series, layers: of_layer, entries })
 }
 
+/// A layer value label's hover (chart-renderer's `layer_hover_label`): `x_title` over the x as the datum's own hover heads it
+/// (`row_x` where it has no header), then the layer's value as that hover prints it.
+pub fn layer_caption(x_title: &str, datum: &crate::bound::Datum, row_x: impl FnOnce() -> String, name: &str) -> Result<String, Diagnostic> {
+    let x = datum.tooltip.heads.iter().find(|head| head.marker == crate::bound::ROLE_HEADER).map_or_else(row_x, |head| head.text.clone());
+    let value = datum.tooltip.entries.iter().find(|entry| entry.title == name).ok_or_else(|| diag::err_internal(format!("a labeled layer datum's hover has no {name:?} row")))?;
+    Ok(format!("{x_title}: {x}; {name}: {}", value.value))
+}
+
 /// A layer's legend name (`_series_display_name`): its `label:` with its newlines read as spaces, else its y column's title.
 pub fn layer_name(label: Option<&str>, y: &str, labels: &std::collections::HashMap<String, String>) -> Result<String, Diagnostic> {
     match label {
@@ -887,7 +920,7 @@ pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), ticks: &[f6
         bounds: Bounds { extent: bounds, reason: if authored.is_some() { BoundsReason::Authored } else { BoundsReason::Niced } },
         gutter: None,
     };
-    Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling }), title: Some(title) })
+    Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false }), title: Some(title) })
 }
 
 /// `companion_for_fill`: the companion ink in `fill`'s palette slot, else the fill itself.

@@ -1,0 +1,5 @@
+kind: Fixes
+body: A scatter chart that sets `style.marks.point.size` and also a `size:` column now warns that the key changes nothing, and the styling skill documents `style.size`.
+time: 2026-12-01T23:59:15.179239299Z
+custom:
+    DbtChartsIssue: "179"

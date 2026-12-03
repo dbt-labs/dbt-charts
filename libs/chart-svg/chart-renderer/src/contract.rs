@@ -57,6 +57,15 @@ pub fn mark_group_close(out: &mut String) {
 
 pub use ::layout::chrome::axis_caption::axis_group;
 
+/// A layer's hovers over 79.987654 and 80 in a `,.1f` format: one digit past it (`79.99`), never the raw number and
+/// never padded past the digits a value carries (`80`, not `80.0`).
+#[cfg(test)]
+pub(crate) fn assert_layer_hover_digits(context: &str, arias: &[String]) {
+    assert!(arias.iter().any(|a| a.contains(": 79.99")), "{context}: {arias:#?}");
+    assert!(arias.iter().any(|a| a.ends_with(": 80") || a.contains(": 80;")), "{context}: {arias:#?}");
+    assert!(!arias.iter().any(|a| a.contains("79.98765") || a.contains("80.0")), "{context}: {arias:#?}");
+}
+
 /// Every `aria-label` value in `svg`, in document order.
 #[cfg(test)]
 pub(crate) fn aria_labels(svg: &str) -> Vec<String> {
@@ -194,7 +203,7 @@ pub struct BarTooltip<'a> {
 /// user-authored shape this port cannot reproduce, so it refuses by
 /// propagating the `Err` rather than drawing an approximate label.
 pub fn bar_aria_label(t: &BarTooltip, value: f64) -> Result<String, String> {
-    let value_s = t.value_format.paint(&active_number_locale(), value).map_err(|e| format!("bar: tooltip value {e}"))?;
+    let value_s = t.value_format.paint_hover(&active_number_locale(), value).map_err(|e| format!("bar: tooltip value {e}"))?;
     bar_aria_label_text(t, &value_s)
 }
 
@@ -221,14 +230,13 @@ fn identity_parts(header: &str, series: Option<&str>, order: Option<i64>) -> Vec
 fn bar_aria_label_text(t: &BarTooltip, value_s: &str) -> Result<String, String> {
     let mut parts = identity_parts(t.header, t.series, t.order);
     if let Some(pct) = t.percent {
-        let pct_s = ::bind::formats::locale::d3_format(".0%", pct)
-            .map_err(|e| format!("bar: tooltip percent format: {e}"))?;
+        let pct_s = ::bind::formats::hover_share(pct).map_err(|e| format!("bar: tooltip percent format: {e}"))?;
         parts.push(format!("%: {pct_s}"));
     }
     parts.push(format!("{}: {value_s}", t.value_title));
     parts.extend(t.extra.iter().cloned());
     if let Some((total_title, total_value)) = t.total {
-        let total_s = t.value_format.paint(&active_number_locale(), total_value).map_err(|e| format!("bar: tooltip total {e}"))?;
+        let total_s = t.value_format.paint_hover(&active_number_locale(), total_value).map_err(|e| format!("bar: tooltip total {e}"))?;
         parts.push(format!("{ROLE_TOTAL}{total_title}: {total_s}"));
     }
     Ok(parts.join("; "))
@@ -331,13 +339,12 @@ pub fn pie_aria_label(t: &PieTooltip) -> Result<String, String> {
     if let Some(header) = t.header {
         parts.push(format!("{ROLE_HEADER_SWATCHED}{header}"));
     }
-    let share_s = ::bind::formats::locale::d3_format(".0%", t.share)
-        .map_err(|e| format!("pie: tooltip share format: {e}"))?;
+    let share_s = ::bind::formats::hover_share(t.share).map_err(|e| format!("pie: tooltip share format: {e}"))?;
     parts.push(format!("%: {share_s}"));
-    let value_s = t.value_format.paint(&active_number_locale(), t.value).map_err(|e| format!("pie: tooltip value {e}"))?;
+    let value_s = t.value_format.paint_hover(&active_number_locale(), t.value).map_err(|e| format!("pie: tooltip value {e}"))?;
     parts.push(format!("{MUTED}{}: {value_s}", t.value_title));
     parts.extend(t.extra.iter().cloned());
-    let total_s = t.value_format.paint(&active_number_locale(), t.total).map_err(|e| format!("pie: tooltip total {e}"))?;
+    let total_s = t.value_format.paint_hover(&active_number_locale(), t.total).map_err(|e| format!("pie: tooltip total {e}"))?;
     parts.push(format!("{MUTED}{ROLE_TOTAL}Σ: {total_s}"));
     Ok(parts.join("; "))
 }
@@ -369,7 +376,7 @@ pub struct ScatterTooltip<'a> {
 
 fn scatter_value_row(title: &str, value: &ScatterValue) -> Result<String, String> {
     let rendered = match value {
-        ScatterValue::Quantitative(v, fmt) => fmt.paint(&active_number_locale(), *v).map_err(|e| format!("scatter: tooltip value {e}"))?,
+        ScatterValue::Quantitative(v, fmt) => fmt.paint_hover(&active_number_locale(), *v).map_err(|e| format!("scatter: tooltip value {e}"))?,
         ScatterValue::Nominal(s) => (*s).to_string(),
     };
     Ok(format!("{title}: {rendered}"))
@@ -437,7 +444,7 @@ pub enum HeatmapValue<'a> {
 impl HeatmapValue<'_> {
     pub fn text(&self, format: &ResolvedFormat) -> Result<String, String> {
         match self {
-            Self::Number(n) => format.paint(&active_number_locale(), *n).map_err(|e| e.to_string()),
+            Self::Number(n) => format.paint_hover(&active_number_locale(), *n).map_err(|e| e.to_string()),
             Self::Category(name) => Ok((*name).to_string()),
         }
     }
@@ -782,7 +789,7 @@ mod tests {
         };
         assert_eq!(
             bar_aria_label(&t, 47.0).unwrap(),
-            "⁡high; ⁢new; ‌0; %: 68%; ticket count: 47; ⁣Σ: 69"
+            "⁡high; ⁢new; ‌0; %: 68.1%; ticket count: 47; ⁣Σ: 69"
         );
     }
 
@@ -906,7 +913,7 @@ mod tests {
         };
         assert_eq!(
             pie_aria_label(&t).unwrap(),
-            "⁤Electronics; %: 45%; \u{2060}Revenue: 197,199; \u{2060}⁣Σ: 443,023"
+            "⁤Electronics; %: 44.5%; \u{2060}Revenue: 197,199; \u{2060}⁣Σ: 443,023"
         );
     }
 
@@ -926,7 +933,7 @@ mod tests {
         };
         assert_eq!(
             pie_aria_label(&t).unwrap(),
-            "⁤Tools; %: 21%; \u{2060}Revenue: 93,320; \u{2060}⁣Σ: 443,023"
+            "⁤Tools; %: 21.1%; \u{2060}Revenue: 93,320; \u{2060}⁣Σ: 443,023"
         );
     }
 

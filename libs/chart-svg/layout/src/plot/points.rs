@@ -18,7 +18,7 @@ use crate::plot::bars::{band_of, hover_label};
 use crate::plot::lines::{layer_of, series_ink};
 use crate::plot::time_axis::{day_extent, x_on_range};
 use crate::plot::tear;
-use crate::plot::value_axis::fraction;
+use crate::plot::value_axis::pixel;
 use crate::scene_path::scene_path;
 
 /// The value axis of a linear `scale`; any other scale is an engine bug in a caller that routes it
@@ -78,20 +78,26 @@ pub fn layer_pad(plot: &bound::Plane) -> Result<f64, Diagnostic> {
     }
 }
 
+/// The inset a time x keeps off the plot's edges: a line's marks stand `pad` off each edge, a scatter's (which insets nothing) none.
+pub(crate) fn time_inset(plot: &bound::Plane, pad: f64) -> f64 {
+    if matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. })) { 0.0 } else { pad }
+}
+
 /// Where `pos` stands on the x scale of a plot `width` across, as an offset from its left edge: an instant on
 /// the range `pad` px off each edge leaves, a number by its fraction of the domain on the range `linear_inset`
 /// leaves (a scatter pads its linear domain instead, so it insets none), a category at its point.
 pub(crate) fn x_at(scale: &Scale, pos: &Pos, pad: f64, linear_inset: f64, width: f64) -> Result<f64, Diagnostic> {
     match (&scale.kind, pos) {
-        (ScaleKind::Linear(axis), Pos::Num(value)) => Ok(linear_inset + (width - 2.0 * linear_inset).max(0.0) * fraction(&axis.domain, *value)),
+        (ScaleKind::Linear(axis), Pos::Num(value)) => Ok(pixel(&axis.domain, *value, linear_inset, linear_inset + (width - 2.0 * linear_inset).max(0.0))),
         // A padded numeric scale settles its domain at the plot's width (the bars' own pad), so no inset of its own.
-        (ScaleKind::Padded(padded), Pos::Num(value)) => Ok(width * fraction(&padded.domain_at(width)?, *value)),
-        // Vega reads a year below 100 as NaN, which paints at the plot's left edge, off the pad.
-        (ScaleKind::Time(_), Pos::Time(instant)) if instant.nan => Ok(0.0),
+        (ScaleKind::Padded(padded), Pos::Num(value)) => Ok(pixel(&padded.domain_at(width)?, *value, 0.0, width)),
+        // Vega reads a year below 100 as NaN, which paints at the start of the range: a scatter's (no inset) is the plot's left edge,
+        // a line's the pad.
+        (ScaleKind::Time(_), Pos::Time(instant)) if instant.nan => Ok(linear_inset),
         (ScaleKind::Time(domain), Pos::Time(instant)) => Ok(x_on_range(day_extent(domain, false), pad, instant.pos, width)),
         (ScaleKind::Point { domain, padding, as_band, round, inset, .. }, Pos::Band(slot)) => Ok(point_at(domain.keys().len(), (*padding, *as_band, *round, *inset), *slot, width)),
         // A plateau owns its whole band, so a label on it stands at the band's middle.
-        (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Ok((*slot as f64 + 0.5) * width / domain.keys().len() as f64),
+        (ScaleKind::Plateau { domain, padding, .. }, Pos::Band(slot)) => Ok(BandGeometry { padding_inner: padding.min(1.0), padding_outer: *padding, align: 0.5, round: false, lone_at_edge: false, at_start: false, inset: 0.0 }.center(domain.keys().len(), *slot, width)),
         _ => Err(diag::err_internal(format!("a point at x {pos:?} on a {:?} scale", scale.kind))),
     }
 }
@@ -181,7 +187,7 @@ fn dot_reaches(plot: &bound::Plane, size: Size) -> Result<Vec<(f64, f64, f64)>, 
 fn dot_x(plot: &bound::Plane, pos: &Pos, width: f64, pad: f64) -> Result<f64, Diagnostic> {
     match pos {
         // A line's text x is a point scale: its dots stand where its stroke's datums do.
-        Pos::Band(_) if matches!(plot.x().kind, ScaleKind::Point { .. }) => x_at(plot.x(), pos, pad, pad, width),
+        Pos::Band(_) if matches!(plot.x().kind, ScaleKind::Point { .. } | ScaleKind::Plateau { .. }) => x_at(plot.x(), pos, pad, pad, width),
         Pos::Band(slot) => {
             let (band, _) = band_of(plot, 0, width)?;
             Ok(band.position(*slot) + band.bandwidth / 2.0)
@@ -189,8 +195,8 @@ fn dot_x(plot: &bound::Plane, pos: &Pos, width: f64, pad: f64) -> Result<f64, Di
         // A line's linear x insets its marks `pad` off each edge, the dots' with them; a scatter's and a bar's pad is 0.
         Pos::Num(_) => x_at(plot.x(), pos, pad, pad, width),
         Pos::Time(instant) if plot.mark_style().bars.is_some() => bars_time_x(plot, instant, width),
-        // A line's time x keeps its marks `pad` px off each edge, the dots' with them.
-        Pos::Time(_) => x_at(plot.x(), pos, pad, pad, width),
+        // A line's time x keeps its marks `pad` px off each edge, the dots' with them; a scatter's keeps none.
+        Pos::Time(_) => x_at(plot.x(), pos, pad, time_inset(plot, pad), width),
         other => Err(diag::err_internal(format!("a dot at x {other:?}"))),
     }
 }
@@ -308,7 +314,7 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
         return Err(diag::err_internal("a clipped dot layer is painted with no plot clip"));
     }
     // A dot layer on a scale of its own that the plot clip cuts keeps its dots where the scale puts them.
-    let unclamped = layer_unclamped(plot, y_scale);
+    let unclamped = layer_unclamped(plot, y_scale, style.clip);
     let radius = VegaSymbol::radius(style.size);
     let ring = style.ring.as_ref().map(|ring| (ring.interior.as_str(), ring.stroke_width));
     let dots = datums
@@ -326,7 +332,7 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
         _ => group,
     };
     if let Some(labels) = &marks.labels {
-        let captions = dot_captions(plot, (layer, panel), size, pad, book)?;
+        let captions = dot_captions(plot, (layer, panel, panel), size, pad, book)?;
         crate::plot::layer_labels::warn_crowded(chart_id, layer - 1, labels, &captions);
         nodes.extend(crate::plot::layer_labels::nodes(labels, &captions, style.link_open, (ground.0, &crate::plot::annotation::DataMark::plot_marks(ground.1)))?);
     }
@@ -339,26 +345,28 @@ pub(crate) fn dot_at(plot: &bound::Plane, y_scale: usize, datum: &Datum, size: S
     let clamp = |value: f64, extent: f64| if unclamped { value } else { value.clamp(0.0, extent) };
     let y = &linear(&plot.y()[y_scale], "y")?.domain;
     Ok(if plot.orient() == Orient::Horizontal {
-        (clamp(fraction(y, datum.y1) * size.width, size.width), dot_x(plot, &datum.x, size.height, pad)?)
+        (clamp(pixel(y, datum.y1, 0.0, size.width), size.width), dot_x(plot, &datum.x, size.height, pad)?)
     } else {
         (dot_x(plot, &datum.x, size.width, pad)?, clamp(tear::down(tear::LineTear::on(plot, y_scale).as_ref(), y, datum.y1, size.height), size.height))
     })
 }
 
 /// Whether a dot layer's dots keep the place their scale gives them past the plot's edge: on a scale of its own that the plot clip cuts, and
-/// over a scatter base, whose shared scale an authored domain can leave a layer's value past (production clamps neither).
-fn layer_unclamped(plot: &bound::Plane, y_scale: usize) -> bool {
-    y_scale >= plot.layer_scales_from() || matches!(plot.layers()[0].mark, Mark::Points { .. })
+/// over a scatter base, whose shared scale an authored domain can leave a layer's value past (production clamps neither), and under
+/// a plot clip of the shared scale (`clamp_unless_clipped`).
+fn layer_unclamped(plot: &bound::Plane, y_scale: usize, clipped: bool) -> bool {
+    clipped || y_scale >= plot.layer_scales_from() || matches!(plot.layers()[0].mark, Mark::Points { .. })
 }
 
-/// The captions of dot layer `layer`'s value labels in panel `panel`, each at its dot, its x `pad` px off the edges.
-pub(crate) fn dot_captions(plot: &bound::Plane, (layer, panel): (usize, usize), size: Size, pad: f64, book: &FontBook) -> Result<Vec<crate::plot::layer_labels::Caption>, Diagnostic> {
-    let (marks, datums) = layer_of(plot, layer, panel)?;
+/// The captions of dot layer `layer`'s value labels over panel `rows`' datums, each at its dot on panel `scale`'s y scale, its x `pad` px
+/// off the edges.
+pub(crate) fn dot_captions(plot: &bound::Plane, (layer, rows, scale): (usize, usize, usize), size: Size, pad: f64, book: &FontBook) -> Result<Vec<crate::plot::layer_labels::Caption>, Diagnostic> {
+    let (marks, datums) = layer_of(plot, layer, rows)?;
     let Some(labels) = &marks.labels else { return Ok(Vec::new()) };
-    let y_scale = plot.y_scale(marks, panel);
+    let y_scale = plot.y_scale(marks, scale);
     // A caption stands where its dot does: on a scale of its own that the plot clip cuts, past the plot's edge.
-    let unclamped = layer_unclamped(plot, y_scale);
-    crate::plot::layer_labels::captions(labels, (panel, datums), |site| {
+    let unclamped = layer_unclamped(plot, y_scale, matches!(&marks.mark, Mark::Dots(style) if style.clip));
+    crate::plot::layer_labels::captions(labels, (rows, datums), |site| {
         let datum = &datums[site.datum];
         let moved = site.x.as_ref().map(|x| Datum { x: x.clone(), ..datum.clone() });
         Ok((dot_at(plot, y_scale, moved.as_ref().unwrap_or(datum), size, pad, unclamped)?, super::lines::caption_color(plot, datum.series)?))

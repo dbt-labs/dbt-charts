@@ -1,0 +1,3 @@
+kind: Features
+body: Charts stacked in one column now line up their plots' left and right edges, so a chart with wider axis labels no longer leaves its neighbors' plots drifting. A chart that would give up more than 15% of its plot width keeps its own edges.
+time: 2026-12-01T16:00:00.000000-08:00

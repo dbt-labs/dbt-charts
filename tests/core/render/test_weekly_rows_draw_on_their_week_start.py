@@ -7,12 +7,10 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-import pytest
-
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -38,11 +36,6 @@ rows: [c]
 """
 # Row indexes of the Mondays that open a month: 2024-01-01, 2024-04-01, 2024-07-01.
 _MONTH_OPENERS = (0, 13, 26)
-
-
-@pytest.fixture(autouse=True)
-def legacy_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
 
 
 def _svg(tmp_path: Path, regional: str) -> str:

@@ -32,7 +32,9 @@ pub fn reserve_key<T>(
 }
 
 pub fn force_numbers(annotations: &[super::Annotation]) {
-    annotations.iter().for_each(|a| drop(a.numbered.set(())));
+    for a in annotations {
+        let _already_numbered = a.numbered.set(());
+    }
 }
 
 /// Most placements a numbered circle's search tries before it gives up.
@@ -172,7 +174,6 @@ impl Lane {
 
 /// Where line 1 starts across the row, in screen px: past the plot's edge and the chart's
 /// own ink there, or inside the plot from its edge.
-#[allow(clippy::too_many_arguments)]
 fn base(vertical: bool, inside: bool, near_hi: bool, span: (f64, f64), at: f64, (along, across): (f64, f64), nudge: f64, ctx: &AnnotationCtx) -> f64 {
     if inside {
         return nudge + if near_hi { span.1 - GAP - across } else { span.0 + GAP };
@@ -497,7 +498,7 @@ fn number(items: &mut [Placed], lanes: &[Lane], ctx: &AnnotationCtx, data: &[Bou
     for group in &groups {
         let label = group.iter().map(|&i| items[lanes[i].item].text.take().expect("a lane has a text").lines.join(" ")).collect::<Vec<_>>().join("; ");
         let p = &mut items[lanes[group[0]].item];
-        let (pad, anchor_style) = (p.style.text.frame.visible.then_some(p.style.text.frame.padding).unwrap_or(0.0), p.style.text.clone());
+        let (pad, anchor_style) = (if p.style.text.frame.visible { p.style.text.frame.padding } else { 0.0 }, p.style.text.clone());
         let block = text::measure_block(ctx.fonts, &label, &anchor_style, Some((ctx.plot.w - 2.0 * BADGE_R - KEY_PAD - 2.0 * pad).max(1.0)))?;
         let (w, h) = (block.w + 2.0 * pad, block.h + 2.0 * pad);
         let width = 2.0 * BADGE_R + KEY_PAD + w;

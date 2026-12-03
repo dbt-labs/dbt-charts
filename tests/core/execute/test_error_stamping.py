@@ -61,9 +61,6 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("cache_backend.py", "_require_aware"),
         # cache_backend.py — an unknown truncated_reason is the same contract breach
         ("cache_backend.py", "CacheHit.__post_init__"),
-        # chart_resolution.py — _LayerRows is a Mapping, so __getitem__ must raise
-        # KeyError for an absent key (`in` and .get() depend on it).
-        ("chart_resolution.py", "_LayerRows.__getitem__"),
         # drivers/_driver_index.py — an implementer contract breach, not an
         # authoring mistake: a pin table that does not hold exactly one version
         # per driver. No board YAML, CLI flag, or variable value can reach it.

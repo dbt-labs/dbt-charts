@@ -1,16 +1,12 @@
-"""A vertical bar whose `axis_x.position` is `top` draws its category labels above the plot on the engine,
-where the current renderer (forced `legacy`) draws them: the same labels, in the same places."""
+"""A vertical bar whose `axis_x.position` is `top` draws its category labels above the plot."""
 
 from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
-
-import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -38,12 +34,6 @@ width: 700
 _ROWS = [{"x": "a", "y": 10}, {"x": "b", "y": 20}]
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 def _drawn(
     node: ET.Element, at: tuple[float, float], found: list[tuple[str, float, float]]
 ) -> None:
@@ -67,8 +57,7 @@ def _drawn(
         _drawn(child, at, found)
 
 
-def _labels(mode: engine_router.EngineMode) -> list[tuple[str, float, float]]:
-    engine_router.set_engine_mode(mode)
+def _labels() -> list[tuple[str, float, float]]:
     result = compile(_BOARD)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
@@ -79,19 +68,8 @@ def _labels(mode: engine_router.EngineMode) -> list[tuple[str, float, float]]:
     return found
 
 
-def test_a_top_band_axis_is_drawn_by_the_engine_where_the_current_renderer_draws_it() -> (
-    None
-):
-    legacy = _labels(engine_router.EngineMode.LEGACY)
-    assert [t for t, _, _ in legacy] == ["bar", "bar", "a", "b"]
-    before = engine_router.routing_counts()
-    drawn = _labels(engine_router.EngineMode.AUTO)
-    after = engine_router.routing_counts()
-    assert after["fallback"] == before["fallback"]
-    assert after["engine"] == before["engine"] + 1
-    assert [t for t, _, _ in drawn] == [t for t, _, _ in legacy]
-    for (name, x, y), (_, expected_x, expected_y) in zip(drawn, legacy, strict=True):
-        assert (x, y) == (
-            pytest.approx(expected_x, abs=2),
-            pytest.approx(expected_y, abs=2),
-        ), name
+def test_a_top_band_axis_is_drawn_above_the_bars() -> None:
+    drawn = _labels()
+    assert [t for t, _, _ in drawn] == ["bar", "bar", "a", "b"]
+    top_of_bars = min(y for name, _, y in drawn if name == "bar")
+    assert all(y < top_of_bars for name, _, y in drawn if name != "bar")

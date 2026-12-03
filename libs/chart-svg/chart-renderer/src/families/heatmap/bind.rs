@@ -137,7 +137,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
     if r.multiples.is_some() {
         return Err(Diagnostic::refused("heatmap: a multiples chart is the facet composite's, not a plot to bind"));
     }
-    let rows = drop_invalid_color_rows(rows, &r.color, kind);
+    let rows = drop_invalid_color_rows(rows, &r.color, kind, r.style.color_gradient.null_color.is_some());
 
     // ── Band domains: first appearance over the rows, or an authored
     // `chart.sort`'s per-category MIN order on a category axis. A date axis
@@ -214,6 +214,7 @@ pub fn bind(payload: &Payload) -> Result<Bound, Diagnostic> {
                 colors: GradientColors::new(&r.style.color_gradient, scale.as_ref()),
                 min: *min,
                 max: *max,
+                null_fill: r.style.color_gradient.null_color.as_deref(),
             },
             Coloring::Categories(scale) => CellFill::Categories(scale),
             Coloring::DateGradient { min, max, aware } => CellFill::Dates { min: *min, max: *max, aware: *aware },

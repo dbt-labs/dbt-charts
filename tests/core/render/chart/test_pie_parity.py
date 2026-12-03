@@ -20,13 +20,9 @@ from dbt_charts.core.compile.models.chart.resolved.pie import ResolvedPieChart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
-    resolve_style,
 )
-from dbt_charts.core.diagnostics import ERR_RESOLVED_PIE_DATA_MISMATCH
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
-from dbt_charts.core.render.errors import RenderError
+from dbt_charts.core.diagnostics.chart_data import ChartDataError
 
-from ...._results import rows_result
 from ..._engine_render import render_pie_svg
 
 _SLICE_LABEL = re.compile(
@@ -105,35 +101,6 @@ def test_a_where_suppressed_slice_paints_no_label() -> None:
     assert [lines for _, lines in labels] == [["A"]]
 
 
-def test_rows_different_from_the_resolution_snapshot_are_refused() -> None:
-    chart = PieChart(
-        id="p",
-        type="pie",
-        theta="value",
-        color="segment",
-        style={
-            "marks": {
-                "slice": {
-                    "labels": {
-                        "template": "{{ segment }}={{ value }}",
-                        "where": "{{ value > 5 }}",
-                    }
-                }
-            }
-        },
-    )
-    resolved = _resolved(
-        chart, [{"segment": "A", "value": 90}, {"segment": "B", "value": 10}]
-    )
-    with pytest.raises(RenderError) as exc_info:
-        render_resolved_chart(
-            resolved,
-            rows_result([{"segment": "A", "value": 1}, {"segment": "B", "value": 99}]),
-            resolve_style(get_theme_style(get_default_theme_name())),
-        )
-    assert exc_info.value.code == ERR_RESOLVED_PIE_DATA_MISMATCH
-
-
 # ── resolve: dark-companion label ink ──────────────────────────────────────────
 
 
@@ -168,7 +135,6 @@ def test_resolve_pie_rejects_empty_resolved_palette_on_direct_path() -> None:
     (no attached table) path this change newly depends on."""
     from dbt_charts.core.compile.models.chart.normalized import PieChart
     from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
 
     board = _make_pie_style()
     chart = PieChart(

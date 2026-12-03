@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -316,32 +316,73 @@ def check_option_values(
     are legal, and names the registry lacks belong to
     ``check_variable_overrides``.
     """
-    for name, value in parse_variable_json_strings(overrides).items():
-        var = registry.get(name)
-        if (
-            var is None
-            or var.input not in (*_CHOICE_INPUTS, "multiselect")
-            or variable_value_is_absent(value)
-        ):
-            continue
+    for name, var, value in _choice_overrides(registry, overrides):
         if var.input == "multiselect":
             _require_parsed_list(name, value)
         else:
             _require_single_value(name, var.input, value)
         options = options_of(name, var)
-        if not options:
-            continue
-        members = coerce_multiselect(value) if var.input == "multiselect" else [value]
-        for member in members:
-            if not _is_option(member, options):
-                raise ExecutionError.from_code(
-                    ERR_VARIABLE_VALUE_NOT_IN_OPTIONS,
-                    variable=name,
-                    value=member,
-                    options=backticked_list(
-                        list(dict.fromkeys(str(option) for option in options))
-                    ),
-                )
+        outside = _members_outside(var, value, options)
+        if outside:
+            raise ExecutionError.from_code(
+                ERR_VARIABLE_VALUE_NOT_IN_OPTIONS,
+                variable=name,
+                value=outside[0],
+                options=backticked_list(
+                    list(dict.fromkeys(str(option) for option in options))
+                ),
+            )
+
+
+def stale_option_values(
+    registry: dict[str, Variable],
+    overrides: VariableValues,
+    options_of: Callable[[str, Variable], Sequence[OptionCell]],
+) -> list[str]:
+    """The choice inputs whose value has left their options, in declaration order.
+
+    A live host's dependent select keeps the value its URL carries after the
+    parent it depends on changes, and the refreshed options may no longer hold
+    it. The host drops such a value so the variable takes its ``default:``.
+    ``options_of`` is ``check_option_values``'s.
+    """
+    stale = {
+        name
+        for name, var, value in _choice_overrides(registry, overrides)
+        if _members_outside(var, value, options_of(name, var))
+    }
+    return [name for name in registry if name in stale]
+
+
+def _choice_overrides(
+    registry: dict[str, Variable], overrides: VariableValues
+) -> Iterator[tuple[str, Variable, _MultiselectRaw]]:
+    """Each set value of a choice input the registry declares."""
+    for name, value in parse_variable_json_strings(overrides).items():
+        var = registry.get(name)
+        if (
+            var is not None
+            and var.input in (*_CHOICE_INPUTS, "multiselect")
+            and not variable_value_is_absent(value)
+        ):
+            yield name, var, value
+
+
+def _members_outside(
+    var: Variable, value: _MultiselectRaw, options: Sequence[OptionCell]
+) -> list[_Coercible]:
+    """The members of ``value`` that are not ``options``; none when the options
+    are unknown (empty)."""
+    if not options:
+        return []
+    if var.input == "multiselect":
+        members = coerce_multiselect(value)
+    elif isinstance(value, (list, tuple)):
+        # A select's one value never is a list, whatever its members.
+        return list(value)
+    else:
+        members = [value]
+    return [member for member in members if not _is_option(member, options)]
 
 
 def check_variable_overrides(
@@ -660,6 +701,7 @@ def _coerce_bool(name: str, value: _Coercible) -> bool:
 __all__ = [
     "check_option_values",
     "check_variable_overrides",
+    "stale_option_values",
     "static_option_values",
     "UNSET_MULTISELECT",
     "choice_member_type",

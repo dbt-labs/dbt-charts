@@ -20,8 +20,7 @@ place:
     real layout width, so no per-detector width check is needed here.
 
   DATA-dependent: reads only ``ctx.chart_results`` / ``ctx.layer_results``
-    (the queries' actual rows) and/or resolved chart config off
-    ``ctx.board_spec``. The query executed and the result is what it is
+    (the queries' actual rows) and/or chart facts off ``ctx.charts``. The query executed and the result is what it is
     regardless of whether anything got painted — these must run for every
     chart whose query ran, on-screen or not. Both result maps are therefore
     built unconditionally in ``renderer.py``.
@@ -35,7 +34,6 @@ from types import ModuleType
 import dbt_charts.core.render.warnings.annotation_note_moved as annotation_note_moved
 import dbt_charts.core.render.warnings.annotation_nothing_drawn as annotation_nothing_drawn
 import dbt_charts.core.render.warnings.annotation_rule_labels_numbered as annotation_rule_labels_numbered
-import dbt_charts.core.render.warnings.area_unstacked_reads_as_stacked as area_unstacked_reads_as_stacked
 import dbt_charts.core.render.warnings.axis_label_collision as axis_label_collision
 import dbt_charts.core.render.warnings.axis_position_not_applied as axis_position_not_applied
 import dbt_charts.core.render.warnings.axis_title_truncated as axis_title_truncated
@@ -164,7 +162,6 @@ _GEOMETRY_DETECTORS: list[ModuleType] = [
 # chart whose query executed, regardless of whether it is on-screen.
 _DATA_DETECTORS: list[ModuleType] = [
     annotation_nothing_drawn,
-    area_unstacked_reads_as_stacked,
     axis_position_not_applied,
     bar_category_ticks,
     bar_centered_no_baseline,

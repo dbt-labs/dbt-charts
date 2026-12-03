@@ -10,6 +10,7 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.compile import compile
 from dbt_charts.core.compile.config import ProjectSourcesConfig
+from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Miss
 from dbt_charts.core.execute.plan import plan
@@ -20,7 +21,7 @@ from dbt_charts.core.render import render
 
 from .._lookup import planned_query, sql_entry
 from .._results import rows_result
-from .._run import Run
+from .._run import Run, planned
 from .._scripted_env import ScriptedBackend, scripted_env
 
 
@@ -134,24 +135,28 @@ rows:
 # ── Tests ────────────────────────────────────────────────────────────
 
 
+def _chart_query_keys(board: Board) -> set[str]:
+    """The query each chart the plan shows reads, as plan keys."""
+    return {
+        queries["query"]
+        for queries in planned(board).plan["chart_queries"].values()
+        if queries["query"] is not None
+    }
+
+
 class TestCollectChartQueries:
-    """Test collecting query names from the layout tree."""
+    """Test the plan's chart queries."""
 
     def test_collects_all_chart_queries(self):
-        from dbt_charts.core.execute.collect import collect_layout_chart_query_names
-
         result = compile(SIMPLE_BOARD_YAML)
         assert result.success, result.errors
-        names = collect_layout_chart_query_names(result.board)
-        assert names == {"sales", "users", "orders"}
+        assert _chart_query_keys(result.board) == {"sales", "users", "orders"}
 
     def test_collects_only_direct_chart_queries(self):
         """Transitive {{ queries.X }} deps are NOT collected — they're inlined."""
-        from dbt_charts.core.execute.collect import collect_layout_chart_query_names
-
         result = compile(DEPENDENT_BOARD_YAML)
         assert result.success, result.errors
-        names = collect_layout_chart_query_names(result.board)
+        names = _chart_query_keys(result.board)
         # Only chart-direct queries, NOT base_orders (which is a dep only)
         assert names == {"high_value", "recent"}
         assert "base_orders" not in names
@@ -215,8 +220,6 @@ class TestDuckDBIntegration:
         Verifies thread safety: the DuckDB adapter's _DUCKDB_EXECUTE_LOCK
         serializes DuckDB access, so concurrent submit is safe.
         """
-        from dbt_charts.core.execute.collect import collect_layout_chart_query_names
-
         result = compile(SIMPLE_BOARD_YAML)
         assert result.success, result.errors
 
@@ -225,7 +228,7 @@ class TestDuckDBIntegration:
             env=build_exec_env(_project_with_duckdb_source(local_project)),
         )  # real exec env
 
-        query_names = collect_layout_chart_query_names(result.board)
+        query_names = _chart_query_keys(result.board)
         errors = _run_parallel(executor, query_names)
 
         # All queries should succeed
@@ -294,10 +297,8 @@ class TestStoredPreExecutionErrors:
 
         executor = Run(result.board, env=mock_registry)
 
-        from dbt_charts.core.execute.collect import collect_layout_chart_query_names
-
         # Pre-execution — sales fails once
-        query_names = collect_layout_chart_query_names(result.board)
+        query_names = _chart_query_keys(result.board)
         errors = _run_parallel(executor, query_names)
         assert errors["sales"] is not None
         assert call_count == 1

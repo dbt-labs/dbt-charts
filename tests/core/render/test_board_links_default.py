@@ -11,14 +11,11 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.chart.normalized import BarChart
-from dbt_charts.core.compile.models.chart.resolved import ResolvedTableChart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
-from dbt_charts.core.render.board_resolve import build_resolved_board
 
 from ..._run import Run
 
@@ -192,54 +189,3 @@ def test_a_nested_board_that_authors_links_is_an_error(authored: str) -> None:
     assert not result.success
     assert [error.code for error in result.errors] == ["ERR-LINKS-NESTED"]
     assert "move `links:` to the root board" in result.errors[0].message
-
-
-_INACTIVE_TAB = """
-title: Test
-links:
-  open: modal
-queries:
-  q:
-    type: values
-    rows:
-      - {region: North, revenue: 10}
-charts:
-  b:
-    type: bar
-    query: q
-    x: region
-    y: revenue
-  t:
-    type: table
-    query: q
-    style:
-      columns:
-        region:
-          link: /d/{{ region }}
-tabs:
-  One:
-    rows:
-      - b
-  Two:
-    rows:
-      - t
-"""
-
-
-def _inactive_tab_board() -> tuple[Board, Run]:
-    result = compile_board(_INACTIVE_TAB)
-    assert result.success and result.board is not None, result.errors
-    executor = Run(
-        result.board,
-        env=build_exec_env(FilesystemProject(Path.cwd())),
-    )
-    return result.board, executor
-
-
-def test_an_inactive_tab_column_link_takes_the_board_default() -> None:
-    board, executor = _inactive_tab_board()
-    resolved = build_resolved_board(board, executor, board.variable_defaults)[0]
-    table = resolved.charts["t"]
-    assert isinstance(table, ResolvedTableChart)
-    assert table.columns is not None
-    assert table.columns["region"].link_open == "modal"

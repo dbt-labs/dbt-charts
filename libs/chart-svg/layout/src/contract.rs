@@ -226,7 +226,7 @@ pub fn cell_label_attrs(label: &str) -> Result<Attrs, String> {
 }
 
 /// `_tooltip.py:56-73`'s exact codepoints -- `chart_interactivity.js` mirrors these; keep the two in sync.
-pub const ROLE_HEADER: char = '\u{2061}'; // FUNCTION APPLICATION
+pub use bind::bound::ROLE_HEADER;
 pub const ROLE_HEADER_SWATCHED: char = '\u{2064}'; // INVISIBLE PLUS -- header IS the color dim (pie)
 pub const ROLE_SERIES: char = '\u{2062}'; // INVISIBLE TIMES
 /// Prefixes a tooltip row that renders at the low-contrast label color rather than the loud value color.
@@ -413,6 +413,19 @@ pub fn linked(href: Option<&bind::bound::Href>, open: LinkOpen, node: Node) -> N
     match href {
         Some(href) => link(Attrs::new().quick("href", href.as_str()), open, vec![node]),
         None => node,
+    }
+}
+
+/// [`linked`] for a mark the board's selection may not name: `paints` of a receded mark are mixed toward the canvas, once,
+/// inside its `<a>`, which then carries `data-dbt-receded` (`href::linked`; `Anchor::attrs` writes it after how the link opens).
+pub fn linked_receded(href: Option<&bind::bound::Href>, open: LinkOpen, recede: Option<crate::selected::Recede>, paints: &[&str], node: Node) -> Node {
+    match (href, recede) {
+        (Some(_), Some(recede)) => {
+            let mut node = linked(href, open, node.map_attrs(&|attrs| recede.recede_attrs(attrs, paints)));
+            node.attrs = node.attrs.set("data-dbt-receded", "true");
+            node
+        }
+        _ => linked(href, open, node),
     }
 }
 

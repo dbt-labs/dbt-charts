@@ -101,17 +101,13 @@ impl Axis {
     }
 }
 
-/// `_plotted_columns`: each y column the chart plots (a list `y:` plots one per measure), then each layer's.
-pub fn plotted_columns<'a>(y: Option<&'a board_model::chart::Columns>, y_field: &'a str, layers: &[crate::layers::Layer<'a>]) -> Vec<PlottedColumn<'a>> {
+/// `_plotted_columns`' chart columns: each y column the chart plots (a list `y:` plots one per measure); a layer's is a [`LayerColumn`].
+pub fn plotted_columns<'a>(y: Option<&'a board_model::chart::Columns>, y_field: &'a str, area: bool) -> Vec<PlottedColumn<'a>> {
     let measures: Vec<&str> = match y {
         Some(board_model::chart::Columns::Many(measures)) => measures.iter().map(|measure| measure.as_str()).collect(),
         _ => vec![y_field],
     };
-    measures
-        .into_iter()
-        .map(|name| PlottedColumn { name, place: "y".to_string(), reads: None })
-        .chain(layers.iter().enumerate().filter_map(|(at, layer)| Some(PlottedColumn { name: layer.base().y.as_deref()?, place: format!("layers[{at}].y"), reads: None })))
-        .collect()
+    measures.into_iter().map(|name| PlottedColumn { name, place: "y".to_string(), area, reads: None }).collect()
 }
 
 /// The series a chart with `color:` splits its rows into, as an annotation's scope sees one.
@@ -194,13 +190,13 @@ impl SeriesInk<'_> {
 /// `y_column` that names it. `measure_points` is each measure's points in the panel, in the order of the `y:` list.
 pub fn wide_columns<'a>(mut columns: Vec<PlottedColumn<'a>>, measure_points: &'a [Vec<Point>], ink: &'a str) -> Vec<PlottedColumn<'a>> {
     for (column, points) in columns.iter_mut().zip(measure_points) {
-        column.reads = Some(ColumnReads { points, series: Series::One(ink) });
+        column.reads = Some(ColumnReads { points: points.into(), series: Series::One(ink) });
     }
     columns
 }
 
 /// `_series_domain`: the sorted `str()` of the field's non-null values.
-fn series_domain(rows: &[serde_json::Map<String, Value>], field: &str) -> Vec<String> {
+pub(crate) fn series_domain(rows: &[serde_json::Map<String, Value>], field: &str) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = rows
         .iter()
         .filter(|row| row.get(field).is_some_and(|cell| !cell.is_null()))
@@ -239,23 +235,19 @@ pub fn stacked_total(points: &[Point]) -> Vec<Point> {
     totals.into_values().collect()
 }
 
-/// What refuses an annotation the bake does not model.
-pub type Refuse<'a> = dyn Fn(&Annotation) -> Result<(), Diagnostic> + 'a;
-
 /// What the bake reads of the chart.
 pub struct Plotted<'a> {
     pub chart_id: &'a str,
     /// Every y column the chart plots, base first (`_plotted_columns`): the law `y_column:` resolves against.
     pub columns: &'a [PlottedColumn<'a>],
-    /// A shape the bake does not model, refused once the annotation has passed production's own target checks, so an
-    /// earlier annotation's production error comes first.
-    pub refuse: Option<&'a Refuse<'a>>,
+    /// The x of rows a layer on its own query plots: an x aggregate spans them with the chart's points.
+    pub x_more: &'a [f64],
     /// The canonical key of the facet panel these points are (`_panel_key`), which names it in a gap; `None` for a chart with no `multiples:`.
     pub panel: Option<&'a str>,
-    /// The chart draws an area, whose fill reads as magnitude from zero: a fit is refused over it.
-    pub area: bool,
     /// The bars run sideways: x runs down the screen, y across it, which moves a band's and a note's `auto` edge.
     pub horizontal: bool,
+    /// A bar on a date x, which draws a trend across whole bands (`_trend`'s `band`).
+    pub band: bool,
     pub points: &'a [Point],
     pub x: XKind<'a>,
     /// A text y's categories, each point's `y` being its slot; `None` for a number y.
@@ -287,12 +279,74 @@ pub struct YCategories<'a> {
 pub struct PlottedColumn<'a> {
     pub name: &'a str,
     pub place: String,
+    /// The column draws as an area, whose fill reads as magnitude from zero: a fit is refused over it.
+    pub area: bool,
     /// What an annotation naming this column computes over, where it is not the chart's own `points` and `series`.
     pub reads: Option<ColumnReads<'a>>,
 }
 
+/// Whether an annotation reads the y column of one of `layers` (`y_column:` on an anchor that reads y): the ones whose ink is claimed
+/// only once the layers have claimed theirs.
+pub fn names_a_column(annotations: &[Annotation], layers: &[&str]) -> bool {
+    annotations.iter().any(|annotation| {
+        let reads = reads(annotation);
+        reads.reads_y && reads.y_column.is_some_and(|name| layers.contains(&name))
+    })
+}
+
+/// A layer's y column as an annotation naming it reads it (`_annotations.py::_target`): the layer's own rows that place on the x, each
+/// with its facet panel, and the ink its `theme.series` stands for (`LayerY.ink`).
+pub struct LayerColumn<'a> {
+    name: &'a str,
+    place: String,
+    area: bool,
+    by: Option<&'a str>,
+    rows: &'a [serde_json::Map<String, Value>],
+    /// Each point with its facet panel and the row of the layer's dataset it is.
+    points: Vec<(usize, usize, Point)>,
+    ink: String,
+    /// A colored layer's values, sorted, each with its ink (`series_inks`).
+    inks: Vec<(String, String)>,
+}
+
+impl<'a> LayerColumn<'a> {
+    /// `claimed` is the layer's ink once the layers have claimed theirs; before that it wears `base_ink`.
+    pub fn new(at: usize, name: &'a str, area: bool, by: Option<&'a str>, rows: &'a [serde_json::Map<String, Value>], points: Vec<(usize, usize, Point)>, (claimed, base_ink): (Option<&crate::layers::LayerInk>, &str)) -> Result<Self, Diagnostic> {
+        let inks = match by {
+            None => Vec::new(),
+            Some(field) => series_domain(rows, field)
+                .into_iter()
+                .map(|value| {
+                    let ink = match claimed {
+                        Some(claimed) => claimed.series.iter().find(|(seen, _)| *seen == value).map(|(_, ink)| ink.clone()).expect("every color value of a layer has an ink"),
+                        None => base_ink.to_string(),
+                    };
+                    Ok((value, ink))
+                })
+                .collect::<Result<Vec<_>, Diagnostic>>()?,
+        };
+        let ink = claimed.and_then(|claimed| claimed.ink.clone()).unwrap_or_else(|| base_ink.to_string());
+        Ok(Self { name, place: format!("layers[{at}].y"), area, by, rows, points, ink, inks })
+    }
+
+    /// The column as one panel reads it (`None`: every row), `shared` being the secondary ink of several series at once.
+    pub fn column<'b>(&'b self, panel: Option<usize>, shared: &'b str) -> PlottedColumn<'b> {
+        let rows = || self.points.iter().filter(move |(of, ..)| panel.is_none_or(|panel| *of == panel));
+        let series = match self.by {
+            Some(field) => Series::Colored {
+                by: field,
+                shared,
+                series: self.inks.iter().map(|(name, ink)| SeriesPoints { name, ink, points: rows().filter(|(_, row, _)| row_name(&self.rows[*row], field) == *name).map(|(_, _, point)| point.clone()).collect() }).collect(),
+                stacked_total: None,
+            },
+            None => Series::One(&self.ink),
+        };
+        PlottedColumn { name: self.name, place: self.place.clone(), area: self.area, reads: Some(ColumnReads { points: rows().map(|(_, _, point)| point.clone()).collect::<Vec<_>>().into(), series }) }
+    }
+}
+
 pub struct ColumnReads<'a> {
-    pub points: &'a [Point],
+    pub points: std::borrow::Cow<'a, [Point]>,
     pub series: Series<'a>,
 }
 
@@ -325,12 +379,9 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
         let mut empty = Vec::new();
         for (panel, plotted) in panels.iter().enumerate().take(if computed { panels.len() } else { 1 }) {
             let own = One { plotted, points: plotted.points, series: &plotted.series, computes_on_y: reads(annotation).computes_on_y, kind, base, x: x.as_ref(), y: y.as_ref(), trend };
-            let (points, series) = own.check_target().map_err(production)?;
-            if let Some(refuse) = plotted.refuse {
-                refuse(annotation)?;
-            }
+            let (points, series, area) = own.check_target().map_err(production)?;
             let whole = One { points, series, ..own };
-            if kind == AnnotationKind::Trend && plotted.area {
+            if kind == AnnotationKind::Trend && area {
                 return Err(production(Reason::from("a trend on an area mark; draw that column as a line or scatter to fit a trend".to_string())));
             }
             let (scopes, scoped_empty) = whole.scopes().map_err(production)?;
@@ -375,7 +426,7 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
                         ),
                         _ => (bound::AnnotationConnector::None, None),
                     };
-                    let drawn = bound::Annotation { index, kind, plane, x: anchors.0, y: anchors.1, text, text_source, connector, enclose, trend: placement.trend, style, layer: None, numbered: std::sync::OnceLock::new() };
+                    let drawn = bound::Annotation { index, kind, plane, x: anchors.0, y: anchors.1, text, text_source, connector, enclose, trend: placement.trend, style, layer: None, tip: None, panel: computed.then_some(panel), numbered: std::sync::OnceLock::new() };
                     if computed {
                         baked[panel].push(drawn);
                     } else {
@@ -387,6 +438,18 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
         // An annotation with an empty scope draws nothing there and says so, once, with its reasons joined (`resolve_annotations`' gap).
         if !empty.is_empty() {
             gaps.push(nothing_drawn(first.chart_id, index, empty.join("; ")));
+        }
+    }
+    // A rule's hover tip names the anchors of the chart's first annotation of its index (`rule_tip`'s lookup over the whole list), whatever
+    // panel or series the rule is drawn for.
+    let mut first = std::collections::HashMap::new();
+    for ann in baked.iter().flatten() {
+        first.entry(ann.index).or_insert_with(|| (ann.x.clone(), ann.y.clone()));
+    }
+    for ann in baked.iter_mut().flatten() {
+        let named = (ann.x.clone(), ann.y.clone());
+        if first[&ann.index] != named {
+            ann.tip = Some(first[&ann.index].clone());
         }
     }
     Ok((baked, gaps))
@@ -522,7 +585,6 @@ pub(crate) struct Reads<'a> {
     /// `_reads_y`: a y anchor, a trend or a computed anchor; a `y_column` on one that reads none has no effect.
     pub reads_y: bool,
     pub computes_on_y: bool,
-    pub computes_on_x: bool,
 }
 
 pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
@@ -539,7 +601,7 @@ pub(crate) fn reads(annotation: &Annotation) -> Reads<'_> {
         Some(Anchor::Range(range)) => [bound_of(&range.from), bound_of(&range.to)].into_iter().flatten().any(is_aggregate),
     };
     let (computes_on_y, computes_on_x) = (always_y || computes(&y), computes(&x));
-    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y, computes_on_x }
+    Reads { y_column: base.y_column.as_ref().map(|name| name.as_str()), reads_y: y.is_some() || computes_on_y || computes_on_x, computes_on_y }
 }
 
 struct One<'a> {
@@ -609,10 +671,10 @@ impl<'a> One<'a> {
     }
 
     /// `_target`: the plotted column the annotation reads, and the points and series it computes over.
-    fn check_target(&self) -> Result<(&'a [Point], &'a Series<'a>), Reason> {
+    fn check_target(&self) -> Result<(&'a [Point], &'a Series<'a>, bool), Reason> {
         let columns = self.plotted.columns;
         let listed = || columns.iter().map(|column| format!("{} ({})", column.name, column.place)).collect::<Vec<_>>().join(", ");
-        let own = (self.plotted.points, &self.plotted.series);
+        let own = (self.plotted.points, &self.plotted.series, columns.first().is_some_and(|base| base.area));
         let Some(name) = &self.base.y_column else {
             if self.computes_on_y && columns.len() > 1 {
                 return Err(Reason::from(format!("the chart plots several y columns, so a computed y anchor, trend or derived note is ambiguous; set y_column to one of: {}", listed())));
@@ -631,7 +693,7 @@ impl<'a> One<'a> {
         let Some(column) = columns.iter().find(|column| column.name == name.as_str()) else {
             return Err(Reason::from(format!("y_column {} is not a plotted y column; plotted: {}", py_str_repr(name.as_str()), listed())));
         };
-        Ok(column.reads.as_ref().map_or(own, |reads| (reads.points, &reads.series)))
+        Ok(column.reads.as_ref().map_or((own.0, own.1, column.area), |reads| (&reads.points[..], &reads.series, column.area)))
     }
 
     /// `_check_series` and `_scopes`: the points each scope computes over and the ink `theme.series` is in it. A literal anchor
@@ -703,10 +765,24 @@ impl<'a> One<'a> {
             Some(AnnotationAnchor::Range { from, to }) => (from.as_ref(), to.as_ref()),
             _ => (None, None),
         };
-        let low = from.map_or(Ok(distinct[0]), order)?;
-        let high = to.map_or(Ok(distinct[distinct.len() - 1]), order)?;
+        // `_trend`: date bars draw a trend across whole bands, so the fit is evaluated half a band past the first and last bar; a
+        // range gets two median gaps of slack each side for layout to cut at its bands' edges.
+        let gaps: Vec<f64> = distinct.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let (reach_low, reach_high) = match (self.plotted.band, span) {
+            (false, _) => (0.0, 0.0),
+            (true, None) => (gaps[0] / 2.0, gaps[gaps.len() - 1] / 2.0),
+            (true, Some(_)) => {
+                let mut sorted = gaps.clone();
+                sorted.sort_by(f64::total_cmp);
+                let middle = sorted.len() / 2;
+                let median = if sorted.len() % 2 == 1 { sorted[middle] } else { (sorted[middle - 1] + sorted[middle]) / 2.0 };
+                (2.0 * median, 2.0 * median)
+            }
+        };
+        let low = from.map_or(Ok(distinct[0]), order)? - reach_low;
+        let high = to.map_or(Ok(distinct[distinct.len() - 1]), order)? + reach_high;
         let samples: Vec<f64> = if span.is_none() && distinct.len() < TREND_SAMPLES {
-            distinct
+            if self.plotted.band { std::iter::once(low).chain(distinct).chain([high]).collect() } else { distinct }
         } else {
             (0..TREND_SAMPLES).map(|i| low + (high - low) * i as f64 / (TREND_SAMPLES - 1) as f64).collect()
         };
@@ -924,7 +1000,7 @@ impl<'a> One<'a> {
                 Ok(AnnotationScalar::Number(aggregate(function, percent, &ys).map_err(Reason::Internal)?))
             }
             Axis::X if matches!(self.plotted.x, XKind::Number) => {
-                let xs: Vec<f64> = points.iter().map(|point| point.x).collect();
+                let xs: Vec<f64> = points.iter().map(|point| point.x).chain(self.plotted.x_more.iter().copied()).collect();
                 Ok(AnnotationScalar::Number(aggregate(function, percent, &xs).map_err(Reason::Internal)?))
             }
             Axis::X => {
@@ -936,7 +1012,7 @@ impl<'a> One<'a> {
                         return Err(Reason::from(format!("{name}() on a date x; only min() and max()")));
                     }
                 };
-                let days: Vec<f64> = points.iter().map(|point| point.x).collect();
+                let days: Vec<f64> = points.iter().map(|point| point.x).chain(self.plotted.x_more.iter().copied()).collect();
                 let extreme = days.iter().copied().reduce(pick).ok_or_else(|| internal("a computed anchor reads a chart with a plotted row"))?;
                 Ok(AnnotationScalar::Date(iso_days(extreme)?))
             }

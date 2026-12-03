@@ -210,7 +210,6 @@ struct Item {
 /// than it counts). `compact` names its neighbors relatively and draws no page numbers: the host runtime knows the
 /// filtered page count, this render does not. `interactive` (a live host) has each clickable item commit the variable it
 /// names (`data-dbt-page-var`), where an export names only the target its inline script toggles.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBook, (page, total_pages, last_enabled): (i64, i64, i64), page_var: &str, (width, y, padding): (f64, f64, f64), (row_start, row_end, total_rows): (usize, usize, usize), compact: bool, interactive: bool, cut: Option<PagerCut>) -> Result<Vec<Node>, Diagnostic> {
     let (prev_target, next_target) = if compact {
         ("prev".to_string(), "next".to_string())

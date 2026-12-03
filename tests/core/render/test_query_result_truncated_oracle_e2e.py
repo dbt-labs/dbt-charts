@@ -1,4 +1,4 @@
-"""End-to-end: WARN-QUERY-RESULT-TRUNCATED surfaces from render() on both routes exactly as main's
+"""End-to-end: WARN-QUERY-RESULT-TRUNCATED surfaces from render() exactly as main's
 Python detector gave it: one finding per truncated query, on the chart that owns it or, for a
 demand-executed upstream, on the query; a composed result names its upstreams."""
 
@@ -6,9 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _CODE = "WARN-QUERY-RESULT-TRUNCATED"
 
@@ -161,9 +159,6 @@ rows:
 }
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_TABLE[case], _CODE, mode) == recorded("query_result_truncated")[case]
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+    assert found(_TABLE[case], _CODE) == recorded("query_result_truncated")[case]

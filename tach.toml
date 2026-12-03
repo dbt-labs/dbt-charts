@@ -169,6 +169,7 @@ depends_on = [
     "dbt_charts.core.dbt_manifest",
     "dbt_charts.core.font_measure",
     "dbt_charts.core.fonts",
+    "dbt_charts.core.link_keys",
     "dbt_charts.core.links",
     "dbt_charts.core.numeric",
     "dbt_charts.core.constants",
@@ -215,6 +216,13 @@ layer = "core"
 # leaf node — link-scheme safety (link_scheme/is_safe_href) shared by
 # compile and render, same shape as colors.py above; see the module
 # docstring in core/links.py.
+depends_on = []
+
+[[modules]]
+path = "dbt_charts.core.link_keys"
+layer = "core"
+# leaf node: identity-key selection from column metadata, shared by compile's
+# table resolver, the render path and the registered-view variable planner.
 depends_on = []
 
 [[modules]]
@@ -299,6 +307,7 @@ depends_on = [
     "dbt_charts.core.column_types",
     "dbt_charts.core.diagnostics",
     "dbt_charts.core.font_measure",
+    "dbt_charts.core.link_keys",
     "dbt_charts.core.links",
     "dbt_charts.core.numeric",
     "dbt_charts.core.constants",

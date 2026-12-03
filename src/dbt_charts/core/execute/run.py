@@ -74,6 +74,7 @@ from dbt_charts.core.diagnostics.codes_execute import (
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_QUERY_FORMAT_COLUMN_MISSING,
+    ERR_VARIABLE_OPTIONS_TYPE_CHANGED,
 )
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
@@ -100,6 +101,7 @@ from dbt_charts.core.execute.lookup import (
     Miss,
     cache_failure,
     cache_outcome,
+    lookup_names,
     memo_key,
 )
 from dbt_charts.core.execute.observability import WarehouseObserver, notify_observers
@@ -108,6 +110,7 @@ from dbt_charts.core.execute.plan import (
     QueryRun,
     cache_policy,
     get_query,
+    probe_context,
     require_cache_refs,
 )
 from dbt_charts.core.execute.plan_reader import (
@@ -233,19 +236,12 @@ def settle(ctx: ExecContext, ledger: Ledger, miss: Miss, outcome: Outcome) -> No
 
 
 def _waves(misses: Sequence[Miss]) -> list[list[Miss]]:
-    """Layer *misses* so a ``{{ queries.X.cache }}`` upstream, or the options
-    query that types a value, runs and settles before its consumer.
-    Prerequisites that are not misses (served by lookup) gate nothing."""
+    """Layer *misses* so a ``{{ queries.X.cache }}`` upstream runs and settles
+    before its consumer. Upstreams that are not misses (served by lookup) gate
+    nothing."""
     by_name = {miss.name: miss for miss in misses}
     graph: dict[str, set[str]] = {
-        miss.name: {
-            name
-            for name in (
-                *miss.planned.upstreams,
-                *(run.name for run in miss.planned.option_types.values()),
-            )
-            if name in by_name
-        }
+        miss.name: {name for name in miss.planned.upstreams if name in by_name}
         for miss in misses
     }
     sorter = TopologicalSorter(graph)
@@ -486,12 +482,12 @@ def _option_member_types(
     ctx: ExecContext, ledger: Ledger, planned: QueryRun
 ) -> dict[str, str]:
     """The member type each untyped choice variable *planned* binds takes from
-    its options column; a text column types nothing."""
+    its options column, as its type probe declares it; a text column types nothing."""
     if not planned.option_types:
         return {}
     member_types: dict[str, str] = {}
     for variable, options in planned.option_types.items():
-        result = _settled_rows(ledger, options)
+        result = _probe_rows(ledger, options)
         column = option_value_column(
             list(result.schema),
             options.name,
@@ -515,7 +511,7 @@ def run_and_settle(
 
     def execute(miss: Miss) -> Outcome:
         with board_clock(planned_clock(ctx.plan)):
-            return execute_miss(ctx, ledger, miss)
+            return _type_checked(ctx, ledger, miss, execute_miss(ctx, ledger, miss))
 
     return run(
         misses,
@@ -544,7 +540,27 @@ def run_misses(
     }
     ledger.errors.update({name: failed.error for name, failed in replayed.items()})
     results: dict[str, Outcome] = {**replayed}
-    for name, outcome in run_and_settle(ctx, ledger, found.misses, max_workers).items():
+    probes = {
+        probe.name: probe
+        for miss in found.misses
+        for probe in miss.planned.option_types.values()
+    }
+    probed = _run_type_probes(ctx, ledger, probes, max_workers) if probes else {}
+    # A miss with the same key as a probe (every variable it reads is unset)
+    # settles from the probe's outcome instead of running twice.
+    reused = {
+        miss.name
+        for miss in found.misses
+        if miss.name in probed and miss.cache_key == probes[miss.name].cache_key
+    }
+    for miss in found.misses:
+        if miss.name in reused:
+            # The probe run already wrote the store; settle only the ledger.
+            unstored = replace(miss, planned=replace(miss.planned, use_store=False))
+            settle(ctx, ledger, unstored, probed[miss.name])
+            results[miss.name] = probed[miss.name]
+    misses = [miss for miss in found.misses if miss.name not in reused]
+    for name, outcome in run_and_settle(ctx, ledger, misses, max_workers).items():
         results[name] = format_checked(ctx, name, outcome)
     for name, outcome in results.items():
         if isinstance(outcome, Failed):
@@ -553,6 +569,75 @@ def run_misses(
             )
             ledger.errors[name] = outcome.error
     return results
+
+
+def _run_type_probes(
+    ctx: ExecContext,
+    ledger: Ledger,
+    probes: Mapping[str, QueryRun],
+    max_workers: int | None,
+) -> dict[str, Outcome]:
+    """Run *probes* under ``probe_context`` before any wave, so no consumer
+    waits on another dropdown's options query. They share the render's memo, and
+    keep their failures in ``ledger.probe_errors``, apart from the real runs'."""
+    probe_ctx = probe_context(ctx)
+    probe_ledger = Ledger(memo=ledger.memo)
+    found = lookup_names(probe_ctx, probe_ledger, probes, resume_incremental=False)
+    outcomes = run_misses(probe_ctx, probe_ledger, found, max_workers)
+    ledger.type_probes.update(probes)
+    ledger.probe_errors.update(probe_ledger.errors)
+    return outcomes
+
+
+def _probe_rows(ledger: Ledger, probe: QueryRun) -> ResultRows:
+    """The rows a type probe left in the memo; raises its error instead."""
+    rows = ledger.memo.get(memo_key(probe.entry, probe.cache_key))
+    if rows is not None:
+        return rows
+    if probe.name not in ledger.probe_errors:
+        raise ExecutionError(
+            f"Type probe '{probe.name}' was not run before its consumer"
+        )
+    raise ledger.probe_errors[probe.name]
+
+
+def _type_checked(
+    ctx: ExecContext, ledger: Ledger, miss: Miss, outcome: Outcome
+) -> Outcome:
+    """*outcome*, or a failure when its rows give a choice value another type
+    than the type probe that typed it."""
+    probe = ledger.type_probes.get(miss.name)
+    if (
+        not isinstance(outcome, Rows)
+        or probe is None
+        or probe.cache_key == miss.cache_key
+    ):
+        return outcome
+    probed = ledger.memo.get(memo_key(probe.entry, probe.cache_key))
+    if probed is None:
+        return outcome
+    actual = outcome.result.schema
+    for variable, queries in ctx.plan["variable_queries"].items():
+        if queries["options"] != miss.name or not queries["untyped_choice"]:
+            continue
+        column = option_value_column(
+            list(probed.schema), miss.name, variable, queries["options_column"]
+        )
+        # A column the real run lacks fails where the control reads its options.
+        if column not in actual:
+            continue
+        before, after = probed.schema[column].kind, actual[column].kind
+        if option_member_type(before) != option_member_type(after):
+            error = QueryError.from_code(
+                ERR_VARIABLE_OPTIONS_TYPE_CHANGED,
+                query=miss.name,
+                variable=variable,
+                column=column,
+                probed=before,
+                actual=after,
+            )
+            return Failed(error, error)
+    return outcome
 
 
 def _settled_rows(ledger: Ledger, upstream: QueryRun) -> ResultRows:

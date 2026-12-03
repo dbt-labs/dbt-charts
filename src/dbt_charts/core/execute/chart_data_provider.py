@@ -12,8 +12,8 @@ boundary ``core/AGENTS.md`` commits to — render as a pure function of
 ``(Resolved*, data)`` plus foreign-format translation.
 
 **Deliberately absent**, because the post-resolve path does not use them:
-``board``, ``link_schema`` and the other resolve-time reads. The resolve
-path takes ``ResolveDataProvider``, which adds them; ``DrawnResults`` satisfies
+``link_schema`` and the other resolve-time reads. The resolve
+path takes ``ResolveDataProvider``, which adds them; ``QueryResults`` satisfies
 it. ``render()`` collects its queries up front and reads ``QueryResults``, which
 never executes a query.
 
@@ -35,13 +35,13 @@ from dbt_charts.core.execute.cache_backend import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
-    from dbt_charts.core.compile.models.chart.normalized import Chart
+    from dbt_charts.core.compile.models.board.normalized import VariableValues
     from dbt_charts.core.compile.template.listings import ListingCall, TextListings
     from dbt_charts.core.compile.template.parameterized import DateRangeFilter
     from dbt_charts.core.dbt_manifest import RawTableFormats
     from dbt_charts.core.diagnostics.base import DbtChartsError
     from dbt_charts.core.execute.link_schema import LinkSchema
+    from dbt_charts.core.execute.query_plan import QueryPlan
 
 
 # Not @runtime_checkable: `cache_hit_ats` is a property, so this is a data
@@ -97,15 +97,18 @@ class ChartDataProvider(Protocol):
 
 class ResolveDataProvider(ChartDataProvider, Protocol):
     """A ``ChartDataProvider`` plus the resolve-time context the board resolve
-    path reads: the board's link settings, the schema and foreign keys auto-link
-    needs (planned before render), and the dbt column formats lineage starts
-    from. ``DrawnResults`` satisfies it."""
-
-    @property
-    def board(self) -> Board: ...
+    path reads: the schema and foreign keys auto-link needs (planned before
+    render), and the dbt column formats lineage starts from. ``QueryResults``
+    satisfies it."""
 
     @property
     def link_schema(self) -> LinkSchema: ...
+
+    @property
+    def links_auto(self) -> bool: ...
+
+    @property
+    def plan(self) -> QueryPlan: ...
 
     def key_of(self, query_name: str) -> str:
         """The plan key a query name stands for."""
@@ -122,13 +125,3 @@ class ResolveDataProvider(ChartDataProvider, Protocol):
     def render_with_range_filters(
         self, query_name: str, variables: VariableValues
     ) -> tuple[str, str | None, list[DateRangeFilter]] | None: ...
-
-
-def chart_rows(
-    chart: Chart, provider: ChartDataProvider, variables: VariableValues
-) -> ResultRows:
-    """The typed rows behind *chart*; a chart with no query (blank, callout) has
-    none."""
-    if chart.query_name is None:
-        return ResultRows([], {})
-    return provider.execute_query_result(chart.query_name, variables)

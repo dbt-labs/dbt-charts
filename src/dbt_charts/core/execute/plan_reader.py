@@ -48,6 +48,7 @@ _CACHE_REF = re.compile(r"\{\{\s*queries\.(\w+)\s*\.\s*cache\s*\}\}")
 _TAGGED = frozenset(
     {"unset", "multiselect", "daterange", "text", "int", "float", "bool", "date"}
 )
+_UNSET: dict[str, JsonValue] = {"kind": "unset"}
 
 
 def _atom(
@@ -109,6 +110,25 @@ def holds_text(wire: JsonValue) -> bool:
         assert isinstance(members, list)
         return any(holds_text(member) for member in members)
     return wire.get("kind") == "text"
+
+
+def unset_plan(plan: QueryPlan) -> QueryPlan:
+    """*plan* with every value the engine spells unset: what a type probe runs
+    under, so its result reads no variable. A copy; a host built-in is kept."""
+    wires = plan["variables"]["query"]
+    return {
+        **plan,
+        "variables": {
+            **plan["variables"],
+            "query": {
+                name: _UNSET
+                if isinstance(wire, dict) and wire.get("kind") in _TAGGED
+                else wire
+                for name, wire in wires.items()
+            },
+            "presets": {},
+        },
+    }
 
 
 def typed_plan(plan: QueryPlan, member_types: Mapping[str, str]) -> QueryPlan:

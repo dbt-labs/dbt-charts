@@ -225,9 +225,13 @@ pub(crate) fn window_cells<'a>(rows: &'a [Map<String, Value>], field: &'a str, w
 }
 
 /// The kind of `field` over the `window` of `rows`, read through the dataset's declared type; an
-/// undeclared field is an error.
+/// undeclared field is an error, unless the dataset holds no row, where it holds no value either.
 pub fn field_kind_in(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str, window: Window) -> Result<ColumnKind, Diagnostic> {
-    let declared = types.get(field).map_err(Diagnostic::refused)?;
+    let declared = match types.get(field) {
+        Ok(declared) => declared,
+        Err(_) if rows.is_empty() => return Ok(ColumnKind::Empty),
+        Err(undeclared) => return Err(Diagnostic::refused(undeclared)),
+    };
     Ok(column_kind(field, declared, window_cells(rows, field, window)))
 }
 
@@ -246,12 +250,17 @@ pub fn field_channel(types: &ColumnTypes, rows: &[Map<String, Value>], field: &s
 /// `classify_column_type` over the first [`SAMPLE`] non-null cells, where native numbers and
 /// numeric-looking text count alike. `Ok(false)` is production's "y is not numeric" error, which
 /// the caller raises with its own code; a column holding no value is not one.
-pub fn y_is_numeric(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str) -> Result<bool, Diagnostic> {
+pub fn y_is_numeric(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str, chart_id: &str) -> Result<bool, Diagnostic> {
+    if rows.is_empty() && types.get(field).is_err() {
+        return Ok(true);
+    }
     let json = *types.get(field).map_err(Diagnostic::refused)? == ColumnType::Json;
     Ok(match field_kind(types, rows, field)? {
         ColumnKind::Number { .. } | ColumnKind::Empty => true,
         // Text the vote reads as numbers passes it: a json column then draws, and a text column meets the measure's own check.
-        ColumnKind::Text { dated: false, numeric: true, .. } if !json => return Err(diag::err_chart_measure_is_text(field)),
+        ColumnKind::Text { dated: false, numeric: true, .. } if !json => {
+            return Err(diag::err_chart_measure_is_text(field).with_sink_param("source_path", format!("charts.{chart_id}").into()).with_sink_param("chart_id", chart_id.into()))
+        }
         ColumnKind::Text { dated, numeric, .. } => json && !dated && numeric,
         ColumnKind::Date | ColumnKind::Boolean => false,
         ColumnKind::Other => json && json_vote(field, rows),

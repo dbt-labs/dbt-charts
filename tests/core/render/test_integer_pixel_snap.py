@@ -112,56 +112,6 @@ rows:
 
 
 # ---------------------------------------------------------------------------
-# 2. Fractional card_padding forces integer translate
-# ---------------------------------------------------------------------------
-
-
-class TestFractionalInputProducesIntegerTranslate:
-    """Feeding fractional card_padding (e.g. 7.5) must still emit integer translates.
-
-    This tests _build_board_content_items directly; the function currently emits
-    `translate({content_x}, {items_height})` with raw floats.  After the fix,
-    both args must be snapped.
-    """
-
-    def test_fractional_card_padding_gives_integer_translate(self) -> None:
-        from dbt_charts.core.render.boards import _build_board_content_items
-
-        # x_offset=4.0, card_padding=7.5 → content_x = 11.5 (fractional before fix)
-        items, _ = _build_board_content_items(
-            x_offset=4.0,
-            y_offset=0.0,
-            gap=8.0,
-            variables_gap=8.0,
-            title_svg="<text>hello</text>",
-            title_height=20.0,
-            text_svg="",
-            text_height=0.0,
-            variables_svg="",
-            variables_height=0.0,
-            layout_content="",
-            layout_content_height=0.0,
-            opens_with_text=False,
-            card_padding=7.5,
-            content_width=400.0,
-        )
-
-        assert items, "Expected at least one item"
-        translates = _all_translates("".join(items))
-        assert translates, "No translate found in items SVG"
-
-        bad = [
-            f"translate({x}, {y})"
-            for x, y in translates
-            if not _is_integer_valued(x) or not _is_integer_valued(y)
-        ]
-        assert not bad, (
-            "Fractional card_padding should produce integer translates; got:\n"
-            + "\n".join(f"  {t}" for t in bad)
-        )
-
-
-# ---------------------------------------------------------------------------
 # 3. Row-rule y coordinates must be integers
 # ---------------------------------------------------------------------------
 

@@ -175,7 +175,7 @@ impl EngineFacts for Facts {
     }
 }
 
-/// The error card of the chart `chart` that failed with `error` (`code`, `fields`, and
+/// The error card of the chart `chart` that failed with `error` (`code`, `fields`, a host's `hint`, and
 /// `query_name` when a query failed): the registered code and its fields, over the `query_name`
 /// and `chart_id` production stamps on it. An error with no `query_name` is a chart-local failure
 /// (an unknown font or color token), which has no query to name.
@@ -214,6 +214,12 @@ pub fn failure(error: &Value, chart: &str) -> Result<Diagnostic, String> {
             diagnostic.during(operation)
         }
         Some(other) => return Err(format!("{id}: operation is not a string: {other}")),
+    };
+    // A note the host appended past the code's words is the card's hint, set before a sink param generates one.
+    let diagnostic = match error.get("hint") {
+        None => diagnostic,
+        Some(Value::String(hint)) => diagnostic.with_hint(hint.as_str()),
+        Some(other) => return Err(format!("{id}: hint is not a string: {other}")),
     };
     let diagnostic = diagnostic.with_sink_param("chart_id", json!(chart));
     match error.get("query_name") {
@@ -272,6 +278,7 @@ pub struct RunFacts {
     pub variables: IndexMap<String, VariableValue>,
     pub presets: IndexMap<String, String>,
     pub overridden: Vec<String>,
+    pub dropped: Vec<String>,
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
     pub preset_windows: BTreeMap<String, [String; 2]>,
     pub geo: IndexMap<String, bind::geo_source::GeoInput>,
@@ -300,6 +307,7 @@ impl RunFacts {
             variables: IndexMap::new(),
             presets: IndexMap::new(),
             overridden: Vec::new(),
+            dropped: Vec::new(),
             derived_formats: IndexMap::new(),
             preset_windows: BTreeMap::new(),
             geo: IndexMap::new(),
@@ -315,7 +323,7 @@ impl RunFacts {
                 page_runtime: false,
                 interactive_controls: false,
                 template_output_bytes: u64::MAX,
-                template_spent: Default::default(),
+                template_consumed: 0, template_spent: Default::default(), template_ledger: Default::default(),
                 // A board's render draws each chart over its own query's rows: production's board path never asks for placeholders.
                 is_placeholder: false,
             },
@@ -358,6 +366,7 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, facts: Run
         variables: facts.variables,
         presets: facts.presets,
         overridden: facts.overridden.into_iter().collect::<BTreeSet<_>>(),
+        dropped: facts.dropped.into_iter().collect::<BTreeSet<_>>(),
         chart_errors,
         empty_filters: facts.empty_filters,
         automatic_links: facts.automatic_links,

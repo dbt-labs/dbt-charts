@@ -1,4 +1,4 @@
-"""End-to-end: WARN-REDUNDANT-ENCODING surfaces from render() on both routes exactly as main's Python
+"""End-to-end: WARN-REDUNDANT-ENCODING surfaces from render() on the engine exactly as main's Python
 detector gave it: one field bound to two channels of one chart, bar x==color and a facet beside a
 legend channel excepted."""
 
@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _CODE = "WARN-REDUNDANT-ENCODING"
 
@@ -70,9 +68,6 @@ _TABLE: dict[str, Case] = {
 }
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", sorted(_TABLE))
-def test_the_warning_is_what_the_python_detector_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_TABLE[case], _CODE, mode) == recorded("redundant_encoding")[case]
+def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
+    assert found(_TABLE[case], _CODE) == recorded("redundant_encoding")[case]

@@ -16,7 +16,6 @@ from dbt_charts.core.compile.compiler import CompileResult, compile_file
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
-from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
 from dbt_charts.core.render.render_result import RenderResult
 
 from ...._compile import remember
@@ -140,7 +139,6 @@ def test_one_pattern_in_two_directories_lists_each_directorys_own_boards(
 ) -> None:
     """The engine draws a listing as the directory its text was written in reads it:
     the same text in two boards is two lists."""
-    set_engine_mode(EngineMode.ENGINE)
     nav = "text: |\n  {% for b in glob_boards('*') %}- {{ b.title }}\n  {% endfor %}\n"
     project = in_memory_project(
         Path("/p"),

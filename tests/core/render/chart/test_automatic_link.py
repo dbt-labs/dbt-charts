@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.resolve.chart.link_keys import plan_link_keys
 from dbt_charts.core.execute.link_schema import LinkProbe, LinkSchema
 from dbt_charts.core.execute.plan import make_context, utc_now
+from dbt_charts.core.link_keys import plan_link_keys
 from dbt_charts.core.project import Project
 
 from ...._compile import plan_of
@@ -121,7 +121,7 @@ def _table_channel_cols(rows: list[dict[str, str]]) -> dict[str, str]:
 
     Table rows use channel name == column name (no indirection like Vega channels).
     """
-    from dbt_charts.core.compile.resolve.chart.link_keys import plan_link_keys
+    from dbt_charts.core.link_keys import plan_link_keys
 
     keys = plan_link_keys(rows)
     return {str(k["name"]): str(k["name"]) for k in keys}

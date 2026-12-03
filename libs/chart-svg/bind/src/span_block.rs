@@ -71,7 +71,7 @@ impl<'a> SpanBlock<'a> {
             let value = number(block.field)?;
             let value = match self.duration {
                 Some(_) => crate::duration::tooltip_date(value).map_err(diag::err_internal)?,
-                None => format.paint(locale, value)?,
+                None => format.paint_hover(locale, value)?,
             };
             entries.push(TooltipEntry { title: titled(&block.title, &block.swatch), value });
         }
@@ -79,7 +79,7 @@ impl<'a> SpanBlock<'a> {
         match self.duration {
             Some(unit) => {
                 let days = end - start;
-                let length = if layer_bar { format.paint(locale, days * 86_400_000.0)? } else { unit.text(days).map_err(diag::err_internal)? };
+                let length = if layer_bar { format.paint_hover(locale, days * 86_400_000.0)? } else { unit.text(days).map_err(diag::err_internal)? };
                 let duration = display_text::language::tr("tooltip.duration", None, &[]).map_err(diag::err_internal)?;
                 entries.push(TooltipEntry { title: titled(&duration, &self.change_swatch), value: length });
                 entries.push(TooltipEntry { title: format!("{}{}", crate::pie::MUTED, titled("", &self.change_swatch)), value: unit.native_text(days).map_err(diag::err_internal)? });

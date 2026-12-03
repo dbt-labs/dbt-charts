@@ -1,0 +1,5 @@
+kind: Fixes
+body: Chart hovers show values one digit finer than the axis without padding zeros the data lacks, and a layer's hover now follows the query's `formats:`.
+time: 2026-11-25T00:58:17.144254019Z
+custom:
+    DbtChartsIssue: "154"

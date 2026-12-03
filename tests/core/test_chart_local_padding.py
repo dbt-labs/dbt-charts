@@ -1,6 +1,6 @@
 """Chart-local ``style.<family>.padding`` regression.
 
-Without InheritSlot wiring + the per-family read in rendering.py, an authored
+Without InheritSlot wiring, an authored
 ``style: {bar: {padding: {top: 40}}}`` is silently dropped: per-family padding
 sits at None and the render path reads board-level padding only.
 
@@ -25,12 +25,6 @@ This test asserts the wired contract end-to-end:
 """
 
 from __future__ import annotations
-
-from unittest.mock import MagicMock, patch
-
-import pytest
-
-pytestmark = pytest.mark.usefixtures("placement_scope")
 
 
 def test_inherit_slot_fills_per_family_padding_from_board():
@@ -213,144 +207,6 @@ def test_resolve_bakes_family_padding_for_type_aliases():
         "bubble_map must honor point_map's chart-local padding override, not "
         "silently fall back to board-level padding"
     )
-
-
-def test_render_layout_item_threads_per_family_padding_to_vega_render():
-    """render_layout_item threads layout_padding from the resolved chart to render_chart_item.
-
-    layout_padding is baked into ResolvedChart by resolve() itself — the sole
-    construction, no later copy. This test verifies that render_layout_item
-    reads item.chart.layout_padding (not board-level padding) and passes it
-    additively with card_padding to render_chart_item.
-    """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.models.board.resolved import ResolvedLayoutItem
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
-    from dbt_charts.core.compile.models.style.authored import (
-        BarChartStylePatch,
-        PaddingStylePatch,
-    )
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.chart import rendering as rendering_mod
-
-    board_resolved, board_context = resolve_style_and_context(
-        get_theme_style("clarity")
-    )
-    card_pad = float(board_resolved.frame.card_padding)
-
-    bar_v2 = BarChart(
-        id="test_chart",
-        type="bar",
-        query_name="q",
-        title="",
-        subtitle="",
-        style=BarChartStylePatch(padding=PaddingStylePatch(top=40)),
-    )
-    resolved_chart = resolve(bar_v2, [], chart_style_context=board_context)
-
-    item = ResolvedLayoutItem(
-        type="chart",
-        chart=resolved_chart,
-        board=None,
-        x=0.0,
-        y=0.0,
-        width=400.0,
-        height=200.0,
-    )
-
-    mock_executor = MagicMock()
-    with patch.object(
-        rendering_mod, "render_chart_item", return_value=("<svg/>", 200.0)
-    ) as spy:
-        rendering_mod.render_layout_item(
-            item,
-            mock_executor,
-            {},
-            card_gap=0.0,
-            available_width=400.0,
-            available_height=200.0,
-            resolved_style=board_resolved,
-            render_cache={},
-            painted_canvas=None,
-        )
-
-    padding_arg = spy.call_args.kwargs["padding"]
-    assert padding_arg["top"] == card_pad + 40.0, (
-        f"chart-local padding.top=40 should thread through to render_chart_item; "
-        f"got padding={padding_arg!r}. If this is card_pad alone, render_layout_item "
-        f"is not reading item.chart.layout_padding."
-    )
-    assert padding_arg["right"] == card_pad
-    assert padding_arg["bottom"] == card_pad
-    assert padding_arg["left"] == card_pad
-
-
-def test_svg_family_render_threads_chart_local_padding():
-    """SVG-family (table) render path receives the same additive padding dict as Vega.
-
-    Table charts travel the same render_layout_item → render_chart_item path as
-    bar/line/area; chart-local style.table.padding must thread through identically.
-    """
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.models.board.resolved import ResolvedLayoutItem
-    from dbt_charts.core.compile.models.chart.normalized import TableChart
-    from dbt_charts.core.compile.models.style.authored import (
-        PaddingStylePatch,
-        TableChartStylePatch,
-    )
-    from dbt_charts.core.compile.resolve import resolve
-    from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.chart import rendering as rendering_mod
-
-    board_resolved, board_context = resolve_style_and_context(
-        get_theme_style("clarity")
-    )
-    card_pad = float(board_resolved.frame.card_padding)
-
-    table_v2 = TableChart(
-        id="t",
-        type="table",
-        query_name="q",
-        title="",
-        style=TableChartStylePatch(padding=PaddingStylePatch(top=30)),
-    )
-    resolved_chart = resolve(table_v2, [], chart_style_context=board_context)
-
-    item = ResolvedLayoutItem(
-        type="chart",
-        chart=resolved_chart,
-        board=None,
-        x=0.0,
-        y=0.0,
-        width=400.0,
-        height=200.0,
-    )
-
-    mock_executor = MagicMock()
-    with patch.object(
-        rendering_mod, "render_chart_item", return_value=("<svg/>", 200.0)
-    ) as spy:
-        rendering_mod.render_layout_item(
-            item,
-            mock_executor,
-            {},
-            card_gap=0.0,
-            available_width=400.0,
-            available_height=200.0,
-            resolved_style=board_resolved,
-            render_cache={},
-            painted_canvas=None,
-        )
-
-    padding_arg = spy.call_args.kwargs["padding"]
-    assert padding_arg is not None, (
-        "SVG-family chart must receive a 4-sided padding dict — same path as Vega"
-    )
-    assert padding_arg["top"] == card_pad + 30.0
-    assert padding_arg["right"] == card_pad
-    assert padding_arg["bottom"] == card_pad
-    assert padding_arg["left"] == card_pad
 
 
 def test_chart_local_callout_padding_flows_without_tone():

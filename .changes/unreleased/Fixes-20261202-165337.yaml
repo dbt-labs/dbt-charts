@@ -1,0 +1,3 @@
+kind: Fixes
+body: Text that divides by zero or overflows, such as a chart title `{{ revenue / users }}` with no users, now reports `ERR-TEXT-ARITHMETIC` and the guard to add.
+time: 2026-12-02T16:53:37.362162-05:00

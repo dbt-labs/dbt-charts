@@ -16,10 +16,8 @@ eight columns, one text and seven narrow numerics with long labels:
 from __future__ import annotations
 
 import re
-from types import SimpleNamespace
 
 from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.models.primitives import BoardLinks
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
@@ -27,7 +25,6 @@ from dbt_charts.core.compile.resolve.style.board import (
 )
 from dbt_charts.core.font_measure import get_font_measurer
 
-from .._results import rows_result
 from ._engine_render import render_table_svg
 
 _BOARD_STYLE = resolve_style(get_theme_style())
@@ -236,50 +233,3 @@ class TestSubtitleWrap:
         )
         joined = " ".join(re.findall(r"<tspan\b[^>]*>([^<]*)</tspan>", subtitle_el))
         assert "+6.5 points" in joined, f"Subtitle tail dropped: {joined!r}"
-
-
-class TestSizerAgreesWithRenderer:
-    """The layout sizer must never reserve less height than the renderer paints.
-
-    Under the old ``truncate`` default headers were always one line, so the flat
-    ``header.height`` the sizer reserved happened to be enough. With ``wrap-two``
-    as the effective default a header wider than its column takes two lines; if
-    the sizer still reserved one, the explicit-slot path would subtract too
-    little chrome and drop rows or paginate early.
-    """
-
-    def test_estimated_height_covers_the_rendered_height(self, make_chart):
-        """End-to-end: the slot the sizer asks for fits what the renderer draws."""
-        from unittest.mock import MagicMock
-
-        from dbt_charts.core.execute.query_results import QueryResults
-        from dbt_charts.core.render.layout_sizing import _get_table_height_from_data
-
-        chart = _chart(make_chart)
-        executor = MagicMock(
-            spec=QueryResults, board=SimpleNamespace(links=BoardLinks())
-        )
-        executor.execute_query_result.return_value = rows_result([_NARROW_ROW])
-
-        resolved = resolve(chart, [_NARROW_ROW], chart_style_context=_BOARD_CTX)
-        estimated = _get_table_height_from_data(
-            chart,
-            resolved,
-            executor,
-            {},
-            card_padding=float(_BOARD_STYLE.frame.card_padding),
-            board_style=_BOARD_STYLE,
-            width=_WIDTH,
-        )
-        # The sizer measures inside the card padding; paint at the same width.
-        svg = render_table_svg(
-            resolved,
-            [_NARROW_ROW],
-            width=_WIDTH - 2 * float(_BOARD_STYLE.frame.card_padding),
-            board_style=_BOARD_STYLE,
-        )
-        painted = float(re.search(r'<svg[^>]+height="([\d.]+)"', svg).group(1))
-        assert estimated >= painted, (
-            f"Sizer reserves {estimated}px but the renderer paints {painted}px — "
-            "the explicit-slot path would drop rows or paginate early."
-        )

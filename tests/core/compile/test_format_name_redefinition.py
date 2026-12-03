@@ -232,7 +232,7 @@ def test_a_number_redefined_as_another_engine_name_reaches_the_kpi() -> None:
 @pytest.mark.parametrize(
     ("name", "target", "code"),
     [
-        ("number", "percent_number", "ERR-FORMAT-NATIVE-IN-VEGA-SLOT"),
+        ("number", "percent_number", "ERR-FORMAT-NATIVE-IN-CHART-SLOT"),
         ("date_short", "%Y %f", "ERR-FORMAT-TIME-DIRECTIVE-UNSUPPORTED"),
         ("number", "{prefix: '~'}", "ERR-FORMAT-INVALID"),
     ],

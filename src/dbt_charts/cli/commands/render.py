@@ -247,6 +247,7 @@ def render_command(
     print0: bool = False,
     chart: str | None = None,
     diagnostics_json: bool = False,
+    spacing: bool = False,
     *,
     project: FilesystemProject,
 ) -> str | None:
@@ -276,6 +277,7 @@ def render_command(
         ignore_codes: Warning codes to suppress via the partition seam
         fail_on_chart_errors: Exit 1 when any per-chart runtime error exists
             (CI-safe default). Pass False for live-preview / agent iteration.
+        spacing: Draw a labeled box over every margin, padding and gap.
 
     Returns:
         Output file path on success, None for terminal/stdout output
@@ -344,6 +346,7 @@ def render_command(
             # `dct render` writes files. Nothing serves them, so an HTML export
             # carries its fonts inline rather than naming /static/fonts/.
             standalone=True,
+            spacing=spacing,
         )
 
     return _emit_result(
@@ -375,6 +378,7 @@ def render_command_from_yaml(
     max_workers: int | None = None,
     print0: bool = False,
     chart: str | None = None,
+    spacing: bool = False,
     *,
     project: FilesystemProject,
 ) -> str | None:
@@ -401,6 +405,7 @@ def render_command_from_yaml(
         ignore_codes: Warning codes to suppress via the partition seam
         fail_on_chart_errors: Exit 1 when any per-chart runtime error exists
             (CI-safe default). Pass False for live-preview / agent iteration.
+        spacing: Draw a labeled box over every margin, padding and gap.
 
     Returns:
         Output file path on success, None for terminal/stdout output. Exits 1
@@ -440,6 +445,7 @@ def render_command_from_yaml(
             ignore_codes=ignore_codes,
             max_workers=max_workers,
             standalone=True,
+            spacing=spacing,
         )
 
     # stdin is a standalone top-level command (not a batch member), so it owns
@@ -584,6 +590,7 @@ def render_commands(
     print0: bool = False,
     fail_fast: bool = False,
     chart: str | None = None,
+    spacing: bool = False,
 ) -> None:
     """Render one or more dashboards, printing output paths to stdout.
 
@@ -633,6 +640,7 @@ def render_commands(
                 print0=print0,
                 chart=chart,
                 diagnostics_json=diagnostics_json,
+                spacing=spacing,
             )
         except RenderFailed as exc:
             _report_failure(

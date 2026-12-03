@@ -75,11 +75,6 @@ class TitleShift(BaseModel):
             )
         return self
 
-    @property
-    def is_zero(self) -> bool:
-        """True when the item renders unshifted."""
-        return self.title_dy == 0.0 and self.body_dy == 0.0
-
 
 NO_TITLE_SHIFT = TitleShift()
 

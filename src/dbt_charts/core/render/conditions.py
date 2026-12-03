@@ -15,14 +15,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from dbt_charts.core.compile.conditions import (
-    Visible,
     coerce_bool,
     eval_literal_condition,
-    is_drawn,
 )
-from dbt_charts.core.compile.models.board.normalized import VariableValues
 from dbt_charts.core.compile.models.variable.authored import SingleRowBoolProbe
-from dbt_charts.core.render.board_variables import current_board_data_provider
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.chart_data_provider import ChartDataProvider
@@ -100,15 +96,3 @@ def evaluate_visible(
         results,
         f"{context} visible",
     )
-
-
-def item_is_drawn(visible: Visible, current_values: VariableValues) -> bool:
-    """Whether a layout item with this ``visible:`` is painted.
-
-    A query-backed probe is read through the scoped data provider; with none
-    scoped (compile time, the static skeleton) it counts as drawn.
-    """
-    provider = current_board_data_provider()
-    if isinstance(visible, SingleRowBoolProbe) and provider is not None:
-        return evaluate_visible(visible, current_values, provider)
-    return is_drawn(visible, current_values)

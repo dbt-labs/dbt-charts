@@ -10,7 +10,6 @@ from dbt_charts.core.compile.config import (
     get_theme_style,
 )
 from dbt_charts.core.compile.models.chart.normalized import SparkBarChart, TableChart
-from dbt_charts.core.compile.models.primitives import FontStyle
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style,
@@ -46,22 +45,6 @@ def test_a_callout_svg_contains_font_family() -> None:
         chart_id="callout",
     )
     assert "font-family" in svg
-
-
-# =============================================================================
-# B — render/placeholder.py  add_placeholder_overlay(font: FontStyle)
-# =============================================================================
-
-
-def test_b_add_placeholder_overlay_accepts_fontstyle() -> None:
-    """add_placeholder_overlay must accept font: FontStyle and emit its family."""
-    from dbt_charts.core.render.placeholder import add_placeholder_overlay
-
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"></svg>'
-    font = FontStyle(family="SentinelFontB", size=12.0)
-    result = add_placeholder_overlay(svg, 200, 100, font=font, resolved_style=_board())
-    assert "SentinelFontB" in result
-    assert "add data" in result.lower()
 
 
 # =============================================================================

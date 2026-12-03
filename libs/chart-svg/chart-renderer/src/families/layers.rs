@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use diagnostic::Diagnostic;
 use crate::common::{ResolvedFormat, MarkLabels};
-use ::bind::layers::{layer_color_of, layer_color_promoted, layer_color_values, layer_rows_scope, layer_series_order, LayerRows, UNSCALED_COLOR};
+use ::bind::layers::{LayerType, layer_color_of, layer_color_promoted, layer_color_values, layer_rows_scope, layer_series_order, LayerRows, UNSCALED_COLOR};
 use ::bind::rows::{row_num, row_str};
 use crate::families::axis_caption::{slot_format, AxisCaption, CaptionScale, NumericScale};
 use crate::families::color_scale::ContinuousColor;
@@ -200,6 +200,13 @@ impl OverlayAxisY {
     }
 }
 
+/// A layer datum's `title: value` hover outside the structured card: its x
+/// row, then its value in the layer's format (`OverlayAxisY::tooltip_format_or`).
+pub(crate) fn layer_hover_label(x: (&str, String), name: &str, format: &ResolvedFormat, value: f64) -> Result<String, String> {
+    let painted = format.paint_hover(&::bind::formats::locale::active_number_locale(), value).map_err(|e| e.to_string())?;
+    Ok(crate::contract::native_label(&[x, (name, painted)]))
+}
+
 /// A layer's series row: its name, prefixed onto the color value when the
 /// layer splits by color.
 pub(crate) fn layer_series_text(name: &str, color_value: Option<&str>) -> String {
@@ -343,16 +350,6 @@ impl OverlayLineLayer {
         Ok(layer)
     }
 
-    /// The legend glyph of the layer's entries: an area draws its fill's
-    /// circle, at the opacity every area layer's circle shares
-    /// (`shared_area_opacity`), a line its stroke.
-    pub(crate) fn legend_glyph(&self, area_opacity: Option<f64>) -> LegendSymbol<'static> {
-        match &self.area_mark {
-            Some(_) => LegendSymbol::FadedCircle(area_opacity.expect("an area layer is among those sharing the opacity")),
-            None => LegendSymbol::Stroke(2.0),
-        }
-    }
-
     /// The pattern a plotted line layer strokes with, as its legend swatch repeats it: `None` for
     /// an area layer, a solid line, or an empty list. A disconnected step layer's plotted pattern is
     /// rescaled to each plateau, which a swatch has none of: the swatch keeps the authored lengths,
@@ -453,7 +450,7 @@ pub(crate) fn refuse_folded_panel_layer(
     family: &str,
 ) -> Result<(), String> {
     if is_facet && layer_query_name == base_query_name && folded(payload) {
-        return Err(diagnostic::refuse!("{family}: multiples over a y list with a layer on the base query not supported"));
+        return Err(format!("{family}: multiples over a y list with a layer on the base query not supported"));
     }
     Ok(())
 }
@@ -840,10 +837,10 @@ fn claim_layer(
         OverlayLayer::Line(l) => l.legend_dash().map_err(Diagnostic::refused)?,
         _ => None,
     };
-    let glyph = match layer {
-        OverlayLayer::Bar(_) => None,
-        OverlayLayer::Line(l) => Some(l.legend_glyph(area_opacity)),
-        OverlayLayer::Scatter(l) => l.color.is_some().then(|| LegendSymbol::FadedCircle(area_opacity.unwrap_or(1.0))),
+    let glyph = match layer.layer_type() {
+        LayerType::Bar => None,
+        kind if kind.legend_circle() => Some(LegendSymbol::FadedCircle(area_opacity.unwrap_or(1.0))),
+        _ => Some(LegendSymbol::Stroke(2.0)),
     };
     if let Some(numeric) = layer.color().and_then(|field| numeric_layer_color(rows, field)) {
         return Ok(LayerClaim { label, values: Vec::new(), fill: None, numeric: Some(numeric), legend: layer.legend() });
@@ -1717,15 +1714,6 @@ fn entry_by_default() -> bool {
     true
 }
 
-/// The mark family of a layer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LayerType {
-    Line,
-    Area,
-    Scatter,
-    Bar,
-}
-
 impl OverlayLayer {
     pub(crate) fn axis_y(&self) -> &OverlayAxisY {
         match self {
@@ -1820,8 +1808,7 @@ impl OverlayLayer {
     pub(crate) fn layer_type(&self) -> LayerType {
         match self {
             OverlayLayer::Bar(_) => LayerType::Bar,
-            OverlayLayer::Line(l) if l.area_mark.is_some() => LayerType::Area,
-            OverlayLayer::Line(_) => LayerType::Line,
+            OverlayLayer::Line(l) => l.layer_type(),
             OverlayLayer::Scatter(_) => LayerType::Scatter,
         }
     }

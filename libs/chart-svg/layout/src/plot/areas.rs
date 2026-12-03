@@ -102,7 +102,6 @@ pub fn edge_is_halo(stroke: &str, canvas: &str, width: f64) -> bool {
 /// `bands` with the stack's outer edge knocked out (`knockout::knock_out_along`): the envelope of `runs`, stroked `width`
 /// wide as the bands' perimeters are, cuts a mask `name` in the chart's id `scope` over the `plot` box. The
 /// undercoat goes in before the annotations that tint over it.
-#[allow(clippy::too_many_arguments)]
 pub fn knock_out_envelope<'a>(
     bands: Vec<Node>,
     runs: impl Iterator<Item = &'a Vec<(f64, f64, f64)>> + Clone,

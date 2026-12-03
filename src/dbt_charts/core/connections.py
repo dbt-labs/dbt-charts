@@ -758,7 +758,7 @@ def probe_relation_readability(
 
     Args:
         source_config: The connection's own credential.
-        relation: One relation from ``inspect.relations.relations_read_by`` —
+        relation: One relation from ``inspect.relations.relations_read_by_facts`` —
             ``database``/``schema`` may be None when the query didn't qualify it.
 
     Returns:

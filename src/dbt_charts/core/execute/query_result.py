@@ -573,5 +573,6 @@ def classify_warehouse_error(
     if notes:
         noted = QueryError(f"{classified} {' '.join(notes)}", code=code)
         noted.detail = classified.detail
+        noted.note = " ".join(notes)
         return QueryResult(data=[], error=noted)
     return QueryResult(data=[], error=classified)

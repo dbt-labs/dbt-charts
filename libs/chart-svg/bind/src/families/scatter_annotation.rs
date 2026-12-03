@@ -210,11 +210,11 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
                     .zip(&listed_points[panel])
                     .map(|((&name, rows), points)| {
                         let series = if chart.cartesian.color.is_some() { series_over(rows, plotted.source)? } else { Series::One(ink_of(name)) };
-                        Ok(PlottedColumn { name, place: "y".to_string(), reads: Some(ColumnReads { points, series }) })
+                        Ok(PlottedColumn { name, place: "y".to_string(), area: false, reads: Some(ColumnReads { points: points.into(), series }) })
                     })
                     .collect::<Result<_, Diagnostic>>()
             } else {
-                Ok(vec![PlottedColumn { name: listed.first().copied().unwrap_or(plotted.prelude.y_field), place: "y".to_string(), reads: None }])
+                Ok(vec![PlottedColumn { name: listed.first().copied().unwrap_or(plotted.prelude.y_field), place: "y".to_string(), area: false, reads: None }])
             }
         })
         .collect::<Result<_, Diagnostic>>()?;
@@ -237,9 +237,9 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
             panel: key.as_deref(),
             chart_id: plotted.placed.public_id,
             columns,
-            refuse: None,
-            area: false,
+            x_more: &[],
             horizontal: false,
+            band: false,
             points,
             x: x_kind,
             y_categories: plotted.y.as_ref().map(|(known, slots, _)| YCategories { known, slots: slots[panel.min(slots.len() - 1)] }),

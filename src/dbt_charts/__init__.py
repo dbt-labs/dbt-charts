@@ -13,21 +13,18 @@ Architecture:
 
 Quick Start:
     >>> from pathlib import Path
-    >>> from dbt_charts import compile, render
-    >>> from dbt_charts.core.execute.env import build_exec_env
-    >>>
-    >>> # Compile YAML to Board
-    >>> result = compile(yaml_content)
-    >>> if result.success:
-    ...     board = result.board
-    ...
-    ...     # Make the render's context and ledger, then render
-    ...     from dbt_charts.cli.filesystem_project import FilesystemProject
-    ...     from dbt_charts.core.execute.lookup import Ledger
-    ...     from dbt_charts.core.execute.plan import make_context
-    ...     env = build_exec_env(FilesystemProject(Path.cwd()))
-    ...     ctx = make_context(planned, env)
-    ...     svg = render(board, ctx, Ledger(), format="svg")
+    >>> from dbt_charts.cli.filesystem_project import FilesystemProject
+    >>> from dbt_charts.core.board import render_dashboard
+    >>> from dbt_charts.core.execute.env import make_exec_env
+    >>> from dbt_charts.core.project import InMemoryBoard
+    >>> project = FilesystemProject(Path.cwd())
+    >>> result = render_dashboard(
+    ...     board=InMemoryBoard(yaml_content, path=None),
+    ...     project=project,
+    ...     env=make_exec_env(project=project),
+    ...     result_cache=None,
+    ...     format="svg",
+    ... )
 """
 
 from __future__ import annotations
@@ -53,18 +50,6 @@ if TYPE_CHECKING:
     # always runs this file first) doesn't eagerly pull in the whole
     # compile/execute/render stack just for this convenience re-export.
     from dbt_charts.core import validate as validate
-    from dbt_charts.core.compile import (
-        AnyQuery as AnyQuery,
-        AuthoredBoard as AuthoredBoard,
-        Board as Board,
-        CompilationError as CompilationError,
-        CompileResult as CompileResult,
-        Layout as Layout,
-        LayoutItem as LayoutItem,
-        Variable as Variable,
-        compile as compile,
-        compile_file as compile_file,
-    )
     from dbt_charts.core.execute import ExecutionError as ExecutionError
 
     # `render` shadows `dbt_charts.render` module access — see _LAZY_ATTRS note below.
@@ -75,17 +60,6 @@ __all__ = [
     "__version__",
     # Logging
     "logger",
-    # Compile
-    "compile",
-    "compile_file",
-    "CompileResult",
-    "Board",
-    "AnyQuery",
-    "Layout",
-    "LayoutItem",
-    "AuthoredBoard",
-    "Variable",
-    "CompilationError",
     # Execute
     "ExecutionError",
     # Render
@@ -102,16 +76,6 @@ __all__ = [
 # always, regardless of which submodule was actually requested).
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "validate": ("dbt_charts.core", "validate"),
-    "AnyQuery": ("dbt_charts.core.compile", "AnyQuery"),
-    "AuthoredBoard": ("dbt_charts.core.compile", "AuthoredBoard"),
-    "CompilationError": ("dbt_charts.core.compile", "CompilationError"),
-    "CompileResult": ("dbt_charts.core.compile", "CompileResult"),
-    "Board": ("dbt_charts.core.compile", "Board"),
-    "Layout": ("dbt_charts.core.compile", "Layout"),
-    "LayoutItem": ("dbt_charts.core.compile", "LayoutItem"),
-    "Variable": ("dbt_charts.core.compile", "Variable"),
-    "compile": ("dbt_charts.core.compile", "compile"),
-    "compile_file": ("dbt_charts.core.compile", "compile_file"),
     "ExecutionError": ("dbt_charts.core.execute", "ExecutionError"),
     # `render` shadows `dbt_charts.render` module access (pre-existing, not
     # introduced by laziness) — tests patching render internals import

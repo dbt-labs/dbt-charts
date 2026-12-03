@@ -49,6 +49,16 @@ class ChartFactsWire(TypedDict):
     wide_measures: list[str]
     # The stack mode the chart's style bakes; None for a family with no stack.
     stack: str | None
+    # The side (`left`/`right`) each of the chart's `layers:` authors for `axis_y.position`, in order; None where a layer authors none.
+    layer_axis_positions: list[str | None]
+    # The family the chart resolves to: a funnel is a bar, a donut a pie, `map` a geoshape.
+    chart_type: str
+    # Whether the chart authors a `multiples:` partition.
+    multiples: bool
+    # Whether a bar chart authors `y_start:`.
+    y_start: bool
+    # A pie or donut's baked hole (0 is a solid pie); None for any other family.
+    inner_radius: float | None
     # Each field above the engine could not derive, by name, with why; such a field holds its default.
     unavailable: dict[str, str]
 

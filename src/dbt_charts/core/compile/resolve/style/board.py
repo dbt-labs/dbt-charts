@@ -403,7 +403,7 @@ def _build_chart_style_context(
         "axis_overrides_band",
         "color",
         # Board-wide, and only knowable after execute — filled in post-resolve
-        # by execute.category_colors, never read off ChartsStyle.
+        # by the engine's board-wide plan, never read off ChartsStyle.
         "category_colors",
         # Wired explicitly below: the field is named differently on ChartsStyle
         # (`category_colors`) than on ChartStyleContext (`category_color_pins`,

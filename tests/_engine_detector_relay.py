@@ -44,7 +44,7 @@ def _key(diagnostic: Any) -> tuple[Any, ...]:
 
 def pytest_configure(config: pytest.Config) -> None:
     from dbt_charts.core.compile.engine import wire_diagnostic
-    from dbt_charts.core.render import engine, engine_cell, engine_router, renderer
+    from dbt_charts.core.render import engine, engine_router, renderer
     from dbt_charts.core.render.warnings import registry
 
     seen: list[tuple[str, dict[str, Any]]] = []
@@ -68,7 +68,6 @@ def pytest_configure(config: pytest.Config) -> None:
         return original_record(chart_id, width, warnings, authored, **kwargs)
 
     engine.record_engine_warnings = record
-    engine_cell.record_engine_warnings = record
     engine_router.record_engine_warnings = record
 
     original_run_all = registry.run_all

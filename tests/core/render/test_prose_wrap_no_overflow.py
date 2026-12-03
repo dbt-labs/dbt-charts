@@ -1,36 +1,22 @@
-"""Wide prose must stay inside the box it is drawn into.
+"""Wide prose must stay inside the board it is drawn into.
 
-``_render_text_svg`` emits a nested ``<svg width=... viewBox=...>``. A nested SVG
-establishes a viewport, and SVG viewports clip by default — so a line wider than the
-box is not drawn outside it, it is cut off. Nothing errors and the board still looks
-finished, which is what made this bug survive.
-
-This is the in-process equivalent of the browser DOM scan that found it: measure every
-emitted ``<text>`` with the font the browser will actually paint, and assert none of
-them runs past the viewport that will clip it.
-
-The width sweep matters. Whether a given line overflows depends on where the last word
-boundary happens to fall, so a single width proves almost nothing — the original defect
-looked intermittent for exactly that reason.
+Whether a given line overflows depends on where the last word boundary happens to
+fall, so a single width proves almost nothing: measure every emitted ``<text>`` with
+the font the browser will actually paint, across a sweep of board widths, and assert
+none of them runs past the board's right edge.
 """
 
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 
 import pytest
 
-from dbt_charts.core.compile.config import get_theme_style
-from dbt_charts.core.compile.resolve.style.board import resolve_style
-from dbt_charts.core.compile.resolve.style.markdown_style import (
-    body_text_font_family,
-    get_compact_style,
-)
 from dbt_charts.core.fonts import SOURCE_SERIF_4_FONT_FAMILY, get_face, get_fonts_dir
-from dbt_charts.core.render.boards import _render_text_svg
 from mdsvg.fonts import FontMeasurer
 
-from .._prose_plan import full_width_plan, text_nodes
+from .._svg_render import render_board_to_svg
 
 _PROSE = (
     "The quick brown fox jumps over the lazy dog and keeps on running well past the "
@@ -43,21 +29,22 @@ _PROSE = (
 # Serif themes are where the defect showed; sans themes guard against a fix that
 # trades one family's correctness for another's.
 _THEMES = ("clarity", "paper", "stark")
-_WIDTHS = tuple(float(w) for w in range(240, 1300, 53))
+_WIDTHS = tuple(range(360, 1300, 53))
 
-_SVG_WIDTH = re.compile(r'<svg[^>]*\swidth="([\d.]+)"')
+_FONT_FAMILY = re.compile(r"font-family:\s*&#x27;([^&]+)&#x27;")
 
 
 def _painted_measurer(font_family: str) -> FontMeasurer:
-    """A measurer over the file the browser will actually paint for this stack.
+    """A measurer over the file the browser will actually paint for this family.
 
     Deliberately resolved from ``web_file`` rather than from the measurement path:
     asking the measurement path to check itself is how this bug went unnoticed for
     four months. Once the two agree, it is the same font either way.
     """
-    primary = font_family.split(",", 1)[0].strip().strip("'\"")
     board = get_face(
-        SOURCE_SERIF_4_FONT_FAMILY if primary.startswith("Source Serif") else primary
+        SOURCE_SERIF_4_FONT_FAMILY
+        if font_family.startswith("Source Serif")
+        else font_family
     )
     painted = board.web_file or board.measure_file
     measurer = FontMeasurer(str(get_fonts_dir() / painted))
@@ -65,46 +52,64 @@ def _painted_measurer(font_family: str) -> FontMeasurer:
     return measurer
 
 
-@pytest.mark.parametrize("theme", _THEMES)
-def test_prose_never_paints_past_the_viewport_that_clips_it(theme: str) -> None:
-    """No painted line runs past its nested SVG, at any width.
+def _text_lines(svg: str) -> list[tuple[float, str, float]]:
+    """``(right-edge origin x, text, font size)`` of every prose ``<text>``.
 
-    Regression test for prose whose last word was sliced in half at the right edge.
-    Measurement read a narrower cut of Source Serif than the browser painted, so mdsvg
-    fitted more onto each line than would actually fit and the overflow was silently
-    truncated by the viewport instead of reported.
+    Sums every ``translate`` on the way down, so a line is placed where it is painted.
     """
-    resolved = resolve_style(get_theme_style(theme))
-    font_size = float(get_compact_style(resolved).base_font_size)
-    measurer = _painted_measurer(body_text_font_family(resolved))
+    out: list[tuple[float, str, float]] = []
 
+    def walk(el: ET.Element, tx: float) -> None:
+        match = re.match(r"translate\(([-\d.]+)", el.get("transform", ""))
+        if match:
+            tx += float(match.group(1))
+        if (
+            el.tag.rsplit("}", 1)[-1] == "text"
+            and el.get("x") is not None
+            and el.get("font-size") is not None
+            and "md-" in el.get("class", "")
+        ):
+            out.append(
+                (
+                    tx + float(el.get("x", 0)),
+                    "".join(el.itertext()),
+                    float(el.get("font-size", 0)),
+                )
+            )
+        for child in el:
+            walk(child, tx)
+
+    walk(ET.fromstring(svg), 0.0)
+    return out
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_prose_never_paints_past_the_board_edge(theme: str) -> None:
+    """No painted line runs past the board's right edge, at any width.
+
+    Regression test for prose whose last word was sliced at the right edge: measurement
+    read a narrower cut of Source Serif than the browser painted, so more fitted onto
+    each line than would actually fit.
+    """
     overflowing: list[str] = []
     lines_checked = 0
     for width in _WIDTHS:
-        svg, _height = _render_text_svg(
-            _PROSE,
-            {},
-            width,
-            resolved,
-            text_style=resolved.text,
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolved, width),
+        svg = render_board_to_svg(
+            f"theme: {theme}\nwidth: {width}\nstyle:\n  footer:\n    visible: false\n"
+            f"  timestamp:\n    visible: false\ntext: {_PROSE!r}\n"
         )
-        width_match = _SVG_WIDTH.search(svg)
-        assert width_match, f"rendered block at width {width} has no nested <svg width>"
-        viewport = float(width_match.group(1))
-
-        for x_abs, raw in text_nodes(svg):
+        family = _FONT_FAMILY.search(svg[svg.index(".md-") :])
+        assert family, f"no prose font-family in the block at width {width}"
+        measurer = _painted_measurer(family.group(1))
+        for x_abs, raw, font_size in _text_lines(svg):
             text = raw.replace("&amp;", "&").replace("&#39;", "'")
             if not text.strip():
                 continue
             lines_checked += 1
             right_edge = x_abs + measurer.measure(text, font_size)
-            if right_edge > viewport:
+            if right_edge > width:
                 overflowing.append(
-                    f"{width:.0f}px slot: {text[-45:]!r} reaches "
-                    f"{right_edge:.1f}px in a {viewport:.0f}px box"
+                    f"{width}px board: {text[-45:]!r} reaches {right_edge:.1f}px"
                 )
 
     # Guards against the sweep silently measuring nothing (a regex that stops matching
@@ -113,6 +118,6 @@ def test_prose_never_paints_past_the_viewport_that_clips_it(theme: str) -> None:
         f"sweep laid out only {lines_checked} lines across {len(_WIDTHS)} widths"
     )
     assert not overflowing, (
-        f"{len(overflowing)} of {lines_checked} lines paint past the viewport that "
-        f"clips them. First five: " + "; ".join(overflowing[:5])
+        f"{len(overflowing)} of {lines_checked} lines paint past the board edge. "
+        f"First five: " + "; ".join(overflowing[:5])
     )

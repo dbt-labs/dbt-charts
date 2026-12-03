@@ -26,7 +26,7 @@ from dbt_charts import _engine
 from dbt_charts.agent_api.project_session import ProjectSession
 from dbt_charts.core import board as board_module
 from dbt_charts.core.execute import planned
-from dbt_charts.core.render import engine_cell, renderer
+from dbt_charts.core.render import renderer
 from dbt_charts.core.render_format import RenderFormat
 
 MONTHS = [f"2025-{m:02d}-01" for m in range(1, 13)]
@@ -117,14 +117,9 @@ def install_timers() -> None:
     _engine.PreparedBoard = _timed("engine.prepare_board", _engine.PreparedBoard)
     for name in ("lookup_names", "run_misses", "collect"):
         setattr(renderer, name, _timed(f"execute.{name}", getattr(renderer, name)))
-    engine_cell.draw_in_cell = _timed("cell.draw_in_cell", engine_cell.draw_in_cell)
     planned.plan_board = _timed("py.plan_board (incl. engine.plan)", planned.plan_board)
     planned.parse_query_plan = _timed("py.parse_query_plan", planned.parse_query_plan)
     board_module.plan_board = planned.plan_board
-    for module in ("dbt_charts.core.render.chart.session",):
-        mod = __import__(module, fromlist=["x"])
-        if hasattr(mod, "draw_in_cell"):
-            mod.draw_in_cell = _timed("cell.draw_in_cell", mod.draw_in_cell)
 
 
 def run(name: str, text: str, runs: int, fmt: RenderFormat) -> dict[str, float]:

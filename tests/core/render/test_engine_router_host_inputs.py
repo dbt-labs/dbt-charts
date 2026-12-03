@@ -3,18 +3,15 @@ images a callout writes."""
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-
-import pytest
 
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import InMemoryBoard, Project
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -36,18 +33,12 @@ rows:
 """
 
 
-@pytest.fixture(autouse=True)
-def auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 def test_a_variable_the_board_declares_is_the_boards_though_the_host_injects_its_name(
     tmp_path: Path,
 ) -> None:
     result = compile_board(_BOARD)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, build_exec_env(FilesystemProject(tmp_path)))
-    before = engine_router.routing_counts()
     rendered = render(
         result.board,
         run.ctx,
@@ -56,9 +47,6 @@ def test_a_variable_the_board_declares_is_the_boards_though_the_host_injects_its
         builtin_variables={"siblings": ["a.yml"]},
     )
     assert rendered.board_error is None, rendered.board_error
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
 
 
 _TWO_CHARTS = """\
@@ -110,12 +98,8 @@ def test_a_callout_whose_project_image_is_missing_is_its_own_error_card(
     result = compile_board(_MISSING_IMAGE)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    before = engine_router.routing_counts()
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
-    after = engine_router.routing_counts()
-    assert after["fallback"] == before["fallback"]
-    assert after["engine"] == before["engine"] + 1
     assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
 
@@ -155,10 +139,8 @@ def test_a_chart_the_host_failed_with_an_unexpected_error_is_the_engines_mirrore
     result = compile_board(_PIE_UNKNOWN_CONDITIONAL_COLUMN)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=build_exec_env(local_project(tmp_path)))
-    before = engine_router.routing_counts()["fallback"]
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
-    assert engine_router.routing_counts()["fallback"] == before
     assert rendered.chart_errors
     assert any("nope" in error.message for error in rendered.chart_errors)
     assert isinstance(rendered.output, str) and 'data-chart-id="ok"' in rendered.output
@@ -171,7 +153,6 @@ def test_a_markdown_boards_metadata_table_follows_the_flag_its_host_compiled_wit
     page.parent.mkdir(parents=True)
     page.write_text("---\nstatus: in_progress\n---\n# Note\n")
     project = FilesystemProject(tmp_path)
-    before = engine_router.routing_counts()["engine"]
 
     def drawn(*, markdown_metadata_table: bool) -> str:
         board = project.path("charts/note.md").read_board()
@@ -186,7 +167,6 @@ def test_a_markdown_boards_metadata_table_follows_the_flag_its_host_compiled_wit
 
     assert "in_progress" in drawn(markdown_metadata_table=True)
     assert "in_progress" not in drawn(markdown_metadata_table=False)
-    assert engine_router.routing_counts()["engine"] == before + 2
 
 
 def test_a_fence_drawn_alone_is_the_engines_draw_of_its_own_item(
@@ -205,47 +185,35 @@ def test_a_fence_drawn_alone_is_the_engines_draw_of_its_own_item(
         "```charts\ntype: line\nquery: sales\nx: month\ny: revenue\n```\n"
     )
     project = local_project(tmp_path)
-    before = engine_router.routing_counts()
     with ProjectSession.from_project(project) as session:
         result = render_chart_fences(
             session, project.path("docs/post.md").read_board(named=True), False
         )
-    after = engine_router.routing_counts()
     assert result.errors == []
     assert "Revenue by month" in result.fences[0].svg
     assert "Revenue by month" not in result.fences[1].svg
-    assert after["engine"] == before["engine"] + 2
-    assert after["fallback"] == before["fallback"]
 
 
-def _draw_chart(
-    tmp_path: Path, text: str, chart: str
-) -> tuple[str, Counter[str], Counter[str]]:
+def _draw_chart(tmp_path: Path, text: str, chart: str) -> str:
     project = FilesystemProject(tmp_path)
-    before = engine_router.routing_counts()
     with ProjectSession.from_project(project) as session:
         rendered = session.render_board(
             board=InMemoryBoard(text, path=None), chart=chart, format="svg"
         )
     assert isinstance(rendered.data, str), rendered.board_error
-    return rendered.data, before, engine_router.routing_counts()
+    return rendered.data
 
 
 def test_a_chart_drawn_alone_is_the_one_the_board_names(tmp_path: Path) -> None:
-    svg, before, after = _draw_chart(tmp_path, _TWO_CHARTS, "second")
+    svg = _draw_chart(tmp_path, _TWO_CHARTS, "second")
     assert "Second chart" in svg and "First chart" not in svg
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
 
 
 def test_the_chart_a_render_names_replaces_the_one_a_board_authors(
     tmp_path: Path,
 ) -> None:
-    svg, before, after = _draw_chart(
-        tmp_path, "chart_focus: first\n" + _TWO_CHARTS, "second"
-    )
+    svg = _draw_chart(tmp_path, "chart_focus: first\n" + _TWO_CHARTS, "second")
     assert "Second chart" in svg and "First chart" not in svg
-    assert after["engine"] == before["engine"] + 1
 
 
 _NESTED_CHART = """\
@@ -276,11 +244,9 @@ rows:
 """
 
 
-def test_a_chart_a_nested_board_declares_is_drawn_by_the_current_renderer(
+def test_a_chart_a_nested_board_declares_is_drawn_by_the_engine(
     tmp_path: Path,
 ) -> None:
-    """The engine narrows only to a chart the root declares, so the render is refused."""
-    svg, before, after = _draw_chart(tmp_path, _NESTED_CHART, "inner")
+    svg = _draw_chart(tmp_path, _NESTED_CHART, "inner")
     assert "Inner chart" in svg and "Outer chart" not in svg
-    assert after["engine"] == before["engine"]
-    assert after["fallback"] == before["fallback"] + 1
+    assert 'data-authored-path="rows.1.charts.inner"' in svg

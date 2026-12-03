@@ -11,10 +11,10 @@ parameter through — a caller that forgot to opt in is exactly how a prior
 variables-plumbing gap shipped (two production call sites silently painted
 page 1 regardless of the real page). The scope is opened at each render
 pass's own entry point, mirroring ``interactive_controls`` in
-``controls.py``: ``legacy_board_svg`` (``boards.py``) opens it around its own
-layout walk, so every caller of ``legacy_board_svg`` gets it there; the
-sizing pass never calls ``legacy_board_svg``, so ``renderer.py`` opens a
-separate scope around ``resolve_prepared_board``.
+``controls.py``: ``engine_board_svg`` (``boards.py``) opens it around its own
+board draw, so every caller of ``engine_board_svg`` gets it there; the
+sizing pass never calls ``engine_board_svg``, so ``renderer.py`` opens a
+separate scope of its own.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
     from dbt_charts.core.compile.models.variable.authored import Variable
-    from dbt_charts.core.execute.chart_data_provider import ChartDataProvider
 
 _BOARD_VARIABLES: ContextVar[VariableValues | None] = ContextVar(
     "dct_board_variables", default=None
@@ -54,20 +53,6 @@ def board_variables(values: VariableValues) -> Generator[None]:
 def current_board_variables() -> VariableValues | None:
     """The board's variable values for the render pass in progress, if any."""
     return _BOARD_VARIABLES.get()
-
-
-def held_legend_view(chart_id: str) -> tuple[str, str] | None:
-    """A chart's view param and its value as JSON, when the board holds one.
-
-    The chart carries it whether or not it draws an entry or a label to change
-    it (``legend_view.rs::held_view``); an empty value is a cleared view.
-    """
-    param = f"{LEGEND_VIEW_PREFIX}{chart_id}"
-    variables = current_board_variables()
-    value = variables.get(param) if variables is not None else None
-    if value is None or value == "" or value == []:
-        return None
-    return param, json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
 class LinkedOptions(TypedDict):
@@ -123,25 +108,6 @@ def current_variable_defs() -> Mapping[str, Variable]:
     return _VARIABLE_DEFS.get()
 
 
-_BOARD_DATA_PROVIDER: ContextVar[ChartDataProvider | None] = ContextVar(
-    "dct_board_data_provider", default=None
-)
-
-
-@contextmanager
-def board_data_provider(provider: ChartDataProvider) -> Generator[None]:
-    """Scope the query-result source board text reads."""
-    token = _BOARD_DATA_PROVIDER.set(provider)
-    try:
-        yield
-    finally:
-        _BOARD_DATA_PROVIDER.reset(token)
-
-
-def current_board_data_provider() -> ChartDataProvider | None:
-    return _BOARD_DATA_PROVIDER.get()
-
-
 # Render narrows a preset to its dates, so the id a control commits rides here.
 _DATERANGE_PRESETS: ContextVar[Mapping[str, str]] = ContextVar(
     "dct_daterange_presets", default=MappingProxyType({})
@@ -188,6 +154,29 @@ def overridden_variables(names: frozenset[str]) -> Generator[None]:
 def current_overridden_variables() -> frozenset[str]:
     """Variable names the caller set, for the render in progress."""
     return _OVERRIDDEN_VARIABLES.get()
+
+
+# The values a live host dropped because their refreshed options no longer held
+# them: the page takes them out of its URL, so a later commit does not carry
+# them back.
+_DROPPED_VARIABLES: ContextVar[frozenset[str]] = ContextVar(
+    "dct_dropped_variables", default=frozenset()
+)
+
+
+@contextmanager
+def dropped_variables(names: frozenset[str]) -> Generator[None]:
+    """Scope the variable names the host dropped as stale."""
+    token = _DROPPED_VARIABLES.set(names)
+    try:
+        yield
+    finally:
+        _DROPPED_VARIABLES.reset(token)
+
+
+def current_dropped_variables() -> frozenset[str]:
+    """Variable names the host dropped as stale, for the render in progress."""
+    return _DROPPED_VARIABLES.get()
 
 
 # Render context the host injects (a directory listing, say) beside the board's

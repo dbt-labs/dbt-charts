@@ -13,7 +13,7 @@ Two bans survive as textual sweeps over the chart-emit subtree:
      resolved style models; only the cascade in ``compile/resolve/style/chart_context.py``
      handles the full chart Patch. The family-specific patches
      (``TableChartStylePatch``, ``BarChartStylePatch``, …) are deliberately
-     NOT banned: ``vega_lite.py`` builds a synthetic ``TableChartStylePatch``
+     NOT banned: ``vega_lite.py`` built a synthetic ``TableChartStylePatch``
      to feed ``build_chart_style_context`` for donut attached-tables, which is
      cascade input, not a renderer reach-back. The typed axis-variant patch
      sentinels (``AxisXStylePatch``, ``AxisYStylePatch``, …) are likewise not
@@ -111,7 +111,7 @@ def test_scan_covers_the_emit_subtree() -> None:
     """
     assert RENDER_CHART_DIR.is_dir(), f"scan root does not exist: {RENDER_CHART_DIR}"
     scanned = _emit_files()
-    assert len(scanned) > 20, (
+    assert len(scanned) > 10, (
         f"scan root {RENDER_CHART_DIR} yielded {len(scanned)} files — "
         "the chart-emit subtree is much larger than that"
     )

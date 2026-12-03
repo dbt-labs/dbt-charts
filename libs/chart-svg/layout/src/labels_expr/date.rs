@@ -231,6 +231,7 @@ impl Unit {
     }
 
     /// `interval.range(start, stop, step)`; `None` where it would hold more than `max` instants.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // d3's `!(start < stop)`: true on NaN.
     pub fn range(self, start: f64, stop: f64, step: Option<f64>, max: usize) -> Option<Vec<f64>> {
         let step = step.map_or(1.0, f64::floor);
         let mut out = Vec::new();

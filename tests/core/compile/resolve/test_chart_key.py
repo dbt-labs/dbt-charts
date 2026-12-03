@@ -25,17 +25,11 @@ from dbt_charts.core.compile.models.style.authored import StylePatch
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import (
     ERR_DIRECT_OVERLAY_UNSUPPORTED,
     ERR_LEGEND_POSITION_UNSUPPORTED,
 )
-from dbt_charts.core.render.warnings import (
-    legend_position_width_fallback,
-)
-
-from ..._board_utils import legend_width_fallback_context
 
 _ROWS: list[dict[str, Any]] = [
     {"m": "2024-01-01", "c": "A", "v": 1.0, "w": 2.0, "k": 7.0},
@@ -222,10 +216,6 @@ def test_direct_on_a_tiny_card_falls_back_to_the_top_legend() -> None:
     assert _names_series_on_chart(resolved) is False
     assert resolved.legend.position.edge == "top"
     assert resolved.legend.position_overridden_by_width == "direct"
-    ctx = legend_width_fallback_context(resolved, _ROWS)
-    (warning,) = legend_position_width_fallback.detect(ctx)
-    assert warning.code == WARN_LEGEND_POSITION_WIDTH_FALLBACK.code
-    assert "direct" in warning.message
 
 
 def test_direct_on_a_horizontal_grouped_bar_falls_back_to_the_top_legend() -> None:

@@ -4,8 +4,8 @@
 //! Python asks Pygments for a lexer by the fence's alias and for a style by
 //! the theme name. Here the alias table and the corpus styles are data
 //! (`pygments_data.rs`, generated from Pygments 2.21.0), and the lexers are
-//! ports: YAML (`pygments_yaml.rs`), JSON (`pygments_json.rs`), the `RegexLexer`s SQL, Python and
-//! Bash (`pygments_lexer.rs`), and plain `text`. An alias Pygments resolves to a lexer that is
+//! ports: YAML (`pygments_yaml.rs`), JSON (`pygments_json.rs`), the `RegexLexer`s SQL, Python,
+//! Bash and diff (`pygments_lexer.rs`), and plain `text`. An alias Pygments resolves to a lexer that is
 //! not ported, and a theme that is not ported, refuse by name, since
 //! production would have colored the block; an alias Pygments does not know
 //! is `Ok(None)`, the plain block, as in Python.

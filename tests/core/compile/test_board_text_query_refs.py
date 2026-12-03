@@ -9,7 +9,8 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile.compiler import CompileResult, compile, compile_file
-from dbt_charts.core.execute.collect import collect_all_query_names
+
+from ..._run import read_names
 
 _QUERIES = """
 queries:
@@ -38,7 +39,7 @@ def test_text_referenced_query_joins_board_queries() -> None:
 def test_text_referenced_query_is_collected_for_pre_execution() -> None:
     result = compile("text: '{{ queries.summary.one.x }}'\n" + _QUERIES)
     assert result.board is not None
-    assert collect_all_query_names(result.board) == {"summary"}
+    assert read_names(result.board) == {"summary"}
 
 
 def test_nested_board_text_references_are_collected() -> None:
@@ -53,7 +54,7 @@ rows:
     )
     assert result.success, result.errors
     assert result.board is not None
-    assert "other" in collect_all_query_names(result.board)
+    assert "other" in read_names(result.board)
 
 
 def test_unknown_query_names_the_defined_ones() -> None:

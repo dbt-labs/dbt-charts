@@ -193,6 +193,7 @@ impl Lexer {
 static SQL: Lexer = Lexer(Lazy::new(|| Compiled::new(&tables::SQL)));
 static PYTHON: Lexer = Lexer(Lazy::new(|| Compiled::new(&tables::PYTHON)));
 static BASH: Lexer = Lexer(Lazy::new(|| Compiled::new(&tables::BASH)));
+static DIFF: Lexer = Lexer(Lazy::new(|| Compiled::new(&tables::DIFF)));
 
 /// The ported lexer for a Pygments lexer class name.
 pub fn lexer(class: &str) -> Option<&'static Lexer> {
@@ -200,6 +201,7 @@ pub fn lexer(class: &str) -> Option<&'static Lexer> {
         "SqlLexer" => Some(&SQL),
         "PythonLexer" => Some(&PYTHON),
         "BashLexer" => Some(&BASH),
+        "DiffLexer" => Some(&DIFF),
         _ => None,
     }
 }
@@ -210,7 +212,7 @@ mod tests {
 
     #[test]
     fn every_pushed_state_is_a_state_of_its_lexer() {
-        for def in [&tables::SQL, &tables::PYTHON, &tables::BASH] {
+        for def in [&tables::SQL, &tables::PYTHON, &tables::BASH, &tables::DIFF] {
             assert!(def.states.iter().any(|s| s.name == "root"), "{}", def.class);
             for rule in def.states.iter().flat_map(|s| s.rules) {
                 if let Next::Push(targets) = rule.next {

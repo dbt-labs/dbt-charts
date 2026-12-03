@@ -123,8 +123,7 @@ def _sidebar(
     """Rows for the sidebar of ``list_dir``: ``..`` (below the root), then the
     names ``server.nav_order`` lists for the folder, then the rest: boards
     (index/overview first, then filename order), then subfolders. The root adds
-    each installed package's boards as a folder, as its listing does. Empty
-    under two rows, where the strip's file menu already covers the folder."""
+    each installed package's boards as a folder, as its listing does."""
     from dbt_charts.core.project import ProjectPath, read_board_text
 
     entries = folder_entries(
@@ -176,7 +175,7 @@ def _sidebar(
             for name, url in folders
         ],
     )
-    return rows if len(rows) >= 2 else []
+    return rows
 
 
 def render_nav_html(
@@ -214,8 +213,7 @@ def render_nav_html(
             sizing, so a host embedding the board in a frame turns them off.
 
         show_sidebar: whether the host shows the folder sidebar. It replaces the
-            file menu once the folder it lists holds two or more boards and
-            subfolders.
+            file menu whenever the folder it lists holds a board or subfolder.
 
     Returns "" when there's nothing to show or it fails — the nav is chrome and
     must never break the page it sits above.

@@ -45,3 +45,5 @@ pub const PLOT_HEIGHT_FLOOR_IRREDUCIBLE_PX: f64 = 52.0;
 pub const PLOT_HEIGHT_FLOOR_RATIO: f64 = 0.3;
 // Source: layout.py
 pub const VEGA_AXIS_TITLE_PADDING: f64 = 4.0;
+// Source: axis.py
+pub const LOG_LABEL_MIN_GAP_PX: f64 = 32.0;

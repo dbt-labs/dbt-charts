@@ -42,8 +42,14 @@ const AFFIX_ELEVATION: f64 = 0.37;
 /// kpi.rs:`INLINE_GAP`. The gap before each slot of an inline row, and between a compact card's value
 /// and its right column.
 const INLINE_GAP: f64 = 14.0;
-/// kpi.rs:`value_tspans`. The kern before the suffix.
+/// kpi.rs:`value_tspans`. The kern before a suffix smaller than the value.
 const SUFFIX_KERN: f64 = 2.0;
+
+/// The kern before the suffix: none when it is the value's size, since it then reads as the
+/// value's own text.
+pub fn suffix_kern(affix_size: f64, value_size: f64) -> Option<f64> {
+    (affix_size != value_size).then_some(SUFFIX_KERN)
+}
 /// kpi.rs:`vertical`. A label line is its size and this much.
 const LABEL_LEADING: f64 = 4.0;
 
@@ -370,7 +376,7 @@ fn value_run_width(card: &KpiCard, book: &FontBook) -> Result<f64, Diagnostic> {
     }
     width += measure_text(book, &faces.value, &kpi.number, true)?;
     if !kpi.suffix.is_empty() {
-        width += measure_text(book, &faces.affix, &kpi.suffix, false)? + SUFFIX_KERN;
+        width += measure_text(book, &faces.affix, &kpi.suffix, false)? + suffix_kern(faces.affix.size, faces.value.size).unwrap_or(0.0);
     }
     Ok(width)
 }
@@ -428,7 +434,7 @@ fn value_runs(card: &KpiCard, value_baseline: f64, prefix_baseline: f64, glyph_b
     }
     runs.push(tspan(value_baseline, None, face_attrs(&faces.value).quick("fill", ink(&faces.value)), &kpi.number));
     if !kpi.suffix.is_empty() {
-        runs.push(tspan(value_baseline, Some(SUFFIX_KERN), face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.suffix));
+        runs.push(tspan(value_baseline, suffix_kern(faces.affix.size, faces.value.size), face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.suffix));
     }
     runs
 }

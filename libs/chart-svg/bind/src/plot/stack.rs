@@ -191,7 +191,11 @@ pub fn linear(
     let floor_pin = (axis.zero == Zero::Pinned(true) && domain_floor < 0.0).then(|| ticks.first().map(|value| Pin { value: *value, reason: PinReason::FormatFloor })).flatten();
     // A pile niced past its flush pin draws the rungs the nice domain reaches, so the ruler's anchor is the last of them.
     let drawn_top = max.map(|pin| pin.value.max(bounds.extent.hi()));
-    let pinned = domain(fixed_to(ticks, (None, drawn_top), (None, (!flush_top).then(|| bounds.extent.hi())), None, text)?)?;
+    // A bar's pile bakes no domain max into its tick resolution (`bar.py`: `_CartesianTickResolution(tick_values, None, None)`), so its ruler
+    // anchors on the whole ladder's magnitude extreme, where an area's is baked; the rungs it paints are the ones inside its domain, a
+    // pile's floor included.
+    let bar_text = |ticks: &[f64], drawn: &[f64], top_baked: bool| text(ticks, drawn, top_baked && axis.mark == Mark::Plotted);
+    let pinned = domain(fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, &bar_text)?)?;
     Ok(pinned.map(|domain| ValueDomain { min: floor_pin, ..domain }))
 }
 
@@ -205,7 +209,7 @@ mod tests {
     }
 
     fn axis() -> Axis {
-        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, mark: Mark::Bar }
+        Axis { scale: crate::bound::ValueScale::Linear, zero: Zero::Anchored, headroom: 0.0, percent: false, count: Some(Count::N(5)), values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
     }
 
     fn rungs(domain: &ValueDomain) -> Vec<f64> {

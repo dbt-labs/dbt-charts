@@ -2,8 +2,7 @@
 core/diagnostics/codes_render.py.
 
 The engine decides it: the bind raises one warning per annotation whose scope has nothing to
-draw, and the layout one per annotation it placed nowhere. This relays the diagnostics it raised;
-`bind::owner::speaker` says whether the bind or chart-renderer's payload feed raised it for a chart.
+draw, and the layout one per annotation it placed nowhere. This relays the diagnostics it raised.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ no engine export fills is `None`.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -20,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 from dbt_charts import _engine
 from dbt_charts.core.compile.chart_facts import chart_facts_report
 from dbt_charts.core.compile.models.board.normalized import Board, Layout
-from dbt_charts.core.compile.models.board.resolved import ResolvedBoard
 from dbt_charts.core.compile.models.chart.normalized import (
     AreaChart,
     BarChart,
@@ -28,24 +27,10 @@ from dbt_charts.core.compile.models.chart.normalized import (
     HeatmapChart,
     PieChart,
 )
-from dbt_charts.core.compile.models.chart.resolved import (
-    ResolvedAreaChart,
-    ResolvedBarChart,
-    ResolvedChart,
-    ResolvedLineChart,
-    ResolvedScatterChart,
-)
 from dbt_charts.core.compile.models.chart.resolved._partition import PartitionAxis
-from dbt_charts.core.compile.models.style.resolved._base import ResolvedAxisStyle
 from dbt_charts.core.compile.resolve.chart._pattern import pattern_series
 from dbt_charts.core.compile.template.variables import VariableValues
-from dbt_charts.core.render.chart.emitters._cartesian import authored_measure_domain
-from dbt_charts.core.render.chart.type_inference import (
-    is_zero_anchored,
-    zero_anchor_pinned_floor,
-)
 from dbt_charts.core.render.sizing import active_layout_items
-from dbt_charts.core.utils import Rows
 
 
 class ChannelFacts(BaseModel):
@@ -79,34 +64,6 @@ class AxisFacts(BaseModel):
     # None where the ticks are `auto`.
     ticks_visible: bool | None = None
 
-    def effective_domain(
-        self, data_extent: tuple[float, float] | None
-    ) -> tuple[float, float] | None:
-        """The `(lo, hi)` this measure axis renders: the authored domain outright; else each baked edge, and for
-        an edge it leaves open the zero-anchor pin (`pinned_floor` below, `max(0, data_hi)` above) on a
-        zero-anchored axis or the data extent. None when nothing fixes the axis and there is no extent."""
-        if self.authored_domain is not None:
-            return min(self.authored_domain), max(self.authored_domain)
-        if data_extent is None:
-            return None
-        data_lo, data_hi = data_extent
-        zero = self.zero_anchored is True
-        if self.domain_max is not None:
-            hi = self.domain_max
-        else:
-            hi = max(0.0, data_hi) if zero else data_hi
-        if self.domain_min is not None:
-            lo = self.domain_min
-        elif zero:
-            lo = (
-                self.pinned_floor
-                if self.pinned_floor is not None
-                else min(0.0, data_lo)
-            )
-        else:
-            lo = data_lo
-        return lo, hi
-
 
 class FactUnavailable(RuntimeError):  # noqa: N818 — a missing fact, not an error condition of the caller
     """A detector read a fact the engine could not derive for a chart."""
@@ -117,14 +74,14 @@ class FactUnavailable(RuntimeError):  # noqa: N818 — a missing fact, not an er
 
 class DrawnChart(BaseModel):
     """What a cartesian chart was drawn with beside its picture: the engine's bind export
-    (`RenderedBoard.chart_facts[chart]`), or its projection from the resolve the fallback ran."""
+    (`RenderedBoard.chart_facts[chart]`)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     line_mark_connect: bool | None
     stacks_series: bool
     horizontal: bool
-    # The measure axis as the bake left it (`effective_measure_domain`'s inputs, less the data extent); `None` where it is no value scale.
+    # The measure axis as the bake left it; `None` where it is no value scale.
     y_axis: AxisFacts | None
     # The small-multiples partition the rows split on: each facet field with its values in panel order.
     panel_axes: tuple[PartitionAxis, ...] = ()
@@ -132,10 +89,12 @@ class DrawnChart(BaseModel):
 
 @dataclass
 class DrawnCharts:
-    """The engine's export of the draw that painted this render; `None` until the engine draws,
-    so a render the fallback drew leaves it `None`."""
+    """The engine's export of the draw that painted this render; `None` until the engine draws.
+
+    A draw also records into the sink a caller opened around the render (`outer`)."""
 
     charts: dict[str, DrawnChart] | None = None
+    outer: DrawnCharts | None = None
 
 
 _drawn_sinks: contextvars.ContextVar[DrawnCharts | None] = contextvars.ContextVar(
@@ -145,7 +104,7 @@ _drawn_sinks: contextvars.ContextVar[DrawnCharts | None] = contextvars.ContextVa
 
 @contextmanager
 def collect_drawn_charts() -> Generator[DrawnCharts]:
-    sink = DrawnCharts()
+    sink = DrawnCharts(outer=_drawn_sinks.get())
     token = _drawn_sinks.set(sink)
     try:
         yield sink
@@ -159,88 +118,13 @@ def record_drawn_charts(
     """The engine drew the board: its per-chart export is what the charts were drawn with."""
     sink = _drawn_sinks.get()
     if sink is not None:
-        sink.charts = {
+        charts = {
             chart_id: DrawnChart.model_validate(drawn)
             for chart_id, drawn in wire.items()
         }
-
-
-def _y_axis_of(
-    axis: ResolvedAxisStyle,
-    stacked_domain_max: float | None,  # type-state: optional — only a bar bakes one
-) -> AxisFacts | None:
-    if not axis.is_quantitative:
-        return None
-    cont = axis.scale.continuous if axis.scale is not None else None
-    return AxisFacts(
-        continuous_scale=(
-            cont.type if cont is not None else None
-        )  # type-state: silent_fallback — an unset continuous scale draws linear, as the engine's own default
-        or "linear",
-        authored_domain=authored_measure_domain(axis),
-        domain_min=axis.domain_min,
-        domain_max=axis.domain_max,
-        stacked_domain_max=stacked_domain_max,
-        zero_anchored=is_zero_anchored(axis.scale),
-        pinned_floor=zero_anchor_pinned_floor(axis),
-    )
-
-
-def _drawn_scatter() -> DrawnChart:
-    """A scatter's drawn export from its resolve: it draws no stack, connection or measure scale."""
-    return DrawnChart(
-        line_mark_connect=None,
-        stacks_series=False,
-        horizontal=False,
-        y_axis=None,
-    )
-
-
-def drawn_charts_from_resolve(
-    board: ResolvedBoard,
-    layout_charts: Mapping[str, ResolvedChart],
-    chart_results: dict[str, Rows],
-) -> dict[str, DrawnChart]:
-    """`DrawnChart` for each bar, line and area chart of the resolve the fallback drew with. A chart's
-    plot-height estimate is read off its placement-matched instance in `layout_charts` (the catalog's
-    can be another placement's resolution). The only place the two routes differ; deleted with the
-    legacy fallback."""
-    drawn: dict[str, DrawnChart] = {}
-    for chart_id, chart in board.charts.items():
-        if isinstance(chart, ResolvedScatterChart):
-            if chart.x is not None and chart_id in chart_results:
-                drawn[chart_id] = _drawn_scatter()
-            continue
-        if (
-            not isinstance(
-                chart, ResolvedBarChart | ResolvedLineChart | ResolvedAreaChart
-            )
-            or chart.chart_type == "histogram"
-            or chart.x is None
-            or chart_id not in chart_results
-        ):
-            continue
-        drawn[chart_id] = DrawnChart(
-            line_mark_connect=chart.style.line_mark.connect
-            if isinstance(chart, ResolvedLineChart)
-            else None,
-            stacks_series=isinstance(chart, ResolvedAreaChart)
-            and chart.stack not in (None, "none")
-            and (chart.color is not None or bool(chart.wide_measures)),
-            horizontal=isinstance(chart, ResolvedBarChart)
-            and chart.orientation == "horizontal",
-            # An empty result draws no value scale on the engine, so neither route reports one.
-            y_axis=_y_axis_of(
-                chart.style.axis_y,
-                chart.stacked_domain_max
-                if isinstance(chart, ResolvedBarChart)
-                else None,
-            )
-            if chart_results[chart_id]
-            else None,
-            panel_axes=tuple(chart.panel_axes),
-        )
-    return drawn
+        while sink is not None:
+            sink.charts = charts
+            sink = sink.outer
 
 
 class ChartFacts(BaseModel):
@@ -315,7 +199,7 @@ def chart_facts_of(
     compiled: _engine.CompiledBoard, board: Board, variables: VariableValues
 ) -> tuple[dict[str, ChartFacts], dict[str, str]]:
     """`(ctx.charts, ctx.charts_failed)` for `board` (the prepared board, which carries the board-wide category-color plan): each compiled chart beside the facts the engine's
-    cascade decides for it, and each chart with none beside why. The same on every route, since it
+    cascade decides for it, and each chart with none beside why. It
     reads the compiled board and never a resolve. Only a chart the layout draws under `variables` is in either; a chart is in exactly one of the two; a detector
     reads the first and never takes a missing chart for a fact."""
     try:

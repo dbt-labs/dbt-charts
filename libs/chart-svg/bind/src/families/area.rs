@@ -23,7 +23,8 @@ use model_core::Engine;
 use crate::bound::{self, AreaStyle, EdgeInk, LineStyle, Mark};
 use crate::category_colors::CategoryColorScale;
 use crate::derived::Placed;
-use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, layer_curve, layer_point_paint_unported, line_layers, read_stroke, refuse_unported, series_color, shape_curve, value_labels_unported, wide_series, Kind, Pile};
+use crate::layers;
+use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, layer_point_paint_unported, read_stroke, refuse_unported, series_color, shape_curve, value_labels_unported, wide_series, Kind, Pile};
 use crate::run::RunResult;
 
 /// The area's walked leaves as production's resolve bakes them (`_resolve_area`). A chart that overlaps series
@@ -44,12 +45,12 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
     let overlaps = !piled && (series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_some() || wide_series(&chart.cartesian.y) || !chart.layers.is_empty());
     if overlaps {
         let line = &marks.line;
-        let edge = LineStyle { ink: ink_of(&line.stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke("line", &line.stroke, curve, line.halo_multiplier, (LineCap::Butt, LineJoin::Miter))? };
+        let edge = LineStyle { ink: ink_of(&line.stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke(&line.stroke, curve, line.halo_multiplier, (LineCap::Butt, LineJoin::Miter))? };
         return Ok(Mark::Areas(AreaStyle { stacked: false, opacity: fill.opacity.get(), backdrop: fill.backdrop, edge, scoped: false, clip: false }));
     }
     let stacked = &fill.stacked;
     let stroke = &stacked.stroke;
-    let dash = bound::Dash::authored(dashes_of("line", stroke)?);
+    let dash = bound::Dash::authored(dashes_of(stroke));
     // Production's single-series resolve drops an `auto` leaf and refuses the stroke for lacking it: the edge
     // is a separator, never density-derived, and an unset cap or join would spike each vertex.
     let incomplete = || diag::err_area_stacked_stroke_incomplete(id.as_str());
@@ -58,7 +59,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
         Engine::Value(width) => Some(width.get()),
     };
     let (Some(Engine::Value(cap)), Some(Engine::Value(join))) = (&stroke.cap, &stroke.join) else { return Err(incomplete()) };
-    let edge = LineStyle { halo_multiplier: stacked.halo_multiplier, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None };
+    let edge = LineStyle { halo_multiplier: stacked.halo_multiplier, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None };
     // A pile paints each band's perimeter in the stroke's own color, which production's resolve requires of it.
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));
@@ -70,14 +71,16 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
 /// stroke, which a layer draws without a halo and, absent a cap or join, as the SVG does. The fill's `color` is never
 /// read: an area layer's fill always comes from the palette (`_authored_ink`). A leaf production reads and this does
 /// not model refuses by name.
-pub(crate) fn layer_style(marks: &AreaChartMarksStyle) -> Result<AreaStyle, Diagnostic> {
+pub(crate) fn layer_style(marks: &AreaChartMarksStyle, band: bool) -> Result<AreaStyle, Diagnostic> {
     refuse_unported(Kind::Area, &[value_labels_unported(&marks.line.labels.base.visible, &marks.point.labels.base.visible), layer_point_paint_unported(&marks.point)])?;
     let curve = match &marks.area.curve {
         Engine::Rule(_) => d3rs::shape::Curve::Linear,
-        Engine::Value(curve) => layer_curve(Kind::Area, *curve)?,
+        Engine::Value(curve) => shape_curve(*curve),
     };
     let stroke = &marks.line.stroke;
-    let edge = LineStyle { ink: ink_of(&stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke("layer", stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? };
+    // An area layer's step over a band x is always connected (`_apply_area_step_band`).
+    let band_step = (band && curve == d3rs::shape::Curve::Step).then_some(bound::BandStep { dated: false, disconnected: false, share: 1.0, cap: LineCap::Butt });
+    let edge = LineStyle { ink: ink_of(&stroke.color), point_size: authored_point_size(&marks.point.size), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? };
     Ok(AreaStyle { stacked: false, opacity: marks.area.opacity.get(), backdrop: marks.area.backdrop, edge, scoped: false, clip: false })
 }
 
@@ -91,5 +94,5 @@ pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, pla
     };
     let pile = (chart.style.stack != StackMode::None).then_some(Pile { mode: chart.style.stack, order: chart.style.series_order });
     // An area's band step hardcodes `connect=True` (`_apply_area_step_band`).
-    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &line_layers(Kind::Area, &chart.layers)?, layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
+    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
 }

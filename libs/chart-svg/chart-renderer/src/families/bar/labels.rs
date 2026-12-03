@@ -1070,13 +1070,13 @@ pub(super) fn mark_labels(
         }
         let inside = over_bar && !blank;
         let held = match (on, ink, rect) {
-            (LabelOn::DarkPattern { .. } | LabelOn::LightPattern, Some(ink), Some(rect)) if inside => {
+            (LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. }, Some(ink), Some(rect)) if inside => {
                 let (cx, cy) = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
                 (rect.x1 <= cx && cx <= rect.x2 && rect.y1 <= cy && cy <= rect.y2).then_some((ink, rect))
             }
             _ => None,
         };
-        let on = if inside && (held.is_some() || !matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern)) { on } else { &LabelOn::Color };
+        let on = if inside && (held.is_some() || !matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. })) { on } else { &LabelOn::Color };
         let color = match font_color.as_deref().or(style.font.color.as_deref()) {
             Some(color) => color.to_string(),
             None if inside => match on {
@@ -1084,7 +1084,7 @@ pub(super) fn mark_labels(
                     let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, ground);
                     if on_ground(&neutral_outside)? > on_ground(canvas)? { neutral_outside.clone() } else { canvas.to_string() }
                 }
-                LabelOn::LightPattern => neutral_outside.clone(),
+                LabelOn::LightPattern { .. } => neutral_outside.clone(),
                 LabelOn::Ink | LabelOn::Canvas | LabelOn::Color => {
                     let at = ink.map_or((spot.x, spot.y), |b| ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0));
                     ::layout::plot::bar_labels::knockout_ink(canvas, &neutral_outside, under, at).map_err(|e| e.to_string())?

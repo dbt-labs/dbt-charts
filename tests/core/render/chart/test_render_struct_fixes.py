@@ -20,8 +20,6 @@ from dbt_charts.core.compile.models.chart.resolved import (
 from dbt_charts.core.compile.models.style.theme import PaddingStyle
 from dbt_charts.core.compile.resolve.style.typography import concrete_title_style
 
-from ...._results import rows_result
-
 
 def _default_legend():
     from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
@@ -197,20 +195,7 @@ _C_WITH_COLOR: dict[str, Any] = {
 def test_horizontal_stacked_bar_endpoint_labels_renders_at_slot_width(
     make_chart: Any,
 ) -> None:
-    """Horizontal stacked bar with endpoint_labels must fill the allocated slot width.
-
-    Root cause: VL ignores top-level ``width`` on vconcat. V2 only set it on
-    the outer wrapper (ineffective) and never set ``$df_target_width``, so
-    ``_correct_concat_overshoot`` never ran and VL auto-sized to ~448px
-    instead of the slot width. Fix: propagate ``width`` to each vconcat pane
-    and set ``$df_target_width`` so the corrector fires (mirrors V1's
-    ``_wrap_horizontal_top_row_rail`` which always set both).
-    """
-    try:
-        import vl_convert as vlc  # noqa: F401 — skip marker
-    except ImportError:
-        pytest.skip("vl_convert not installed")
-
+    """Horizontal stacked bar with endpoint_labels must fill the allocated slot width."""
     import re
 
     from dbt_charts.core.compile.config import get_theme_style
@@ -218,10 +203,10 @@ def test_horizontal_stacked_bar_endpoint_labels_renders_at_slot_width(
         BarChartStylePatch,
     )
     from dbt_charts.core.compile.resolve.style.board import (
-        resolve_chart_style_context,
-        resolve_style,
+        resolve_style_and_context,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_chart
+
+    from ..._engine_render import render_chart_svg
 
     slot_width = 800.0
     data = [
@@ -243,15 +228,14 @@ def test_horizontal_stacked_bar_endpoint_labels_renders_at_slot_width(
             key={"type": "direct"},
         ),
     )
-    board_style = resolve_style(get_theme_style())
-    chart_style_context = resolve_chart_style_context(get_theme_style())
-    svg = render_chart(
+    board_style, chart_style_context = resolve_style_and_context(get_theme_style())
+    svg = render_chart_svg(
         chart,
-        board_style,
-        chart_style_context,
-        rows_result(data),
-        format="svg",
+        data,
         width=slot_width,
+        height=300.0,
+        board_style=board_style,
+        chart_style_context=chart_style_context,
     )
 
     m = re.search(r'<svg[^>]*\bwidth="([0-9.]+)"', svg)
@@ -264,6 +248,5 @@ def test_horizontal_stacked_bar_endpoint_labels_renders_at_slot_width(
     )
     assert rendered_width >= slot_width * 0.85, (
         f"SVG width {rendered_width}px is only {rendered_width / slot_width:.0%} of "
-        f"slot {slot_width}px — VL is auto-sizing instead of filling the slot "
-        "(likely missing explicit vconcat pane widths or $df_target_width sentinel)"
+        f"slot {slot_width}px"
     )

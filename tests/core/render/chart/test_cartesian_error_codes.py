@@ -77,7 +77,7 @@ def test_a_heatmap_color_without_a_number_draws_no_results_instead_of_painting_n
     from dbt_charts.core.compile.models.query.normalized import SqlQuery
     from dbt_charts.core.compile.resolve import resolve
     from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-    from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+    from dbt_charts.core.render.engine import render_native
 
     board_style, context = resolve_style_and_context(get_theme_style())
     chart = HeatmapChart(
@@ -91,5 +91,12 @@ def test_a_heatmap_color_without_a_number_draws_no_results_instead_of_painting_n
     )
     data = [{"x": None, "grp": "a"}, {"x": None, "grp": "b"}]
     resolved = resolve(chart, data, chart_style_context=context)
-    artifact = render_resolved_chart(resolved, rows_result(data), board_style)
-    assert ">No results</text>" in str(artifact.payload)
+    svg, _ = render_native(
+        resolved,
+        rows_result(data),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=board_style,
+    )
+    assert ">No results</text>" in svg

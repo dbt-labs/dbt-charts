@@ -14,6 +14,7 @@ use scene::{Attrs, Node, Role};
 use crate::facet::constants::VEGA_SUBTITLE_PADDING;
 use crate::families::failed::Weight;
 use crate::markdown_style::heading_ramp;
+use crate::spacing::{self, Space, SpaceBox};
 use crate::tier::WidthTier;
 
 /// An object title sits at this heading level before its width tier's offset
@@ -160,6 +161,17 @@ impl ChartTitle {
 }
 
 impl ChartTitle {
+    /// The gap between the block drawn from its top left `(x, top)` and the body under it, across `width`.
+    pub fn offset_box(&self, (x, top): (f64, f64), width: f64) -> SpaceBox {
+        SpaceBox { kind: Space::Gap, setting: "style.title.position.offset".to_string(), px: self.offset, rect: (x, top + self.band.height() - self.offset, width, self.offset) }
+    }
+
+    /// [`Self::offset_box`], recorded as the layout draws the block.
+    pub fn record_offset(&self, at: (f64, f64), width: f64) {
+        let SpaceBox { kind, setting, px, rect } = self.offset_box(at, width);
+        spacing::record(kind, &setting, px, rect);
+    }
+
     /// The block as text nodes from its top left `(x, top)`: the title's lines and the subtitle's, each
     /// face's ink and slant from the chart title slot `style`. The first line of each carries its
     /// `data-authored-kind`, as production stamps the one `role-title-text` group.
@@ -204,7 +216,6 @@ impl ChartTitle {
 /// kerned: a line prints as many characters as fit its width and is never cut early (`clip` keeps the
 /// longest prefix that fits, `truncate` the longest that fits with its ellipsis).
 /// `None` when neither the title nor the subtitle has text, or the title is blank in a wrapping mode.
-#[allow(clippy::too_many_arguments)]
 pub fn chart_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
     Ok(titled((Law::Card, Measure::Painted), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, _)| title))
 }
@@ -212,14 +223,12 @@ pub fn chart_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &S
 /// A facet's chart title, and the ink its root stacks above the grid. Vega draws a facet's title rows under their
 /// `limit`: the wrap measures in Inter, the cut clips in the row's own face (`vega_title::wrap_title_block`), and
 /// the block reserves each row's raw width capped at that limit, which the card law does not model.
-#[allow(clippy::too_many_arguments)]
 pub fn facet_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<(ChartTitle, TitleInk)>, Diagnostic> {
     Ok(titled((Law::Facet, Measure::Painted), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, ink)| (title, ink.expect("the facet law inks every title"))))
 }
 
 /// A title over a support strip: production's composed arm wraps and cuts it in plain Inter (`WRAP_MEASURE_FAMILY`) and
 /// draws the lines that leaves unclipped in the painted face, so the band and the truncation warning follow the Inter measure.
-#[allow(clippy::too_many_arguments)]
 pub fn strip_title(chart_id: &str, text: &str, subtitle: Option<&str>, style: &Style, slot: &ChartTitleStyle, width: f64, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
     Ok(titled((Law::Card, Measure::PlainInter), chart_id, text, subtitle, (style, slot), (width, avail_w), book)?.map(|(title, _)| title))
 }

@@ -30,7 +30,7 @@ from ..._scripted_env import ScriptedBackend, scripted_env
 _EXAMPLES_DB: dict[str, ResolvedSourceConfig] = {
     "examples_db": DuckDBSourceConfig(type="duckdb", path=":memory:")
 }
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ...core._board_utils import make_test_resolved_chart
 
 # A title long enough to exceed two wrapped lines at a narrow extent.
 _VERY_LONG = (
@@ -47,9 +47,7 @@ def _make_ctx(
     truncations: dict[str, list[tuple[str, str]]] | None = None,
 ) -> WarningContext:
     resolved = make_test_resolved_chart(chart, rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
-        board_spec=board,
         chart_results={resolved.id: rows},
         geometry_warnings={
             chart_id: {

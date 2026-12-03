@@ -23,7 +23,6 @@ from dbt_charts.agent_api.skills import (
 from dbt_charts.ai.tools import TOOL_HANDLERS
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure
-from dbt_charts.core.compile import compile_file
 
 # _SKILLS_DIR is a Traversable (importlib.resources) — no `.glob()` in that
 # protocol. Every shipped install is a real on-disk directory, so `str()` +
@@ -558,9 +557,6 @@ def test_skill_example_compiles_and_renders(
 ) -> None:
     project = local_project(example_path.parent)
     board_path = project.path_for_fspath(example_path)
-    compile_result = compile_file(board_path.read_board())
-    assert not compile_result.errors, f"{example_path}: {compile_result.errors}"
-
     session = ProjectSession.from_project(project)
     try:
         rendered = session.render_board(board=board_path.read_board(), format="html")

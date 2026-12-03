@@ -28,7 +28,8 @@ use template::Kind;
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
 /// Variable names by chart (its hoisted key), and the variables each declared variable reads
-/// directly (Python's `variable_dependencies` of a variable).
+/// directly (Python's `variable_dependencies` of a variable). Variables may read each other in
+/// a cycle.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dependencies {
     pub charts: BTreeMap<String, BTreeSet<String>>,
@@ -108,40 +109,6 @@ pub fn query_variables(id: &QueryId, queries: &BTreeMap<QueryId, QueryFacts>) ->
         );
     }
     out
-}
-
-impl Dependencies {
-    /// The first cycle among the variables, as the names around it with the first repeated at
-    /// the end, which Python refuses.
-    pub fn cycle(&self) -> Option<Vec<String>> {
-        fn walk<'a>(
-            node: &'a String,
-            path: &mut Vec<&'a String>,
-            seen: &mut BTreeSet<&'a String>,
-            all: &'a BTreeMap<String, BTreeSet<String>>,
-        ) -> Option<Vec<String>> {
-            if let Some(at) = path.iter().position(|p| *p == node) {
-                let mut around: Vec<String> = path.iter().skip(at).map(|p| (*p).clone()).collect();
-                around.push(node.clone());
-                return Some(around);
-            }
-            if !seen.insert(node) {
-                return None;
-            }
-            path.push(node);
-            let found = all
-                .get(node)
-                .into_iter()
-                .flatten()
-                .find_map(|next| walk(next, path, seen, all));
-            path.pop();
-            found
-        }
-        let mut seen = BTreeSet::new();
-        self.variables
-            .keys()
-            .find_map(|name| walk(name, &mut Vec::new(), &mut seen, &self.variables))
-    }
 }
 
 /// A chart widens through the variables of the board that declares it alone: a variable declared

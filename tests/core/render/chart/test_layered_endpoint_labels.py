@@ -25,7 +25,7 @@ from dbt_charts.core.compile.models.chart.authored._layer import (
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -44,11 +44,14 @@ def _resolve_and_render(chart, data, *, width=400.0, chart_style_context=None):
     resolved = resolve(
         chart, data, chart_style_context=chart_style_context or _BOARD_CTX, width=width
     )
-    artifact = render_resolved_chart(
-        resolved, rows_result(data), _BOARD_STYLE, width=width
-    )
-    assert artifact.kind == "vega_spec"
-    return artifact.payload
+    return render_native(
+        resolved,
+        rows_result(data),
+        width=width,
+        height=300.0,
+        padding=None,
+        board_style=_BOARD_STYLE,
+    )[0]
 
 
 # --------------------------------------------------------------------------

@@ -364,6 +364,9 @@ pub struct Annotation {
     pub enclose: Option<Enclose>,
     pub trend: Option<Trend>,
     pub style: Style,
+    /// The anchors (x, y) its hover tip names when they are another annotation's (`bound::Annotation::tip`).
+    #[serde(skip)]
+    pub tip: Option<[Option<Anchor>; 2]>,
     /// Set when a layout must reserve the numbered-rules key from the start.
     #[serde(skip)]
     pub numbered: std::sync::OnceLock<()>,
@@ -530,6 +533,14 @@ impl Annotation {
     /// The anchors as authored, comma-joined; empty when it has none.
     pub fn anchor_text(&self) -> String {
         [&self.x, &self.y].into_iter().flatten().map(Anchor::text).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The anchors its hover tip names: [`Annotation::anchor_text`], or the tip's own where another annotation's anchors are named.
+    pub fn tip_text(&self) -> String {
+        match &self.tip {
+            Some(anchors) => anchors.iter().flatten().map(Anchor::text).collect::<Vec<_>>().join(", "),
+            None => self.anchor_text(),
+        }
     }
 }
 

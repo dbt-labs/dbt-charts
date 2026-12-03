@@ -91,7 +91,7 @@ pub fn series_ink(color: &str, canvas: &str, under: &[DataMark], at: (f64, f64),
 pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (canvas, under): (&str, &[DataMark])) -> Result<Vec<Node>, Diagnostic> {
     let family = &labels.family;
     let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
-    let face = LabelFace { family: &family, size: labels.size, weight: &weight, slant: labels.slant.map(|slant| slant.as_str()) };
+    let face = LabelFace { family, size: labels.size, weight: &weight, slant: labels.slant.map(|slant| slant.as_str()) };
     let marks = captions
         .iter()
         .zip(inks(labels, captions))

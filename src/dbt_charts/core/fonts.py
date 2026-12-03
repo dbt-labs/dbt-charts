@@ -7,7 +7,7 @@ not, wide prose wrapped against widths narrower than it was drawn at and ran pas
 nested ``<svg>`` viewport that clips it, slicing the last word off the line with no error.
 
 So family → file lives in exactly one place: ``FONT_REGISTRY``. Measurement, the emitted
-``@font-face`` CSS, and vl-convert all read it. Adding a font means adding a
+``@font-face`` CSS, and the engine's PNG/PDF export all read it. Adding a font means adding a
 row, not adding an accessor.
 """
 
@@ -37,7 +37,7 @@ def get_fonts_dir() -> Path:
     caches the persistent real directory in a never-closed ``ExitStack``: a
     no-op on the normal unpacked install, a single extraction on a zip
     install. Every consumer (PIL, fontTools, mdsvg, Starlette
-    ``StaticFiles``, vl-convert) keeps getting a real directory/path.
+    ``StaticFiles``, the engine) keeps getting a real directory/path.
     """
     global _fonts_dir
     # Double-checked lock: the outer check avoids the lock on the common
@@ -60,7 +60,7 @@ class VendoredFace:
     codepoint they share — that equality is what keeps wrap points honest, and
     ``tests/core/render/test_font_metric_parity.py`` enforces it. They are two files
     rather than one only because browsers want woff2 compression and fontTools and
-    vl-convert want an uncompressed table.
+    the engine want an uncompressed table.
 
     ``web_file`` is ``None`` for a family we measure but never serve — the client
     paints those from its own font stack, so the widths we compute are an estimate we
@@ -87,7 +87,7 @@ class VendoredFace:
 
     @property
     def measure_path(self) -> Path:
-        """Absolute path to the file fontTools/vl-convert should read."""
+        """Absolute path to the file fontTools should read."""
         return get_fonts_dir() / self.measure_file
 
 
@@ -108,7 +108,7 @@ class VendoredFace:
 # arrows, \u2600\ufe0f/\U0001f327\ufe0f/\u2744\ufe0f, \u2699\ufe0f/\U0001f6e0\ufe0f, \u270f\ufe0f, \U0001f5d3\ufe0f). Per
 # render/fonts/README.md, that selector defeats this font in a browser — Chromium
 # always paints those from the OS color font regardless of what we subset — but
-# vl-convert/resvg static exports have no such override, so a subset that still
+# the engine's PNG/PDF exports have no such override, so a subset that still
 # carries U+FE0F is what lets those glyphs pair correctly there. Kept deliberately;
 # not worth stripping VS16 from the glyphs above just to also drop it from the
 # browser path where it was already inert.
@@ -196,12 +196,9 @@ SOURCE_SERIF_4_FONT_FAMILY = "Source Serif 4"
 SOURCE_CODE_PRO_FONT_FAMILY = "Source Code Pro"
 NOTO_EMOJI_FONT_FAMILY = "Noto Emoji"
 
-# vl-convert (resvg) cannot bind a variable font's wght axis from a numeric
-# font-weight request — see fonts/README.md "Select figure style by family, never
-# by OpenType feature". These are static instances of the three vendored variable
-# families, selected by family name instead, the same way oldstyle figures are.
-# Never served to the browser (web_file=None below): the browser already
-# interpolates the real weight from the served variable woff2.
+# Static instances of the three vendored variable families, named by family so
+# measurement can read a weight's own advances. Exports and browsers paint the real
+# weight from the variable file, so these are never served (web_file=None below).
 DBT_SERIF_MEDIUM_FONT_FAMILY = "dbt Serif Medium"
 DBT_SERIF_SEMIBOLD_FONT_FAMILY = "dbt Serif SemiBold"
 DBT_SANS_TABULAR_MEDIUM_FONT_FAMILY = "dbt Sans Tabular Medium"
@@ -211,38 +208,12 @@ INTER_VARIABLE_MEDIUM_FONT_FAMILY = "Inter Variable Medium"
 INTER_VARIABLE_SEMIBOLD_FONT_FAMILY = "Inter Variable SemiBold"
 INTER_VARIABLE_BOLD_FONT_FAMILY = "Inter Variable Bold"
 
-# (base vendored family, cascaded font-weight) -> the internal family vl-convert
-# must select instead of the base family for that weight to render as anything
-# other than Regular. Keys cover every non-400 (family, weight) pair the built-in
-# themes ever produce for these three families —
-# dbt-charts/tests/core/render/test_theme_weight_face_coverage.py fails the moment a
-# theme starts cascading a weight with no row here — plus 700, the weight an
-# authored `bold` (a table cell's conditional font, say) asks for. Source Serif 4
-# has no 700 row: its static instances must be cut from Adobe's full release
-# (fonts/README.md), not from the reduced variable file vendored here.
-WEIGHT_FACE_ALIASES: dict[str, dict[str, str]] = {
-    SOURCE_SERIF_4_FONT_FAMILY: {
-        "500": DBT_SERIF_MEDIUM_FONT_FAMILY,
-        "600": DBT_SERIF_SEMIBOLD_FONT_FAMILY,
-    },
-    DBT_SANS_TABULAR_FONT_FAMILY: {
-        "500": DBT_SANS_TABULAR_MEDIUM_FONT_FAMILY,
-        "600": DBT_SANS_TABULAR_SEMIBOLD_FONT_FAMILY,
-        "700": DBT_SANS_TABULAR_BOLD_FONT_FAMILY,
-    },
-    INTER_VARIABLE_FONT_FAMILY: {
-        "500": INTER_VARIABLE_MEDIUM_FONT_FAMILY,
-        "600": INTER_VARIABLE_SEMIBOLD_FONT_FAMILY,
-        "700": INTER_VARIABLE_BOLD_FONT_FAMILY,
-    },
-}
-
 
 def offered_font_families() -> tuple[str, ...]:
     """The families an editor can offer for a `family:` value.
 
     The browser-served vendored faces (``web_file`` set — the internal
-    weight-alias instances are vl-convert plumbing, never an offer), plus the
+    static weight instances are measurement-only, never an offer), plus the
     CSS generics. Shortcuts, not a closed set: any family or stack stays a
     legal value.
     """
@@ -523,7 +494,7 @@ def served_faces() -> tuple[VendoredFace, ...]:
     """Every registry row a browser can download, in registry order.
 
     The complement of the measure-only rows (``web_file`` is ``None``) — the mono
-    face and the static weight instances vl-convert needs. What
+    face and the static weight instances measurement reads. What
     ``/static/fonts/_font_face.css`` declares, and the candidate set any narrower
     per-board selection draws from.
     """

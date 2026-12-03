@@ -37,10 +37,6 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style,
 )
 from dbt_charts.core.compile.resolve.style.palette import palette
-from dbt_charts.core.render.chart.table_support import (
-    compute_scale_domain,
-    interpolate_scale_color,
-)
 
 _BOARD_STYLE = resolve_chart_style_context(get_theme_style())
 
@@ -117,114 +113,6 @@ class TestTableColumnConfigScale:
         assert config.scale.background.domain is not None
         assert config.scale.background.domain.min == 0
         assert config.scale.background.domain.max == 100000
-
-
-# ---------------------------------------------------------------------------
-# Color interpolation
-# ---------------------------------------------------------------------------
-
-
-class TestInterpolateScaleColor:
-    def test_two_stop_midpoint(self) -> None:
-        """Midpoint of two-stop palette gives 50/50 blend."""
-        result = interpolate_scale_color(50, 0, 100, ["#000000", "#ffffff"])
-        # Should be approximately #808080 (gray)
-        assert result.startswith("#")
-        r = int(result[1:3], 16)
-        assert 126 <= r <= 130  # allow rounding
-
-    def test_at_min_returns_first_stop(self) -> None:
-        result = interpolate_scale_color(0, 0, 100, ["#ff0000", "#00ff00"])
-        assert result == "#ff0000"
-
-    def test_at_max_returns_last_stop(self) -> None:
-        result = interpolate_scale_color(100, 0, 100, ["#ff0000", "#00ff00"])
-        assert result == "#00ff00"
-
-    def test_below_min_clamps_to_first(self) -> None:
-        result = interpolate_scale_color(-50, 0, 100, ["#ff0000", "#00ff00"])
-        assert result == "#ff0000"
-
-    def test_above_max_clamps_to_last(self) -> None:
-        result = interpolate_scale_color(200, 0, 100, ["#ff0000", "#00ff00"])
-        assert result == "#00ff00"
-
-    def test_three_stop_palette(self) -> None:
-        """Value at 50% of a 3-stop palette hits the middle stop."""
-        palette = ["#ff0000", "#00ff00", "#0000ff"]
-        result = interpolate_scale_color(50, 0, 100, palette)
-        assert result == "#00ff00"
-
-    def test_three_stop_first_quarter(self) -> None:
-        """Value at 25% blends between first and second stop."""
-        palette = ["#000000", "#ff0000", "#ffffff"]
-        result = interpolate_scale_color(25, 0, 100, palette)
-        # 25% maps to midpoint of first segment (0→ff0000)
-        r = int(result[1:3], 16)
-        assert 126 <= r <= 130
-
-    def test_equal_min_max_returns_middle_stop(self) -> None:
-        result = interpolate_scale_color(5, 5, 5, ["#ff0000", "#00ff00", "#0000ff"])
-        assert result == "#00ff00"
-
-    def test_shorthand_hex(self) -> None:
-        """3-char hex colors are expanded before interpolation."""
-        result = interpolate_scale_color(0, 0, 100, ["#f00", "#0f0"])
-        assert result == "#ff0000"
-
-
-# ---------------------------------------------------------------------------
-# Domain computation
-# ---------------------------------------------------------------------------
-
-
-class TestComputeScaleDomain:
-    def test_infer_from_data(self) -> None:
-        data = [{"amount": 10}, {"amount": 50}, {"amount": 100}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"])
-        lo, hi = compute_scale_domain(data, "amount", cfg)
-        assert lo == 10.0
-        assert hi == 100.0
-
-    def test_explicit_overrides(self) -> None:
-        data = [{"amount": 10}, {"amount": 50}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"], domain=[0, 200])
-        lo, hi = compute_scale_domain(data, "amount", cfg)
-        assert lo == 0.0
-        assert hi == 200.0
-
-    def test_partial_override_min_only(self) -> None:
-        data = [{"amount": 10}, {"amount": 50}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"], domain={"min": 0})
-        lo, hi = compute_scale_domain(data, "amount", cfg)
-        assert lo == 0.0
-        assert hi == 50.0
-
-    def test_nulls_excluded(self) -> None:
-        data = [{"amount": None}, {"amount": 10}, {"amount": 50}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"])
-        lo, hi = compute_scale_domain(data, "amount", cfg)
-        assert lo == 10.0
-        assert hi == 50.0
-
-    def test_no_numeric_values_fallback(self) -> None:
-        data = [{"amount": None}, {"amount": "N/A"}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"])
-        lo, hi = compute_scale_domain(data, "amount", cfg)
-        assert lo == 0.0
-        assert hi == 1.0
-
-    def test_booleans_excluded(self) -> None:
-        data = [{"v": True}, {"v": False}, {"v": 5}, {"v": 10}]
-        cfg = ScaleTargetConfig(palette=["#fff", "#000"])
-        lo, hi = compute_scale_domain(data, "v", cfg)
-        assert lo == 5.0
-        assert hi == 10.0
-
-
-# ---------------------------------------------------------------------------
-# Full cell style resolution (precedence: base -> scale -> when)
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------

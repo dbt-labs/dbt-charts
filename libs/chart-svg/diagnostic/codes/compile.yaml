@@ -1179,13 +1179,14 @@
   title: A palette role is rebound to a palette of the wrong family
   template: '{field_path} is set to {bound!r}, a {family} palette, but this role needs a {required}
     palette.'
-  doc: Fired when a board or project layer rebinds `category`, `sequence`, or `diverge` under
-    `style.palettes` to a palette of another family. Themes read `category` as an ordered
-    categorical stop list and `sequence`/`diverge` as continuous ramps, so each role accepts
+  doc: Fired when a board or project layer rebinds `category`, `sequence`, `diverge`, or `fill_category`
+    under `style.palettes` to a palette of another family. Themes read `category` as an ordered
+    categorical stop list, `sequence`/`diverge` as continuous ramps, and `fill_category` as
+    the pattern palette that tells a bar, area, or pie chart's series apart, so each role accepts
     one family, on every theme alike. Bind a categorical palette to `category`, a sequential
-    one to `sequence`, and a diverging one to `diverge`.
-  summary: Fired when `style.palettes.category`, `sequence`, or `diverge` names a palette
-    of the wrong family.
+    one to `sequence`, a diverging one to `diverge`, and a pattern palette to `fill_category`.
+  summary: Fired when `style.palettes.category`, `sequence`, `diverge`, or `fill_category`
+    names a palette of the wrong family.
   docs_topic: charts
 - code: ERR-UNKNOWN-THEME
   level: error
@@ -1281,7 +1282,7 @@
 # These members hold whole-number values, so a bare d3 percent spec
 # paints them 100x too large: the remedy names the division, never
 # ".1%" on its own.
-- code: ERR-FORMAT-NATIVE-IN-VEGA-SLOT
+- code: ERR-FORMAT-NATIVE-IN-CHART-SLOT
   level: error
   title: Native formatter used in a chart format slot
   template: 'Format {spec!r} at {field_path} is a native formatter with no d3 spec form and cannot be used in chart slots (axis labels, mark value labels, support_table, heatmap
@@ -1292,9 +1293,9 @@
     `percent_number_delta` and `percentage_points_delta` anywhere a chart paints (axis label,
     mark value-label format), and every native (`duration` and `bytes` too) in a support_table
     format or a heatmap or map tooltip. These names bypass d3 entirely and are only valid
-    in Python-rendered slots (KPI headline and table cells). To keep the value in a chart slot, transform it in the query to match a plain d3 spec: for a whole-number percent,
+    in slots that paint a native formatter (KPI headline and table cells). To keep the value in a chart slot, transform it in the query to match a plain d3 spec: for a whole-number percent,
     divide by 100 and then use a d3 percent spec such as `.1%`.'
-  summary: Python-only native formatter used in a chart slot.
+  summary: A native formatter used in a chart slot.
   docs_topic: charts
 # No hint_generator: only an exact predefined name from the other half
 # reaches this raise, so the input domain is the vocabulary itself and no
@@ -1312,7 +1313,7 @@
     slot is judged by the column it paints and takes either.'
   summary: An engine format name redefined as a spec of the other kind.
   docs_topic: charts
-- code: ERR-FORMAT-TEXT-IN-VEGA-SLOT
+- code: ERR-FORMAT-TEXT-IN-CHART-SLOT
   level: error
   title: Text format name used in a chart format slot
   template: Format {spec!r} at {field_path} is a text format and cannot be used in chart slots (axis labels, mark value labels, support_table). Use it on a table column, a KPI
@@ -2187,13 +2188,6 @@
   doc: Fired when the project's `dbt_charts.yml` cannot be read as a YAML mapping, or its `html_policy_ceiling` is not one of the tiers.
   docs_topic: board
   summary: Fired when the project config is not a YAML mapping or its html policy ceiling is not a tier.
-- code: ERR-VARIABLE-CYCLE
-  level: error
-  title: Variables depend on each other in a cycle
-  template: 'Circular variable dependency detected: {cycle}. Variables cannot depend on each other in a cycle. Check the options queries for these variables.'
-  fix: Make the options query of one variable stop reading the other.
-  doc: Fired when the options queries of variables read each other's values in a cycle.
-  docs_topic: variables
 - code: ERR-QUERY-NAME-RESERVED-WORD
   level: error
   title: A query named like a SQL reserved word is composed as a table alias

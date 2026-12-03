@@ -546,10 +546,6 @@ pub fn err_format_conversion_failed(format: impl Into<Value>, detail: impl Into<
     Diagnostic::new(&codes::ERR_FORMAT_CONVERSION_FAILED, [("format", format.into()), ("detail", detail.into()), ("alt_formats", alt_formats.into())])
 }
 
-pub fn err_format_converter_unavailable(format: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_FORMAT_CONVERTER_UNAVAILABLE, [("format", format.into())])
-}
-
 pub fn err_format_grain_name_not_redefined(spec: impl Into<Value>, field_path: impl Into<Value>, replacement: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_FORMAT_GRAIN_NAME_NOT_REDEFINED, [("spec", spec.into()), ("field_path", field_path.into()), ("replacement", replacement.into())])
 }
@@ -562,8 +558,8 @@ pub fn err_format_kind_mismatch(spec: impl Into<Value>, field_path: impl Into<Va
     Diagnostic::new(&codes::ERR_FORMAT_KIND_MISMATCH, [("spec", spec.into()), ("field_path", field_path.into()), ("kind", kind.into()), ("available", available.into()), ("escape_hatch", escape_hatch.into())])
 }
 
-pub fn err_format_native_in_vega_slot(spec: impl Into<Value>, field_path: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_FORMAT_NATIVE_IN_VEGA_SLOT, [("spec", spec.into()), ("field_path", field_path.into()), ("available", available.into())])
+pub fn err_format_native_in_chart_slot(spec: impl Into<Value>, field_path: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_FORMAT_NATIVE_IN_CHART_SLOT, [("spec", spec.into()), ("field_path", field_path.into()), ("available", available.into())])
 }
 
 pub fn err_format_sign_before_anchored_prefix(field_path: impl Into<Value>) -> Diagnostic {
@@ -574,8 +570,8 @@ pub fn err_format_sign_placement_table_unsupported(field_path: impl Into<Value>)
     Diagnostic::new(&codes::ERR_FORMAT_SIGN_PLACEMENT_TABLE_UNSUPPORTED, [("field_path", field_path.into())])
 }
 
-pub fn err_format_text_in_vega_slot(spec: impl Into<Value>, field_path: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_FORMAT_TEXT_IN_VEGA_SLOT, [("spec", spec.into()), ("field_path", field_path.into())])
+pub fn err_format_text_in_chart_slot(spec: impl Into<Value>, field_path: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_FORMAT_TEXT_IN_CHART_SLOT, [("spec", spec.into()), ("field_path", field_path.into())])
 }
 
 pub fn err_format_text_redefined(field_path: impl Into<Value>, name: impl Into<Value>) -> Diagnostic {
@@ -1422,6 +1418,10 @@ pub fn err_template_output_too_large(ceiling: impl Into<Value>, emitted_bytes: i
     Diagnostic::new(&codes::ERR_TEMPLATE_OUTPUT_TOO_LARGE, [("ceiling", ceiling.into()), ("emitted_bytes", emitted_bytes.into())])
 }
 
+pub fn err_text_arithmetic() -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TEXT_ARITHMETIC, [])
+}
+
 pub fn err_text_empty_sequence(detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_TEXT_EMPTY_SEQUENCE, [("detail", detail.into())])
 }
@@ -1574,10 +1574,6 @@ pub fn err_variable_count_not_a_number(variable: impl Into<Value>, count_column:
     Diagnostic::new(&codes::ERR_VARIABLE_COUNT_NOT_A_NUMBER, [("variable", variable.into()), ("count_column", count_column.into()), ("option", option.into()), ("count", count.into())])
 }
 
-pub fn err_variable_cycle(cycle: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_VARIABLE_CYCLE, [("cycle", cycle.into())])
-}
-
 pub fn err_variable_default_invalid(name: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_VARIABLE_DEFAULT_INVALID, [("name", name.into()), ("reason", reason.into())])
 }
@@ -1588,6 +1584,10 @@ pub fn err_variable_options_column_missing(variable: impl Into<Value>, column: i
 
 pub fn err_variable_options_failed(variable: impl Into<Value>, query_name: impl Into<Value>, cause: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_VARIABLE_OPTIONS_FAILED, [("variable", variable.into()), ("query_name", query_name.into()), ("cause", cause.into())])
+}
+
+pub fn err_variable_options_type_changed(variable: impl Into<Value>, column: impl Into<Value>, query: impl Into<Value>, probed: impl Into<Value>, actual: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_VARIABLE_OPTIONS_TYPE_CHANGED, [("variable", variable.into()), ("column", column.into()), ("query", query.into()), ("probed", probed.into()), ("actual", actual.into())])
 }
 
 pub fn err_variable_table_invalid(field_path: impl Into<Value>, table: impl Into<Value>) -> Diagnostic {
@@ -1948,6 +1948,10 @@ pub fn warn_point_map_negative_size_values(chart_id: impl Into<Value>, dropped_c
 
 pub fn warn_point_map_out_of_projection(chart_id: impl Into<Value>, dropped_count: impl Into<Value>, total_count: impl Into<Value>, projection: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_POINT_MAP_OUT_OF_PROJECTION, [("chart_id", chart_id.into()), ("dropped_count", dropped_count.into()), ("total_count", total_count.into()), ("projection", projection.into())])
+}
+
+pub fn warn_point_size_set_with_size_channel(path: impl Into<Value>, value: impl Into<Value>, field: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_POINT_SIZE_SET_WITH_SIZE_CHANNEL, [("path", path.into()), ("value", value.into()), ("field", field.into())])
 }
 
 pub fn warn_query_result_truncated(subject: impl Into<Value>, detail: impl Into<Value>) -> Diagnostic {

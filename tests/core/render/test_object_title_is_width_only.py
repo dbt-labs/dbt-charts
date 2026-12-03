@@ -31,8 +31,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style_and_context,
 )
 
-from ..._results import rows_result
-from .._engine_render import render_table_svg
+from .._engine_render import render_chart_svg, render_table_svg
 
 
 def _board_style():
@@ -146,8 +145,6 @@ class TestRendererTitleParityAcrossObjectTypes:
         (~720px → H2). The 576-vs-544 audit regression would surface here
         as a size mismatch between chart and table.
         """
-        from dbt_charts.core.render.chart.vega_lite import render_chart
-
         from .._engine_render import render_spark_bar_svg
 
         board_rs, board_ctx = resolve_style_and_context(get_theme_style())
@@ -172,13 +169,12 @@ class TestRendererTitleParityAcrossObjectTypes:
             self._data,
             chart_style_context=board_ctx,
         )
-        chart_svg = render_chart(
+        chart_svg = render_chart_svg(
             _make_chart("bar", title),
-            board_rs,
-            board_ctx,
-            rows_result(self._data),
-            format="svg",
+            self._data,
             width=outer_width,
+            board_style=board_rs,
+            chart_style_context=board_ctx,
         )
         table_svg = render_table_svg(
             table_chart_v2,
@@ -212,9 +208,8 @@ class TestRendererTitleParityAcrossObjectTypes:
         chart_primary = chart_title[1].split(",")[0].strip()
         table_primary = table_title[1].split(",")[0].strip()
         spark_primary = spark_title[1].split(",")[0].strip()
-        # Vega may use the registered VL font name "Inter Variable" where SVG
-        # paths use "Inter"; both resolve to the same TTF (see font_support).
-        # Normalize for comparison.
+        # A renderer may emit "Inter Variable" where another emits "Inter"; both
+        # draw the bundled Inter Variable. Normalize for comparison.
         chart_norm = chart_primary.replace("Inter Variable", "Inter")
         table_norm = table_primary.replace("Inter Variable", "Inter")
         spark_norm = spark_primary.replace("Inter Variable", "Inter")

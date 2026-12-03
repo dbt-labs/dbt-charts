@@ -54,8 +54,8 @@ pub enum LabelOn {
     Canvas,
     /// A tile cut out of ink: the more contrasting of the canvas and the text ink, on a rectangle of the tile's ink.
     DarkPattern { ground: String },
-    /// A tile of ink on the canvas: text-colored text on a canvas-colored rectangle.
-    LightPattern,
+    /// A tile of `ink` on the canvas: a value is the text ink and a series' name that ink, on a canvas-colored rectangle.
+    LightPattern { ink: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -535,7 +535,7 @@ impl PatternPlan {
             ladder: true,
             flat_fill: false,
             ink_heavy: full.inverse,
-            label: if full.inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern },
+            label: if full.inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern { ink: outline.to_string() } },
             ink: outline.to_string(),
             named_by_axis: false,
             series: 0,
@@ -583,7 +583,7 @@ impl PatternPlan {
         let id = self.tile_id(key, marks_color, bed)?;
         let key_id = self.define_key(key, &id, tile, marks_color, bed, outline)?;
         self.define_tile(&id, &key_id, tile, marks_color, bed);
-        Ok(Paint::Pattern(PatternPaint { tile: Some(TileRef { id, spacing: tile.spacing }), flat, ladder: false, flat_fill: false, ink_heavy: inverse, ink: outline.to_string(), key: key_id, named_by_axis: false, series: 0, label: if inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern }, fallbacks: self.fallbacks.clone() }))
+        Ok(Paint::Pattern(PatternPaint { tile: Some(TileRef { id, spacing: tile.spacing }), flat, ladder: false, flat_fill: false, ink_heavy: inverse, ink: outline.to_string(), key: key_id, named_by_axis: false, series: 0, label: if inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern { ink: outline.to_string() } }, fallbacks: self.fallbacks.clone() }))
     }
 
     /// Registers the legend key of a flat fill the first time it is handed out: a key box in
@@ -1179,7 +1179,7 @@ mod tests {
         let plan = plan(Some(category(&["hatch-45"], background(), false)));
         let paint = plan.category(0, 0, 3, "#4c78a8").unwrap();
         let spacing = 5.657;
-        assert_eq!(paint.for_mark(spacing * 1.25, "none", 0.0).label_on, LabelOn::LightPattern);
+        assert_eq!(paint.for_mark(spacing * 1.25, "none", 0.0).label_on, LabelOn::LightPattern { ink: "#4c78a8".into() });
         assert_eq!(paint.for_mark(spacing * 1.25 - 0.01, "none", 0.0).label_on, LabelOn::Color);
     }
 

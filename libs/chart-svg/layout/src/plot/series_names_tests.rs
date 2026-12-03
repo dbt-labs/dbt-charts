@@ -297,7 +297,7 @@
             panic!("bend scenes are lines");
         };
         let run = &runs[0];
-        let y = lerp_at(&run, x);
+        let y = lerp_at(run, x);
         // The ink box clears the line by `LINE_PAD + NAME_GAP`; the baseline sits `FONT - ascent`
         // over the box bottom.
         let d = LINE_PAD + NAME_GAP + FONT - (0.8 * FONT).round();

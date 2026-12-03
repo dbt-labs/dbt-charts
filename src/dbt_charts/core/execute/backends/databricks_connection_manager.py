@@ -19,11 +19,12 @@ leak at runtime.
 
 To update after a version bump: first read the new upstream body and confirm the
 override still matches its intent (open(): the authenticated manager goes only to a
-call-local, never to cls.credentials_manager; _create_fresh_connection(): skipping
-only the two cache lines is still right; DatabricksAdapter.__init__(): omitting only
-the GlobalState write is still right) — matching a hash on bytes alone would silently
-re-arm the bypassed behavior. Then re-run the hash computation and update the
-relevant constant:
+call-local, never to cls.credentials_manager, and telemetry_hooks.on_connection_open
+stays omitted; _create_fresh_connection(): skipping only the two cache lines is
+still right; DatabricksAdapter.__init__(): omitting only the GlobalState write and
+telemetry_hooks.on_adapter_init is still right) — matching a hash on bytes alone
+would silently re-arm the bypassed behavior. Then re-run the hash computation and
+update the relevant constant:
 
   uv run python -c "
   import inspect, hashlib
@@ -77,14 +78,14 @@ from dbt_common.events.contextvars import get_node_info
 from dbt_common.events.functions import fire_event
 from dbt_common.exceptions import DbtDatabaseError
 
-# SHA-256 of inspect.getsource(...) for the vendored bodies below, dbt-databricks 1.12.6.
+# SHA-256 of inspect.getsource(...) for the vendored bodies below, dbt-databricks 1.13.1.
 # Update these constants whenever the package version changes and re-verify the override.
-_VENDORED_OPEN_HASH = "b1aa695bf627443d85ad02f7910543a1edeac0159981bc3abcae68d5fafc287f"
+_VENDORED_OPEN_HASH = "43512c728270e2855ffb86affd615ed3ab963771603987ca8b591d596ba7da6b"
 _VENDORED_CREATE_FRESH_CONNECTION_HASH = (
     "1a35bd3e2059fa300ec86fc3108ebca80b8036aa5b41e1f9ef7dbbf290911678"
 )
 _VENDORED_ADAPTER_INIT_HASH = (
-    "5699f9669b038c23db34a1f9b1c179213b0dcd6f023364f929f1d1ca2ac0413a"
+    "0e1b59fad3d48a09ab4cea69a254e44d0b253f9c9eccf291ab57bda0ab23e313"
 )
 
 
@@ -126,8 +127,10 @@ class DbtChartsDatabricksConnectionManager(DatabricksConnectionManager):
     open() is the vendored body except the credential manager is authenticated into
     a call-local and handed straight to prepare_connection_arguments, never written
     to cls.credentials_manager — the vendored write-then-read has no lock, so
-    concurrent opens with different credentials could cross. It also omits the
-    vendored capabilities stamping: production reaches _create_fresh_connection (via
+    concurrent opens with different credentials could cross. It omits
+    telemetry_hooks.on_connection_open, which stores the credential's host and
+    header factory on a process-wide coordinator. It also omits the vendored
+    capabilities stamping: production reaches _create_fresh_connection (via
     acquire_connection -> set_connection_name) before the LazyHandle ever schedules
     open(), so conn.capabilities is already correct by then.
 
@@ -256,9 +259,10 @@ class DbtChartsDatabricksAdapter(DatabricksAdapter):
     The vendored __init__ ends with GlobalState.set_use_managed_iceberg(...), a
     process-wide write whose one read site (relation_configs/tblproperties.py,
     materialization DDL) dbt charts never executes. This __init__ reproduces the
-    body minus that call; super() cannot skip a statement inside the vendored body,
-    so it calls super(DatabricksAdapter, self).__init__() — the same target
-    (SparkAdapter and SQLAdapter define no __init__ of their own).
+    body minus that call and minus telemetry_hooks.on_adapter_init, which registers
+    on the process-wide telemetry coordinator. super() cannot skip a statement
+    inside the vendored body, so it calls super(DatabricksAdapter, self).__init__()
+    — the same target (SparkAdapter and SQLAdapter define no __init__ of their own).
 
     ConnectionManager is pinned so that call builds the per-connection-isolated
     manager directly — no post-construction swap needed.

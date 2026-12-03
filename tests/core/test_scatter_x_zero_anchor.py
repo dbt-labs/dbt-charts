@@ -1,8 +1,8 @@
 """A percent-formatted quantitative x axis anchors at 0, the way a percent y does.
 
 Resolve bakes ``scale.continuous.zero`` for it (``_bake_zero_flag``, the y
-law), so ``effective_measure_domain`` reads a real floor instead of the data
-extent. A non-percent x and an author's own ``zero``/``domain`` are untouched.
+law), so the engine anchors the axis at zero instead of fitting the data extent. A
+non-percent x and an author's own ``zero``/``domain`` are untouched.
 """
 
 from __future__ import annotations
@@ -13,23 +13,11 @@ from dbt_charts.core.compile.config import get_theme_style, reset_config
 from dbt_charts.core.compile.models.chart.normalized import ScatterChart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_chart_style_context
-from dbt_charts.core.render.chart.emitters._cartesian import effective_measure_domain
 
 _ROWS: list[dict[str, Any]] = [
     {"x": 0.35, "y": 1.0},
     {"x": 0.9, "y": 2.0},
 ]
-
-
-def _domain(
-    axis_x: dict[str, Any], rows: list[dict[str, Any]] = _ROWS
-) -> tuple[float, float] | None:
-    reset_config()
-    ctx = resolve_chart_style_context(get_theme_style())
-    chart = ScatterChart(id="t", type="scatter", x="x", y="y", style={"axis_x": axis_x})
-    resolved = resolve(chart, rows, chart_style_context=ctx)
-    xs = [r["x"] for r in rows]
-    return effective_measure_domain(resolved.style.axis_x, (min(xs), max(xs)))
 
 
 def _zero_flag(axis_x: dict[str, Any]) -> bool | str | None:
@@ -41,11 +29,11 @@ def _zero_flag(axis_x: dict[str, Any]) -> bool | str | None:
 
 
 def test_percent_x_with_all_positive_data_starts_at_zero() -> None:
-    assert _domain({"labels": {"format": ".0%"}}) == (0.0, 0.9)
+    assert _zero_flag({"labels": {"format": ".0%"}}) is True
 
 
 def test_non_percent_numeric_x_is_unchanged() -> None:
-    assert _domain({"labels": {"format": ",.2f"}}) == (0.35, 0.9)
+    assert _zero_flag({"labels": {"format": ",.2f"}}) is False
 
 
 def test_authored_domain_is_not_anchored_on_a_percent_x() -> None:
@@ -57,7 +45,7 @@ def test_authored_domain_is_not_anchored_on_a_percent_x() -> None:
 
 def test_authored_zero_false_is_respected_on_a_percent_x() -> None:
     scale = {"continuous": {"zero": False}}
-    assert _domain({"labels": {"format": ".0%"}, "scale": scale}) == (0.35, 0.9)
+    assert _zero_flag({"labels": {"format": ".0%"}, "scale": scale}) is False
 
 
 _RULE_COLOR = "#abcdef"
@@ -132,10 +120,6 @@ def test_string_domain_percent_x_scatter_draws_no_zero_rule() -> None:
     assert _RULE_COLOR not in render_chart_svg(chart, _ROWS)
 
 
-def _far_domain(xs: list[float]) -> tuple[float, float] | None:
-    return _domain({}, [{"x": x, "y": float(i)} for i, x in enumerate(xs)])
-
-
 def _render(
     chart_type: str, xs: list[float], axis_x: dict[str, Any] | None = None
 ) -> str:
@@ -173,7 +157,6 @@ def test_year_x_scatter_fits_its_data_never_zero() -> None:
 def test_far_from_zero_x_scatter_fits_its_data_like_a_line() -> None:
     """The line rule: near/far > 0.25 keeps the axis data-fitted."""
     xs = [100.0, 110.0, 130.0]
-    assert _far_domain(xs) == (100.0, 130.0)
     assert "0" not in _tick_labels("scatter", xs)[:7]
     assert "0" not in _tick_labels("line", xs)[:7]
 
@@ -219,9 +202,3 @@ def test_edge_extension_never_crosses_zero() -> None:
     )
     # An authored tick step can exceed the step the domain was niced to.
     assert _x_domain([3.0, 7.0, 11.0], {"ticks": {"step": 5}})[0] == 0.0
-
-
-def test_percent_x_with_all_negative_data_tops_out_at_zero() -> None:
-    """``zero: true`` joins 0 to both ends, so the top edge is 0, not the data max."""
-    rows = [{"x": -0.4, "y": 1.0}, {"x": -0.1, "y": 2.0}]
-    assert _domain({"labels": {"format": ".0%"}}, rows) == (-0.4, 0.0)

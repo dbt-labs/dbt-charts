@@ -5,13 +5,12 @@ renderer the engine's refusals fall back to."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -78,9 +77,8 @@ width: 600
 }
 
 
-def _codes(code: str, mode: engine_router.EngineMode) -> set[str]:
+def _codes(code: str) -> set[str]:
     yaml, rows = _BOARDS[code]
-    engine_router.set_engine_mode(mode)
     result = compile(_QUERY + yaml)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
@@ -88,17 +86,6 @@ def _codes(code: str, mode: engine_router.EngineMode) -> set[str]:
     return {w.code for w in rendered.warnings}
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
 @pytest.mark.parametrize("code", sorted(_BOARDS))
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_data_warning_reaches_the_result_on_both_routes(
-    code: str, mode: engine_router.EngineMode
-) -> None:
-    assert code in _codes(code, mode)
+def test_a_data_warning_reaches_the_result(code: str) -> None:
+    assert code in _codes(code)

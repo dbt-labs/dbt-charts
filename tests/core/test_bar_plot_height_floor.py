@@ -213,45 +213,6 @@ def test_only_the_bottom_axis_title_is_charged_against_height(
     assert freed.estimated_plot_height_px > baseline.estimated_plot_height_px
 
 
-def test_the_card_height_measured_against_is_the_one_the_renderer_builds() -> None:
-    """The floor's denominator is the card height ``render/sizing.py``
-    actually produces for this chart, card padding included.
-
-    ``_estimate_bar_plot_height`` mirrors ``get_chart_content_height``'s
-    aspect-ratio arithmetic but stopped short of the ``+ 2 * card_padding``
-    the renderer's ``get_item_content_height`` adds on top, so the floor was
-    a fraction of a card 32px shorter than the real one at the default
-    theme. Pinned against the renderer's own entry point so the two cannot
-    drift apart again.
-    """
-    from dbt_charts.core.compile.models.board.normalized import LayoutItem
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-    from dbt_charts.core.render.sizing import get_item_content_height
-
-    width = 340.0
-    chart = BarChart(
-        id="probe",
-        query=SqlQuery(sql="SELECT 1", source="t"),
-        query_name="q",
-        type="bar",
-        x="quarter",
-        y="revenue",
-        color="region",
-    )
-    renderer_card_height = get_item_content_height(
-        LayoutItem(type="chart", chart=chart),
-        card_gap=0.0,
-        gap=0.0,
-        width=width,
-        resolved_style=resolve_style(get_theme_style()),
-    )
-    resolved = resolve(chart, _grouped_data(), _CTX, width=width)
-    assert isinstance(resolved, ResolvedBarChart)
-    assert resolved.style.estimated_card_height_px == pytest.approx(
-        renderer_card_height
-    )
-
-
 def test_a_starved_plot_is_flagged_at_340px() -> None:
     """340px: rendered, this card is 340x259px with a 77px plot — 0.296 of
     its own height, under the 0.30 floor — and it went unreported.

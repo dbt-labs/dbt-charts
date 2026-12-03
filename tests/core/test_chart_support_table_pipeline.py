@@ -18,11 +18,9 @@ from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
-    resolve_style,
 )
-from dbt_charts.core.render.chart.vega_lite import render_chart
 
-from .._results import rows_result
+from ._engine_render import render_chart_svg
 
 _BOARD_CONTEXT = resolve_chart_style_context(get_theme_style())
 
@@ -200,22 +198,11 @@ def test_render_bar_vertical_support_table_rejects_left_right_position():
 
 def test_render_bar_with_support_table_produces_svg_with_row_labels():
     # HIGH 2: pipeline test must go all the way to SVG and assert the
-    # strip's text actually renders. Skipped when vl_convert is not
-    # installed.
-    pytest.importorskip("vl_convert")
-
+    # strip's text actually renders.
     chart = _compiled_bar_with_support_table(
         [{"source": "revenue", "format": "$.0f", "label": "REV"}]
     )
-    svg = render_chart(
-        chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(_SAMPLE_DATA),
-        format="svg",
-        width=600,
-        height=320,
-    )
+    svg = render_chart_svg(chart, _SAMPLE_DATA, width=600, height=320)
     # Label text must appear in the SVG output (left-stub by default).
     assert "REV" in svg
     # At least one per-x formatted cell value renders (raw value or format
@@ -224,8 +211,6 @@ def test_render_bar_with_support_table_produces_svg_with_row_labels():
 
 
 def test_render_bar_support_table_missing_cell_and_default_label_in_svg():
-    pytest.importorskip("vl_convert")
-
     chart = _compiled_bar_with_support_table(
         [{"source": "sample_size", "format": ",d"}]
     )
@@ -233,15 +218,7 @@ def test_render_bar_support_table_missing_cell_and_default_label_in_svg():
         {"month": "Jan", "revenue": 100.0, "sample_size": 10},
         {"month": "Feb", "revenue": 120.0, "sample_size": None},
     ]
-    svg = render_chart(
-        chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(data),
-        format="svg",
-        width=600,
-        height=320,
-    )
+    svg = render_chart_svg(chart, data, width=600, height=320)
     assert "Sample size" in svg
     assert ">-</text>" in svg
     assert ">NaN<" not in svg
@@ -253,40 +230,20 @@ def test_render_bar_support_table_missing_cell_and_default_label_in_svg():
 # =============================================================================
 
 
-def test_line_temporal_x_support_table_no_crash_through_vl_convert():
-    pytest.importorskip("vl_convert")
-
+def test_line_temporal_x_support_table_no_crash():
     chart = _compiled_line_temporal_with_support_table(
         [{"source": "revenue", "format": "$.0f"}]
     )
-    # Must not raise — previously crashed with "Cannot read properties of null (reading 'type')"
-    svg = render_chart(
-        chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(_TEMPORAL_DATA),
-        format="svg",
-        width=600,
-        height=320,
-    )
-    assert svg  # non-empty SVG means vl-convert succeeded
+    # Must not raise
+    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600, height=320)
+    assert svg  # non-empty SVG means the engine drew it
 
 
-def test_area_temporal_x_support_table_no_crash_through_vl_convert():
-    pytest.importorskip("vl_convert")
-
+def test_area_temporal_x_support_table_no_crash():
     chart = _compiled_area_temporal_with_support_table(
         [{"source": "revenue", "format": "$.0f"}]
     )
-    svg = render_chart(
-        chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(_TEMPORAL_DATA),
-        format="svg",
-        width=600,
-        height=320,
-    )
+    svg = render_chart_svg(chart, _TEMPORAL_DATA, width=600, height=320)
     assert svg
 
 

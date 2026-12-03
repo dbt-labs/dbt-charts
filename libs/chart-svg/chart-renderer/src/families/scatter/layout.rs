@@ -10,7 +10,7 @@ use scene::{Attrs, Node, PathData, Role};
 
 use super::bind::Bound;
 use super::Frame;
-use super::{BarX, LogX, NominalRound, PlainXPaint, FacetX, LayeredLegend, LegendStack, LinearX, LogAxis, NO_EXTENT, PlainXAxis, PointDatum, RULE_POINT_AREA, RuleFires, ScatterPanelOpts, XFrame, XLayers, YScale, category_text, color_legend_glyph_names, color_legend_layout, column_extent, date_axis, finite_frac, kept_reading, legend_entry_order, legend_gradient_id, linear_x_scale, log_x_axis, x_edge_pad, needs_band, plain_x_axis, point_glyph, point_scale_domain, point_x_padding, point_x_scale, quantitative_color, reads_chart_rows, rows_at, rule_aria, rule_point, shape_legend_fill, shape_merges_into_color, shape_scale_domain, size_legend, size_legend_nodes, unfilled_stroke, visible_tick_labels, x_has_nan_years, y_when_x_invalid};
+use super::{BarX, LogTicks, LogX, NominalRound, PlainXPaint, FacetX, LayeredLegend, LegendStack, LinearX, LogAxis, NO_EXTENT, PlainXAxis, PointDatum, RULE_POINT_AREA, RuleFires, ScatterPanelOpts, XFrame, XLayers, YScale, category_text, color_legend_glyph_names, color_legend_layout, column_extent, date_axis, finite_frac, kept_reading, legend_entry_order, legend_gradient_id, linear_x_scale, log_x_axis, x_edge_pad, needs_band, plain_x_axis, point_glyph, point_scale_domain, point_x_padding, point_x_scale, quantitative_color, reads_chart_rows, rows_at, rule_aria, rule_point, shape_legend_fill, shape_merges_into_color, shape_scale_domain, size_legend, size_legend_nodes, unfilled_stroke, visible_tick_labels, x_has_nan_years, y_when_x_invalid};
 use crate::{Padding, Payload};
 use crate::common::{AxisStyle, format_y_label, symbol_radius};
 use ::bind::rows::{row_num, row_str};
@@ -631,6 +631,8 @@ pub(super) fn fit(
     let mut y_labels: Vec<String> = Vec::new();
     // Each tick's value, the number a mirror ghost's own format paints.
     let mut y_tick_values: Vec<f64> = Vec::new();
+    // The log ticks behind `y_labels`, when their thinning is by cadence.
+    let mut y_log: Option<LogTicks> = None;
     let mut points_data: Vec<PointDatum> = Vec::new();
     // A layer's value as a fraction of the plot height from its top.
     let mut layer_y_frac: Box<dyn Fn(f64) -> f64> = Box::new(|_| f64::NAN);
@@ -694,6 +696,7 @@ pub(super) fn fit(
         // log axis keeps d3's default.
         let y_tick_count = if overlays.is_empty() { 10 } else { ax_y.ticks.count.unwrap_or(6.0) as usize };
         let ladder = LogAxis::new(ax_y, y_lo, y_hi, y_tick_count, None, y_ladder_pass.2)?;
+        y_log = ladder.log.clone();
         if ::layout::labels_expr::view::active() {
             ::layout::labels_expr::view::register_log("y", ladder.lo, ladder.hi, ::layout::labels_expr::view::Span::Height);
         }
@@ -701,18 +704,14 @@ pub(super) fn fit(
         for (i, &tv) in ladder.ticks.iter().enumerate() {
             y_ticks.push(ladder.frac_from_top(tv));
             y_tick_values.push(tv);
-            y_labels.push(if ladder.mantissa_visible[i] {
-                ax_y.labels.apply_expr("y", tv, format_y_label(
-                    tv,
-                    ax_y.ruler.as_ref(),
-                    ax_y.tick_label.as_ref(),
-                    ax_y.labels.format.as_ref(),
-                    i,
-                    ladder.ticks.len(),
-                )?, i, ladder.ticks.len())?
-            } else {
-                String::new()
-            });
+            y_labels.push(ax_y.labels.apply_expr("y", tv, format_y_label(
+                tv,
+                ax_y.ruler.as_ref(),
+                ax_y.tick_label.as_ref(),
+                ax_y.labels.format.as_ref(),
+                i,
+                ladder.ticks.len(),
+            )?, i, ladder.ticks.len())?);
         }
         if unity_rule_fires {
             baseline_rule_fracs[1] = Some(ladder.frac_from_top(1.0));
@@ -960,7 +959,7 @@ pub(super) fn fit(
         if y_nominal && !ax_y.is_log_scale() {
             vec![true; y_labels.len()]
         } else {
-            visible_tick_labels(&y_labels, ax_y.labels.min_gap.unwrap_or(0.0), ax_y.is_log_scale(), |i| y_label_ink(pw, ph, i))
+            visible_tick_labels(&y_labels, ax_y.labels.min_gap.unwrap_or(0.0), y_log.as_ref(), |i| y_label_ink(pw, ph, i))
         }
     };
     let y_edge_at = |pw: f64, ph: f64| -> f64 {
@@ -1298,6 +1297,7 @@ pub(super) fn fit(
             return Ok(XFrame {
                 ticks: axis.tick_fracs(pw, fonts)?,
                 labels: Vec::new(),
+                log: None,
                 scale: None,
                 points: kept.iter().map(|&(_, row)| axis.frac(&row_str(row, &r.x), pw)).collect(),
                 rules: [None, None],
@@ -1307,13 +1307,13 @@ pub(super) fn fit(
             if ::layout::labels_expr::view::active() {
                 axis.register(pw)?;
             }
-            let (mut ticks, labels, rules) = axis.ticks_at(pw, ax_x, fonts)?;
+            let (mut ticks, labels, rules, log) = axis.ticks_at(pw, ax_x, fonts)?;
             // A band axis sits half a pixel left of its band centers.
             if axis.bandwidth().is_some() {
                 ticks.iter_mut().for_each(|t| *t -= 0.5 / pw);
             }
             let points = kept.iter().map(|&(xv, row)| axis.frac(xv, row, &r.x, pw)).collect::<Result<_, String>>()?;
-            return Ok(XFrame { ticks, labels, scale: Some(axis.caption_scale(ax_x, pw)?), points, rules });
+            return Ok(XFrame { ticks, labels, log, scale: Some(axis.caption_scale(ax_x, pw)?), points, rules });
         }
         if let Some((lo, hi)) = log_x {
             let (ladder, labels) = log_x_axis(ax_x, lo, hi, pw)?;
@@ -1323,6 +1323,7 @@ pub(super) fn fit(
             return Ok(XFrame {
                 ticks: ladder.ticks.iter().map(|&tv| ladder.frac_from_left(tv)).collect(),
                 labels,
+                log: ladder.log.clone(),
                 scale: Some(CaptionScale::Numeric { kind: NumericScale::Log, domain: (ladder.lo, ladder.hi), format: vega_axis_format(ax_x, true)? }),
                 points: kept.iter().map(|&(xv, _)| ladder.frac_from_left(xv)).collect(),
                 rules: [None, None],
@@ -1336,6 +1337,7 @@ pub(super) fn fit(
             return Ok(XFrame {
                 ticks,
                 labels,
+                log: None,
                 scale: Some(CaptionScale::Numeric { kind: NumericScale::of_axis(ax_x)?, domain, format: vega_axis_format(ax_x, true)? }),
                 points: kept.iter().map(|&(xv, _)| lin.frac(domain, xv)).collect(),
                 rules,
@@ -1356,6 +1358,7 @@ pub(super) fn fit(
         Ok(XFrame {
             ticks: x_ticks.iter().map(|t| t - band_shift).collect(),
             labels: x_shown.clone(),
+            log: None,
             scale: Some(CaptionScale::Discrete { values: x_labels.clone(), format: vega_axis_format(ax_x, false)? }),
             points: kept_x_frac.clone(),
             rules: [None, None],
@@ -1603,7 +1606,7 @@ pub(super) fn fit(
                         .iter()
                         .map(|lbl| fonts.measure(lbl, x_family, x_font_size))
                         .collect::<Result<Vec<f64>, _>>()?;
-                    Ok::<Vec<bool>, String>(visible_tick_labels(&xf.labels, ax_x.labels.min_gap.unwrap_or(0.0), ax_x.is_log_scale(), |i| {
+                    Ok::<Vec<bool>, String>(visible_tick_labels(&xf.labels, ax_x.labels.min_gap.unwrap_or(0.0), xf.log.as_ref(), |i| {
                         let pos = xf.ticks[i] * pw;
                         vega_fit::text_ink_rows(
                             pos,
@@ -2018,11 +2021,6 @@ pub(super) fn fit(
         color: r.link_color.as_deref().map(crate::href::LinkField::raw),
         context: r.link_context.as_ref(),
     });
-    // A layered base whose x rows were rewritten (labeled buckets, or canonicalized to a bucketed
-    // calendar grain) carries its own data and loses its links (`_disable_private_data_channel`).
-    let base_has_own_data = x_law.as_ref().is_some_and(|law| matches!(law.fill_grain, ::bind::x_type::Grain::Calendar(_)))
-        || r.link_x_labeled;
-    let base_linked = overlays.is_empty() || !base_has_own_data;
     let miter_limit = r
         .style
         .point_mark
@@ -2207,7 +2205,7 @@ pub(super) fn fit(
             } else {
                 let yv = row_num(row, &r.y)
                     .ok_or_else(|| "scatter: internal error: tooltip y value missing".to_string())?;
-                r.style.tooltip_format.paint(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?
+                r.style.tooltip_format.paint_hover(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?
             };
             let mut rows = vec![(x_axis_title.as_str(), x_value), (y_axis_title.as_str(), y_value)];
             if let Some(cf) = r.color.as_deref() {
@@ -2270,7 +2268,7 @@ pub(super) fn fit(
             };
             let yv = row_num(row, &r.y)
                 .ok_or_else(|| "scatter: internal error: tooltip y value missing".to_string())?;
-            let ys = r.style.tooltip_format.paint(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?;
+            let ys = r.style.tooltip_format.paint_hover(&active_number_locale(), yv).map_err(|e| format!("scatter: tooltip value {e}"))?;
             let series_title = display_text::language::tr("tooltip.series", None, &[])?;
             Some(format!("{x_axis_title}: {x_str}; {y_axis_title}: {ys}; {series_title}: {series}"))
         } else {
@@ -2278,7 +2276,7 @@ pub(super) fn fit(
         };
         let label_attrs = ::layout::contract::aria_attrs(aria.as_deref(), ::layout::contract::ItemRole::Point)?;
         let d = point_glyph(r, row, &shape_domain, *mark_r, patch.shape.as_deref())?;
-        let href = datum_link.as_ref().filter(|_| base_linked).map(|link| link.href(row)).transpose()?;
+        let href = datum_link.as_ref().map(|link| link.href(row)).transpose()?;
         let anchor = r.link_open.anchor(href.as_deref());
         let glyph = Attrs::new().set("fill", fill.as_str());
         let glyph = match &stroke {
@@ -2452,9 +2450,6 @@ pub(super) fn fit(
             plot.extend(labels);
         }
     }
-    let native_affix = r.style.tooltip_format.has_affix()
-        || x_tooltip_format.has_affix()
-        || overlays.iter().any(|o| o.axis_y().tooltip_format_or(&r.style.tooltip_format).has_affix());
     // Overlay layers paint after the base's marks, on its x scale and the
     // shared value scale.
     let clips = crate::families::layers::PlotClips::new(&r.id);
@@ -2476,18 +2471,16 @@ pub(super) fn fit(
             if !tooltip_labels {
                 return Ok(None);
             }
-            // A layered chart has no structured card: with any affixed measure format the card is
-            // rewritten row by row (`NativeTooltipAffixFeature`), x through its own format.
+            // A layered chart has no structured card: the layer's row reads its x as the points' own rows do.
             let x_text = match &temporal_x {
                 Some(axis) => axis.tooltip_date(&row_str(row, x_field))?,
-                None if native_affix && !x_nominal && x_field == r.x.as_str() => match row_num(row, x_field) {
-                    Some(xv) => x_tooltip_format.paint(&active_number_locale(), xv).map_err(|e| e.to_string())?,
+                None if !x_nominal && x_field == r.x.as_str() => match row_num(row, x_field) {
+                    Some(xv) => x_tooltip_format.paint_hover(&active_number_locale(), xv).map_err(|e| e.to_string())?,
                     None => row_str(row, x_field),
                 },
                 None => row_str(row, x_field),
             };
-            let val_text = if native_affix { layer_format.paint(&active_number_locale(), val).map_err(|e| e.to_string())? } else { val.to_string() };
-            Ok(Some(crate::contract::native_label(&[(x_title, x_text), (label.as_str(), val_text)])))
+            crate::families::layers::layer_hover_label((x_title, x_text), label, layer_format, val).map(Some)
         };
         let caption = |row: &serde_json::Map<String, Value>, val: f64| describe_at(x_field, x_title, row, val);
         // A scatter base's value labels are a text layer on the base's own x field,
@@ -2614,7 +2607,7 @@ pub(super) fn fit(
                     &label_centers,
                     &y_of,
                     plot_h,
-                    |mark| label_caption(mark.row, mark.value).expect("a plotted date parsed at resolve"),
+                    |mark| label_caption(mark.row, mark.value),
                     crate::families::layers::layer_link(datum_link.as_ref(), (bl.query_name.as_deref(), r.query_name.as_deref())),
                     (payload.board_style.as_ref(), bg, &under, &::layout::plot::placement::strikes(&plot, &r.canvas)?),
                     (
@@ -2703,6 +2696,7 @@ pub(super) fn fit(
                 ax_x,
                 ticks: &xf.ticks,
                 labels: &xf.labels,
+                log: xf.log.as_ref(),
                 plot_left: 0.0,
                 plot_w,
                 plot_bottom: x_edge.edge_y(plot_h),

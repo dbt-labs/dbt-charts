@@ -71,7 +71,6 @@ from dbt_charts.core.compile.resolve.chart._palette import (
     _effective_warned_palette,
     _with_color_tokens,
 )
-from dbt_charts.core.compile.resolve.chart.link_keys import plan_link_keys
 from dbt_charts.core.compile.resolve.style.chart_context import (
     build_chart_style_context,
 )
@@ -90,6 +89,7 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FORMAT_SIGN_PLACEMENT_TABLE_UNSUPPORTED,
 )
 from dbt_charts.core.font_measure import compose_decimal_units
+from dbt_charts.core.link_keys import plan_link_keys
 from dbt_charts.core.text.format_d3 import d3_format, format_spec_kind, is_d3_si_spec
 from dbt_charts.core.text.numeral_scale import (
     UNCOMPACTED_COLUMN_SPEC,

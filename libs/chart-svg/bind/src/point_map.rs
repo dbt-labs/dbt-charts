@@ -70,9 +70,6 @@ fn check_conditional(id: &ChartId, chart: &PointMapChart, run: &RunResult, place
     if !placed.scope().charts.point_map.conditional.is_empty() {
         return Err(unmodeled("a `conditional` at `style.charts.point_map`, which production rejects as chart-local"));
     }
-    if chart.collapse && !conditional.is_empty() {
-        return Err(unmodeled("a `conditional` on a collapsed map, which production rejects"));
-    }
     let properties = |rule: &PointMapChartStyleConditional| match rule.marks.point.as_ref().map(|ringed| &ringed.point) {
         Some(point) => vec![
             ("color", point.color.is_some()),
@@ -107,10 +104,6 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
             look.stroke_width = point.stroke_width.unwrap_or(look.stroke_width);
         }
     }
-    // The compile resolved a rule's palette tokens; `theme.background`, which names the canvas, is left as written.
-    if [&color, &interior].into_iter().flatten().any(|c| crate::table::sanitized_color(c).is_none()) {
-        return Err(unmodeled("a conditional color that is not a hex color, transparent or none"));
-    }
     let ink = color.or(ink);
     let paint = if filled == Some(false) {
         let Some(interior) = interior else { return Err(unmodeled("a conditional rule that unfills a point and sets no `fill`, which production errors on")) };
@@ -122,12 +115,21 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
     Ok((paint, size.unwrap_or(area), look))
 }
 
+/// `ERR-GEO-PROJECTION-REQUIRED`: a map names no projection and has no source to take one from; production's compile raises it for the chart.
+pub(crate) fn projection_required(id: &ChartId, chart_type: &str, placed: &Placed) -> Failure {
+    let maps_docs_url = format!("{}/charts/maps/", crate::failed::DEFAULT_DOCS_SITE);
+    let diagnostic = diag::err_geo_projection_required(placed.public_id, chart_type, format!("charts.{}.projection", placed.public_id), maps_docs_url).with_sink_param("chart_id", placed.public_id.into());
+    Failure { chart: id.clone(), diagnostic, table: None }
+}
+
 /// Binds `chart` at the placement `placed`.
 pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale]) -> Result<Result<Family, Failure>, Diagnostic> {
     let style = &placed.style.charts.point_map;
     let geo = &chart.geo;
-    if style.tints.is_some() || style.named.is_some() || style.size_key.is_some() || style.marks.point.halo.is_some() {
-        return Err(unmodeled("`tints`, `named`, `size_key` or `marks.point.halo`"));
+    // A collapsed circle stands for many rows, so no single row's rule can restyle it: production's resolve raises.
+    if chart.collapse && !style.conditional.is_empty() {
+        let diagnostic = Diagnostic::raised_by_resolve("ValueError: style.conditional cannot be combined with collapse: a collapsed mark stands for many rows, so no single row decides its style").with_sink_param("chart_id", placed.public_id.into());
+        return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
     }
     let conditional = check_conditional(id, chart, run, placed, &style.conditional)?;
     if let Some(failure) = crate::geoshape::unknown_field_labels(id, geo, run, placed)? {
@@ -152,7 +154,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
             .registry_projection()
             .map_err(|e| diag::err_internal(format!("geo source {}: projection: {e}", input.source_name)))?
             .ok_or_else(|| diag::err_internal(format!("a point map names no projection, and its geo source {} registers none", input.source_name)))?,
-        (None, None) => return Err(Diagnostic::refused(refuse!("production errors too, ERR-GEO-PROJECTION-REQUIRED: a point map with no `projection:` and no basemap source is not supported"))),
+        (None, None) => return Ok(Err(projection_required(id, "point_map", placed))),
     };
     let projection_type = match &projection {
         ProjectionChoice::Name(name) => name.as_str(),
@@ -163,6 +165,13 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let background = style.geo.base.background.as_ref().map_or(placed.style.charts.background.as_str(), |c| c.as_str()).to_string();
     let title = placed.chart_text(id, geo.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(id, geo.shared.subtitle.as_ref(), run)?;
+    let tints = match style.tints.as_ref().map(|tints| crate::geoshape::tint_pattern(id, run, placed, query, tints, (chart.size.as_ref().map(|size| size.as_str()), "size"), &canvas)).transpose() {
+        Ok(tints) => tints,
+        Err(error) if crate::pattern::is_raised(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", placed.public_id.into()), table: None })),
+        Err(error) => return Err(error),
+    };
+    let (halo, named) = (style.marks.point.halo, style.named.unwrap_or(0) as usize);
+    let baseline_key = style.size_key.is_some().then(|| single_series_fill(placed)).transpose()?;
     // `no_results::nothing_to_plot`: a query with no row draws the card's "No results" in place of the map.
     if raw.is_empty() {
         let empty = EmptyCard { empty: Empty { filters: run.empty_filters_line(placed.public_id) }, headline: placed.style.charts.key.legend.base.label.element.font.clone() };
@@ -179,6 +188,10 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
             link_open: board_model::primitives::LinkOpen::Page,
             color_key: None,
             size_key: None,
+            baseline_key,
+            halo,
+            named,
+            tints,
             diagnostics: Vec::new(),
             magnitude_colored: false,
             empty: Some(empty),
@@ -262,10 +275,24 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let link = crate::links::chart_link(geo.shared.base.link.as_ref(), crate::links::automatic(run, public), board)?.filter(|_| !layered);
     // Only a query yields a row, and a chart with no row returned above.
     let query = query.ok_or_else(|| diag::err_internal(format!("chart {id} bound a row with no query")))?;
-    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field: geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty()), albers: projection_type == "albersUsa", link, raw };
+    let named_format = match (named, size_field) {
+        (1.., Some(size)) => Some(crate::geoshape::datum_label_format(board, Some(query), placed, size, raw)?),
+        _ => None,
+    };
+    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field: geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty()), albers: projection_type == "albersUsa", named: (named, named_format), link, raw };
     let Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories, legend_warning } = marks.bind(&all_rows)?;
     diagnostics.extend(legend_warning);
+    // `named` names points by their `size:`, and a map with none has nothing to rank; a `size_key` keys that field's scale.
+    if named > 0 && points.iter().all(|point| point.name.is_none()) {
+        return Err(Diagnostic::refused("point_map: `named` names points by `size:`, and the map has none".to_string()));
+    }
+    if baseline_key.is_some() && size_key.is_none() {
+        return Err(Diagnostic::refused("point_map: `size_key: baseline` keys a `size:` field".to_string()));
+    }
 
+    if tints.is_some() && basemap.is_none() {
+        return Err(Diagnostic::refused("point_map: `tints` color the basemap, and the map has none".to_string()));
+    }
     let link_open = link.map_or(board_model::primitives::LinkOpen::Page, |(_, open)| open);
     Ok(Ok(Family::PointMap(Box::new(PointMap {
         canvas,
@@ -280,6 +307,10 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         link_open,
         color_key,
         size_key,
+        baseline_key,
+        halo,
+        named,
+        tints,
         diagnostics,
         magnitude_colored,
         empty: None,
@@ -596,6 +627,8 @@ struct Marks<'a> {
     labels: &'a IndexMap<String, String>,
     color_field: Option<&'a str>,
     albers: bool,
+    /// How many of the largest circles name their size, and the format that prints it (`named_format`: none without a `size:`).
+    named: (usize, Option<crate::formats::ResolvedFormat>),
     link: Option<(&'a str, board_model::primitives::LinkOpen)>,
     /// Every row the query returned, as production's warning detectors read them.
     raw: &'a [Map<String, Value>],
@@ -747,6 +780,12 @@ impl Marks<'_> {
             crate::links::resolve(&raw, self.run).map(Some)
         };
         let (default_area, opacity) = point_style(placed)?;
+        // A named circle prints its size in the value-label format, not the tooltip's.
+        let name_of = |value: Option<f64>| -> Result<Option<String>, Diagnostic> {
+            let (1.., Some(value)) = (self.named.0, value) else { return Ok(None) };
+            let format = self.named.1.as_ref().ok_or_else(|| Diagnostic::refused("point_map: `named` labels values in `named_format` (resolver required)".to_string()))?;
+            crate::value_labels::format_mark_label(Some(format), value, format.is_house_si()).map(Some).map_err(diag::err_internal)
+        };
         let lon_title = fields.map(|(_, lon)| coordinate_title(lon, "tooltip.longitude")).transpose()?;
         let lat_title = fields.map(|(lat, _)| coordinate_title(lat, "tooltip.latitude")).transpose()?;
 
@@ -767,7 +806,8 @@ impl Marks<'_> {
                     described.push((COUNT_OF_RECORDS.to_string(), n.clone()));
                 }
                 described.push((COUNT_TITLE.to_string(), n));
-                points.push(Point { at: *at, area: area_of(*count as f64, size_max), fill: Some(single_fill.clone()), label: describe(described), href: href_of(None)?, look: Look::plain(opacity) });
+                let value = Some(*count as f64);
+                points.push(Point { at: *at, area: area_of(*count as f64, size_max), fill: Some(single_fill.clone()), label: describe(described), href: href_of(None)?, look: Look::plain(opacity), value, name: name_of(value)? });
             }
             let fit_points = groups.iter().filter(|g| g.in_fit).filter_map(|g| g.at).collect();
             return Ok(Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories: None, legend_warning });
@@ -824,7 +864,7 @@ impl Marks<'_> {
         for (i, row) in rows.iter().enumerate() {
             let at = coords[i];
             let coordinate_text = |field: &str| quantitative_text(row.get(field));
-            let painted = |value: f64| tooltip.paint(&locale, value);
+            let painted = |value: f64| tooltip.paint_hover(&locale, value);
             let mut described: Vec<(String, String)> = Vec::new();
             if affixed {
                 // `NativeTooltipAffixFeature`: the card is the tooltip list alone, one `title: value` row per entry in list order, a repeated title kept.
@@ -844,7 +884,8 @@ impl Marks<'_> {
                 let label = described.into_iter().map(|(title, value)| format!("{title}: {value}")).collect::<Vec<_>>().join("; ");
                 let channel_area = if size_field.is_some() { area_of(size_values[i], size_max) } else { default_area };
                 let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
-                points.push(Point { at, area, fill, label, href: href_of(Some(row))?, look });
+                let value = size_field.map(|_| size_values[i]);
+                points.push(Point { at, area, fill, label, href: href_of(Some(row))?, look, value, name: name_of(value)? });
                 continue;
             }
             // Vega-Lite's description: each described channel, then the tooltip list.
@@ -873,7 +914,8 @@ impl Marks<'_> {
             }
             let channel_area = if size_field.is_some() { area_of(size_values[i], size_max) } else { default_area };
             let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
-            points.push(Point { at, area, fill, label: describe(described), href: href_of(Some(row))?, look });
+            let value = size_field.map(|_| size_values[i]);
+            points.push(Point { at, area, fill, label: describe(described), href: href_of(Some(row))?, look, value, name: name_of(value)? });
         }
         let fit_points = match fields {
             Some((lat_field, lon_field)) => {

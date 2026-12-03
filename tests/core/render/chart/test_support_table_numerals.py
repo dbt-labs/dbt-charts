@@ -13,8 +13,6 @@ import pytest
 
 from dbt_charts.core.compile.config import get_theme_style
 
-from ...._results import rows_result
-
 # --- Decimal-point alignment on a plain trim-`f` column ---
 
 
@@ -37,11 +35,8 @@ from ...._results import rows_result
 def test_raw_spec_does_not_paint_anchored_unit_in_svg():
     """A raw d3 spec must NOT anchor in the actual SVG output -- repeats per-cell.
 
-    End-to-end: compile -> resolve -> render -> vl_convert -> SVG text.
-    Skipped when vl_convert is not installed.
+    End-to-end: compile -> resolve -> render -> SVG text.
     """
-    pytest.importorskip("vl_convert")
-
     from pydantic import TypeAdapter
 
     from dbt_charts.core.compile.config import get_theme_style, reset_config
@@ -51,7 +46,8 @@ def test_raw_spec_does_not_paint_anchored_unit_in_svg():
         resolve_chart_style_context,
         resolve_style,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_chart
+
+    from ..._engine_render import render_chart_svg
 
     reset_config()
     chart = TypeAdapter(Chart).validate_python(
@@ -73,14 +69,13 @@ def test_raw_spec_does_not_paint_anchored_unit_in_svg():
         {"month": "Feb", "revenue": 448e6},
         {"month": "Mar", "revenue": 456e6},
     ]
-    svg = render_chart(
+    svg = render_chart_svg(
         chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(data),
-        format="svg",
+        data,
         width=600,
         height=320,
+        board_style=resolve_style(get_theme_style()),
+        chart_style_context=resolve_chart_style_context(get_theme_style()),
     )
     reset_config()
     # A raw spec never anchors: d3 picks its own SI tier per cell ("M"), and
@@ -94,7 +89,6 @@ def test_raw_spec_does_not_paint_anchored_unit_in_svg():
 def _render_share_strip(
     fmt: str, shares: list[float], extra_entries: list[dict] | None = None
 ) -> str:
-    pytest.importorskip("vl_convert")
     from pydantic import TypeAdapter
 
     from dbt_charts.core.compile.config import reset_config
@@ -104,7 +98,8 @@ def _render_share_strip(
         resolve_chart_style_context,
         resolve_style,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_chart
+
+    from ..._engine_render import render_chart_svg
 
     reset_config()
     chart = TypeAdapter(Chart).validate_python(
@@ -125,14 +120,13 @@ def _render_share_strip(
         {"month": f"m{i:02d}", "share": v, "big": 1000.0 + i}
         for i, v in enumerate(shares)
     ]
-    svg = render_chart(
+    svg = render_chart_svg(
         chart,
-        resolve_style(get_theme_style()),
-        resolve_chart_style_context(get_theme_style()),
-        rows_result(data),
-        format="svg",
+        data,
         width=600,
         height=320,
+        board_style=resolve_style(get_theme_style()),
+        chart_style_context=resolve_chart_style_context(get_theme_style()),
     )
     reset_config()
     return svg
@@ -158,7 +152,6 @@ def test_cells_that_fit_their_band_record_nothing():
 
 
 def _render_per_series_label(orientation: str, stack: str | None) -> str:
-    pytest.importorskip("vl_convert")
     from pydantic import TypeAdapter
 
     from dbt_charts.core.compile.config import reset_config
@@ -168,7 +161,8 @@ def _render_per_series_label(orientation: str, stack: str | None) -> str:
         resolve_chart_style_context,
         resolve_style,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_chart
+
+    from ..._engine_render import render_chart_svg
 
     reset_config()
     style: dict = {"orientation": orientation}
@@ -193,14 +187,13 @@ def _render_per_series_label(orientation: str, stack: str | None) -> str:
         for s in ("x", "y")
     ]
     try:
-        return render_chart(
+        return render_chart_svg(
             chart,
-            resolve_style(get_theme_style()),
-            resolve_chart_style_context(get_theme_style()),
-            rows_result(data),
-            format="svg",
+            data,
             width=600,
             height=320,
+            board_style=resolve_style(get_theme_style()),
+            chart_style_context=resolve_chart_style_context(get_theme_style()),
         )
     finally:
         reset_config()
@@ -244,7 +237,8 @@ def test_by_measure_label_is_never_rejected(orientation):
         resolve_chart_style_context,
         resolve_style,
     )
-    from dbt_charts.core.render.chart.vega_lite import render_chart
+
+    from ..._engine_render import render_chart_svg
 
     reset_config()
     chart = TypeAdapter(Chart).validate_python(
@@ -266,14 +260,13 @@ def test_by_measure_label_is_never_rejected(orientation):
     )
     data = [{"month": m, "seg": "x", "share": 0.1} for m in ("a", "b")]
     try:
-        render_chart(
+        render_chart_svg(
             chart,
-            resolve_style(get_theme_style()),
-            resolve_chart_style_context(get_theme_style()),
-            rows_result(data),
-            format="svg",
+            data,
             width=600,
             height=320,
+            board_style=resolve_style(get_theme_style()),
+            chart_style_context=resolve_chart_style_context(get_theme_style()),
         )
     finally:
         reset_config()

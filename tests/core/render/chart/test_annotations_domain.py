@@ -14,7 +14,7 @@ from dbt_charts.core.compile.models.query.normalized import ValuesQuery
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.session import BoardRenderSession
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 from ..._svg_render import path_vertices
@@ -51,10 +51,14 @@ def _labels(
         chart_style_context=ctx,
         rendered_at=rendered_at,
     )
-    svg = BoardRenderSession(style).render_svg_family(
-        resolved, rows_result(rows), width=600.0, height=300.0
+    svg, _ = render_native(
+        resolved,
+        rows_result(rows),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=style,
     )
-    assert svg is not None
     return re.findall(r"<text[^>]*>([^<]*)</text>", svg), svg
 
 

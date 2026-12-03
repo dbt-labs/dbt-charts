@@ -10,6 +10,7 @@
 //! rows) draws at the table's content height, with no padding.
 
 use crate::geom::{Insets, Rect};
+use crate::board::align::Span;
 use crate::board::band::TitleShift;
 use crate::title::TitleMetrics;
 use diagnostic::{diag, Diagnostic};
@@ -40,19 +41,22 @@ impl Height {
     }
 }
 
-/// Boxes the board imposes on a chart so a row's charts line up. `Align::default()` imposes
-/// nothing; a family refuses by name every field it does not honor ([`Align::refuse_unhonored`]).
+/// Boxes the board imposes on a chart so its plot lines up with its neighbors'. `Align::default()`
+/// imposes nothing; a family refuses by name every field it does not honor ([`Align::refuse_unhonored`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Align {
-    /// The least width of the chrome left of the data box, so a row's y-axes line up.
-    pub left_gutter: Option<f64>,
+    /// The plot's left and right edges in the cell's x, which a column's charts share ([`crate::board::align`]).
+    pub x: Option<Span>,
+    /// The plot's top and bottom edges in the cell's y, which a row's charts share.
+    pub y: Option<Span>,
 }
 
 impl Align {
     pub fn refuse_unhonored(&self, family: &str) -> Result<(), Diagnostic> {
-        match self.left_gutter {
-            Some(_) => Err(diag::err_internal(format!("{family} does not honor the alignment field `left_gutter`"))),
-            None => Ok(()),
+        match (self.x, self.y) {
+            (Some(_), _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `x`"))),
+            (_, Some(_)) => Err(diag::err_internal(format!("{family} does not honor the alignment field `y`"))),
+            (None, None) => Ok(()),
         }
     }
 }

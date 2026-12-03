@@ -1,5 +1,6 @@
 //! The board's drawn frame: production's root `<svg>`, layout rectangle, rows/cols/grid stacking,
-//! nested boards and chart cards (`boards.py`, `layouts.py`, `chart/rendering.py`), written on nodes.
+//! nested boards and chart cards (`boards.py`, `layouts.py`, `chart/rendering.py`), written on nodes. It paints what
+//! `layout::board::assemble::lay_out` decided and decides no layout across charts.
 //!
 //! A card draws at the larger of its slot and its own height, and production stacks the next row by
 //! what was drawn, not by the slot: the drawn board grows past its sized extent, and the report keeps
@@ -43,11 +44,12 @@ use layout::family::{Constraints, Family as CardFamily, Height, Layout as Laying
 use layout::geom::{Insets, Rect, Size};
 use measure::shaped::FontBook;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Shape};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::plot;
 use crate::slot::{total_style, Slots, Words};
+use crate::spacing::{self, Space, SpaceBox};
 use crate::{Background, EngineFacts};
 use layout::board::assemble::leaf;
 
@@ -368,6 +370,7 @@ fn laid<F: CardFamily>(
     band: Option<TitleShift>,
     book: &FontBook,
 ) -> Result<Laying<F::Decisions>, Diagnostic> {
+    layout::spacing::restart();
     let natural = card.layout(
         &Constraints {
             band,
@@ -388,6 +391,7 @@ fn laid<F: CardFamily>(
         band,
         ..Constraints::natural(width)
     };
+    layout::spacing::restart();
     let drawn = card.layout(&fill, book)?;
     Ok(Laying {
         diagnostics: F::settled(natural.diagnostics, drawn.diagnostics.clone()),
@@ -585,6 +589,8 @@ pub(crate) struct Header {
     pub gap_before_layout: f64,
     /// Whether the title and the controls share one band.
     pub inline: bool,
+    /// `style.frame.card_padding` above the header's content, which the sides share; none when the header holds nothing.
+    pub pad: f64,
     /// What drawing the controls reports.
     pub warnings: Vec<Diagnostic>,
 }
@@ -989,9 +995,34 @@ impl Header {
             non_layout_height: band.non_layout_height,
             gap_before_layout: band.gap_before_layout,
             inline: inline_used,
+            pad: band.content_top,
             warnings,
         })
     }
+}
+
+/// The four bands of width `[top, right, bottom, left]` inside `(x, y, w, h)`, the top and bottom spanning it and the sides between them.
+fn ring((x, y, w, h): (f64, f64, f64, f64), [top, right, bottom, left]: [f64; 4]) -> [(&'static str, f64, (f64, f64, f64, f64)); 4] {
+    let between = h - top - bottom;
+    [
+        ("top", top, (x, y, w, top)),
+        ("right", right, (x + w - right, y + top, right, between)),
+        ("bottom", bottom, (x, y + h - bottom, w, bottom)),
+        ("left", left, (x, y + top, left, between)),
+    ]
+}
+
+/// The settings that pitch a board's items: its own gap, then the card gap. A nested board's is `style.gap`; the root's is its layout's.
+fn gap_settings(kind: Kind, gap: f64, pitch: f64, nested: bool) -> Vec<(&'static str, f64)> {
+    let own = match (nested, kind) {
+        (true, _) => "style.gap",
+        (false, Kind::Rows) => "style.layout.rows.gap",
+        (false, Kind::Cols) => "style.layout.cols.gap",
+        (false, Kind::Grid { .. }) => "style.layout.grid.gap",
+        // A tabs layout has no gap of its own.
+        (false, Kind::Tabs { .. }) => return vec![("style.frame.card_gap", pitch)],
+    };
+    vec![(own, gap), ("style.frame.card_gap", pitch - gap)]
 }
 
 struct Composer<'a, F> {
@@ -1022,6 +1053,10 @@ struct Composer<'a, F> {
     prose: &'a ProsePlans,
     /// The markdown rules written so far into the `<svg>` being composed.
     scope: RefCell<mdsvg::StyleScope>,
+    /// Where the board or card being drawn has its origin on the page, which the spacing boxes are recorded against.
+    origin: Cell<(f64, f64)>,
+    /// The spacing boxes drawn so far; recorded only under `Chrome::spacing`.
+    spacing: RefCell<Vec<SpaceBox>>,
 }
 
 pub(crate) fn board<F: EngineFacts>(
@@ -1048,6 +1083,7 @@ pub(crate) fn board<F: EngineFacts>(
     let page_padding = board_geometry(style)?.frame_margin;
     let background = leaf(style.background.as_ref(), "style.background")?.as_str();
     let root_canvas = contrast::composite_over_canvas(background, None);
+    let _spacing = facts.chrome().spacing.then(layout::spacing::open);
     let composer = Composer {
         bound,
         slots,
@@ -1064,6 +1100,8 @@ pub(crate) fn board<F: EngineFacts>(
         plot_heights: RefCell::new(BTreeMap::new()),
         prose: &laid.prose,
         scope: RefCell::default(),
+        origin: Cell::new((0.0, 0.0)),
+        spacing: RefCell::new(Vec::new()),
     };
     let content_width = (laid.width - 2.0 * page_padding).max(0.0);
     let controls = bind::variables::controls(body, run, total, slots.styles)?;
@@ -1106,7 +1144,19 @@ pub(crate) fn board<F: EngineFacts>(
             .borrow_mut()
             .extend(contrast::check_ink_contrast(ink, root_canvas.as_deref())?);
     }
-    composer.warnings.borrow_mut().extend(header.warnings);
+    // The root's title is resolved once more by the title-inline check, and its band resolves it five times in
+    // place of a stacked title's three passes (`should_use_title_inline_band`, `_render_title_variables_inline_band`).
+    let checked = total.variables.position == board_model::style::variables::VariablesPosition::TitleInline && words.title.is_some() && !controls.list.is_empty();
+    let failed: std::collections::BTreeSet<ItemId> = bound.drawn().charts(board).into_iter().filter(|(at, _)| bound.charts().get(at).is_some_and(|chart| chart.family.is_err())).map(|(at, _)| at).collect();
+    crate::charges::painting(board, bound.drawn(), &failed, crate::charges::TitlePasses { checked, banded: header.inline }, run)?;
+    composer.header_spacing(
+        &frame,
+        content_width,
+        &header,
+        (0.0, 0.0),
+        &gap_settings(laid.root.kind, laid.root.gap, laid.root.pitch, false),
+    );
+    composer.warnings.borrow_mut().extend(header.warnings.iter().cloned());
     if let Some(text) = words.text.filter(|text| !text.is_empty()) {
         composer
             .warnings
@@ -1118,7 +1168,11 @@ pub(crate) fn board<F: EngineFacts>(
                 Some("text"),
             )?);
     }
-    let (items, layout_height) = composer.layout(&laid.root)?;
+    composer
+        .origin
+        .set((page_padding, page_padding + header.band()));
+    let (items, layout_height) = composer.layout(&laid.root, content_width, false)?;
+    composer.origin.set((0.0, 0.0));
     let actual_height = header.non_layout_height + header.gap_before_layout + layout_height;
     let mut layout = header.nodes;
     // `_bg_rect`: the layout's own rectangle, under its items.
@@ -1146,9 +1200,22 @@ pub(crate) fn board<F: EngineFacts>(
     }
     let total_width = laid.width.max(content_width + 2.0 * page_padding);
     let stamp = bands::stamp_text(total, run.env.data_as_of.unwrap_or(run.env.rendered_at))?;
-    let total_height = laid.height.max(actual_height + 2.0 * page_padding)
-        + bands::footer_height(total, book, total_width, &stamp)?;
+    let footer_height = bands::footer_height(total, book, total_width, &stamp)?;
+    let total_height = laid.height.max(actual_height + 2.0 * page_padding) + footer_height;
     let chrome = facts.chrome();
+    if chrome.spacing {
+        let setting = "style.frame.margin";
+        let (above, below) = (page_padding, total_height - footer_height - page_padding);
+        let sides = [
+            (0.0, 0.0, total_width, page_padding),
+            (0.0, below, total_width, page_padding),
+            (0.0, above, page_padding, below - above),
+            (total_width - page_padding, above, page_padding, below - above),
+        ];
+        for rect in sides {
+            composer.space(Space::Margin, setting, page_padding, rect);
+        }
+    }
     let mut children = vec![frame::defs(facts.stylesheet(), chrome.grid)];
     let page_fill = if chrome.grid {
         Some(format!("url(#{})", frame::GRID_PATTERN))
@@ -1229,6 +1296,11 @@ pub(crate) fn board<F: EngineFacts>(
         children.push(follow(tail));
     }
     children.push(newline());
+    if chrome.spacing {
+        let boxes = composer.spacing.take();
+        children.push(spacing::draw(&boxes, (total_width, total_height), total.font.family.as_str(), book)?);
+        children.push(newline());
+    }
     let page_title = title_text(body).unwrap_or("dbt Charts");
     let attrs = frame::root_attrs(
         style,
@@ -1265,7 +1337,12 @@ pub(crate) fn board<F: EngineFacts>(
 impl<'a, F: EngineFacts> Composer<'a, F> {
     /// `render_rows_layout`, `render_cols_layout` and `render_grid_layout`: the items placed, and the
     /// height they actually drew.
-    fn layout(&self, board: &LaidBoard) -> Result<(Vec<Node>, f64), Diagnostic> {
+    fn layout(
+        &self,
+        board: &LaidBoard,
+        width: f64,
+        nested: bool,
+    ) -> Result<(Vec<Node>, f64), Diagnostic> {
         if let Kind::Tabs {
             pane_offset,
             pane_top,
@@ -1276,14 +1353,29 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         }
         let mut nodes = Vec::new();
         let (mut y, mut drawn) = (0.0, 0.0_f64);
+        let base = self.origin.get();
+        // Each drawn item's `(x, y, width, height)` in this layout, for the gaps between them.
+        let mut cells: Vec<(f64, f64, f64, f64)> = Vec::new();
         for item in &board.items {
+            let (x_at, y_at) = match item {
+                LaidItem::Chart(p) => (p.x, p.y),
+                LaidItem::Board(b) => (b.x, b.y),
+            };
+            let at = match board.kind {
+                Kind::Rows => (0.0, y),
+                Kind::Cols => (x_at, 0.0),
+                Kind::Grid { .. } | Kind::Tabs { .. } => (x_at, y_at),
+            };
+            self.origin.set((base.0 + px(at.0), base.1 + px(at.1)));
             let (x_box, y_box, content, height) = match item {
                 LaidItem::Chart(p) => {
                     let (content, height) = self.chart(p)?;
+                    cells.push((at.0, at.1, p.width, height));
                     (p.x, p.y, content, height)
                 }
                 LaidItem::Board(b) => {
                     let (content, height) = self.board_item(board, b)?;
+                    cells.push((at.0, at.1, b.width, height));
                     (b.x, b.y, content, height)
                 }
             };
@@ -1325,7 +1417,95 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 }
             }
         }
+        self.origin.set(base);
+        self.item_gaps(board, &cells, width, drawn, nested);
         Ok((nodes, drawn))
+    }
+
+    /// Records a box for `rect`, local to the board being drawn, when the overlay is on. A box with no area draws nothing.
+    fn space(&self, kind: Space, setting: &str, px: f64, (x, y, w, h): (f64, f64, f64, f64)) {
+        if !self.facts.chrome().spacing || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let (origin_x, origin_y) = self.origin.get();
+        self.spacing.borrow_mut().push(SpaceBox {
+            kind,
+            setting: setting.to_string(),
+            px,
+            rect: (origin_x + x, origin_y + y, w, h),
+        });
+    }
+
+    /// Records the boxes the chart layout just applied, laid out `(dx, dy)` into the card being drawn.
+    fn chart_spacing(&self, (dx, dy): (f64, f64)) {
+        for SpaceBox { kind, setting, px, rect: (x, y, w, h) } in layout::spacing::take() {
+            self.space(kind, &setting, px, (x + dx, y + dy, w, h));
+        }
+    }
+
+    /// The gap before each item but the first: one box per setting that pitches the items, ending where the item starts.
+    fn item_gaps(
+        &self,
+        board: &LaidBoard,
+        cells: &[(f64, f64, f64, f64)],
+        width: f64,
+        row_height: f64,
+        nested: bool,
+    ) {
+        let settings = gap_settings(board.kind, board.gap, board.pitch, nested);
+        // A grid item may span columns, so its row and column come from where it landed, not its index.
+        let (top, start) = cells.iter().fold((f64::INFINITY, f64::INFINITY), |(t, s), c| (t.min(c.1), s.min(c.0)));
+        for (i, &(x, y, w, h)) in cells.iter().enumerate() {
+            let (down, right) = match board.kind {
+                Kind::Rows => (i > 0, false),
+                Kind::Cols => (false, i > 0),
+                Kind::Grid { .. } => (y > top + 0.5, x > start + 0.5),
+                Kind::Tabs { .. } => (false, false),
+            };
+            // A rows gap spans the layout and a cols gap its tallest cell; a grid gap runs along the cell it precedes.
+            let (across_x, across_w) = if matches!(board.kind, Kind::Rows) { (0.0, width) } else { (x, w) };
+            let (across_y, across_h) = if matches!(board.kind, Kind::Cols) { (0.0, row_height) } else { (y, h) };
+            let (mut above, mut left) = (y - board.pitch, x - board.pitch);
+            for (setting, size) in &settings {
+                if down {
+                    self.space(Space::Gap, setting, *size, (across_x, above, across_w, *size));
+                    above += size;
+                }
+                if right {
+                    self.space(Space::Gap, setting, *size, (left, across_y, *size, across_h));
+                    left += size;
+                }
+            }
+        }
+    }
+
+    /// The card padding around a header's content and the gap between it and the layout, at `offset` from the current origin.
+    fn header_spacing(
+        &self,
+        frame: &HeaderFrame,
+        content_width: f64,
+        header: &Header,
+        offset: (f64, f64),
+        gaps: &[(&str, f64)],
+    ) {
+        let (x, y) = (offset.0 + frame.origin.0, offset.1 + frame.origin.1);
+        let (pad, setting) = (header.pad, "style.frame.card_padding");
+        let sides = header.non_layout_height - pad;
+        let edge = x + content_width - pad;
+        for rect in [
+            (x, y, content_width, pad),
+            (x, y + pad, pad, sides),
+            (edge, y + pad, pad, sides),
+        ] {
+            self.space(Space::Padding, setting, pad, rect);
+        }
+        if header.gap_before_layout > 0.0 {
+            let mut at = y + header.non_layout_height;
+            for (setting, size) in gaps {
+                self.space(Space::Gap, setting, *size, (x, at, content_width, *size));
+                at += size;
+            }
+        }
     }
 
     /// The top and height a live page reflows an item by (`_flow_item_attrs`); none for a picture.
@@ -1705,6 +1885,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         self.book,
                     )?;
                     self.warnings.borrow_mut().extend(warnings);
+                    self.chart_spacing((pad.0, pad.2));
                     // The selection boxes are the slot's (`padded_authoring_content`), though a card floored at
                     // `min_width` draws wider than the slot leaves it.
                     let boxed = Extent {
@@ -1853,8 +2034,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         card_padding,
                         placed.in_cols,
                         slot.tier()?,
+                        placed.align.clone(),
                     )?;
                     self.warnings.borrow_mut().extend(warnings);
+                    self.chart_spacing((0.0, 0.0));
                     if let Some(facts) = crate::plot::plot_height(
                         drawn,
                         (id, placement),
@@ -1904,6 +2087,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         self.book,
                     )?;
                     let height = laying.extent()?.height;
+                    self.chart_spacing((0.0, 0.0));
                     self.warnings.borrow_mut().extend(laying.diagnostics);
                     (
                         "dbt-chart",
@@ -1944,6 +2128,8 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             ModelChart::Area(_) => "area",
             ModelChart::Heatmap(_) => "heatmap",
             ModelChart::Geoshape(_) => "geoshape",
+            // A drawn `map` is the resolved `geoshape`, as a drawn bubble map is the resolved `point_map`; its error card names the authored type.
+            ModelChart::Map(_) if matches!(body, Some(Ok(_))) => "geoshape",
             ModelChart::Map(_) => "map",
             ModelChart::PointMap(_) => "point_map",
             // A drawn bubble map is the resolved `point_map`; its error card names the authored type.
@@ -1965,7 +2151,13 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             // A chart a `charts:` ref brought in is declared in another file: it is no handle here.
             _ if self.slots.styles.imported_charts.contains(&id.to_string()) => None,
             Some(board) if self.slots.styles.pathless(board) => None,
-            Some(board) => Some(format!("{}.charts.{id}", self.authored_path(board)?)),
+            Some(board) => Some(format!(
+                "{}.charts.{id}",
+                match &self.slots.styles.focused_board_path {
+                    Some(path) => path.clone(),
+                    None => self.authored_path(board)?,
+                }
+            )),
             // An inline chart has no key under `charts:`: it is stamped with its item's path.
             None if id.to_string().starts_with('@') => (!self.slots.styles.pathless(&placed.item))
                 .then(|| self.authored_path(&placed.item))
@@ -2072,10 +2264,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     .set("data-dbt-legend-active", held.value.as_str()),
                 None => attrs,
             },
-            Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) => match plane.view() {
-                Some(view) => attrs
-                    .set("data-dbt-legend-view", view.held.param.as_str())
-                    .set("data-dbt-legend-active", view.held.value.as_str()),
+            Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) => match plane.held_view() {
+                Some(held) => attrs
+                    .set("data-dbt-legend-view", held.param.as_str())
+                    .set("data-dbt-legend-active", held.value.as_str()),
                 None => attrs,
             },
             _ => attrs,
@@ -2096,6 +2288,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         } else {
             format!("{id}#{}", placement + 1)
         };
+        self.card_spacing(style, slot, body, (placed.width, extent_height))?;
         let children = self.card_chrome(
             slot,
             body,
@@ -2120,6 +2313,40 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             )],
             extent_height,
         ))
+    }
+
+    /// A chart card's padding: `style.frame.card_padding` on every side, with the chart's own `style.padding` added on the families that add it.
+    fn card_spacing(
+        &self,
+        style: &layout::board::assemble::StylePatch,
+        slot: &crate::slot::Slot,
+        body: Option<&Result<Family, bound::Failure>>,
+        (width, height): (f64, f64),
+    ) -> Result<(), Diagnostic> {
+        if !self.facts.chrome().spacing {
+            return Ok(());
+        }
+        let charts = &slot.placed.charts;
+        let own = match body {
+            Some(Ok(Family::Kpi(_))) => Some(&charts.kpi.padding),
+            Some(Ok(Family::Table(_))) => Some(&charts.table.padding),
+            Some(Ok(Family::SparkBar(_))) => Some(&charts.spark_bar.padding),
+            Some(Ok(
+                Family::Cartesian(_) | Family::Heatmap(_) | Family::Pie(_),
+            )) => None,
+            _ => return Ok(()),
+        };
+        let card = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+        for (_, size, rect) in ring((0.0, 0.0, width, height), [card; 4]) {
+            self.space(Space::Padding, "style.frame.card_padding", size, rect);
+        }
+        if let Some(own) = own {
+            let inside = (card, card, width - 2.0 * card, height - 2.0 * card);
+            for (side, size, rect) in ring(inside, [own.top, own.right, own.bottom, own.left]) {
+                self.space(Space::Padding, &format!("style.padding.{side}"), size, rect);
+            }
+        }
+        Ok(())
     }
 
     /// `_wrap_rendered_chart_svg`'s chrome around a chart's card `content`: the board's drop shadow
@@ -2234,8 +2461,11 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             height: (placed.height - summary_height - parent.pitch).max(0.0),
             ..placed.clone()
         };
-        let (nested, height) = self.nested(&content, self.facts.style(body)?)?;
         let content_y = px(summary_height + content_offset);
+        let base = self.origin.get();
+        self.origin.set((base.0, base.1 + content_y));
+        let (nested, height) = self.nested(&content, self.facts.style(body)?)?;
+        self.origin.set(base);
         let actual = content_y + height;
         let mut nodes = vec![
             chrome::draw_details_border(style, placed.width, actual, self.run.env.page_runtime),
@@ -2330,7 +2560,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             ));
         };
         let pane_style = self.facts.pane_style(&owner.pane(open))?;
+        let base = self.origin.get();
+        self.origin.set((base.0 + px(pane.0), base.1 + px(pane.1)));
         let (content, content_height) = self.nested(placed, pane_style)?;
+        self.origin.set(base);
         let height = (pane.1 + content_height).max(rail);
         let pane_fill = leaf(pane_style.background.as_ref(), "style.background")?.as_str();
         let pane_ink = leaf(
@@ -2390,6 +2623,28 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         drawn
     }
 
+    /// A nested board's margin outside its border and its padding inside it, one box per side, in a card of `size`.
+    fn board_spacing(
+        &self,
+        geometry: &layout::board::assemble::BoardGeometry,
+        (width, height): (f64, f64),
+    ) {
+        let (margin, padding, stroke) = (geometry.margin, geometry.padding, geometry.border_width);
+        let all = |sides: layout::board::assemble::Sides| [sides.top, sides.right, sides.bottom, sides.left];
+        for (side, size, rect) in ring((0.0, 0.0, width, height), all(margin)) {
+            self.space(Space::Margin, &format!("style.margin.{side}"), size, rect);
+        }
+        let inside = (
+            margin.left + stroke,
+            margin.top + stroke,
+            width - margin.left - margin.right - 2.0 * stroke,
+            height - margin.top - margin.bottom - 2.0 * stroke,
+        );
+        for (side, size, rect) in ring(inside, all(padding)) {
+            self.space(Space::Padding, &format!("style.padding.{side}"), size, rect);
+        }
+    }
+
     fn nested_in_scope(
         &self,
         placed: &PlacedBoard,
@@ -2433,7 +2688,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 },
             );
             let content_width = placed.width - geometry.chrome().0;
-            Some(Header::of(
+            let header = Header::of(
                 &words,
                 &frame,
                 self.book,
@@ -2441,12 +2696,21 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     list: Vec::new(),
                     reset_enabled: false,
                     language: None,
+                    dropped: None,
                 }),
                 content_width,
                 self.prose.get(&placed.item),
                 self.pictures,
                 &mut self.scope.borrow_mut(),
-            )?)
+            )?;
+            self.header_spacing(
+                &frame,
+                content_width,
+                &header,
+                (margin.left, margin.top),
+                &[("style.gap", frame.pitch)],
+            );
+            Some(header)
         } else {
             None
         };
@@ -2455,7 +2719,14 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         let parent_canvas = self.canvas.borrow().clone();
         let own_canvas = contrast::composite_over_canvas(background, parent_canvas.as_deref());
         *self.canvas.borrow_mut() = contrast::items_canvas(background, parent_canvas.as_deref());
-        let laid_out = self.layout(&placed.layout);
+        let band = header.as_ref().map_or(0.0, Header::band);
+        let base = self.origin.get();
+        self.origin.set((
+            base.0 + px(margin.left + inset_left),
+            base.1 + px(margin.top + inset_top + band),
+        ));
+        let laid_out = self.layout(&placed.layout, placed.width - geometry.chrome().0, true);
+        self.origin.set(base);
         *self.canvas.borrow_mut() = parent_canvas;
         let (layout, layout_height) = laid_out?;
         let inked: Vec<Diagnostic> = match self.slots.styles.board_inks.get(&placed.item) {
@@ -2494,7 +2765,6 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     .min(self.warnings.borrow().len());
             self.warnings.borrow_mut().splice(at..at, found);
         }
-        let band = header.as_ref().map_or(0.0, Header::band);
         let natural = inset_top + band + layout_height + inset_bottom;
         let margin_vertical = margin.top + margin.bottom;
         let board_height = natural.max((placed.height - margin_vertical).max(0.0));
@@ -2572,6 +2842,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             group.extend(translated(layout, px(inset_left), px(inset_top + band)));
         }
         let total_height = board_height + margin_vertical;
+        self.board_spacing(&geometry, (placed.width, total_height));
         let children = translated(group, px(margin.left), px(margin.top));
         let svg = Node::new(
             Role::Chrome,

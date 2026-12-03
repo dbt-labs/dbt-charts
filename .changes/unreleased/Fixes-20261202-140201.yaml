@@ -1,0 +1,3 @@
+kind: Fixes
+body: Wheeling a scrolling table glides smoothly instead of jumping three rows per notch.
+time: 2026-12-02T14:02:01.635947-08:00

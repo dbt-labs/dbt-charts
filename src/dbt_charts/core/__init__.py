@@ -38,40 +38,14 @@ if TYPE_CHECKING:
     # always) doesn't eagerly pull in the whole compile/execute/render stack
     # just for this convenience re-export.
     from dbt_charts.core import validate as validate
-    from dbt_charts.core.compile import (
-        AnyQuery as AnyQuery,
-        AuthoredBoard as AuthoredBoard,
-        Board as Board,
-        CompilationError as CompilationError,
-        CompileResult as CompileResult,
-        Layout as Layout,
-        LayoutItem as LayoutItem,
-        Variable as Variable,
-        compile_file as compile_file,
-    )
     from dbt_charts.core.execute import ExecutionError as ExecutionError
     from dbt_charts.core.render import RenderError as RenderError
 
-# `compile` and `render` are deliberately NOT re-exported here: both names
-# collide with a same-named submodule one level down (`dbt_charts.core.compile`,
-# `dbt_charts.core.render`). Importing that submodule for *any* reason binds it
-# onto this package under that exact name as a side effect of Python's own
-# import machinery — a rebind PEP 562 __getattr__ cannot see or prevent — so a
-# lazy alias sharing a submodule's leaf name silently flips from function to
-# module depending on import order. Import the function directly from its
-# submodule instead: `from dbt_charts.core.compile import compile`,
-# `from dbt_charts.core.render import render`.
+# `render` is deliberately NOT re-exported here: it collides with the
+# `dbt_charts.core.render` submodule, which Python's import machinery binds onto
+# this package, so a lazy alias would flip from function to module depending on
+# import order. Import it from `dbt_charts.core.render`.
 __all__ = [
-    # Compile
-    "compile_file",
-    "CompileResult",
-    "Board",
-    "AnyQuery",
-    "Layout",
-    "LayoutItem",
-    "AuthoredBoard",
-    "Variable",
-    "CompilationError",
     # Execute
     "ExecutionError",
     # Render
@@ -82,15 +56,6 @@ __all__ = [
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "validate": ("dbt_charts.core", "validate"),
-    "AnyQuery": ("dbt_charts.core.compile", "AnyQuery"),
-    "AuthoredBoard": ("dbt_charts.core.compile", "AuthoredBoard"),
-    "CompilationError": ("dbt_charts.core.compile", "CompilationError"),
-    "CompileResult": ("dbt_charts.core.compile", "CompileResult"),
-    "Board": ("dbt_charts.core.compile", "Board"),
-    "Layout": ("dbt_charts.core.compile", "Layout"),
-    "LayoutItem": ("dbt_charts.core.compile", "LayoutItem"),
-    "Variable": ("dbt_charts.core.compile", "Variable"),
-    "compile_file": ("dbt_charts.core.compile", "compile_file"),
     "ExecutionError": ("dbt_charts.core.execute", "ExecutionError"),
     "RenderError": ("dbt_charts.core.render", "RenderError"),
 }

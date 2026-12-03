@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use bind::bound::{self, Plane, Rail};
 use board_model::style::font::FontSlant;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
 use scene::{Attrs, Node, Role};
 
@@ -25,6 +25,8 @@ pub struct Face<'a> {
     pub family: String,
     pub size: f64,
     pub weight: String,
+    /// The label's `font-style`, painted as authored: production measures the pane at the upright face.
+    pub style: &'static str,
 }
 
 impl<'a> Face<'a> {
@@ -36,14 +38,12 @@ impl<'a> Face<'a> {
             return Err(diag::err_internal("a tiny card draws the plane bound with its rail off (`legend::plane`)"));
         }
         let font = &rail.font;
-        if font.font.style != FontSlant::Normal {
-            return Err(Diagnostic::refused(refuse!("an endpoint rail with a series label font style is not supported")));
-        }
         let compact = tier == WidthTier::Narrow;
         let size = if compact { font.compact_size } else { font.font.size };
         let weight = bind::table::css_weight(if compact { &font.compact_weight } else { &font.font.weight });
         let family = font.font.family.as_ref().to_string();
-        Ok(Face { rail, family, size, weight })
+        let style = if font.font.style == FontSlant::Normal { "normal" } else { "italic" };
+        Ok(Face { rail, family, size, weight, style })
     }
 
     pub fn rail(&self) -> &'a Rail {
@@ -107,7 +107,6 @@ impl<'a> Measured<'a> {
     /// The rail's group at plot height `height` (translate it to the pane): each label at its cascaded position on the
     /// y scale `y`, whose cascade range `bounds` the cascade clamps into. `room_below` is how far below the plot a folded
     /// rail's "+N more" may reach inside the card.
-    #[allow(clippy::too_many_arguments)]
     pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, book: &FontBook) -> Result<Node, Diagnostic> {
         let scale = crate::plot::value_axis::unit_scale(y);
         let t = |v: f64| scale.transformed(v);
@@ -126,7 +125,7 @@ impl<'a> Measured<'a> {
         let fold = fold.map(|fold| RailFold { at: scale.untransformed(fold.at), ..fold });
         let keys: Vec<String> = self.names.iter().map(|name| name.to_string()).collect();
         warn_rail_plan(chart_id, if self.face.rail.field.is_some() { "color" } else { "y" }, &keys, |key| key.to_string(), &plans, &forcing);
-        let face = RailFace { family: &self.face.family, size: self.face.size, weight: &self.face.weight, style: "normal" };
+        let face = RailFace { family: &self.face.family, size: self.face.size, weight: &self.face.weight, style: self.face.style };
         let mut nodes = Vec::new();
         let mut extents: Vec<(f64, f64)> = Vec::new();
         for (name, value) in &placed {

@@ -7,7 +7,6 @@ the RenderResult.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,33 +22,17 @@ from dbt_charts.core.compile.errors import JinjaError
 from dbt_charts.core.compile.models.chart.normalized import Chart, KpiChart
 from dbt_charts.core.compile.models.primitives import BoardLinks
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_style,
-    resolve_style_and_context,
 )
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
     ERR_INTERNAL,
-    Diagnostic,
 )
-from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
-from dbt_charts.core.execute.chart_resolution import resolve_chart_with_runtime_inputs
 from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.project import Project
-from dbt_charts.core.render import (
-    board_resolve as _board_resolve_mod,
-    layout_sizing as _layout_sizing_mod,
-    renderer as _renderer_mod,
-)
-from dbt_charts.core.render.board_resolve import (
-    build_resolved_board,
-    build_resolved_board_static,
-)
-from dbt_charts.core.render.chart import rendering as _rendering_mod
-from dbt_charts.core.render.chart.rendering import render_chart_item
+from dbt_charts.core.render import renderer as _renderer_mod
 from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.renderer import render
@@ -59,10 +42,6 @@ from ..._plans import plan_of
 from ..._results import rows_result
 from ..._run import Run
 from .._svg_render import PINNED_RENDER_TIME
-
-# Bound before any test patches the module attribute, so the per-chart patch
-# helper can still delegate for the charts it is not simulating a failure for.
-_REAL_RESOLVE = resolve_chart_with_runtime_inputs
 
 # ---------------------------------------------------------------------------
 # Fixtures / shared helpers
@@ -178,14 +157,7 @@ def test_render_returns_render_result():
     mock_executor.cache_hit_ats = []
     mock_executor.rendered_at = PINNED_RENDER_TIME
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(mock_executor, board, format="json")
+    result = render_via(mock_executor, board, format="json")
 
     assert isinstance(result, RenderResult), (
         f"Expected RenderResult, got {type(result)}"
@@ -203,14 +175,7 @@ def test_one_runtime_failure_other_charts_render():
     bad_exc = ExecutionError("query timeout")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(executor, board, format="json")
+    result = render_via(executor, board, format="json")
 
     assert isinstance(result, RenderResult)
     assert result.board_error is None
@@ -226,44 +191,11 @@ def test_missing_csv_file_code_reaches_chart_error():
     )
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(executor, board, format="json")
+    result = render_via(executor, board, format="json")
 
     assert result.board_error is None
     assert len(result.chart_errors) == 1
     assert result.chart_errors[0].code == ERR_FILE_NOT_FOUND.code
-
-
-def test_error_placard_headline_is_the_diagnostic_code():
-    """The placard's headline is the diagnostic's code, not a link."""
-    from dbt_charts.core.compile.config import get_theme_style
-    from dbt_charts.core.compile.resolve.style import resolve_style
-    from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.render.engine import render_error_placard
-
-    diagnostic = DbtChartsError.from_code(
-        ERR_FILE_NOT_FOUND, path="missing.csv"
-    ).to_diagnostic()
-    svg = render_error_placard(
-        diagnostic,
-        chart_id="c",
-        chart_title=None,
-        title_baseline=0.0,
-        tile_top=0.0,
-        content_left=16.0,
-        title_font=resolve_style(get_theme_style()).chart_defaults.title.font,
-        width=400.0,
-        height=200.0,
-        style=resolve_style(get_theme_style()).chart_defaults.callout_error,
-    )
-
-    assert f">{ERR_FILE_NOT_FOUND.code}</text>" in svg
 
 
 def test_chart_render_error_isolated():
@@ -272,14 +204,7 @@ def test_chart_render_error_isolated():
     bad_exc = RenderError("vl-convert crash")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(executor, board, format="json")
+    result = render_via(executor, board, format="json")
 
     assert result.board_error is None
     assert len(result.chart_errors) == 1
@@ -291,14 +216,7 @@ def test_chart_jinja_error_isolated():
     bad_exc = JinjaError("bad template")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(executor, board, format="json")
+    result = render_via(executor, board, format="json")
 
     assert result.board_error is None
     assert len(result.chart_errors) == 1
@@ -310,78 +228,12 @@ def test_chart_internal_exception_isolated():
     bad_exc = RuntimeError("boom")
     executor = _executor_good_bad([{"value": 42}], bad_exc)
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        result = render_via(executor, board, format="json")
+    result = render_via(executor, board, format="json")
 
     assert result.board_error is None
     assert len(result.chart_errors) == 1
     assert result.chart_errors[0].code == ERR_INTERNAL.code
     assert result.chart_errors[0].message == "boom (query: q_bad)"
-
-
-# ---------------------------------------------------------------------------
-# Error collector in render_chart_item
-# ---------------------------------------------------------------------------
-
-
-def test_render_chart_item_error_collector():
-    """render_chart_item appends to error_collector on failure."""
-    _chart = _make_chart("c1")
-    mock_exec = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    mock_exec.execute_query.side_effect = ExecutionError("timeout")
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    collector: list[Diagnostic] = []
-    svg, _height = render_chart_item(
-        resolve(_chart, [], chart_style_context=ctx),
-        mock_exec,
-        {},
-        available_width=300.0,
-        available_height=200.0,
-        resolved_style=rs,
-        render_cache={},
-        error_collector=collector,
-    )
-
-    assert len(collector) == 1
-    assert isinstance(collector[0], Diagnostic)
-    # Error SVG must still be returned (inline error block)
-    assert svg
-
-
-def test_render_chart_item_error_diagnostic_carries_authored_path():
-    """The inline error Diagnostic's .path reuses the same chart-identity
-    vocabulary as the SVG's data-authored-path attribute — the shared
-    click-to-source grammar a source map can key into."""
-    _chart = _make_chart("c1")
-    mock_exec = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    mock_exec.execute_query.side_effect = ExecutionError("timeout")
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    collector: list[Diagnostic] = []
-    render_chart_item(
-        resolve(_chart, [], chart_style_context=ctx),
-        mock_exec,
-        {},
-        available_width=300.0,
-        available_height=200.0,
-        resolved_style=rs,
-        render_cache={},
-        error_collector=collector,
-    )
-
-    assert collector[0].path == "charts.c1"
-    # Cloud's render_error_source prefers fields["source_path"] over the
-    # charts.<id> reconstruction, which is wrong for an inline chart whose id
-    # is generated. The Diagnostic copies fields rather than aliasing them, so
-    # this only holds while the stamp happens before to_diagnostic().
-    assert collector[0].fields["source_path"] == "charts.c1"
 
 
 def test_a_failed_imported_chart_carries_its_coordinates_but_no_handle(
@@ -426,45 +278,19 @@ rows:
     assert result.success, result.errors
     board = result.board
     assert board is not None
-    chart = board.charts["borrowed"]
 
     mock_exec = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
     mock_exec.execute_query.side_effect = ExecutionError("timeout")
+    mock_exec.execute_query_result.side_effect = ExecutionError("timeout")
+    mock_exec.cache_hit_ats = []
+    mock_exec.rendered_at = PINNED_RENDER_TIME
 
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    collector: list[Diagnostic] = []
-    svg, _height = render_chart_item(
-        resolve(chart, [], chart_style_context=ctx),
-        mock_exec,
-        {},
-        available_width=300.0,
-        available_height=200.0,
-        resolved_style=rs,
-        render_cache={},
-        error_collector=collector,
-    )
+    result = render_via(mock_exec, board, format="svg")
 
-    assert collector[0].path == "charts.borrowed"
-    assert collector[0].fields["source_path"] == "charts.borrowed"
-    assert "data-authored-path" not in svg
-
-
-def test_render_chart_item_no_collector_still_returns_error_block():
-    """Without error_collector, render_chart_item still returns an error SVG."""
-    _chart = _make_chart("c1")
-    mock_exec = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    mock_exec.execute_query.side_effect = ExecutionError("timeout")
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    svg, _height = render_chart_item(
-        resolve(_chart, [], chart_style_context=ctx),
-        mock_exec,
-        {},
-        available_width=300.0,
-        resolved_style=rs,
-        render_cache={},
-    )
-    assert svg  # must return an error block SVG, not raise
+    (error,) = result.chart_errors
+    assert error.path == "charts.borrowed"
+    assert isinstance(result.output, str)
+    assert 'data-authored-path="charts.borrowed"' not in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -725,96 +551,6 @@ def test_render_dashboard_board_error_preserves_walked_data_payload(
 
 
 # ---------------------------------------------------------------------------
-# build_resolved_board exception boundary — render() must catch, not escape
-# ---------------------------------------------------------------------------
-
-
-def test_build_resolved_board_chart_data_error_degrades_to_board_error() -> None:
-    """ChartDataError raised from build_resolved_board must degrade to board_error, not escape render()."""
-    board = _compile_two_chart_board()
-    mock_executor = MagicMock(
-        spec=QueryResults, board=SimpleNamespace(links=BoardLinks())
-    )
-    mock_executor.rendered_at = PINNED_RENDER_TIME
-
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            side_effect=ChartDataError.from_code(
-                ERR_INTERNAL, message="simulated data error"
-            ),
-        ),
-    ):
-        result = render_via(mock_executor, board, format="json")
-
-    assert isinstance(result, RenderResult)
-    assert result.board_error is not None
-
-
-def test_build_resolved_board_unexpected_exception_degrades_to_board_error() -> None:
-    """Bare RuntimeError from build_resolved_board degrades to board_error wrapping ERR_INTERNAL."""
-    board = _compile_two_chart_board()
-    mock_executor = MagicMock(
-        spec=QueryResults, board=SimpleNamespace(links=BoardLinks())
-    )
-    mock_executor.rendered_at = PINNED_RENDER_TIME
-
-    with (
-        patch.object(_renderer_mod, "engine_board_svg", return_value=None),
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            side_effect=RuntimeError("boom"),
-        ),
-    ):
-        result = render_via(mock_executor, board, format="json")
-
-    assert isinstance(result, RenderResult)
-    assert result.board_error is not None
-    assert result.board_error.code == ERR_INTERNAL.code
-    assert result.board_error.message == "RuntimeError: boom"
-    assert result.board_error.detail is not None
-
-
-def test_render_dashboard_survives_build_resolved_board_chart_data_error(
-    tmp_path: Path, local_project: Callable[..., Project]
-) -> None:
-    """render_dashboard() returns BoardRenderResult(status='failed') when build_resolved_board raises ChartDataError.
-
-    Note: this also passes on base because board.py's outer except already catches ChartDataError
-    (added by commit 56aeb81334). Tests 1 and 2 above are the regression gate for this fix; this test
-    pins the public-API envelope contract.
-    """
-    from dbt_charts.core.board import render_dashboard
-    from dbt_charts.core.project import InMemoryBoard
-
-    mock_registry = _planning_env()
-    project = local_project(tmp_path)
-
-    with (
-        patch.object(_renderer_mod, "engine_board_svg", return_value=None),
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            side_effect=ChartDataError.from_code(
-                ERR_INTERNAL, message="simulated sizing error"
-            ),
-        ),
-    ):
-        result = render_dashboard(
-            board=InMemoryBoard(_TWO_CHART_YAML, path=project.path("charts/_t.yml")),
-            env=mock_registry,
-            format="json",
-            project=project,
-            result_cache=None,
-        )
-
-    assert result.status == "failed"
-    assert result.board_error is not None
-
-
-# ---------------------------------------------------------------------------
 # Resolve-time chart failures isolate to their own tile
 #
 # The sizing pass resolves every chart before any SVG is written. Until
@@ -957,41 +693,14 @@ def _resolve_stage_executor(rows_by_query: dict[str, list[dict[str, object]]]):
 
 
 def _render_real_resolve(board, executor, format: str = "svg") -> RenderResult:
-    """Render through the REAL build_resolved_board — no patched board resolver.
-
-    Pinned to the current renderer: the engine draws a board without resolving it, so a
-    resolve-time failure only isolates on the path that resolves."""
-    from dbt_charts.core.render import engine_router
-
-    was = engine_router._mode  # noqa: SLF001 — the router has no public getter
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    try:
-        return render_via(executor, board, format=format)
-    finally:
-        engine_router.set_engine_mode(was)
-
-
-def _raise_at_resolve(exc: BaseException):
-    """Patch the sizing pass's resolve call to raise for the 'broken' chart only."""
-
-    def _side_effect(chart, *_args, **_kwargs):
-        if chart.id == "broken":
-            raise exc
-        return _REAL_RESOLVE(chart, *_args, **_kwargs)
-
-    return patch.object(
-        _layout_sizing_mod,
-        "resolve_chart_with_runtime_inputs",
-        side_effect=_side_effect,
-    )
+    return render_via(executor, board, format=format)
 
 
 def test_resolve_time_pie_null_theta_isolates_to_its_tile() -> None:
     """A pie with a NULL theta kills its own tile, not the board.
 
-    ``board_error is None`` is the direct proof that renderer.py's
-    ``except DbtChartsError`` around ``build_resolved_board`` stopped firing for
-    a chart-scoped failure — the handler that produced today's empty output.
+    ``board_error is None`` is the direct proof that a chart-scoped failure
+    does not take the whole board down.
     """
     board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
     executor = _resolve_stage_executor(
@@ -1010,82 +719,8 @@ def test_resolve_time_pie_null_theta_isolates_to_its_tile() -> None:
     assert "ERR-PIE-NULL-THETA" in result.output
 
 
-def test_resolve_time_table_chart_data_error_isolates() -> None:
-    """A table's resolve-time ChartDataError isolates.
-
-    The table branch of the sizing height provider had no try/except at all,
-    so this shape used to escape before any other guard could see it.
-    """
-    board = _compile_board(_HEALTHY_PLUS_TABLE_YAML)
-    executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": [{"label": "a"}]}
-    )
-
-    with _raise_at_resolve(
-        ChartDataError.from_code(
-            ERR_INTERNAL, message="simulated table resolve failure"
-        )
-    ):
-        result = _render_real_resolve(board, executor)
-
-    assert result.output is not None
-    assert result.board_error is None
-    assert len(result.chart_errors) == 1
-    assert result.chart_errors[0].fields["chart_id"] == "broken"
-    assert 'data-chart-id="good"' in result.output
-
-
-def test_resolve_time_bare_dbt_charts_error_isolates() -> None:
-    """A bare DbtChartsError — neither ExecutionError nor ChartDataError — isolates.
-
-    Every pre-fix call-site guard named a tuple of subclasses, and they had
-    already drifted apart from each other. The catch now lives once inside
-    ``_require_resolved`` and names the shared base, so a family no site
-    happened to list can no longer escape.
-    """
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
-    executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": [{"label": "a", "amount": 3}]}
-    )
-
-    with _raise_at_resolve(
-        DbtChartsError.from_code(ERR_INTERNAL, message="simulated bare failure")
-    ):
-        result = _render_real_resolve(board, executor)
-
-    assert result.output is not None
-    assert result.board_error is None
-    assert len(result.chart_errors) == 1
-    assert result.chart_errors[0].fields["chart_id"] == "broken"
-    assert 'data-chart-id="good"' in result.output
-
-
-def test_resolve_time_unexpected_exception_isolates_as_internal() -> None:
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
-    executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": [{"label": "a", "amount": 3}]}
-    )
-
-    with _raise_at_resolve(TypeError("lineage() missing 1 required argument")):
-        result = _render_real_resolve(board, executor)
-
-    assert result.output is not None
-    assert result.board_error is None
-    (error,) = result.chart_errors
-    assert error.code == ERR_INTERNAL.code
-    assert error.fields["chart_id"] == "broken"
-    assert error.message.startswith("TypeError: lineage() missing")
-    assert error.detail is not None and "Traceback" in error.detail
-    assert 'data-chart-id="good"' in result.output
-
-
 def test_resolve_time_failure_in_nested_board_isolates() -> None:
-    """A chart failing inside a nested board isolates to that tile only.
-
-    Nested boards get their own SizingRenderCtx; a context that failed to
-    forward the failure map would silently drop the record and crash the
-    checkpoint instead.
-    """
+    """A chart failing inside a nested board isolates to that tile only."""
     board = _compile_board(_NESTED_PIE_YAML)
     executor = _resolve_stage_executor(
         {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
@@ -1129,53 +764,6 @@ def test_resolve_failures_do_not_leak_between_renders() -> None:
     assert healthy_result.chart_errors == []
     assert healthy_result.output is not None
     assert "ERR-PIE-NULL-THETA" not in healthy_result.output
-
-
-@pytest.mark.legacy_render(
-    "injects its failure into a render-stage internal of the current renderer"
-)
-def test_resolve_time_error_tile_carries_full_chart_identity() -> None:
-    """The resolve-time error tile's wrapper attributes match the render-time one.
-
-    Both tiles are the same chart failing the same way at two different
-    stages, so the host-facing DOM contract — the variable-dependency
-    attributes that drive hover-highlight and loading state, the
-    notes — must not depend on which stage failed.
-    """
-    board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
-
-    resolve_time_executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": _NULL_THETA_ROWS}
-    )
-    resolve_time = _render_real_resolve(board, resolve_time_executor)
-
-    render_time_board = _compile_board(_HEALTHY_PLUS_PIE_YAML)
-    render_time_executor = _resolve_stage_executor(
-        {"q_good": [{"value": 42}], "q_broken": [{"label": "a", "amount": 3}]}
-    )
-    with patch.object(
-        _rendering_mod,
-        "_render_chart_item_inner",
-        side_effect=ChartDataError.from_code(ERR_INTERNAL, message="render stage"),
-    ):
-        render_time = _render_real_resolve(render_time_board, render_time_executor)
-
-    assert resolve_time.output is not None
-    assert render_time.output is not None
-    assert _tile_attrs(resolve_time.output, "broken") == _tile_attrs(
-        render_time.output, "broken"
-    )
-
-
-def _tile_attrs(svg: str, chart_id: str) -> set[str]:
-    """The chart wrapper <g>'s attributes, minus the geometry it is sized by."""
-    match = re.search(rf'<g ([^>]*data-chart-id="{chart_id}"[^>]*)>', svg)
-    assert match, f"no chart wrapper for {chart_id!r} in output"
-    return {
-        attr
-        for attr in re.findall(r'[\w-]+="[^"]*"', match.group(1))
-        if not attr.startswith(("data-chart-width", "data-chart-height"))
-    }
 
 
 def test_resolve_time_diagnostic_matches_data_format_stamp_shape() -> None:
@@ -1236,9 +824,8 @@ def test_query_execution_failure_still_isolates_through_the_real_pipeline() -> N
 
 
 # ---------------------------------------------------------------------------
-# A query failure must isolate to its own chart on every path that consults
-# it: the resolve stage, the inactive-tab fallback, and board-wide
-# category-color planning. Real Executor throughout.
+# A query failure must isolate to its own chart, active tab or not.
+# Real Executor throughout.
 # ---------------------------------------------------------------------------
 
 
@@ -1345,19 +932,15 @@ def _real_executor_with_failing_query(
     return result.board, executor, _boom
 
 
-def test_query_execution_failure_is_recorded_at_resolve_not_swallowed(
+def test_query_execution_failure_is_recorded_and_isolates_to_its_chart(
     tmp_path: Path,
 ) -> None:
-    """A stored query failure surfaces as a chart resolve failure, not an
-    empty-data resolve.
+    """A stored query failure surfaces as that chart's error, not an empty-data draw.
 
     Runs the real parallel pre-pass so ``executor.ledger.errors['q_bad']``
     holds the failure (both queries are cache misses, submitted together via
-    ``run_misses``, as production does), then calls
-    ``build_resolved_board`` directly, with no render walk downstream to
-    redundantly re-execute the query.
+    ``run_misses``, as production does), then renders the board.
     """
-    from dbt_charts.core.compile.models.board.resolved import ChartResolveFailure
     from dbt_charts.core.execute import run as _run_mod
 
     board, executor, _boom = _real_executor_with_failing_query(
@@ -1374,26 +957,19 @@ def test_query_execution_failure_is_recorded_at_resolve_not_swallowed(
     assert isinstance(stored.__cause__, JinjaError)
     assert stored.code == stored.__cause__.code
 
-    resolve_errors: dict[str, ChartResolveFailure] = {}
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        resolved, _cache = build_resolved_board(
-            board, executor, {}, resolve_errors=resolve_errors
-        )
+        result = render(board, executor.ctx, executor.ledger, format="svg")
 
-    assert "bad" in resolve_errors
-    assert resolve_errors["bad"].diagnostic.code == "ERR-JINJA-ERROR"
-    assert "bad" not in resolved.charts
-    assert "good" in resolved.charts
+    assert result.board_error is None
+    (error,) = result.chart_errors
+    assert error.code == "ERR-JINJA-ERROR"
+    assert error.fields["chart_id"] == "bad"
+    assert isinstance(result.output, str)
+    assert 'data-chart-id="good"' in result.output
 
 
 def test_inactive_tab_query_failure_is_recorded_not_swallowed(tmp_path: Path) -> None:
-    """The same guarantee on the inactive-tab fallback path.
-
-    The sizing pass only walks the active tab, so an inactive tab's chart
-    resolves through ``_resolve_chart_data_aware`` instead of
-    ``_require_resolved`` — a separate function with its own catch.
-    """
-    from dbt_charts.core.compile.models.board.resolved import ChartResolveFailure
+    """The same guarantee for a chart on an inactive tab."""
     from dbt_charts.core.execute import run as _run_mod
 
     board, executor, _boom = _real_executor_with_failing_query(
@@ -1402,70 +978,38 @@ def test_inactive_tab_query_failure_is_recorded_not_swallowed(tmp_path: Path) ->
         yaml_text=_TABS_QUERY_FAILURE_YAML,
     )
 
-    resolve_errors: dict[str, ChartResolveFailure] = {}
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        resolved, _cache = build_resolved_board(
-            board, executor, {}, resolve_errors=resolve_errors
-        )
+        result = render(board, executor.ctx, executor.ledger, format="svg")
 
-    assert "hidden_chart" in resolve_errors
-    assert "hidden_chart" not in resolved.charts
-    assert "active_chart" in resolved.charts
-
-
-def test_inactive_tab_crash_isolates_as_internal(tmp_path: Path) -> None:
-    from dbt_charts.core.compile.models.board.resolved import ChartResolveFailure
-
-    board, executor, _boom = _real_executor_with_failing_query(
-        tmp_path,
-        lambda: QueryError("unused", "q_bad"),
-        yaml_text=_TABS_QUERY_FAILURE_YAML,
-    )
-    real = _board_resolve_mod._resolve_chart_data_aware
-
-    def _crash(chart, *args, **kwargs):
-        if chart.id == "hidden_chart":
-            raise TypeError("boom")
-        return real(chart, *args, **kwargs)
-
-    resolve_errors: dict[str, ChartResolveFailure] = {}
-    with patch.object(_board_resolve_mod, "_resolve_chart_data_aware", _crash):
-        resolved, _cache = build_resolved_board(
-            board, executor, {}, resolve_errors=resolve_errors
-        )
-
-    assert resolve_errors["hidden_chart"].diagnostic.message == "TypeError: boom"
-    assert "active_chart" in resolved.charts
+    assert result.board_error is None
+    assert [e.fields["chart_id"] for e in result.chart_errors] == ["hidden_chart"]
+    assert isinstance(result.output, str)
+    assert 'data-chart-id="active_chart"' in result.output
 
 
-def test_category_color_planning_isolates_a_fresh_non_execution_error(
+def test_inactive_tab_crash_is_recorded_as_that_charts_internal_error(
     tmp_path: Path,
 ) -> None:
-    """``plan_board_category_colors`` runs first, before any query has been
-    attempted, on a cold path with no parallel pre-pass. A non-ExecutionError
-    DbtChartsError raised there must isolate to its own chart rather than abort
-    the whole board resolution.
-    """
-    from dbt_charts.core.compile.models.board.resolved import ChartResolveFailure
+    """A chart on an inactive tab the engine never draws still records its crash, at its placement."""
     from dbt_charts.core.execute import run as _run_mod
 
     board, executor, _boom = _real_executor_with_failing_query(
-        tmp_path, lambda: JinjaError("simulated bad template", "{{ boom }}")
+        tmp_path, lambda: TypeError("boom"), yaml_text=_TABS_QUERY_FAILURE_YAML
     )
 
-    resolve_errors: dict[str, ChartResolveFailure] = {}
     with patch.object(_run_mod, "run_planned", side_effect=_boom):
-        resolved, _cache = build_resolved_board(
-            board, executor, {}, resolve_errors=resolve_errors
-        )
+        result = render(board, executor.ctx, executor.ledger, format="svg")
 
-    assert "bad" in resolve_errors
-    assert resolve_errors["bad"].diagnostic.fields["chart_id"] == "bad"
-    assert "good" in resolved.charts
+    assert result.board_error is None
+    (error,) = result.chart_errors
+    assert (error.code, error.fields["chart_id"]) == ("ERR-INTERNAL", "hidden_chart")
+    assert error.message == "boom (query: q_bad)"
+    assert error.path == "charts.hidden_chart"
+    assert 'data-chart-id="active_chart"' in result.output
 
 
 # ---------------------------------------------------------------------------
-# Still fatal: failures that never entered the sizing pass
+# Still fatal: failures that never reach a chart
 # ---------------------------------------------------------------------------
 
 
@@ -1493,8 +1037,8 @@ def test_missing_required_variables_stays_board_fatal(
 ) -> None:
     """A required variable with no value stays a board-level fatal.
 
-    It is raised before ``build_resolved_board`` is ever called, so no amount of
-    per-chart isolation inside the sizing pass should soften it into a tile.
+    It is raised before any chart is drawn, so no amount of per-chart isolation
+    should soften it into a tile.
     """
     from dbt_charts.core.board import render_dashboard
     from dbt_charts.core.project import InMemoryBoard
@@ -1583,14 +1127,7 @@ def test_data_format_walk_exception_becomes_board_error_not_raise() -> None:
     def _boom(*_args: object, **_kwargs: object) -> None:
         raise TypeError("Object of type X is not JSON serializable")
 
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "resolve_prepared_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-        patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom),
-    ):
+    with patch.object(_renderer_mod.EngineBoard, "document", side_effect=_boom):
         result = render_via(executor, board, format="json")
 
     assert result.board_error is not None

@@ -1,9 +1,8 @@
-"""The engine router: a board draws in the whole-board engine, and falls back to the
-current renderer only when the engine refuses it (`ERR-ENGINE-REFUSED`)."""
+"""The engine router: a board draws in the whole-board engine; an engine refusal is the
+board's `ERR-ENGINE-REFUSED` error."""
 
 from __future__ import annotations
 
-import logging
 import re
 import xml.etree.ElementTree as ET
 from datetime import UTC, date, datetime
@@ -33,7 +32,6 @@ from dbt_charts.core.render.font_selection import (
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env, typed_rows
-from ..._svg_normalize import normalize_same_run_svg
 
 
 def _clock() -> datetime:
@@ -55,11 +53,6 @@ charts:
 rows:
   - revenue
 """
-
-
-@pytest.fixture(autouse=True)
-def auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
 
 
 ENGINE_SVG = '<svg data-from="engine" xmlns="http://www.w3.org/2000/svg"/>'
@@ -118,72 +111,6 @@ def test_a_board_the_engine_draws_uses_the_engine_output(
     assert 'data-from="engine"' in rendered.output
 
 
-def test_a_refused_board_falls_back_and_logs_the_refusal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    refusal = diagnostic_error(
-        "ERR-ENGINE-REFUSED", chart_id="revenue", message="no such mark"
-    )
-    before = engine_router.routing_counts()["fallback"]
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered, _ = draw(tmp_path, monkeypatch, refusal)
-    assert 'data-from="engine"' not in rendered.output
-    assert 'data-chart-id="revenue"' in rendered.output
-    (record,) = caplog.records
-    assert "ERR-ENGINE-REFUSED" in record.getMessage()
-    assert "revenue" in record.getMessage()
-    assert "no such mark" in record.getMessage()
-    assert engine_router.routing_counts()["fallback"] == before + 1
-
-
-@pytest.fixture
-def routes_heard(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Every (route, code) the router reports, with the observer restored after."""
-    monkeypatch.setattr(engine_router, "_observer", engine_router._observer)
-    heard: list[tuple[str, str]] = []
-    engine_router.set_route_observer(lambda route, code: heard.append((route, code)))
-    return heard
-
-
-def test_the_route_observer_hears_each_outcome_with_its_code(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    routes_heard: list[tuple[str, str]],
-) -> None:
-    draw(tmp_path, monkeypatch, None)
-    draw(
-        tmp_path,
-        monkeypatch,
-        diagnostic_error("ERR-ENGINE-REFUSED", chart_id="revenue", message="no mark"),
-    )
-    draw(
-        tmp_path,
-        monkeypatch,
-        diagnostic_error("ERR-NO-LAYOUT", chart_id="revenue", charts="x"),
-    )
-    assert routes_heard == [
-        ("engine", ""),
-        ("fallback", "ERR-ENGINE-REFUSED"),
-        ("user_error", "ERR-NO-LAYOUT"),
-    ]
-
-
-def test_a_user_error_is_the_error_the_legacy_path_draws(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy, _ = draw(tmp_path, monkeypatch, None)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    user_error = diagnostic_error("ERR-NO-LAYOUT", chart_id="revenue", charts="x")
-    routed, _ = draw(tmp_path, monkeypatch, user_error)
-    assert normalize_same_run_svg(routed.output) == normalize_same_run_svg(
-        legacy.output
-    )
-    assert routed.board_error == legacy.board_error
-
-
 def test_an_engine_internal_error_is_raised_not_masked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,25 +133,6 @@ def test_a_value_error_looking_internal_error_without_the_flag_is_still_a_bug(
     assert rendered.board_error.code == "ERR-INTERNAL"
 
 
-def test_an_internal_error_flagged_as_the_resolve_stages_is_the_charts_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy, _ = draw(tmp_path, monkeypatch, None)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    raised = diagnostic_error(
-        "ERR-INTERNAL",
-        chart_id="revenue",
-        message="ValueError: resolve raised",
-        raised_by_resolve=True,
-    )
-    routed, _ = draw(tmp_path, monkeypatch, raised)
-    assert routed.board_error == legacy.board_error
-    assert normalize_same_run_svg(routed.output) == normalize_same_run_svg(
-        legacy.output
-    )
-
-
 def test_an_engine_crash_is_the_boards_internal_error_not_a_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -234,42 +142,17 @@ def test_an_engine_crash_is_the_boards_internal_error_not_a_fallback(
     assert rendered.board_error.code == "ERR-INTERNAL"
 
 
-def test_the_legacy_mode_never_calls_the_engine(
+def test_a_chart_the_engine_reports_refused_is_the_boards_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    rendered, calls = draw(tmp_path, monkeypatch, None)
-    assert calls == []
-    assert 'data-chart-id="revenue"' in rendered.output
-
-
-def test_the_engine_mode_fails_on_a_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.ENGINE)
-    refusal = diagnostic_error(
-        "ERR-ENGINE-REFUSED", chart_id="revenue", message="no such mark"
-    )
-    rendered, _ = draw(tmp_path, monkeypatch, refusal)
-    assert rendered.output is None
-    assert rendered.board_error is not None
-    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
-
-
-def test_a_chart_the_engine_reports_refused_sends_the_whole_board_back(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     reported = {
         "code": "ERR-ENGINE-REFUSED",
         "params": {"chart_id": "revenue", "message": "no such mark"},
         "chart": "revenue",
     }
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered, _ = draw(tmp_path, monkeypatch, None, [reported])
-    assert 'data-from="engine"' not in rendered.output
-    assert "ERR-ENGINE-REFUSED" in caplog.text
+    rendered, _ = draw(tmp_path, monkeypatch, None, [reported])
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
 
 
 def test_an_error_production_raises_on_a_chart_is_its_error_card_and_the_board_draws(
@@ -305,52 +188,6 @@ charts:
 rows:
   - t
 """
-
-
-def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def lookup(query: object, schema: object) -> dict[str, str]:
-        raise RenderError.from_code(
-            ERR_CONNECTION_NOT_PASSING, reasons="warehouse unreachable"
-        )
-
-    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, _TABLE)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, _TABLE)
-    after = engine_router.routing_counts()
-    assert "warehouse unreachable" in rendered.output
-    assert after["engine"] == before["engine"] + 1
-    assert after["user_error"] == before["user_error"]
-    assert after["fallback"] == before["fallback"]
-    assert [d.code for d in rendered.chart_errors] == [
-        d.code for d in legacy.chart_errors
-    ]
-    assert _words(rendered.output) == _words(legacy.output)
-
-
-def test_a_table_whose_foreign_keys_were_not_planned_is_that_charts_error_card_in_the_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def lookup(query: object, schema: object) -> dict[str, str]:
-        raise UnplannedLinkSchemaError("Foreign keys of dw.t were not planned")
-
-    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, _TABLE)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, _TABLE)
-    after = engine_router.routing_counts()
-    assert "Foreign keys of dw.t were not planned" in rendered.output
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert [d.code for d in rendered.chart_errors] == [
-        d.code for d in legacy.chart_errors
-    ]
 
 
 _DOMINANT_PIE = """
@@ -532,53 +369,6 @@ _MINUTES_FORMAT = """    style:
           format: '$,.1f'"""
 
 
-@pytest.mark.parametrize(
-    ("query", "columns", "values", "style"),
-    [
-        (_PIVOT_ROWS, "[month]", "[minutes]", ""),
-        (_PIVOT_ROWS, "[month]", "[minutes, cost]", ""),
-        (_PIVOT_ROWS, "[month]", "[minutes]", _MINUTES_FORMAT),
-        (_PIVOT_QUERY_FORMAT, "[month]", "[cost]", ""),
-        (_PIVOT_TEXT_NAME, "[month]", "[mail]", ""),
-        (_PIVOT_QUERY_FORMAT, "[month]", "[minutes, cost]", ""),
-        (_PIVOT_DATES, "[month]", "[minutes]", ""),
-        (_PIVOT_DATES, "[month]", "[minutes]", _MONTH_FORMAT),
-        (_PIVOT_DATES, "[month]", "[minutes, cost]", ""),
-        (_PIVOT_DATES, "[month, region]", "[minutes]", ""),
-        (_PIVOT_DATES, "[month, region]", "[minutes, cost]", _MONTH_FORMAT),
-    ],
-    ids=[
-        "text-dimension",
-        "two-measures",
-        "measure-format",
-        "query-format",
-        "text-name-query-format",
-        "query-format-two-measures",
-        "date-dimension",
-        "date-dimension-own-format",
-        "date-dimension-two-measures",
-        "date-and-text-dimensions",
-        "two-dimensions-two-measures-own-format",
-    ],
-)
-def test_the_engine_draws_a_pivot_table_as_the_current_renderer_does(
-    tmp_path: Path, query: str, columns: str, values: str, style: str
-) -> None:
-    yaml = _PIVOT.format(query=query, columns=columns, values=values, style=style)
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, yaml)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, yaml)
-    after = engine_router.routing_counts()
-    assert rendered.board_error is None, rendered.board_error
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert after["user_error"] == before["user_error"]
-    assert _words(rendered.output) == _words(legacy.output)
-    assert sorted(_text_faces(rendered.output)) == sorted(_text_faces(legacy.output))
-
-
 def _text_faces(svg: str) -> list[tuple[str, str]]:
     """Each drawn text with the font family it paints in, which its words alone do not say."""
     return [
@@ -597,13 +387,9 @@ def real_render(tmp_path: Path, yaml: str, **options: Any) -> Any:
 
 
 def test_the_real_engine_draws_a_kpi_board(tmp_path: Path) -> None:
-    before = engine_router.routing_counts()
     rendered = real_render(tmp_path, _YAML)
-    after = engine_router.routing_counts()
     assert rendered.board_error is None, rendered.board_error
     assert 'data-chart-id="revenue"' in rendered.output
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
 
 
 _ONE_CHART_FAILS = """
@@ -635,68 +421,9 @@ rows:
 """
 
 
-def test_a_chart_whose_data_is_wrong_is_that_charts_error_card_and_the_rest_draw(
-    tmp_path: Path,
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, _ONE_CHART_FAILS)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, _ONE_CHART_FAILS)
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert after["user_error"] == before["user_error"]
-    assert 'data-chart-id="good"' in rendered.output
-    assert 'data-chart-id="bad"' in rendered.output
-    assert [(d.code, d.fields["chart_id"]) for d in rendered.chart_errors] == [
-        ("ERR-KPI-MULTIROW", "bad")
-    ]
-    assert [(d.code, d.fields["chart_id"], d.path) for d in rendered.chart_errors] == [
-        (d.code, d.fields["chart_id"], d.path) for d in legacy.chart_errors
-    ]
-    assert rendered.board_error is None
-
-
 def _words(svg: str) -> str:
     """The text an SVG draws, tags dropped and spaces collapsed."""
     return " ".join(re.sub(r"<[^>]*>", " ", svg).split())
-
-
-def test_a_run_variable_the_board_does_not_declare_is_interpolated_by_the_engine(
-    tmp_path: Path,
-) -> None:
-    yaml = "title: Router\ntext: |\n  seen {{ viewer_var }}\n"
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, yaml, variables={"viewer_var": "<b>from & url</b>"})
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(
-        tmp_path, yaml, variables={"viewer_var": "<b>from & url</b>"}
-    )
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert _words(rendered.output) == _words(legacy.output)
-    assert "from" in _words(rendered.output)
-
-
-@pytest.mark.parametrize("value", [Decimal("1.5"), date(2026, 3, 4)])
-def test_a_run_variable_of_no_engine_kind_is_interpolated_as_its_text(
-    tmp_path: Path, value: object
-) -> None:
-    yaml = "title: Router\ntext: |\n  seen {{ viewer_var }}\n"
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, yaml, variables={"viewer_var": value})
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, yaml, variables={"viewer_var": value})
-    after = engine_router.routing_counts()
-    assert rendered.board_error is None, rendered.board_error
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert _words(rendered.output) == _words(legacy.output)
-    assert str(value) in _words(rendered.output)
 
 
 def test_a_control_a_runtime_opens_is_drawn_by_the_engine(tmp_path: Path) -> None:
@@ -709,17 +436,13 @@ variables:
       static: [North, South]
 text: hello
 """
-    before = engine_router.routing_counts()
     rendered = real_render(tmp_path, yaml, controls=True)
-    after = engine_router.routing_counts()
     assert (
         'data-dbt-options="[&quot;North&quot;, &quot;South&quot;]"' in rendered.output
     )
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
 
 
-def test_a_live_select_with_option_counts_goes_to_the_current_renderer(
+def test_a_live_select_with_option_counts_is_drawn_by_the_engine(
     tmp_path: Path,
 ) -> None:
     yaml = """
@@ -739,12 +462,12 @@ variables:
       count_column: n
 text: hello
 """
-    before = engine_router.routing_counts()
     rendered = real_render(tmp_path, yaml, controls=True)
-    after = engine_router.routing_counts()
     assert rendered.board_error is None, rendered.board_error
-    assert after["engine"] == before["engine"]
-    assert after["fallback"] == before["fallback"] + 1
+    assert (
+        'data-dbt-option-counts="[[3, &quot;3&quot;], [5, &quot;5&quot;]]"'
+        in rendered.output
+    )
 
 
 @pytest.mark.parametrize(
@@ -752,31 +475,15 @@ text: hello
     [
         ({"grid": True}, 'fill="url(#grid-pattern)"'),
         ({"margins": True}, 'stroke="rgba(219, 112, 147, 0.45)"'),
+        ({"spacing": True}, 'class="dbt-debug-spacing"'),
         ({"background": "#123456"}, 'fill="#123456"'),
     ],
 )
 def test_a_render_option_is_drawn_by_the_engine(
     tmp_path: Path, options: dict[str, object], painted: str
 ) -> None:
-    before = engine_router.routing_counts()
     rendered = real_render(tmp_path, _YAML, **options)
-    after = engine_router.routing_counts()
     assert painted in rendered.output
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-
-
-def test_a_user_error_the_engine_reports_is_logged_and_counted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    before = engine_router.routing_counts()["user_error"]
-    user_error = diagnostic_error("ERR-NO-LAYOUT", chart_id="revenue", charts="x")
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        draw(tmp_path, monkeypatch, user_error)
-    assert "ERR-NO-LAYOUT" in caplog.text
-    assert engine_router.routing_counts()["user_error"] == before + 1
 
 
 def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
@@ -817,34 +524,7 @@ def test_a_warning_the_engine_draws_a_chart_with_reaches_the_warning_sink(
     assert recorded == [("revenue", 321.0)]
 
 
-@pytest.mark.parametrize(
-    ("code", "boxes", "reason"),
-    [
-        ("WARN-NOT-A-CODE-ANY-SINK-TAKES", None, "has no host sink"),
-        # An inline chart's box is keyed by its position, its warning by its public id.
-        ("WARN-AXIS-LABEL-COLLISION", {"@rows[0]": {"width": 300.0}}, "under that id"),
-    ],
-)
-def test_a_warning_the_host_cannot_record_sends_the_board_to_the_current_renderer(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    code: str,
-    boxes: dict[str, dict[str, float]] | None,
-    reason: str,
-) -> None:
-    warning = {"code": code, "params": {"chart_id": "revenue"}, "chart": "revenue"}
-    before = engine_router.routing_counts()["fallback"]
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered, _ = draw(tmp_path, monkeypatch, None, [warning], boxes=boxes)
-    assert rendered.board_error is None, rendered.board_error
-    assert 'data-from="engine"' not in rendered.output
-    assert 'data-chart-id="revenue"' in rendered.output
-    assert code in caplog.text and reason in caplog.text
-    assert engine_router.routing_counts()["fallback"] == before + 1
-
-
-def test_the_dual_axis_warning_the_engine_raises_does_not_send_the_board_to_the_current_renderer(
+def test_the_dual_axis_warning_the_engine_raises_does_not_refuse_the_board(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The engine's finished diagnostic is relayed to its detector, which partitions it
@@ -862,28 +542,15 @@ def test_the_dual_axis_warning_the_engine_raises_does_not_send_the_board_to_the_
     assert 'data-from="engine"' in rendered.output
 
 
-@pytest.mark.parametrize("code", sorted(engine_router.REPORTED_BY_DETECTORS))
-def test_a_warning_the_detectors_report_is_dropped_and_the_engine_draws_the_board(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
-) -> None:
-    warning = {"code": code, "params": {"chart_id": "@rows[0]"}, "chart": "@rows[0]"}
-    rendered, calls = draw(tmp_path, monkeypatch, None, [warning])
-    assert len(calls) == 1
-    assert 'data-from="engine"' in rendered.output
-
-
-def test_a_warning_for_no_chart_sends_the_board_to_the_current_renderer(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+def test_a_warning_for_no_chart_is_the_boards_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A warning with a sink but no `chart_id` has no chart to record it for.
     warning = {"code": "WARN-AXIS-LABEL-COLLISION", "params": {}, "chart": None}
-    with caplog.at_level(logging.WARNING, logger=engine_router.__name__):
-        rendered, _ = draw(tmp_path, monkeypatch, None, [warning])
-    assert rendered.board_error is None, rendered.board_error
-    assert 'data-from="engine"' not in rendered.output
-    assert "for no chart" in caplog.text
+    rendered, _ = draw(tmp_path, monkeypatch, None, [warning])
+    assert rendered.board_error is not None
+    assert rendered.board_error.code == "ERR-ENGINE-REFUSED"
+    assert "for no chart" in str(rendered.board_error)
 
 
 _ALL_NULL_BOARDS = {
@@ -964,65 +631,6 @@ rows:
 """
 
 
-def test_a_bar_with_an_all_null_value_column_is_the_engines_no_results_card() -> None:
-    """The engine draws the quiet card production draws for a bar with nothing to plot, as main's
-    Rust parity cases hold; this holds that the router keeps the board on the engine."""
-    result = compile_board(_ALL_NULL_BAR)
-    assert result.success and result.board is not None, result.errors
-    typed = typed_rows(
-        [{"k": "a", "price": None}, {"k": "b", "price": None}],
-        {"k": ColumnType(kind="string"), "price": ColumnType(kind="float")},
-    )
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    run = Run(
-        result.board,
-        env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
-        clock=_clock,
-    )
-    before = engine_router.routing_counts()
-    rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    after = engine_router.routing_counts()
-    assert rendered.board_error is None, rendered.board_error
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    assert isinstance(rendered.output, str)
-    assert 'data-authored-kind="no_results">No results</text>' in rendered.output
-
-
-@pytest.mark.parametrize("name", sorted(_ALL_NULL_BOARDS))
-def test_a_board_with_an_all_null_axis_column_renders_as_legacy_does(
-    name: str,
-) -> None:
-    yaml, kinds, rows = _ALL_NULL_BOARDS[name]
-    result = compile_board(yaml)
-    assert result.success and result.board is not None, result.errors
-    typed = typed_rows(
-        rows, {key: ColumnType(kind=kind) for key, kind in kinds.items()}
-    )
-
-    def draw_in(mode: engine_router.EngineMode) -> str:
-        engine_router.set_engine_mode(mode)
-        run = Run(
-            result.board,
-            env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
-            clock=_clock,
-        )
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
-        assert rendered.board_error is None, rendered.board_error
-        assert isinstance(rendered.output, str)
-        return rendered.output
-
-    legacy = draw_in(engine_router.EngineMode.LEGACY)
-    auto = draw_in(engine_router.EngineMode.AUTO)
-    if name in _ENGINE_DRAWN_ALL_NULL_BOARDS:
-        # The engine draws this board itself, so its serialization (attribute order,
-        # number spelling, axis wrapper offsets that net to zero) is its own; what
-        # must match legacy is every drawn label and aria description.
-        assert _drawn_words(auto) == _drawn_words(legacy)
-    else:
-        assert normalize_same_run_svg(auto) == normalize_same_run_svg(legacy)
-
-
 # Boards the engine draws instead of refusing to legacy: compared by drawn words, not bytes.
 _ENGINE_DRAWN_ALL_NULL_BOARDS = {"scatter_x", "bar_y"}
 
@@ -1061,11 +669,7 @@ rows:
 def test_title_warnings_from_a_nested_board_are_filed_under_public_chart_ids(
     tmp_path: Path,
 ) -> None:
-    before = engine_router.routing_counts()
     rendered = real_render(tmp_path, _NESTED_TITLE_BOARD)
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
     paths = [
         w.path for w in rendered.warnings if w.code == "WARN-CHART-TITLE-TRUNCATED"
     ]
@@ -1090,12 +694,8 @@ def test_the_plan_guard_raises_on_a_plan_value_that_is_not_a_tagged_object(
 def test_a_transparent_background_draws_no_page_rectangle_in_the_engine(
     tmp_path: Path,
 ) -> None:
-    before = engine_router.routing_counts()
     own = real_render(tmp_path, _YAML)
     transparent = real_render(tmp_path, _YAML, background="transparent")
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 2
-    assert after["fallback"] == before["fallback"]
     assert 'data-dbt-page-background="' in transparent.output
     page_rectangle = re.compile(
         r'<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="'
@@ -1122,24 +722,6 @@ text: Buttons.
 """
 
 
-def test_a_button_row_that_overflows_is_the_engines_warning_not_a_fallback(
-    tmp_path: Path,
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, _BUTTONS_OVERFLOW)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, _BUTTONS_OVERFLOW)
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    found = [w for w in rendered.warnings if w.code == "WARN-VARIABLE-BUTTONS-OVERFLOW"]
-    assert {w.path for w in found} == {"variables.first", "variables.second"}
-    assert sorted((w.code, w.path, w.message) for w in rendered.warnings) == sorted(
-        (w.code, w.path, w.message) for w in legacy.warnings
-    )
-
-
 _NAVY_TEXT_ROW = """
 rows:
   - text: |
@@ -1149,56 +731,6 @@ rows:
     style:
       background: "#0B1F3A"
 """
-
-
-def test_a_text_blocks_contrast_warnings_are_the_engines_not_a_fallback(
-    tmp_path: Path,
-) -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    legacy = real_render(tmp_path, _NAVY_TEXT_ROW)
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    rendered = real_render(tmp_path, _NAVY_TEXT_ROW)
-    after = engine_router.routing_counts()
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    found = [w for w in rendered.warnings if w.code == "WARN-LOW-TEXT-CONTRAST"]
-    assert len(found) == 2, rendered.warnings
-    assert sorted((w.code, w.path, w.message) for w in rendered.warnings) == sorted(
-        (w.code, w.path, w.message) for w in legacy.warnings
-    )
-
-
-def test_the_default_view_executes_exactly_the_queries_the_plan_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dbt_charts.core.diagnostics.base import DbtChartsError
-
-    asked: list[str] = []
-
-    class _Results:
-        def execute_query_result(self, key: str, variables: object) -> str:
-            asked.append(key)
-            if key == "broken":
-                raise DbtChartsError("default read failed")
-            return key
-
-    loaded: dict[str, object] = {}
-
-    def load(results: dict[str, object], cuts: dict[str, str]) -> _engine.Datasets:
-        loaded.update(results)
-        return _engine.Datasets({})
-
-    monkeypatch.setattr(engine_router, "_loaded", load)
-    engine: Any = SimpleNamespace(
-        plan={"default_view": ["colored", "broken", "filtered"]},
-        default_view=SimpleNamespace(results=_Results(), variables={}),
-    )
-
-    engine_router._default_view(engine)
-
-    assert asked == ["colored", "broken", "filtered"]
-    assert list(loaded) == ["colored", "filtered"]
 
 
 @pytest.mark.parametrize("emoji_mode", ["monochrome", "system-default", "disabled"])
@@ -1386,8 +918,13 @@ rows:
 """
 
 
+@pytest.mark.parametrize(
+    "board_yaml",
+    [_RANGED_BAR, _RANGED_BAR.replace("    x: week\n    y: total\n", "")],
+    ids=["authored x", "positional x"],
+)
 def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board_yaml: str
 ) -> None:
     import duckdb
 
@@ -1425,7 +962,7 @@ def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
     monkeypatch.setattr(engine_router._engine, "render_board", render_board)
     monkeypatch.setattr(engine_router._engine, "RunFacts", spy_run_facts)
     result = compile_board(
-        _RANGED_BAR,
+        board_yaml,
         project_sources=ProjectSourcesConfig(
             sources={"mem": {"type": "duckdb", "path": str(warehouse)}}
         ),
@@ -1446,3 +983,115 @@ def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
     )
     assert len(calls) == 1
     assert facts[0]["x_date_ranges"] == {"c": ("2026-03-01", "2026-03-31")}
+
+
+def test_an_internal_error_flagged_as_the_resolve_stages_is_the_charts_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def internal(**flag: bool) -> dict[str, Any]:
+        params = {"chart_id": "revenue", "message": "ValueError: resolve raised"}
+        return {
+            "code": "ERR-INTERNAL",
+            "params": {**params, **flag},
+            "chart": "revenue",
+        }
+
+    flagged, _ = draw(tmp_path, monkeypatch, None, [internal(raised_by_resolve=True)])
+    assert flagged.board_error is None
+    assert [e.code for e in flagged.chart_errors] == ["ERR-INTERNAL"]
+    assert 'data-from="engine"' in flagged.output
+    unflagged, _ = draw(tmp_path, monkeypatch, None, [internal()])
+    assert unflagged.board_error is not None
+    assert unflagged.board_error.code == "ERR-INTERNAL"
+
+
+def test_a_table_whose_foreign_key_lookup_fails_is_that_charts_error_card_in_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lookup(query: object, schema: object) -> dict[str, str]:
+        raise RenderError.from_code(
+            ERR_CONNECTION_NOT_PASSING, reasons="warehouse unreachable"
+        )
+
+    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
+    rendered = real_render(tmp_path, _TABLE)
+    assert "warehouse unreachable" in rendered.output
+
+
+def test_a_table_whose_foreign_keys_were_not_planned_is_that_charts_error_card_in_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lookup(query: object, schema: object) -> dict[str, str]:
+        raise UnplannedLinkSchemaError("Foreign keys of dw.t were not planned")
+
+    monkeypatch.setattr(automatic_link, "fk_column_links", lookup)
+    rendered = real_render(tmp_path, _TABLE)
+    assert "Foreign keys of dw.t were not planned" in rendered.output
+
+
+def test_a_chart_whose_data_is_wrong_is_that_charts_error_card_and_the_rest_draw(
+    tmp_path: Path,
+) -> None:
+    rendered = real_render(tmp_path, _ONE_CHART_FAILS)
+    assert 'data-chart-id="good"' in rendered.output
+    assert 'data-chart-id="bad"' in rendered.output
+    assert [(d.code, d.fields["chart_id"]) for d in rendered.chart_errors] == [
+        ("ERR-KPI-MULTIROW", "bad")
+    ]
+    assert rendered.board_error is None
+
+
+def test_a_run_variable_the_board_does_not_declare_is_interpolated_by_the_engine(
+    tmp_path: Path,
+) -> None:
+    yaml = "title: Router\ntext: |\n  seen {{ viewer_var }}\n"
+    rendered = real_render(
+        tmp_path, yaml, variables={"viewer_var": "<b>from & url</b>"}
+    )
+    assert "from" in _words(rendered.output)
+
+
+@pytest.mark.parametrize("value", [Decimal("1.5"), date(2026, 3, 4)])
+def test_a_run_variable_of_no_engine_kind_is_interpolated_as_its_text(
+    tmp_path: Path, value: object
+) -> None:
+    yaml = "title: Router\ntext: |\n  seen {{ viewer_var }}\n"
+    rendered = real_render(tmp_path, yaml, variables={"viewer_var": value})
+    assert rendered.board_error is None, rendered.board_error
+    assert str(value) in _words(rendered.output)
+
+
+def test_a_bar_with_an_all_null_value_column_is_the_engines_no_results_card() -> None:
+    """The engine draws the quiet card production draws for a bar with nothing to plot, as main's
+    Rust parity cases hold; this holds that the router keeps the board on the engine."""
+    result = compile_board(_ALL_NULL_BAR)
+    assert result.success and result.board is not None, result.errors
+    typed = typed_rows(
+        [{"k": "a", "price": None}, {"k": "b", "price": None}],
+        {"k": ColumnType(kind="string"), "price": ColumnType(kind="float")},
+    )
+    run = Run(
+        result.board,
+        env=scripted_env(ScriptedBackend(side_effect=lambda _s, _q: typed)),
+        clock=_clock,
+    )
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
+    assert rendered.board_error is None, rendered.board_error
+    assert isinstance(rendered.output, str)
+    assert 'data-authored-kind="no_results">No results</text>' in rendered.output
+
+
+def test_a_button_row_that_overflows_is_the_engines_warning_not_a_fallback(
+    tmp_path: Path,
+) -> None:
+    rendered = real_render(tmp_path, _BUTTONS_OVERFLOW)
+    found = [w for w in rendered.warnings if w.code == "WARN-VARIABLE-BUTTONS-OVERFLOW"]
+    assert {w.path for w in found} == {"variables.first", "variables.second"}
+
+
+def test_a_text_blocks_contrast_warnings_are_the_engines_not_a_fallback(
+    tmp_path: Path,
+) -> None:
+    rendered = real_render(tmp_path, _NAVY_TEXT_ROW)
+    found = [w for w in rendered.warnings if w.code == "WARN-LOW-TEXT-CONTRAST"]
+    assert len(found) == 2, rendered.warnings

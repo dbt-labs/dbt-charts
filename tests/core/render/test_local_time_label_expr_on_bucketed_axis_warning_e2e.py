@@ -1,11 +1,10 @@
-"""End-to-end: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS on both routes. Each case's warning, or silence, is the Python
+"""End-to-end: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS Each case's warning, or silence, is the Python
 detector's recorded output (local_time_label_expr_on_bucketed_axis_main.json): its path, field, message and fix."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,7 @@ import yaml
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -331,53 +330,33 @@ _ORACLE = json.loads(
     ).read_text()
 )
 
-# Boards the engine refuses: AUTO sends them to chart-renderer, so they pin the refused path.
-_REFUSED: set[str] = {
-    "silent: an impossible calendar day",
-    "wide step area year accessor",
-    "wide step line year accessor",
-}
 
-
-def _warnings(
-    case: str, mode: engine_router.EngineMode
-) -> tuple[list[Diagnostic], bool]:
+def _warnings(case: str) -> list[Diagnostic]:
     fields, rows = _CASES[case]
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
         "charts": {"c": {"query": "q", **fields}},
         "rows": ["c"],
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    before = engine_router.routing_counts()["fallback"]
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    refused = engine_router.routing_counts()["fallback"] > before
-    return [w for w in rendered.warnings if w.code == _CODE], refused
-
-
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    assert rendered.board_error is None, rendered.board_error
+    return [w for w in rendered.warnings if w.code == _CODE]
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
-        warnings, refused = _warnings(case, mode)
-        found = [
-            {
-                "path": w.path,
-                "field": w.field,
-                "message": w.message,
-                "fix": w.fix,
-                "fields": dict(w.fields),
-            }
-            for w in warnings
-        ]
-        assert found == ([_ORACLE[case]] if _ORACLE[case] else []), mode
-        if mode is engine_router.EngineMode.AUTO:
-            assert refused == (case in _REFUSED)
+    warnings = _warnings(case)
+    found = [
+        {
+            "path": w.path,
+            "field": w.field,
+            "message": w.message,
+            "fix": w.fix,
+            "fields": dict(w.fields),
+        }
+        for w in warnings
+    ]
+    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])

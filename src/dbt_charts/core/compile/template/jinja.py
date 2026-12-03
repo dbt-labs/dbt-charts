@@ -90,6 +90,7 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_TEXT_QUERIES_NONLITERAL,
 )
 from dbt_charts.core.diagnostics.codes_render import (
+    ERR_TEXT_ARITHMETIC,
     ERR_TEXT_EMPTY_SEQUENCE,
     ERR_TEXT_MAPPING_VALUE,
     ERR_TEXT_NULL_COMPARISON,
@@ -596,6 +597,10 @@ def resolve_jinja_template(
         if _is_none_ordering_error(e):
             raise ChartDataError.from_code(ERR_TEXT_NULL_COMPARISON) from e
         raise ChartDataError.from_code(ERR_TEXT_TYPE_ERROR, detail=str(e)) from e
+    except ArithmeticError as e:
+        if query_results is None:
+            raise
+        raise ChartDataError.from_code(ERR_TEXT_ARITHMETIC) from e
     except ValueError as e:
         # The filter helpers validate their own arguments (identifier, operator
         # allowlist, none=, date_range shape) and raise ValueError from inside

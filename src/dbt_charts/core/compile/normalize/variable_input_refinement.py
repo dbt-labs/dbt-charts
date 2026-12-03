@@ -14,6 +14,7 @@ Detection priority: date > boolean > numeric-slider > unchanged.
 from __future__ import annotations
 
 import math
+import re
 from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -25,6 +26,12 @@ if TYPE_CHECKING:
 # Thresholds
 _SLIDER_MAX_DISTINCT = 200  # Don't offer slider for huge option sets
 _SLIDER_MAX_RANGE_STEPS = 1000  # Range / step must be <= this
+
+_ISO_DATE_OR_DATETIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,6})?)?"
+    r"(Z|[+-][0-9]{2}:?[0-9]{2})?)?"
+)
 
 _BOOLEAN_PAIRS = frozenset(
     {
@@ -101,26 +108,23 @@ def refine_input_type_from_data(
 
 
 def _looks_like_dates(values: list[str]) -> bool:
-    """True if >= 80% of values parse as ISO dates via datetime.date.fromisoformat.
+    """True if every value is wholly an ISO date or datetime.
 
-    Single-value lists return False — a single option is too little signal.
+    A calendar can only produce dates, so one label that merely starts with a
+    date, or one non-date option, keeps the select. A single option is too
+    little signal.
     """
-    if len(values) < 2:
+    return len(values) >= 2 and all(_is_iso_date_or_datetime(v) for v in values)
+
+
+def _is_iso_date_or_datetime(value: str) -> bool:
+    if _ISO_DATE_OR_DATETIME.fullmatch(value) is None:
         return False
-    matches = 0
-    for v in values:
-        try:
-            # Require full YYYY-MM-DD (10 chars minimum)
-            if len(v) < 10:
-                continue
-            date.fromisoformat(v[:10])
-            # Reject if there's trailing content that isn't a time separator
-            if len(v) > 10 and v[10] not in ("T", " ", "\t"):
-                continue
-            matches += 1
-        except ValueError:
-            pass
-    return matches / len(values) >= 0.8
+    try:
+        date.fromisoformat(value[:10])
+    except ValueError:
+        return False
+    return True
 
 
 def _looks_like_booleans(values: list[str]) -> bool:

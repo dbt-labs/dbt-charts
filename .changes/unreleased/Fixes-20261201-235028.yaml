@@ -1,0 +1,5 @@
+kind: Fixes
+body: A chart drawn alone with `dct render --chart` now keeps the style of the nested board that holds it, so its palettes and colors match the whole-board render.
+time: 2026-12-01T23:50:28.905042984Z
+custom:
+    DbtChartsIssue: "159"

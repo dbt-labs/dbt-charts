@@ -14,10 +14,6 @@ from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
-from dbt_charts.core.render.board_resolve import (
-    build_resolved_board,
-    build_resolved_board_static,
-)
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -121,8 +117,7 @@ def test_every_surface_reads_query_results(
     plain = _plain(result.output)
     assert "Plan 4.2%" in plain
     assert "EMEA leads" in plain
-    resolved, _ = build_resolved_board(executor.board, executor, {}, render_first=False)
-    assert resolved.charts["regions"].subtitle == "+4.2% vs plan"
+    assert "+4.2% vs plan" in plain
 
 
 def test_board_title_paints_the_resolved_text(
@@ -321,18 +316,6 @@ def test_the_text_render_carries_resolved_titles(
     assert "## Plan 4.2% (" in out
 
 
-def test_static_skeleton_keeps_raw_titles() -> None:
-    result = compile(_FULL)
-    assert result.board is not None
-    resolved = build_resolved_board_static(result.board)
-    titles = {
-        item.chart.id: item.chart.title
-        for item in resolved.layout.items
-        if item.chart is not None
-    }
-    assert titles["regions"] == "{{ queries.by_region.rows | length }} regions"
-
-
 @pytest.mark.parametrize(
     ("chart_yaml", "chart_id"),
     [
@@ -484,8 +467,9 @@ rows:
             board,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        resolved, _ = build_resolved_board(board, executor, {}, render_first=False)
-        return next(i.width for i in resolved.layout.items if i.chart)
+        svg = render(board, executor.ctx, executor.ledger, format="svg").output
+        assert isinstance(svg, str)
+        return float(re.search(r'<svg[^>]* width="([\d.]+)"', svg).group(1))
 
     data_title = "{{ queries.summary.one.net_revenue | format('currency') }}"
     assert focused_width(data_title) == focused_width("plain")
@@ -548,14 +532,21 @@ rows:
     assert 'data-chart-id="good"' in result.output
 
 
+@pytest.mark.parametrize(
+    ("expr", "code"),
+    [
+        (_TYPE_ERROR_EXPR, "ERR-TEXT-TYPE-ERROR"),
+        ("{{ queries.summary.one.net_revenue / 0 }}", "ERR-TEXT-ARITHMETIC"),
+    ],
+)
 @pytest.mark.parametrize("field", ["title", "text"])
-def test_type_error_in_board_title_or_text_is_the_board_error(
-    field: str, local_project: Callable[..., Project]
+def test_operator_error_in_board_title_or_text_is_the_board_error(
+    field: str, expr: str, code: str, local_project: Callable[..., Project]
 ) -> None:
     other = "text: body\n" if field == "title" else ""
-    result = _render(f'{field}: "{_TYPE_ERROR_EXPR}"\n{other}{_QUERIES}', local_project)
+    result = _render(f'{field}: "{expr}"\n{other}{_QUERIES}', local_project)
     assert result.board_error is not None
-    assert result.board_error.code == "ERR-TEXT-TYPE-ERROR"
+    assert result.board_error.code == code
 
 
 _INLINE = (
@@ -667,10 +658,8 @@ def test_imported_kpi_support_label_reads_the_source_files_query(
         result.board,
         env=build_exec_env(project),
     )
-    resolved, _ = build_resolved_board(result.board, executor, {}, render_first=False)
-    support = resolved.charts["c"].support
-    assert support is not None
-    assert support.label == "from source"
+    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    assert "from source" in _plain(rendered.output)
 
 
 def test_imported_chart_title_reads_the_source_files_query(
@@ -689,18 +678,18 @@ def test_imported_chart_title_reads_the_source_files_query(
         result.board,
         env=build_exec_env(project),
     )
-    resolved, _ = build_resolved_board(result.board, executor, {}, render_first=False)
-    assert resolved.charts["c"].title == "from source"
+    rendered = render(result.board, executor.ctx, executor.ledger, format="svg")
+    assert 'data-chart-title="from source"' in str(rendered.output)
 
 
-def test_collect_all_query_names_includes_title_and_subtitle_only_queries() -> None:
-    from dbt_charts.core.execute.collect import collect_all_query_names
+def test_plan_reads_title_and_subtitle_only_queries() -> None:
+    from ..._run import read_names
 
     titled = compile(
         "title: '{{ queries.summary.one.net_revenue }}'\ntext: x\n" + _QUERIES
     )
     assert titled.board is not None
-    assert "summary" in collect_all_query_names(titled.board)
+    assert "summary" in read_names(titled.board)
     subtitled = compile(
         _QUERIES
         + """
@@ -716,7 +705,7 @@ rows:
 """
     )
     assert subtitled.board is not None
-    assert "summary" in collect_all_query_names(subtitled.board)
+    assert "summary" in read_names(subtitled.board)
 
 
 def test_terminal_nested_board_uses_its_own_format_aliases(

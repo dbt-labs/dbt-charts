@@ -3,7 +3,8 @@
 //! plot on the labels' side, where it widens the labels' padding by its footprint, or past the plot on the far side. The plot is
 //! padded around it ([`crate::plot::pad`]): its view width is the card's less what stands beside it.
 
-use crate::geom::{Insets, Size};
+use crate::chrome::frame::{fit_from, AUTOSIZE_PADDING_PASSES};
+use crate::geom::{Insets, Rect, Size};
 use crate::plot::bars::band_of;
 use crate::plot::pad::{pad, Reach};
 use crate::plot::strip_plan::{first_datum_links, style_of, Padded};
@@ -28,6 +29,8 @@ pub(crate) struct BlockPlan<'a> {
     strip: &'a SupportStrip,
     style: SupportTableStyle,
     block: ColumnBlock,
+    /// The plot height the block's cells were centered on.
+    height: f64,
     paint: String,
     links: Option<HashMap<(String, String), String>>,
 }
@@ -54,9 +57,9 @@ impl<'a> BlockPlan<'a> {
         // A grouped bar's per_series entry puts each series' cell on its own sub-band of the category band (the `yOffset` scale).
         let grouped = plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some());
         let sub_offsets = (grouped && strip.body.entries.iter().any(|entry| entry.entry.per_series.is_some())).then(|| sub_band_center_offsets(band.bandwidth, strip.body.series.len(), false));
-        let mut block = block_of(&strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, &numeral, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
+        let mut block = block_of(&strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, numeral, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
         block.describe(&CellAria { x: strip.body.domain.iter().map(|category| format!("{}: {category}", strip.x_title)).collect(), color_title: strip.color_title.clone() });
-        Ok(BlockPlan { strip, paint: numeral_paint_family(&numeral), style, block, links })
+        Ok(BlockPlan { strip, height, paint: numeral_paint_family(numeral), style, block, links })
     }
 
     /// What the block adds to the category labels' padding: its footprint, when it stands between them and the plot (it is on the
@@ -68,7 +71,7 @@ impl<'a> BlockPlan<'a> {
     /// The ink the block reaches past a plot of `size`: each header above the plot and each cell at its band.
     fn ink(&self, size: Size) -> Insets {
         let mut bounds = Bounds::new(0.0, 0.0, size.width, size.height);
-        self.block.ink(&mut bounds, &self.style, size.width, 1.0);
+        self.block.ink(&mut bounds, &self.style, size.width, size.height / self.height);
         Insets { top: (-bounds.y1).max(0.0), right: (bounds.x2 - size.width).max(0.0), bottom: (bounds.y2 - size.height).max(0.0), left: (-bounds.x1).max(0.0) }
     }
 
@@ -77,9 +80,18 @@ impl<'a> BlockPlan<'a> {
         warn_block_share(chart_id, self.block.footprint(), plot_width, SUPPORT_TABLE_COLUMN_BLOCK_SHARE_WARN_RATIO)
     }
 
-    /// The block's nodes beside a plot of `size`, in the plot's coordinates.
+    /// How far the headers reach above the plot: what a top rail's concat spaces itself from.
+    pub(crate) fn header_reach(&self) -> f64 {
+        let mut bounds = Bounds::new(0.0, 0.0, 0.0, 0.0);
+        self.block.ink(&mut bounds, &self.style, 0.0, 1.0);
+        -bounds.y1
+    }
+
+    /// The block's nodes beside a plot of `size`, in the plot's coordinates, its cells moved to the bands of that height.
     fn nodes(&self, size: Size) -> Result<Vec<scene::Node>, Diagnostic> {
-        self.block
+        let mut block = self.block.clone();
+        block.rescale(size.height / self.height);
+        block
             .nodes(&self.style, size.width, size.height, 0.0, 0.0, &self.paint, &|href, node| match (&self.links, href) {
                 (Some(_), Some(href)) => link(Attrs::new().quick("href", href), self.strip.link_open, vec![node]),
                 _ => node,
@@ -116,4 +128,53 @@ pub(crate) fn pad_block(
     let nodes = plan.nodes(padded.plot.size())?;
     let title_shift = (padded.margins.left - ink.left.max(0.0), if title.is_some() { header + padded.margins.top - ink.top.max(0.0) } else { 0.0 });
     Ok(Padded { plot: padded.plot, canvas: padded.canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0, strip_below_axes: 0.0 })
+}
+
+/// [`pad_block`] for a chart whose top rail's concat holds the card to its height (`fit_plot_height`): the width is corrected as
+/// a padded plot's, but the height is fitted, so the plot gives up what the ink above and below it takes of the card (three
+/// passes, the margins of the last) instead of the canvas growing around it. The headers ride in the rail's own reach, so the
+/// top padding carries no bump for them.
+pub(crate) fn fit_block(
+    plan: &BlockPlan<'_>,
+    cell: Size,
+    padding: Insets,
+    held_width: Option<f64>,
+    title_at: impl Fn(f64) -> Result<Option<ChartTitle>, Diagnostic>,
+    chart_id: &str,
+    mut axes_at: impl FnMut(Size) -> Result<Insets, Diagnostic>,
+) -> Result<Padded, Diagnostic> {
+    let mut ink_at = |view: Size| -> Result<(Insets, Option<ChartTitle>), Diagnostic> {
+        let title = title_at(view.width)?;
+        let title_rise = title.as_ref().map_or(0.0, |title| title.band.height());
+        let (axes, block) = (axes_at(view)?, plan.ink(view));
+        Ok((Insets { top: axes.top.max(block.top) + title_rise, right: axes.right.max(block.right), bottom: axes.bottom.max(block.bottom), left: axes.left.max(block.left) }, title))
+    };
+    let width = pad(cell, padding, held_width, Some(chart_id), |view| Ok(Reach { ink: ink_at(view)?.0, bottom_box: 0.0 }))?.plot.width;
+    let measured = RefCell::new(None);
+    let failed = RefCell::new(None);
+    let margins = fit_from(
+        (cell.width, cell.height),
+        (padding.left, padding.right, padding.top, padding.bottom),
+        AUTOSIZE_PADDING_PASSES,
+        true,
+        (width, cell.height),
+        None,
+        |plot_w, plot_h, bounds| match ink_at(Size { width: plot_w, height: plot_h }) {
+            Ok((ink, title)) => {
+                bounds.union(&Bounds::new(-ink.left, -ink.top, plot_w + ink.right, plot_h + ink.bottom));
+                *measured.borrow_mut() = Some((ink, title));
+            }
+            Err(diagnostic) => *failed.borrow_mut() = Some(diagnostic),
+        },
+        None,
+    );
+    if let Some(diagnostic) = failed.into_inner() {
+        return Err(diagnostic);
+    }
+    let (ink, title) = measured.into_inner().expect("a fit runs at least one pass");
+    let plot = Rect { x: padding.left + margins.left, y: padding.top + margins.top, width, height: margins.plot_h };
+    let canvas = Size { width: (padding.left + margins.left + width + margins.right + padding.right).ceil(), height: padding.top + margins.top + margins.plot_h + margins.bottom + padding.bottom };
+    let nodes = plan.nodes(plot.size())?;
+    let title_shift = (margins.left - ink.left.max(0.0), if title.is_some() { margins.top - ink.top.max(0.0) } else { 0.0 });
+    Ok(Padded { plot, canvas, nodes, title, title_shift, strip_top: 0.0, strip_right: 0.0, strip_below_axes: 0.0 })
 }

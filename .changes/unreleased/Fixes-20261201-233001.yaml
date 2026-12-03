@@ -1,0 +1,3 @@
+kind: Fixes
+body: A stroke's `dasharray` that render cannot read, such as `solid` or `6;3`, is now an error from `dct validate`, so validate and render agree on it.
+time: 2026-12-01T23:30:01.000000000Z

@@ -18,7 +18,6 @@ from dbt_charts.core.compile.config import (
     get_config,
     get_theme_style,
 )
-from dbt_charts.core.compile.models.board.normalized import NO_TITLE_SHIFT, Board
 from dbt_charts.core.compile.models.chart.normalized import (
     BarChart,
     KpiChart,
@@ -320,48 +319,6 @@ class TestFaceTitleSpec:
     narrow-column board title is the same pixel size as the same-level board
     title in a wide column. Tests below pin that contract.
     """
-
-    def test_rendered_board_title_size_does_not_depend_on_column_width(self):
-        """Renderer-level: same board title rendered at narrow vs wide width
-        produces the same font-size in the SVG. Board titles are semantic
-        headings — never width-responsive.
-        """
-        import re
-
-        from dbt_charts.core.render.svg_utils import render_title
-
-        narrow_svg = render_title(
-            "Apex",
-            200.0,  # well below the narrow tier boundary
-            level=2,
-            resolved_style=_BOARD_STYLE,
-            variable_values={},
-            base_dir=None,
-            error_collector=None,
-            root=True,
-        )
-        wide_svg = render_title(
-            "Apex",
-            1152.0,  # wide
-            level=2,
-            resolved_style=_BOARD_STYLE,
-            variable_values={},
-            base_dir=None,
-            error_collector=None,
-            root=True,
-        )
-
-        def _extract_font_size(svg: str) -> int:
-            m = re.search(r'font-size="([0-9.]+)(?:px)?"', svg)
-            assert m, f"font-size not found in rendered title SVG: {svg[:200]!r}"
-            return int(float(m.group(1)))
-
-        narrow_size = _extract_font_size(narrow_svg)
-        wide_size = _extract_font_size(wide_svg)
-        assert narrow_size == wide_size, (
-            f"Board title size differs by column width: narrow={narrow_size}, "
-            f"wide={wide_size}. Board titles are semantic (level-only)."
-        )
 
     def test_nested_board_title_smaller_than_root(self):
         """Higher board.level (deeper semantic nesting) picks a smaller H slot."""
@@ -822,79 +779,4 @@ class TestBoardLevel:
         assert bare_cols.level == 1, (
             f"bare cols wrapper level={bare_cols.level}, expected 1 "
             "(bare wrappers must not advance the semantic heading counter)"
-        )
-
-
-class TestNestedBoardSizingLevel:
-    """Sizing must measure a nested title at the level it is drawn at.
-
-    `render_nested_board` draws with `level=board.level`, and a nested board is
-    level >= 2 by construction, so measuring at the default level 1 reserves
-    an h1 box for an h2 title.
-    """
-
-    @staticmethod
-    def _nested_board() -> Board:
-        from dbt_charts.core.compile import compile
-
-        result = compile(
-            """
-title: Root
-rows:
-  - title: A nested board with a title long enough to wrap at a narrow width
-"""
-        )
-        assert result.success, result.errors
-        nested = result.board.layout.items[0].board
-        assert nested is not None and nested.level == 2
-        return nested
-
-    def test_sizing_reserves_the_title_height_it_will_draw(self) -> None:
-        from dbt_charts.core.render.sizing import (
-            get_title_height,
-            nested_board_sizing_context,
-        )
-
-        nested = self._nested_board()
-        content_width, non_layout_height, _ = nested_board_sizing_context(
-            nested, 320.0, 0.0, None, NO_TITLE_SHIFT
-        )
-
-        nrs = nested.resolved_style
-        card_pad = float(nrs.frame.card_padding)
-        inner = max(content_width - 2 * card_pad, 1.0)
-        min_h = float(nrs.title.min_height)
-        assert nested.title is not None
-        as_h1 = max(
-            get_title_height(
-                nested.title,
-                inner,
-                None,
-                1,
-                resolved_style=nrs,
-                base_dir=None,
-                root=True,
-            ),
-            min_h,
-        )
-        as_h2 = max(
-            get_title_height(
-                nested.title,
-                inner,
-                None,
-                2,
-                resolved_style=nrs,
-                base_dir=None,
-                root=False,
-            ),
-            min_h,
-        )
-
-        assert as_h1 != as_h2, "the fixture must discriminate the two levels"
-        # The band's own top inset rides above the title (BoardContentBox.content_top),
-        # so what sizing reserves is that plus the title block itself.
-        assert non_layout_height == card_pad + as_h2, (
-            f"sizing reserved {non_layout_height} (h1={as_h1}, h2={as_h2}, "
-            f"card_padding={card_pad}) — a nested title must be measured at the "
-            "level it is drawn at"
         )

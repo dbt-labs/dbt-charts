@@ -34,6 +34,7 @@ use crate::TonesStyle;
 use ::column_types::CellRow;
 use ::layout::chrome::divider::Divider;
 use ::layout::chrome::font::Font;
+use ::layout::families::table::ROW_POOL_CAP;
 use crate::common::ResolvedFormat;
 use crate::common::ScaleTarget;
 use diagnostic::Diagnostic;
@@ -587,9 +588,9 @@ impl TableTheme {
 
 impl PaginationCfg {
     /// Whether rows past a page scroll instead of paging. A table longer than
-    /// `SCROLL_MAX_ROWS` pages, so every row stays reachable.
+    /// `ROW_POOL_CAP` pages, so every row stays reachable.
     fn scrolls_rows(&self, n_rows: usize) -> bool {
-        self.enabled && self.mode == PaginationMode::Scroll && n_rows <= SCROLL_MAX_ROWS
+        self.enabled && self.mode == PaginationMode::Scroll && n_rows <= ROW_POOL_CAP
     }
 }
 
@@ -617,10 +618,6 @@ impl Default for ScrollbarTheme {
     }
 }
 
-/// The most rows an interactive table draws into the page for in-page sort
-/// and filter (every row is pre-drawn, about 2.5 KB each); a larger table
-/// keeps today's variable-driven paging.
-const ROW_POOL_CAP: usize = 1000;
 /// Past this many pages a pool draws only the compact pager: a per-page
 /// pager costs about a hundred elements, and a squeezed slot can mean hundreds of pages.
 const POOL_PAGER_MAX_PAGES: usize = 50;
@@ -640,8 +637,6 @@ const ANTI_DANGLE_MIN_ROW_H: f64 = 20.0;
 // A static export never draws a "… 30 ›"
 // tail past this, even when the row count implies more pages.
 const STATIC_MULTI_PAGE_MAX_PAGES: usize = 20;
-// Most rows a vertically scrolling table draws; a longer one pages instead.
-const SCROLL_MAX_ROWS: usize = ROW_POOL_CAP;
 // The widest share of its slot a table's frozen columns may take.
 const FREEZE_MAX_SHARE: f64 = 0.5;
 // Shortest a scrollbar thumb is drawn, so a long table's thumb stays grabbable.
@@ -4335,7 +4330,7 @@ pub(crate) mod tests {
         assert!(!first.contains("data-dbt-table-scroll"), "page 1 fits");
         let second = render_page(Some(15), true, page_1, 2);
         assert_eq!(drawn(&second), (10..20).collect::<Vec<_>>(), "page 2 in page 1's slot:\n{second}");
-        assert!(second.contains(">101<"), "every page holds 10 rows:\n{second}");
+        assert!(second.contains(&format!(">{}<", (ROW_POOL_CAP + 1).div_ceil(10))), "every page holds 10 rows:\n{second}");
         assert!(attr_f64(&second, "data-max-y") > 0.0, "the taller page scrolls:\n{second}");
         assert_eq!(rendered_height(&second), page_1, "the slot holds");
     }

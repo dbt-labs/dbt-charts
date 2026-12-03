@@ -5,7 +5,7 @@ Pins:
    _var_{name}_options synthetic named queries with the right SQL.
 2. The variable's option-query pointer is rewritten to the synthetic name.
 3. Invalid identifiers (SQL injection risk) raise a CompilationError.
-4. collect_all_query_names includes the promoted column-option query.
+4. the plan's reads includes the promoted column-option query.
 5. Rendering the same board twice executes the query against the adapter only
    once — second render hits the persistent cache.
 6. A failing column-option query degrades the dropdown to empty without
@@ -20,12 +20,11 @@ from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.diagnostics.codes_execute import ERR_VARIABLE_OPTIONS_FAILED
 from dbt_charts.core.diagnostics.execution import QueryError
-from dbt_charts.core.execute.collect import collect_all_query_names
 from dbt_charts.core.execute.plan import query_keys
 from dbt_charts.core.execute.plan_names import plan_key
 from dbt_charts.core.execute.query_result import QueryResult
 
-from ..._run import Run
+from ..._run import Run, read_names
 from ..._scripted_env import ScriptedBackend, scripted_env
 from .conftest import compile_with_board_sources
 
@@ -235,7 +234,7 @@ class TestSchemaQualifiedColumnRef:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Test 2: collect_all_query_names includes promoted column-option query
+# Test 2: the plan's reads includes promoted column-option query
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -244,13 +243,13 @@ class TestCollectAllQueryNamesIncludesColumnOption:
         """Promoted column-option query joins the parallel pre-render phase."""
         result = compile_with_board_sources(_OPTIONS_COLUMN_YAML)
         assert result.success
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "_var_options_region" in names
 
     def test_top_level_column_included_in_all_query_names(self) -> None:
         result = compile_with_board_sources(_TOP_LEVEL_COLUMN_YAML)
         assert result.success
-        names = collect_all_query_names(result.board)
+        names = read_names(result.board)
         assert "_var_options_region" in names
 
 
@@ -299,7 +298,7 @@ class TestColumnOptionUsesNamedQueryCache:
         executor = Run(board=result.board, env=registry)
 
         # First render: pre-execute all queries (what renderer.py does)
-        all_names = collect_all_query_names(result.board)
+        all_names = executor.ctx.plan["reads"]
         executor.run_misses(executor.lookup(all_names), 8)
 
         calls_after_first_render = registry_backend.execute.call_count

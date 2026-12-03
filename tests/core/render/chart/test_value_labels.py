@@ -13,9 +13,7 @@ from dbt_charts.core.compile.models.style.theme import FontStyle
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_chart
 
-from ...._results import rows_result
 from ..._engine_render import render_chart_svg
 from ..._kpi_board import kpi_svg
 from ...conftest import chart_pane
@@ -1127,11 +1125,6 @@ class TestAuthoredLayersSpecShape:
 # real plot rect well below the slot, so a 40-unit segment sits in the wedge
 # between the slot-derived threshold and the true one.
 #
-# These render through `render_chart` rather than `generate_vega_lite_spec`.
-# The gap only exists after the layout pass corrects the pane height, and
-# `generate_vega_lite_spec` is a standalone entry point that never runs it — a
-# spec built there measures its plot rect at the full slot, so the bug is
-# invisible to it.
 _SLOT = 283.68
 _SPAN = 800.0
 _LABEL_FONT_SIZE = 11.0  # authored on the fixture below, not read from the theme
@@ -1176,12 +1169,11 @@ def _fit_chart(make_chart, *, stacked, orientation="vertical"):
 
 def _fit_svg(make_chart, *, stacked):
     chart, rows, board_rs, board_ctx = _fit_chart(make_chart, stacked=stacked)
-    return render_chart(
+    return render_chart_svg(
         chart,
-        board_rs,
-        board_ctx,
-        rows_result(rows),
-        format="svg",
+        rows,
+        board_style=board_rs,
+        chart_style_context=board_ctx,
         width=600.0,
         height=_SLOT,
     )
@@ -1241,12 +1233,11 @@ class TestFitTestMeasuresThePlotRect:
             style={"bar": {"orientation": "vertical"}},
         )
         resolve(chart, rows, chart_style_context=board_ctx)
-        svg = render_chart(
+        svg = render_chart_svg(
             chart,
-            board_rs,
-            board_ctx,
-            rows_result(rows),
-            format="svg",
+            rows,
+            board_style=board_rs,
+            chart_style_context=board_ctx,
             width=800.0,
             height=400.0,
         )

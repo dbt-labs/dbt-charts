@@ -1,5 +1,5 @@
 """End-to-end: WARN-GRADIENT-HINGE-MISMATCH, WARN-PALETTE-UNSUPPORTED, WARN-DIRECT-OVERLAY-X-UNSEEN and
-WARN-PLOT-HEIGHT-BELOW-MINIMUM surface from render() on both routes exactly as main's Python detectors gave them."""
+WARN-PLOT-HEIGHT-BELOW-MINIMUM surface from render() exactly as main's Python detectors gave them."""
 
 from __future__ import annotations
 
@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, found, recorded
+from ._oracle_table import Case, found, recorded
 
 _CODES = {
     "gradient_hinge_mismatch": "WARN-GRADIENT-HINGE-MISMATCH",
@@ -337,9 +335,6 @@ _TABLES = {
 _CASES = [(stem, case) for stem, table in _TABLES.items() for case in sorted(table)]
 
 
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(("stem", "case"), _CASES)
-def test_the_warning_is_what_the_python_detector_gave(
-    stem: str, case: str, mode: engine_router.EngineMode
-) -> None:
-    assert found(_TABLES[stem][case], _CODES[stem], mode) == recorded(stem)[case]
+def test_the_warning_is_what_the_python_detector_gave(stem: str, case: str) -> None:
+    assert found(_TABLES[stem][case], _CODES[stem]) == recorded(stem)[case]

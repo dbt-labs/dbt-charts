@@ -9,9 +9,6 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
-
-import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
@@ -19,7 +16,6 @@ from dbt_charts.core.compile.models.board.normalized import Board
 from dbt_charts.core.compile.models.query.normalized import AnyQuery
 from dbt_charts.core.diagnostics import ERR_CHART_PAINTED_NO_MARKS
 from dbt_charts.core.diagnostics.codes_render import WARN_TABLE_HEADER_EXTRA_WRAP
-from dbt_charts.core.execute.chart_data_provider import ResolveDataProvider
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
@@ -59,22 +55,6 @@ def _header_wrap_table_board() -> str:
         "        fulfillment_status:\n"
         "          width: 50\n"
         "rows:\n  - t\n"
-    )
-
-
-def _map_board() -> str:
-    return (
-        "title: T\n"
-        "queries:\n"
-        "  q:\n"
-        "    type: values\n"
-        "    rows:\n"
-        "      - {lat: 40.0, lng: -100.0, val: 10}\n"
-        "      - {lat: 41.0, lng: -101.0, val: 20}\n"
-        "charts:\n"
-        "  b: {query: q, type: point_map, latitude: lat, longitude: lng, size: val, projection: albersUsa}\n"
-        "rows:\n"
-        "  - b\n"
     )
 
 
@@ -179,72 +159,3 @@ def test_painted_no_marks_error_reported_on_data_format_same_as_svg(
             f"format={format!r} payload_errors should be empty for a "
             f"draw-only failure, got {data_result.payload_errors}"
         )
-
-
-@pytest.mark.legacy_render(
-    reason="an SVG resolves the board only on the current renderer's route"
-)
-def test_render_first_is_unconditional_on_format(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    """``render_first=True`` must reach ``build_resolved_board`` for every
-    format, not just the svg family.
-
-    The parity fixtures above are width-driven (WARN-TABLE-HEADER-EXTRA-WRAP), but
-    render-first sizing's whole effect is on measured *heights* (a real
-    vl-convert render vs. the static aspect-ratio estimate — e.g. a
-    pie/attached-table chart sized 384px in production and 300px on the
-    static path, per laws-board.md) — reverting ``renderer.py``'s
-    ``render_first=True`` back to a format-conditional expression would
-    likely leave those width-driven fixtures green. Pinning the actual kwarg
-    passed avoids inventing a pixel-threshold fixture, which would be a
-    fragile numeric pin of its own (see dbt-charts/AGENTS.md's "don't pin
-    theme/default values" rule) for a fact this test can state exactly.
-    """
-    from types import EllipsisType
-
-    import dbt_charts.core.render.board_resolve as _board_resolve_mod
-    from dbt_charts.core.compile.models.board.normalized import VariableValues
-    from dbt_charts.core.compile.models.board.resolved import (
-        ChartResolveFailure,
-        ResolvedBoard,
-    )
-    from dbt_charts.core.render.layout_sizing import RenderCache
-
-    result = compile_board(_map_board())
-    assert result.success, result.errors
-    board = result.board
-    assert board is not None
-    project = local_project(tmp_path)
-
-    real_build = _board_resolve_mod.resolve_prepared_board
-    seen_render_first: dict[str, bool | None] = {}
-    current_format = ""
-
-    def _spy(
-        board: Board,
-        results: ResolveDataProvider,
-        variables: VariableValues,
-        render_first: bool = True,
-        *,
-        resolve_errors: dict[str, ChartResolveFailure] | EllipsisType = ...,
-        authored_slot_heights: dict[str, float] | EllipsisType = ...,
-        hug_board: Board | EllipsisType = ...,
-    ) -> tuple[ResolvedBoard, RenderCache]:
-        seen_render_first[current_format] = render_first
-        return real_build(
-            board,
-            results,
-            variables,
-            render_first,
-            resolve_errors=resolve_errors,
-            authored_slot_heights=authored_slot_heights,
-            hug_board=hug_board,
-        )
-
-    for current_format in ("svg", *_DATA_FORMATS):
-        executor = _build_executor(board, result.query_registry, project)
-        with patch.object(_board_resolve_mod, "resolve_prepared_board", _spy):
-            render(board, executor.ctx, executor.ledger, format=current_format)
-
-    assert seen_render_first == dict.fromkeys(("svg", *_DATA_FORMATS), True)

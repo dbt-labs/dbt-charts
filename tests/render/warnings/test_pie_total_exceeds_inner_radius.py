@@ -25,7 +25,6 @@ from dbt_charts.core.render.warnings import (
     pie_total_exceeds_inner_radius as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board
 from ...core._engine_render import render_pie_svg
 
 
@@ -62,7 +61,6 @@ def _warnings(
     with collect_geometry_warnings() as found:
         render_pie_svg(chart, rows, width, height)
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings=found,
     )
@@ -99,7 +97,6 @@ def test_the_last_overflow_a_chart_records_stands_and_no_claim_resets_it() -> No
 
 def test_a_record_becomes_a_warning_anchored_on_the_total_format() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={
             "c1": {WARN_PIE_TOTAL_EXCEEDS_INNER_RADIUS.code: [_params()]}

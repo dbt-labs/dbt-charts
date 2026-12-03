@@ -12,8 +12,7 @@ from dbt_charts.core.compile.models.query.normalized import ValuesQuery
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.session import BoardRenderSession
-from dbt_charts.core.render.chart.vega_lite import render_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -37,7 +36,7 @@ def _chart(family: str) -> Chart:
     return normalize_chart("c1", spec, {"q": ValuesQuery(rows=rows)}, sources={})
 
 
-def _render(family: str) -> str | None:
+def _render(family: str) -> str:
     rows = _POINTS if family == "scatter" else _ROWS
     style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
     resolved = resolve(
@@ -46,28 +45,19 @@ def _render(family: str) -> str | None:
         chart_style_context=ctx,
         rendered_at=_RENDERED_AT,
     )
-    return BoardRenderSession(style).render_svg_family(
-        resolved, rows_result(rows), width=600.0, height=300.0
-    )
+    return render_native(
+        resolved,
+        rows_result(rows),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=style,
+    )[0]
 
 
 @pytest.mark.parametrize("family", ["line", "area", "bar", "scatter"])
 def test_the_engine_draws_annotations(family: str) -> None:
     svg = _render(family)
-    assert svg is not None
-    assert _NOTE in svg
-
-
-def test_render_chart_draws_annotations() -> None:
-    style, ctx = resolve_style_and_context(get_theme_style(get_default_theme_name()))
-    svg = render_chart(
-        _chart("line"),
-        style,
-        ctx,
-        rows_result(_ROWS),
-        format="svg",
-        clock=lambda: _RENDERED_AT,
-    )
     assert _NOTE in svg
 
 
@@ -105,10 +95,14 @@ def test_trend_text_on_a_colored_line_renders_by_default_and_overlaid(
         chart_style_context=ctx,
         rendered_at=datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC),
     )
-    svg = BoardRenderSession(style).render_svg_family(
-        resolved, rows_result(_SEGMENT_ROWS), width=600.0, height=300.0
-    )
-    assert svg is not None
+    svg = render_native(
+        resolved,
+        rows_result(_SEGMENT_ROWS),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=style,
+    )[0]
     assert "SMB trend" in svg and "Enterprise trend" in svg
 
 
@@ -134,7 +128,12 @@ def test_a_trend_x_range_draws_the_trend_over_that_span() -> None:
         chart_style_context=ctx,
         rendered_at=datetime.datetime(2024, 6, 14, tzinfo=datetime.UTC),
     )
-    svg = BoardRenderSession(style).render_svg_family(
-        resolved, rows_result(_ROWS), width=600.0, height=300.0
-    )
-    assert svg is not None and "spanned" in svg
+    svg = render_native(
+        resolved,
+        rows_result(_ROWS),
+        width=600.0,
+        height=300.0,
+        padding=None,
+        board_style=style,
+    )[0]
+    assert "spanned" in svg

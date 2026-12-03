@@ -1,0 +1,5 @@
+kind: Fixes
+body: '`style.charts.dashes` now also applies to a line chart with several measures in `y:`.'
+time: 2026-12-01T23:59:19.754803175Z
+custom:
+    DbtChartsIssue: "163"

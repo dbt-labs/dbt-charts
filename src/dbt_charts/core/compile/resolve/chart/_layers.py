@@ -137,7 +137,7 @@ def _authored_ink(
     | ScatterChartStyle,
 ) -> str | None:
     """The one color a layer authors for its series: a line's stroke, a
-    scatter's point. An area's fill and a bar's always come from the palette."""
+    scatter's point, a bar's fill. An area's fill always comes from the palette."""
     patch = _with_color_tokens(layer.style, chart_style_context)
     marks = patch.marks if patch is not None else None
     if isinstance(layer, LineLayer):
@@ -159,6 +159,15 @@ def _authored_ink(
         )
         return merge_unset(
             parent.marks.point, marks.point if marks is not None else None
+        ).color
+    if isinstance(layer, BarLayer):
+        parent = (
+            base_family_style
+            if isinstance(base_family_style, BarChartStyle)
+            else chart_style_context.bar
+        )
+        return merge_unset(
+            parent.marks.bar, marks.bar if marks is not None else None
         ).color
     return None
 

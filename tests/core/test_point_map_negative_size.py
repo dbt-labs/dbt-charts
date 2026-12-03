@@ -18,12 +18,9 @@ from dbt_charts.core.render.warnings import (
     point_map_negative_size_values as detector,
 )
 
-from ._board_utils import make_test_resolved_board
-
 
 def _ctx(reported: list[EngineParams]) -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={
             "c1": {WARN_POINT_MAP_NEGATIVE_SIZE_VALUES.code: reported}

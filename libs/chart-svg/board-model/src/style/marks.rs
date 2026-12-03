@@ -8,7 +8,7 @@
 
 use crate::facet::{BorderColor, Color, FontFamily, FontWeightValue, LabelWhere};
 use crate::primitives::{
-    BorderStyle, Curve, FontColorStrokeStyle, LineCap, StrokeStyle, NumberTimeFormatSpec,
+    BorderStyle, Curve, FontColorStrokeStyle, LineCap, NumberTimeFormatSpec, StrokeDasharray, StrokeStyle,
 };
 use crate::rule::Auto;
 use crate::string_enum;
@@ -248,7 +248,7 @@ pub struct StrokeStyleConditional {
     pub width: Option<Px>,
     /// Lengths of the dashes and the blanks between them (e.g. '4 2').
     #[model(absent = "solid line")]
-    pub dasharray: Option<String>,
+    pub dasharray: Option<StrokeDasharray>,
 }
 
 /// The part of [`LineMarkStyle`] a conditional rule may set.

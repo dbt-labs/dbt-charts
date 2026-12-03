@@ -59,6 +59,7 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         let donut = family == Some("donut");
         let folded = match shared.total.charts.donut.as_ref().filter(|_| donut) {
             Some(recipe) => donut_total(placed, recipe, own)?,
+            None if family == Some("histogram") => histogram_total(placed, own)?,
             None => placed.clone(),
         };
         let total = family_titled(&folded, family)?;
@@ -93,6 +94,13 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
     }
     styles.authored = compiled.authored.clone();
     styles.imported_boards = layout.imported_boards.clone();
+    if let Some((written, kept)) = &compiled.structure.focused_from {
+        let declaring = styles.chart_boards.get(&ChartId::try_from(kept.clone()).map_err(|e| diag::err_internal(format!("{e:?}")))?);
+        if let Some(board) = declaring.filter(|board| !styles.pathless(board)) {
+            let segments = board_model::board::layout::authored_path_parsed(Some(written), board).map_err(diag::err_internal)?;
+            styles.focused_board_path = Some(diagnostic::dotted(&segments));
+        }
+    }
     styles.imported_charts = compiled.structure.imported_charts.clone();
     styles.imported_variables = compiled.structure.imported_variables.clone();
     styles.tabs = layout.tabs.iter().map(|(at, t)| (at.clone(), TabsFacts { variable: t.variable.clone(), slugs: t.slugs.clone() })).collect();
@@ -124,6 +132,19 @@ fn donut_total(placed: &Resolved<Style>, recipe: &model_core::Patch<board_model:
     layer.charts.pie = Box::new(recipe.clone());
     let fold = |e: model_core::CascadeError| diag::err_internal(format!("a donut's style folds over its placement's: {e:?}"));
     placed.apply(&layer).and_then(|over_pie| over_pie.apply(own)).map_err(fold)
+}
+
+/// A histogram's own `style:` is typed as a bar's and folds into `charts.bar`; production merges it over the
+/// histogram's family style (`_resolve_histogram`: `merge_unset(board_family_style, primary)`), so the frame and
+/// bar-mark leaves it shares with the histogram slot land there. Its `color` is read from the own tier alone.
+fn histogram_total(placed: &Resolved<Style>, own: &<Style as model_core::Leaf>::Patch) -> Result<Resolved<Style>, Diagnostic> {
+    let mut slot = <board_model::style::histogram::HistogramChartStyle as model_core::Leaf>::Patch::default();
+    slot.cartesian.painted = own.charts.bar.cartesian.painted.clone();
+    slot.cartesian.painted.color = Default::default();
+    slot.marks.bar = own.charts.bar.marks.bar.clone();
+    let mut layer = <Style as model_core::Leaf>::Patch::default();
+    layer.charts.histogram = Box::new(slot);
+    placed.apply(&layer).map_err(|e| diag::err_internal(format!("a histogram's own style folds over its family's: {e:?}")))
 }
 
 /// A pie's or table's title style is the family's own `title` patch, with the chart's, over the board's

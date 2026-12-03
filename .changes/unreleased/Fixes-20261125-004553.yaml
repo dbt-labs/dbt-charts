@@ -1,3 +1,5 @@
 kind: Fixes
 body: An unlabeled KPI no longer leaves a blank line above its support row when no KPI in its row has a label.
 time: 2026-11-25T00:45:53.081658612Z
+custom:
+    DbtChartsIssue: "105"

@@ -550,6 +550,17 @@ impl Template {
         Ok(Template(parts))
     }
 
+    /// The byte length of each piece Jinja draws against the template output budget for one slice: a literal run, then each expression.
+    pub fn chunks(&self, scope: &impl Lookup) -> Result<Vec<usize>, String> {
+        self.0
+            .iter()
+            .map(|part| match part {
+                Part::Text(text) => Ok(text.len()),
+                Part::Expr(expr) => expr.eval(scope).map(|printed| printed.len()),
+            })
+            .collect()
+    }
+
     /// The template's rendered lines for one slice.
     pub fn render(&self, scope: &impl Lookup) -> Result<Vec<String>, String> {
         let mut text = String::new();

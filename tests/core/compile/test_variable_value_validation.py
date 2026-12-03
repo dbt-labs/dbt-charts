@@ -99,20 +99,20 @@ class TestValidateVariableValue:
             validate_variable_value("my_var", var, "2024-01-01")
 
         assert exc.value.code is not None
-        assert exc.value.code.code == "ERR-VALIDATION-FIELD"
+        assert exc.value.code.code == "ERR-VARIABLE-DEFAULT-INVALID"
         # field_path mirrors onto the diagnostic — it is what places an editor
         # squiggle, and nothing else asserts it.
         assert exc.value.to_diagnostic().path == "variables.my_var.default"
 
     def test_a_non_text_daterange_end_carries_the_registered_code(self):
         """Non-text daterange ends are an authoring mistake: they carry
-        `ERR-VALIDATION-FIELD` and a field path, not ERR-INTERNAL."""
+        `ERR-VARIABLE-DEFAULT-INVALID` and a field path, not ERR-INTERNAL."""
         var = Variable(input="daterange")
         with pytest.raises(CompilationError) as exc:
             validate_variable_value("my_var", var, [1, 2])
 
         assert exc.value.code is not None
-        assert exc.value.code.code == "ERR-VALIDATION-FIELD"
+        assert exc.value.code.code == "ERR-VARIABLE-DEFAULT-INVALID"
         assert exc.value.to_diagnostic().path == "variables.my_var.default"
 
     @pytest.mark.parametrize(

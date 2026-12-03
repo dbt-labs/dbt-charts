@@ -493,7 +493,7 @@ fn column_divider(x: f64, height: f64, divider: &DividerStyle) -> Node {
         .num("y2", height)
         .set("stroke", divider.color.as_str())
         .num("stroke-width", divider.width)
-        .set_if(divider.dasharray.is_some(), "stroke-dasharray", &divider.dasharray.as_ref().map_or(String::new(), |d| crate::dash::fit_pattern(d.as_str(), height, false)));
+        .set_if(divider.dasharray.is_some(), "stroke-dasharray", divider.dasharray.as_ref().map_or(String::new(), |d| crate::dash::fit_pattern(d.as_str(), height, false)));
     Node::element(Element { tag: "line".into(), attrs, children: Vec::new() })
 }
 

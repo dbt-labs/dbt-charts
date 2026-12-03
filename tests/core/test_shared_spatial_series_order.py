@@ -25,9 +25,6 @@ from dbt_charts.core.compile.models.style.authored import (
     PieChartStylePatch,
 )
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.emitters._cartesian import (
-    distinct_series_values,
-)
 
 from ._engine_render import render_pie_svg
 from ._svg_render import legend_label_order, render_board_to_svg
@@ -55,25 +52,6 @@ _BOARD_STYLE_NO_ENDPOINT_LABELS, _BOARD_CTX_NO_ENDPOINT_LABELS = (
         )
     )
 )
-
-
-# ---------------------------------------------------------------------------
-# Shared helper unit tests
-# ---------------------------------------------------------------------------
-
-
-def test_distinct_series_values_sorted_alphabetically():
-    data = [{"s": "zeta"}, {"s": "alpha"}, {"s": "zeta"}, {"s": None}]
-    assert distinct_series_values(data, "s") == ["alpha", "zeta"]
-
-
-def test_distinct_series_values_never_admits_a_none_label():
-    # A null (or an absent column) must not become the string "None" in the
-    # scale domain — that paints nothing while advertising a legend entry.
-    # Families guarded by validate_color_series reject this data upstream;
-    # the unguarded ones rely on this drop.
-    data = [{"s": "alpha"}, {"s": None}, {}]
-    assert distinct_series_values(data, "s") == ["alpha"]
 
 
 # ---------------------------------------------------------------------------

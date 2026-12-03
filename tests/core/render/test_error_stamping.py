@@ -1,8 +1,7 @@
 """Ratchet: raw raise ValueError/TypeError/KeyError/RuntimeError in render/ must be
 stamped with an ERR-* code (RenderError.from_code(...)) or explicitly allowlisted.
 
-Unstamped raises surface to users as ERR-INTERNAL (see rendering.py's catch-all
-wrap), losing the structured code/fields the error registry exists to provide. This
+Unstamped raises surface to users as ERR-INTERNAL, losing the structured code/fields the error registry exists to provide. This
 test doesn't require every raise to be migrated today — it prevents NEW ones from
 landing unstamped, and forces the allowlist to shrink as raises are migrated (see
 test_allowlist_has_no_stale_entries).
@@ -28,15 +27,9 @@ _RENDER_ROOT = DBT_CHARTS_PKG_DIR / "core" / "render"
 # code yet, so they still fall back to ERR-INTERNAL. Shrinks only.
 ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
-        # sizing.py: same theme-cascade guarantee (layout.tabs.font is
-        # inherited from style.font, so a resolved style always carries it).
-        ("sizing.py", "tab_font"),
         # terminal_layouts.py: the wire schema leaves a grid's `columns` optional,
         # so a document that omits it is an engine bug, not a finding.
         ("terminal_layouts.py", "render_layout"),
-        # chart/table_support.py
-        ("chart/table_support.py", "resolve_palette_stops"),
-        ("chart/table_support.py", "interpolate_scale_color"),
         # chart/time_unit_detect.py
         ("chart/time_unit_detect.py", "detect_time_unit"),
         ("chart/time_unit_detect.py", "_week_to_iso"),
@@ -49,23 +42,12 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("chart/time_unit_detect.py", "_cadence_token_width"),
         # chart/type_inference.py
         ("chart/type_inference.py", "<module>"),
-        # chart/emitters/bar.py
-        # chart/features/endpoint_labels.py
-        # chart/vega_lite.py
-        # converters/chart.py
-        ("converters/chart.py", "render_svg_content"),
-        ("converters/chart.py", "render_chart_artifact"),
-        # layouts.py
-        ("layouts.py", "render_details_summary"),
         # svg_utils.py
         ("svg_utils.py", "extract_svg_inner_content"),
         # terminal_charts.py
         ("terminal_charts.py", "_color_field"),
         # variables_resolve.py
         ("variables_resolve.py", "format_variable_display_value"),
-        # boards.py: a render path that resolves board text without scoping a
-        # data provider is a programming error, never author input.
-        ("boards.py", "resolve_display_text_via"),
         # engine.py: the engine emitting a non-error code as an error, or a
         # warning with no sink, is an engine/registry contract break, never
         # author input.

@@ -6,20 +6,10 @@ import re
 from pathlib import Path
 from textwrap import dedent
 
-import pytest
-
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import render_dashboard
 from dbt_charts.core.compile.config import reset_config
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router
-from dbt_charts.core.render.engine_router import routing_counts
-
-
-@pytest.fixture(autouse=True)
-def auto_mode() -> None:
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
 
 # Under the default scenario `a` is far larger; under `alt`, `b` is.
 _BOARD = """
@@ -86,9 +76,7 @@ def _fills(tmp_path: Path, scenario: str) -> dict[str, str]:
 def test_a_filter_that_flips_the_ranking_keeps_each_series_color(
     tmp_path: Path,
 ) -> None:
-    before = routing_counts()["engine"]
     assert _fills(tmp_path, "alt") == _fills(tmp_path, "base")
-    assert routing_counts()["engine"] == before + 2
 
 
 _SIBLING = """
@@ -142,10 +130,8 @@ def test_a_sibling_whose_palette_drops_the_scale_still_ranks_on_the_default_view
     """`d` reads the filter but its one-color palette cannot seat the board's scale,
     so `d` holds none; `c` holds it and reads no variable. The ranking still moves
     with `d`'s rows, so the default view carries `d`'s query too: `c`'s colors hold."""
-    before = routing_counts()["engine"]
     base = _first_fills(tmp_path, "base")
     alt = _first_fills(tmp_path, "alt")
-    assert routing_counts()["engine"] == before + 2
     assert alt == base
 
 

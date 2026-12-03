@@ -3,7 +3,7 @@
 
 use board_model::ids::{BoardId, ChartId, QueryId};
 use column_types::Dataset;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use serde_json::json;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +54,7 @@ pub struct RunResult {
     /// dataset's own `truncation`, which only a table's pager reads.
     pub truncations: IndexMap<QueryId, column_types::QueryCut>,
     /// The rows of the queries a colored chart reads under the board's variable defaults, which rank the category colors so
-    /// a filter never reshuffles them (`plan_board_category_colors`'s `default_view`). A query it holds none for, or no
+    /// a filter never reshuffles them (the plan's `default_view`). A query it holds none for, or no
     /// default view at all (the render runs under the defaults), ranks from the rows it draws.
     pub default_datasets: IndexMap<QueryId, Dataset>,
     /// The resolved variable values, as `plan` returned them: the board's visible variables and the
@@ -65,6 +65,10 @@ pub struct RunResult {
     /// (`current_overridden_variables`): the board's reset item is enabled by them. Run input,
     /// keyed like `variables`; the cutover's Python seam must supply it.
     pub overridden: BTreeSet<String>,
+    /// The variables whose value the host dropped because their refreshed options no longer
+    /// held it (`current_dropped_variables`): a live page takes them out of its URL. Run input,
+    /// keyed like `variables`.
+    pub dropped: BTreeSet<String>,
     /// The daterange variables whose value is a preset, by name, to the preset id (`plan`'s
     /// `variables.presets`): what a daterange control publishes and links by. A name with no
     /// entry holds fixed dates. Run input, keyed like `variables`.
@@ -81,7 +85,7 @@ pub struct RunResult {
     /// know the synthesized one.
     pub automatic_links: IndexMap<String, String>,
     /// For each bar, by its public id, the first and last day (ISO dates) its x column is proven filtered to
-    /// (`chart_resolution.chart_x_date_range`: sqlglot's proof over the SQL its `filter_date_range()` rendered into, which the host
+    /// (`execute.date_range_axis.x_date_ranges`: sqlglot's proof over the SQL its `filter_date_range()` rendered into, which the host
     /// runs). It pins the bar's continuous time scale (`bar/time_x.rs::range_domain`); production draws no other chart from it. A
     /// chart with no entry has no proof. Run input: the compiled board cannot know the dates a variable held.
     pub x_date_ranges: IndexMap<String, [String; 2]>,
@@ -195,18 +199,40 @@ pub struct RenderEnv {
     /// The host acts on the controls it draws (`controls.controls_are_interactive()`): a select's option list rides on
     /// its group for the runtime that opens it. An export has no runtime to open one, so it carries none.
     pub interactive_controls: bool,
-    /// What the board's template output budget has left after Python's compile and execute
-    /// (`resolve_max_template_output_bytes`). The engine charges each templated text once, in draw order
-    /// (titles, subtitles, markdown, `visible:` conditions, value labels, a failed chart's title), then each
-    /// custom chart's SVG ([`charge`](Self::charge)). Production charges once per Python pass, so near the ceiling
-    /// the two can disagree about which text crosses it. A host's cell has no budget to cross: it passes
-    /// `u64::MAX`, and its charges accumulate unchecked.
+    /// The board's template output ceiling (`resolve_max_template_output_bytes`). Production draws it down once per
+    /// templated text per Python pass. The passes that run before the engine (compile, execute, sizing) are
+    /// `template_consumed`; the engine charges only what production's render pass draws: each drawn board's title
+    /// (three times, a root's page title a fourth) and text, `visible:` conditions, a failed chart's title, then each
+    /// custom chart's SVG ([`charge`](Self::charge)). A host's cell has no budget to cross: it passes `u64::MAX`,
+    /// and its charges accumulate unchecked.
     pub template_output_bytes: u64,
-    /// The bytes charged so far this render. Clones share it; `render_board` starts it at zero.
+    /// What the host's earlier passes already drew from the ceiling; `render_board` starts `template_spent` there.
+    pub template_consumed: u64,
+    /// The bytes charged so far, the host's earlier passes included. Clones share it.
     pub template_spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The chunks each templated text of the render pass renders, recorded where it is rendered and drawn down by
+    /// [`charge_chunks`](Self::charge_chunks) in production's drawing order. Clones share it.
+    pub template_ledger: std::sync::Arc<std::sync::Mutex<BTreeMap<Ledger, Vec<usize>>>>,
     /// The host asks for placeholders (`render_chart(is_placeholder=True)`): a chart whose rows are
     /// empty binds `placeholder`'s rows, and a pie or spark_bar draws faded under the overlay.
     pub is_placeholder: bool,
+}
+
+/// Where a templated text of the render pass sits in production's drawing order.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ledger {
+    /// A layout item's `visible:` condition.
+    Condition(board_model::ids::ItemId),
+    /// A board's title.
+    Title(board_model::ids::BoardId),
+    /// A board's text, or an open tab pane's.
+    Text(board_model::ids::BoardId),
+    /// A failed chart's authored title.
+    FailedTitle(ChartId),
+    /// A chart's authored text, by what it says.
+    Chart(ChartId, String),
+    /// A pie's slice labels, one chunk per labeled slice in row order.
+    Labels(ChartId),
 }
 
 impl RenderEnv {
@@ -221,21 +247,26 @@ impl RenderEnv {
         self.template_output_bytes.saturating_sub(self.template_spent.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// Charges `bytes` of rendered output that is charged whatever its source: a value label
-    /// (`label_data.py`'s `render_with_budget`, one per label), a `visible:` condition, a failed chart's title.
+    /// Charges `bytes` of rendered output that is charged whatever its source: a `visible:` condition, a failed
+    /// chart's title. Past the ceiling is production's `ERR-TEMPLATE-OUTPUT-TOO-LARGE`, with the total drawn so far.
     pub fn charge_rendered(&self, bytes: usize) -> Result<(), Diagnostic> {
         if !self.charge(bytes) {
-            return Err(Diagnostic::refused(refuse!("a templated text past the board's template output budget is not supported")));
+            let emitted = self.template_spent.load(std::sync::atomic::Ordering::Relaxed);
+            return Err(diag::err_template_output_too_large(self.template_output_bytes, emitted));
         }
         Ok(())
     }
 
-    /// Charges a rendered text (UTF-8, as production measures it) when `source` is a template, as
-    /// `resolve_jinja_template` renders only those; a text past the budget is refused by name.
-    pub fn charge_text(&self, source: &str, rendered: &str) -> Result<(), Diagnostic> {
-        if (source.contains("{{") || source.contains("{%")) && !self.charge(rendered.len()) {
-            return Err(Diagnostic::refused(refuse!("a templated text past the board's template output budget is not supported")));
-        }
-        Ok(())
+    /// Records the chunks a text renders as under the key that places it in the drawing order; a text that is not a
+    /// template renders none.
+    pub fn record(&self, key: Ledger, chunks: Vec<usize>) {
+        self.template_ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, chunks);
+    }
+
+    /// Draws down the chunks recorded under `key`, one by one, as production's generator does: the first to cross the
+    /// ceiling raises, with the total drawn at that chunk. Nothing recorded draws nothing.
+    pub fn charge_chunks(&self, key: &Ledger) -> Result<(), Diagnostic> {
+        let chunks = self.template_ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned().unwrap_or_default();
+        chunks.into_iter().try_for_each(|bytes| self.charge_rendered(bytes))
     }
 }

@@ -25,7 +25,6 @@ _CHILD = "ENGINE_DETECTOR_PARITY_CHILD"
 # An anchored code no corpus test reaches through the engine: a gap this test names rather than hides.
 _UNCOVERED = frozenset(
     {
-        "WARN-PATTERN-FALLBACK-FLAT",
         "WARN-TABLE-ALIGN-NO-VISIBLE-EFFECT",
     }
 )
@@ -51,7 +50,6 @@ def test_every_engine_warning_equals_its_detectors(tmp_path: Path) -> None:
         **os.environ,
         _CHILD: "1",
         "ENGINE_DETECTOR_RELAY_LOG": str(log),
-        "DCT_RENDER_ENGINE": "engine",
         "PYTHONPATH": os.pathsep.join(
             filter(None, [str(_TESTS), os.environ.get("PYTHONPATH")])
         ),

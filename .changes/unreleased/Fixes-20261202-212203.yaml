@@ -1,0 +1,3 @@
+kind: Fixes
+body: On a line chart split by `color:`, a `line_category` palette's styles and the `style.charts.dashes` lists now go to a series by the palette slot its color takes, not by the order its rows first name it.
+time: 2026-12-02T21:22:03.695898935Z

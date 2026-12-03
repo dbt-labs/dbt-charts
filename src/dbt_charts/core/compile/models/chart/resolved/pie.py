@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dbt_charts.core.compile.models.chart.authored import ChartTotal
 from dbt_charts.core.compile.models.primitives import (
-    PieMode,
     ResolvedFontStyle,
     ResolvedFormat,
 )
@@ -153,11 +152,3 @@ class ResolvedPieChart(
         ):
             raise ValueError("a pie with a slice to show needs a full-table attachment")
         return self
-
-    def attachment_in(self, mode: PieMode) -> PieAttachment | None:
-        """The companion table `mode` draws: none for direct."""
-        if mode == "hybrid":
-            return self.hybrid_attachment
-        if mode == "full_table":
-            return self.full_attachment
-        return None

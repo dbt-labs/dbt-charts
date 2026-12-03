@@ -19,7 +19,7 @@ use board_model::chart::{CartesianChartFields, Chart, Columns};
 use board_model::ids::ChartId;
 use color::Rgba;
 use column_types::Dataset;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use board_model::style::style::Style;
 use board_model::facet::Color;
 use board_model::facet::NumberTimeFormatName;
@@ -89,7 +89,7 @@ pub struct Prelude<'a> {
     pub style: &'a Style,
     pub fields: &'a CartesianChartFields,
     pub placed: &'a Placed<'a>,
-    aliases: IndexMap<String, Alias>,
+    pub(crate) aliases: IndexMap<String, Alias>,
     /// The formats the query declares for the x column and the y column(s), the tooltips' column tier.
     pub x_declared: Option<AuthoredFormat>,
     y_declared: Option<AuthoredFormat>,
@@ -114,37 +114,23 @@ pub struct Prelude<'a> {
     pub y_labeled: bool,
 }
 
-/// How far a family runs the x axis's gates: `Dated` also reads a temporal x's `scale.continuous.domain` as a date extent, and
-/// `Padded` also reads `scale.padding` (a continuous x's edge pad).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Gated {
-    No,
-    Yes,
-    Dated,
-    Padded,
-    /// Also draws a y `scale.padding`.
-    Scatter,
-    /// A bar over a nominal band.
-    Band,
-}
-
 impl<'a> Prelude<'a> {
     /// `fields`' chart as `placed`, its x axis carrying an `x_type` field and its y axis a `y_type` one.
     /// The refusal every family shares: an axis leaf no walk reads.
-    pub fn of(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, reads_x_type: bool, gated: Gated, placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
+    pub fn of(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
         let y_field = match &fields.y {
             Some(Columns::One(y)) => y.as_str(),
             _ => return Err(diag::err_internal("a cartesian chart binds one `y:` column")),
         };
         let y_title = axis_title(y_field, fields.y_label.as_deref(), fields)?;
         let y_hover = axis_title(y_field, hover_label(fields.y_label.as_deref()), fields)?;
-        Self::open(fields, board, x_type, y_type, reads_x_type, gated, y_field, (y_title, y_hover), placed)
+        Self::open(fields, board, x_type, y_type, y_field, (y_title, y_hover), placed)
     }
 
     /// A wide chart (`y: [a, b]`): its y is the fold's value field, titled `y_label:` when authored, else the
     /// measures' labels joined (`wide_measures_title`).
     #[allow(clippy::too_many_arguments)]
-    pub fn wide(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, reads_x_type: bool, gated: Gated, measures: &[String], placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
+    pub fn wide(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, measures: &[String], placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
         let measures_title = |label: Option<&str>| match label {
             Some(label) => Ok(display_text::collapse_title_newlines(label)),
             None => {
@@ -154,14 +140,27 @@ impl<'a> Prelude<'a> {
         };
         let y_title = measures_title(fields.y_label.as_deref())?;
         let y_hover = measures_title(hover_label(fields.y_label.as_deref()))?;
-        Self::open(fields, board, x_type, y_type, reads_x_type, gated, crate::wide::WIDE_VALUE_FIELD, (y_title, y_hover), placed)
+        Self::open(fields, board, x_type, y_type, crate::wide::WIDE_VALUE_FIELD, (y_title, y_hover), placed)
     }
 
     /// A chart that counts rows (a histogram) has no `y:` column: its y is the count, titled `y_label:`
     /// when that is non-empty, else `#`.
     pub fn counting(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
         let y_title = fields.y_label.as_deref().filter(|label| !label.is_empty()).map_or_else(|| COUNT_TITLE.to_string(), display_text::collapse_title_newlines);
-        Self::open(fields, board, x_type, ChannelType::Quantitative, false, Gated::No, COUNT_TITLE, (y_title.clone(), y_title), placed)
+        Self::open(fields, board, x_type, ChannelType::Quantitative, COUNT_TITLE, (y_title.clone(), y_title), placed)
+    }
+
+    /// Production's `_reject_unfitted_open_domain`, raised after the family's scale-type errors: only the measure y axis of a line,
+    /// area, bar or scatter closes a null domain end from the data, so any x and a histogram's or heatmap's y refuse one.
+    pub fn reject_unfitted_open_domain(&self) -> Result<(), Diagnostic> {
+        let chart_type = chart_type(self.placed.chart)?;
+        let y_unfitted = matches!(chart_type, "heatmap" | "histogram");
+        for (axis, open_end) in [("axis_x", self.x_ladder.domain_open_end()), ("axis_y", y_unfitted && self.y_ladder.domain_open_end())] {
+            if open_end {
+                return Err(diag::err_domain_open_end_unsupported(self.placed.public_id, axis, chart_type));
+            }
+        }
+        Ok(())
     }
 
     /// A number the continuous arm leaves on a band: its x axis crowds its labels as a band's does and takes a quantitative axis's face.
@@ -185,7 +184,7 @@ impl<'a> Prelude<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, reads_x_type: bool, gated: Gated, y_field: &'a str, (y_title, y_hover): (String, String), placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
+    fn open(fields: &'a CartesianChartFields, board: &Board, x_type: ChannelType, y_type: ChannelType, y_field: &'a str, (y_title, y_hover): (String, String), placed: &'a Placed<'a>) -> Result<Self, Diagnostic> {
         let style = total_style(placed)?;
         let x_field = fields.x.as_ref().expect("`positional::bound` names a cartesian chart's `x:`").as_str();
         let tiers = StyleTiers::of(placed.chart, placed.own, &style.charts)?;
@@ -194,8 +193,16 @@ impl<'a> Prelude<'a> {
         let y_names = fields.y.as_ref().map(|y| y.slot().names).unwrap_or_default();
         let x_declared = declared_axis_format(board, fields, &[x_field], x_type, formats)?;
         let y_declared = declared_axis_format(board, fields, &y_names, y_type, formats)?;
-        let x_ladder = AxisLadder::new(AxisName::X, x_type, &tiers, x_declared.as_ref().map(column_rung), false)?;
-        let y_ladder = AxisLadder::new(AxisName::Y, y_type, &tiers, y_declared.as_ref().map(column_rung), false)?;
+        let mut x_ladder = AxisLadder::new(AxisName::X, x_type, &tiers, x_declared.as_ref().map(column_rung), false)?;
+        let mut y_ladder = AxisLadder::new(AxisName::Y, y_type, &tiers, y_declared.as_ref().map(column_rung), false)?;
+        x_ladder.chart = placed.public_id.to_string();
+        y_ladder.chart = placed.public_id.to_string();
+        for ladder in [&x_ladder, &y_ladder] {
+            if let Some((key, own)) = ladder.null_domain() {
+                let at = if own { format!("charts.{}.style.{key}", placed.public_id) } else { format!("style.charts.{key}") };
+                return Err(diag::err_validation_field(format!("{at}.scale.continuous"), "Value error, domain: null is not accepted here. Omit the key to leave the field unset."));
+            }
+        }
         // The measure axis is never temporal, so an authored step has no cadence to anchor (`_axes.py`'s merged `axis_y` check).
         if y_ladder.any_ticks_step() {
             return Err(diag::err_ticks_interval_measure_axis());
@@ -205,23 +212,6 @@ impl<'a> Prelude<'a> {
         // Only a scatter bends an axis; a line, area, bar or histogram refuses it on its x whatever that resolved to (`_reject_bent_scale_off_scatter`). The y is each family's own call, after its y checks.
         if let Some(bent @ ("pow" | "sqrt" | "symlog")) = x_ladder.continuous_scale().filter(|_| chart_type != "scatter" && chart_type != "heatmap") {
             return Err(diag::err_scale_type_scatter_only(placed.public_id, chart_type, "axis_x", bent));
-        }
-        let y_unfitted = matches!(chart_type, "heatmap" | "histogram");
-        for (axis, open_end) in [("axis_x", x_ladder.domain_open_end()), ("axis_y", y_unfitted && y_ladder.domain_open_end())] {
-            if open_end {
-                return Err(diag::err_domain_open_end_unsupported(placed.public_id, axis, chart_type));
-            }
-        }
-        // A temporal x of a family that places it on a time scale reads an authored `scale.continuous.domain` as the dates it spans; a band x of a gated family has the x gates reject it.
-        let reads_dates = matches!(gated, Gated::Dated | Gated::Padded | Gated::Scatter) && x_type == ChannelType::Temporal || x_type == ChannelType::Nominal;
-        // A y axis' padding is a scatter's to draw and every other family ignores it; a x reads its own where its family does.
-        let reads_x_padding = matches!(gated, Gated::Padded | Gated::No | Gated::Band | Gated::Dated | Gated::Scatter);
-        if let Some(leaf) = x_ladder.unwalked_leaf(x_type == ChannelType::Quantitative, reads_x_type || x_type == ChannelType::Nominal, true, reads_dates, reads_x_padding).or_else(|| y_ladder.unwalked_leaf(y_type == ChannelType::Quantitative, false, false, false, true)) {
-            return Err(unsupported(refuse!("a cartesian axis that sets `{leaf}` is not supported")));
-        }
-        // Vega reads a text end of a numeric x's domain as NaN and draws the axis with no ticks; a band or temporal x never reaches the scale.
-        if x_type == ChannelType::Quantitative && chart_type != "histogram" && x_ladder.domain_has_text() {
-            return Err(unsupported(refuse!("a cartesian x axis with a non-numeric `scale.continuous.domain` is not supported")));
         }
         let x_title = axis_title(x_field, fields.x_label.as_deref(), fields)?;
         let x_hover = axis_title(x_field, hover_label(fields.x_label.as_deref()), fields)?;
@@ -274,6 +264,18 @@ fn chart_type(chart: &Chart) -> Result<&'static str, Diagnostic> {
         Chart::Heatmap(_) => "heatmap",
         _ => return Err(diag::err_internal("the prelude binds a cartesian chart")),
     })
+}
+
+/// A numeric x whose authored `scale.continuous.domain` holds a text end: Vega reads the end as NaN, every mark stands at the range's
+/// start and the axis draws no tick. The domain spans far more than any data, so each value's fraction of it is zero.
+pub fn collapse_to_start(domain: &mut ValueDomain, context: &str) -> Result<(), Diagnostic> {
+    const SPAN: f64 = 1e12;
+    let start = domain.extent.lo();
+    let invalid = bound::Invalid::within(context);
+    let extent = Extent::new(start, start + SPAN).map_err(&invalid)?;
+    domain.bounds = bound::Bounds { extent, reason: bound::BoundsReason::Authored };
+    domain.ladder = Ladder::Fixed(bound::FixedLadder::new(Vec::new(), extent).map_err(&invalid)?);
+    Ok(())
 }
 
 /// A declared format as the axis cascade's column rung.
@@ -361,6 +363,8 @@ pub fn value(key: &Key) -> Result<Option<f64>, Diagnostic> {
         Key::Text(text) => Ok(d3rs::py_str::py_float(text).filter(|value| value.is_finite())),
         Key::Int(i) => Ok(Some(*i as f64)),
         Key::Num { value, .. } => Ok(Some(*value)),
+        // A date column in a number position reads as production reads its ISO text: `float()` fails, so the cell holds no number.
+        Key::Date { .. } => Ok(None),
         other => Err(diag::err_internal(format!("a declared number column decoded to {other:?}"))),
     }
 }
@@ -646,10 +650,10 @@ pub fn value_axis(domain: ValueDomain, format: ResolvedFormat, labeling: AxisLab
         || anchors_affix(&format)
         || match (&ticks, &domain.ladder) {
             (Some(ticks), _) => tick_label_choice(&format, &labeling, ticks, ticks, true)?.is_some(),
-            (None, Ladder::Log(_)) => false,
+            (None, Ladder::Log { .. }) => false,
             (None, _) => format.is_house_si(),
         };
-    Ok(ValueAxis { domain, format, composed, estimate: None, labeling })
+    Ok(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false })
 }
 
 /// The format an annotation's `{{ value | format }}` prints in: the y axis' own, with the spec its baked ladder's step needs
@@ -705,7 +709,9 @@ fn rung_text_decided(format: &ResolvedFormat, labeling: &AxisLabeling, decided_o
         Some(Labeling::TickLabel(choice)) if choice.pad_decimals => crate::formats::locale::mixed_fraction_depths(&choice.digit_spec, ticks).map_err(diag::err_internal)?.then_some(choice.precision),
         _ => None,
     };
-    let spellings = spell(format, decided, ticks, drawn, drawn, top_baked, !labeling.label_expr)?;
+    // An unbaked top leaves the drawn rungs unknown, so the ruler anchors on the magnitude extreme of the whole ladder
+    // (`axis_cascade.py::resolved_axis_style`: `drawn_ticks` is every tick when `domain_max` is unset).
+    let spellings = spell(format, decided, ticks, drawn, if top_baked { drawn } else { ticks }, top_baked, !labeling.label_expr)?;
     Ok(match pad_precision {
         Some(precision) => spellings.into_iter().map(|spelling| Spelling { pad: Some(Pad::Decimals { precision }), ..spelling }).collect(),
         None => spellings,
@@ -827,6 +833,39 @@ pub fn linear_domain(
     printed(|ticks, drawn, top_baked| rung_text(format, labeling, ticks, drawn, top_baked), |text| domain::linear(axis, values, text), context)
 }
 
+/// The ends a one-sided `axis_y.scale.continuous.domain` closes to (`close_open_y_domain`): the pinned end stays exact and the open one is the
+/// fit the axis would have without a domain: anchored, the headroom-expanded floor under zero and the headroomed top over it; zoomed, the
+/// data extreme moved out by `headroom` of the span (a percent axis over [0, 1] stops at those bounds); log, the data extreme.
+pub fn close_open_ends(chart: &str, (pin, low_open): (f64, bool), values: &[f64], (anchored, log, headroom, percent): (bool, bool, f64, bool)) -> Result<Option<(f64, f64)>, Diagnostic> {
+    let (Some(low), Some(high)) = (values.iter().copied().reduce(f64::min), values.iter().copied().reduce(f64::max)) else { return Ok(None) };
+    let headroom = (!log).then_some(headroom);
+    let capped = percent && low >= 0.0 && high <= 1.0;
+    let (free_low, free_high) = if anchored && !log {
+        (0f64.min(d3rs::measure_axis::apply_negative_headroom(low, headroom)), 0f64.max(d3rs::measure_axis::headroom_top(high, headroom, percent, (low, high))))
+    } else {
+        let reach = headroom.filter(|h| *h != 0.0).map_or(0.0, |h| h * (high - low));
+        let (lo, hi) = (low - reach, high + reach);
+        if capped { (lo.max(0.0), hi.min(1.0)) } else { (lo, hi) }
+    };
+    let fitted = if low_open { free_low } else { free_high };
+    if !(if low_open { fitted < pin } else { fitted > pin }) {
+        return Err(diag::err_domain_open_end_inverted(chart, if low_open { "upper" } else { "lower" }, pin, fitted, if low_open { "below" } else { "above" }));
+    }
+    Ok(Some(if low_open { (fitted, pin) } else { (pin, fitted) }))
+}
+
+/// `axis` with a one-sided domain closed over the `values` drawn against it; an independent scale refuses it (one shared closed domain
+/// would contradict per-panel scales), and no value leaves the axis to fit as if it had no domain.
+pub fn close_open_domain(ladder: &AxisLadder<'_>, axis: domain::Axis, values: &[f64]) -> Result<domain::Axis, Diagnostic> {
+    let Some(open) = ladder.open_end() else { return Ok(axis) };
+    if axis.independent {
+        return Err(diag::err_domain_open_end_independent_scale(ladder.chart.as_str()));
+    }
+    let anchored = matches!(axis.zero, Zero::Anchored | Zero::Pinned(true));
+    let closed = close_open_ends(&ladder.chart, open, values, (anchored, axis.scale.is_log(), axis.headroom, axis.percent))?;
+    Ok(domain::Axis { domain: closed, ..axis })
+}
+
 /// What a vertical cartesian measure axis authors and its format implies: headroom, count, the authored
 /// domain and the step floor of the format.
 fn linear_axis<'a>(ladder: &AxisLadder<'a>, zero: Zero, format: &ResolvedFormat, mark: domain::Mark, nice: Option<bool>) -> Result<domain::Axis, Diagnostic> {
@@ -843,6 +882,7 @@ fn linear_axis<'a>(ladder: &AxisLadder<'a>, zero: Zero, format: &ResolvedFormat,
         nice,
         authored_nice: ladder.nice(),
         floor: None,
+        empty_base: false,
         mark,
     })
 }
@@ -863,7 +903,7 @@ pub fn rail_text(axis: &ValueAxis, anchor: f64) -> Result<String, Diagnostic> {
         Ladder::Authored(rungs) => rungs.iter().map(|rung| rung.value).collect(),
         Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).collect(),
         // A log axis bakes no ladder or tick label: a value prints through the format alone.
-        Ladder::Log(_) => vec![anchor],
+        Ladder::Log { .. } => vec![anchor],
         _ => vec![domain.bounds.extent.lo(), domain.bounds.extent.hi()],
     };
     let decided = tick_label_choice(&axis.format, &axis.labeling, &rungs, &rungs, true)?;
@@ -920,7 +960,7 @@ pub fn stacked_axis(
     format: ResolvedFormat,
     mark: domain::Mark,
     zero: Zero,
-    (rail, layered): (bool, bool),
+    (rail, layered, unbaked): (bool, bool, bool),
     labeling: AxisLabeling,
 ) -> Result<ValueAxis, Diagnostic> {
     let area = mark == domain::Mark::Plotted;
@@ -938,6 +978,7 @@ pub fn stacked_axis(
         mark,
         if area_zero && !(rail && layered) && !reniced { Some(false) } else { stacked_nice(ladder.nice(), area, rail || reniced || (area && !anchored)) },
     )?;
+    let axis = close_open_domain(ladder, axis, &[stack.floor(), stack.tallest()])?;
     // A layered normalize area keeps the theme's tick count, where an unlayered one ticks by its plot's size.
     let counted = if layered { count(ladder)?.map(Count::target) } else { None };
     let stacked = printed(
@@ -967,6 +1008,12 @@ pub fn stacked_axis(
     let stacked = match stacked.min.filter(|pin| pinned_bar && pin.value < stack.floor()) {
         Some(pin) => ValueDomain { bounds: bound::Bounds { extent: Extent::new(pin.value, stacked.bounds.extent.hi()).map_err(bound::Invalid::within("a plotted chart"))?, ..stacked.bounds }, ..stacked },
         None => stacked,
+    };
+    // A legend view's shown rows refit the pile's axis with no baked ladder (`legend_view::unbake`): the renderer ticks the settled
+    // domain at the theme's count.
+    let stacked = match (unbaked, count(ladder)?) {
+        (true, Some(count)) => ValueDomain { ladder: Ladder::BySize { min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec), count: Some(count.target()) }, ..stacked },
+        _ => stacked,
     };
     value_axis(stacked, format, labeling, true)
 }
@@ -1016,7 +1063,7 @@ pub fn log_domain(
     printed(
         |ticks, _, _| ticks.iter().map(|tick| format.paint_tick(&locale, *tick).map(Spelling::plain)).collect(),
         |text| {
-            let shape = domain::LogShape { nice, rungs: rungs.as_deref(), blanks_minor: rungs.is_none() && !format.composes_numeral_expr(), pad };
+            let shape = domain::LogShape { nice, rungs: rungs.as_deref(), pad };
             domain::log(base, count, values, authored, shape, text)
         },
         context,
@@ -1059,7 +1106,7 @@ pub fn measure_axis(
     nice: Option<bool>,
     labeling: AxisLabeling,
 ) -> Result<ValueAxis, Diagnostic> {
-    measured(linear_axis(ladder, zero, &format, mark, nice)?, values, format, labeling)
+    measured(ladder, linear_axis(ladder, zero, &format, mark, nice)?, values, format, labeling)
 }
 
 /// [`measure_axis`] of an anchored axis whose floor fits `floor`, the lowest end of the bars' own rows, where the zero that
@@ -1074,7 +1121,7 @@ pub fn floored_measure_axis(
     nice: Option<bool>,
     labeling: AxisLabeling,
 ) -> Result<ValueAxis, Diagnostic> {
-    measured(domain::Axis { floor: Some(floor), ..linear_axis(ladder, zero, &format, mark, nice)? }, values, format, labeling)
+    measured(ladder, domain::Axis { floor: Some(floor), ..linear_axis(ladder, zero, &format, mark, nice)? }, values, format, labeling)
 }
 
 /// The measure axis of one panel that owns its scale (`multiples.scale: independent`): over its own `values`, with no
@@ -1086,7 +1133,7 @@ pub fn independent_measure_axis(ladder: &AxisLadder<'_>, zero: Zero, (values, al
     let axis = domain::Axis { independent: true, ..linear_axis(ladder, zero, &format, mark, nice)? };
     // A counted ladder takes the axis' `ticks.count`, else the default `auto` one (`tick_count`, 6).
     let count = counted.then(|| axis.count.map_or(domain::AUTO_TICK_TARGET, domain::Count::target));
-    let mut measured = measured(axis, values, format, labeling)?;
+    let mut measured = measured(ladder, axis, values, format, labeling)?;
     if let (Some(count), Ladder::BySize { count: at, .. }) = (count, &mut measured.domain.ladder) {
         *at = Some(count);
     }
@@ -1098,7 +1145,7 @@ pub fn independent_measure_axis(ladder: &AxisLadder<'_>, zero: Zero, (values, al
 /// (`shared_scale_for_ladder`), so it keeps the one the `whole` chart's ladder baked (`AxisStyle::labeling` returns the baked labeling
 /// below two ticks).
 pub fn held_measure_axis(ladder: &AxisLadder<'_>, zero: Zero, (values, whole): (&[f64], &[f64]), format: ResolvedFormat, mark: domain::Mark, nice: Option<bool>, labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
-    let axis = linear_axis(ladder, zero, &format, mark, nice)?;
+    let axis = close_open_domain(ladder, linear_axis(ladder, zero, &format, mark, nice)?, whole)?;
     let baked = match linear_domain(&axis, whole, &format, &labeling, "y domain")?.ladder {
         Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).collect::<Vec<_>>(),
         _ => Vec::new(),
@@ -1110,7 +1157,8 @@ pub fn held_measure_axis(ladder: &AxisLadder<'_>, zero: Zero, (values, whole): (
     value_axis(domain, format, labeling, true)
 }
 
-fn measured(axis: domain::Axis, values: &[f64], format: ResolvedFormat, labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
+fn measured(ladder: &AxisLadder<'_>, axis: domain::Axis, values: &[f64], format: ResolvedFormat, labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
+    let axis = close_open_domain(ladder, axis, values)?;
     let domain = linear_domain(&axis, values, &format, &labeling, "y domain")?;
     value_axis(domain, format, labeling, true)
 }
@@ -1123,11 +1171,12 @@ pub fn layered_measure_axis(
     values: &[f64],
     format: ResolvedFormat,
     mark: domain::Mark,
-    (nice, exact_nice): (Option<bool>, Option<bool>),
+    (nice, exact_nice, empty_base): (Option<bool>, Option<bool>, bool),
     labeling: AxisLabeling,
 ) -> Result<ValueAxis, Diagnostic> {
-    let mut axis = measure_axis(ladder, zero, values, format.clone(), mark, nice, labeling.clone())?;
-    let exact = measure_axis(ladder, zero, values, format, mark, exact_nice, labeling)?;
+    let over = |nice| Ok::<_, Diagnostic>(domain::Axis { empty_base, ..linear_axis(ladder, zero, &format, mark, nice)? });
+    let mut axis = measured(ladder, over(nice)?, values, format.clone(), labeling.clone())?;
+    let exact = measured(ladder, over(exact_nice)?, values, format.clone(), labeling)?;
     // An authored ladder is baked whole, so production measures its gutter over every rung whatever the bounds (`drawn_tick_values` with no
     // baked end): the re-nice moves no rung in or out.
     if !matches!(axis.domain.ladder, Ladder::Authored(_)) {
@@ -1174,7 +1223,7 @@ pub fn spans_zero(values: &[f64]) -> bool {
 }
 
 /// The series of a `color:` field: one per value, and the series each row belongs to.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ColorSeries {
     pub series: Vec<Series>,
     /// The index into `series` of each row `color_series` was asked for, in that order.
@@ -1425,6 +1474,7 @@ mod tests {
             nice: None,
             authored_nice: None,
             floor: None,
+            empty_base: false,
             mark: domain::Mark::Plotted,
         };
         domain::linear(&axis, values, &|ticks, _, _| vec![Spelling::default(); ticks.len()]).unwrap().unwrap()

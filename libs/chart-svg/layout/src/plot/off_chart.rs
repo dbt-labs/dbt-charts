@@ -1,5 +1,5 @@
-//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on the production font book, which layout has not: the two copies stay apart until it is deleted): a vertical bar past an authored value-axis maximum runs to its card's top
-//! edge and ends in a torn edge, so the outlier never shrinks the plot. Its value reads upward inside the bar from just
+//! Off-the-chart bars (`bar/off_chart.rs`, whose measuring runs on the production font book, which layout has not: the two copies stay apart until it is deleted): a bar past a value-axis maximum runs to its card's top
+//! edge (a horizontal bar's, the right one) and ends in a torn edge, so the outlier never shrinks the plot. Its value reads upward inside the bar from just
 //! inside the plot's top, ending in an arrow, so the header above stays clear for the title: the tear and the arrow say
 //! the bar goes on. The header content over the bars is lifted onto a band of the card's color, which paints over them.
 
@@ -30,6 +30,7 @@ const BAND_SLIVER: f64 = 8.0;
 const DESCENT: f64 = 0.25;
 
 struct Outlier {
+    /// The bar's span across its value axis.
     x: (f64, f64),
     value: f64,
     ink: String,
@@ -42,8 +43,10 @@ struct Outlier {
 /// The cut bars of one plot: what the bars, the header and the labels each add, and the band that backs the header.
 pub struct OffChart<'a> {
     style: &'a Style,
-    /// The card's top edge, in plot coordinates.
+    /// The card's edge the bars run to, in plot coordinates: its top, or a horizontal bar's right.
     top: f64,
+    /// The bars lie down: their value runs along x, and their label reads along them.
+    horizontal: bool,
     canvas: &'a str,
     bars: Vec<Outlier>,
     /// The boxes of the lifted header content, halo included, in plot coordinates.
@@ -66,8 +69,13 @@ fn reveal(reveal: Reveal) -> &'static str {
 }
 
 impl<'a> OffChart<'a> {
-    pub fn new(style: &'a Style, top: f64, canvas: &'a str, row_above: bool) -> Self {
-        Self { style, top, canvas, bars: Vec::new(), content: Vec::new(), strips: Vec::new(), legends: Vec::new(), front: Vec::new(), row_above }
+    pub fn new(style: &'a Style, top: f64, horizontal: bool, canvas: &'a str, row_above: bool) -> Self {
+        Self { style, top, horizontal, canvas, bars: Vec::new(), content: Vec::new(), strips: Vec::new(), legends: Vec::new(), front: Vec::new(), row_above }
+    }
+
+    /// Whether the bars lie down, which draws no header over them to lift.
+    pub fn horizontal(&self) -> bool {
+        self.horizontal
     }
 
     /// The scale's larger bound: a bar whose value is past it is cut.
@@ -79,24 +87,33 @@ impl<'a> OffChart<'a> {
     /// to, and `ceiling` the axis maximum's, the plot's top, which its drawing keeps clear of.
     pub fn tear(&mut self, value: f64, x: (f64, f64), (baseline, reach, ceiling): (f64, f64, f64), ink: &str, mut nodes: Vec<Node>) -> Vec<Node> {
         if value > self.style.max {
-            let mut edge = crate::plot::tear::ragged(x, self.top, 1.0, x.1 - x.0, value.to_bits());
+            // The edge's bites run into the bar: down a column, left along a row.
+            let inward = if self.horizontal { -1.0 } else { 1.0 };
+            let mut edge = crate::plot::tear::ragged(x, self.top, inward, x.1 - x.0, value.to_bits());
             // Room above the highest band strip the bar crosses: a tear deeper than its share
             // scales down, so solid bar shows over the title.
             let room = self.content.iter().filter(|b| b.x1 < x.1 && b.x2 > x.0).map(|b| b.y1 - self.top).fold(f64::INFINITY, f64::min);
-            let bite = edge.iter().map(|p| p.1 - self.top).fold(0.0, f64::max);
+            let bite = edge.iter().map(|p| (p.1 - self.top).abs()).fold(0.0, f64::max);
             if room > 0.0 && bite > TEAR_ROOM_SHARE * room {
                 let fit = TEAR_ROOM_SHARE * room / bite;
                 for p in &mut edge {
                     p.1 = self.top + (p.1 - self.top) * fit;
                 }
             }
-            let depth = edge.iter().map(|p| p.1 - self.top).fold(0.0, f64::max);
-            let mut path = scene::PathData::new().move_to(x.0, baseline);
-            for &(px, py) in &edge {
-                path = path.line_to(px, py);
+            let depth = edge.iter().map(|p| (p.1 - self.top).abs()).fold(0.0, f64::max);
+            let at = |along: f64, across: f64| if self.horizontal { (across, along) } else { (along, across) };
+            let start = at(x.0, baseline);
+            let mut path = scene::PathData::new().move_to(start.0, start.1);
+            for &(along, across) in &edge {
+                let to = at(along, across);
+                path = path.line_to(to.0, to.1);
             }
-            retrace(&mut nodes, &path.line_to(x.1, baseline).close());
-            stamp_hover(&mut nodes, &Hover { length: baseline - reach, plot: baseline - ceiling, reveal: reveal(self.style.reveal) }, self.canvas);
+            let end = at(x.1, baseline);
+            retrace(&mut nodes, &path.line_to(end.0, end.1).close());
+            // The hover runtime redraws a bar at true length upward only.
+            if !self.horizontal {
+                stamp_hover(&mut nodes, &Hover { length: baseline - reach, plot: baseline - ceiling, reveal: reveal(self.style.reveal) }, self.canvas);
+            }
             self.bars.push(Outlier { x, value, ink: ink.to_string(), depth, baseline });
         }
         nodes
@@ -134,6 +151,19 @@ impl<'a> OffChart<'a> {
             let name = style.texts.iter().find(|(value, _)| *value == bar.value).map(|(_, text)| text).ok_or_else(|| diag::err_internal(format!("an off-chart bar at {} with no label text", bar.value)))?;
             let text = format!("{name} \u{2192}");
             let length = fonts.weighted_advance(&text, &Font { family: &style.family, size, weight: Some(BOLD), italic: false }).map_err(diag::err_internal)?;
+            if self.horizontal {
+                // It reads along its bar, its arrow just inside the tear.
+                let at = (self.top - bar.depth - TEAR_GAP, (bar.x.0 + bar.x.1) / 2.0 + measure::baseline_shift("middle", size));
+                let narrow = bar.x.1 - bar.x.0 < size + 2.0;
+                let ink = if narrow { normal_ink.clone() } else { dbt_charts_color::ensure_readable_ink(self.canvas, &bar.ink, MIN_CONTRAST, None).map_err(diag::err_internal)? };
+                if narrow {
+                    let halo = Shape::Rect { x: at.0 - length - 1.0, y: at.1 - size, w: length + 2.0, h: size + 3.0, rx: 3.0 };
+                    nodes.push(Node::new(Role::Chrome, Attrs::new().set("fill", self.canvas), halo));
+                }
+                let attrs = Attrs::new().set("text-anchor", "end").vega("font-family", style.family.as_str()).num("font-size", size).set("font-weight", format!("{BOLD}")).set("fill", ink.as_str());
+                nodes.push(Node::text(Role::Label, at, attrs, text.as_str()));
+                continue;
+            }
             let under_tear = self.top + bar.depth + TEAR_GAP;
             let covered = self.row_above || self.content.iter().any(|b| b.x1 < bar.x.1 && b.x2 > bar.x.0 && b.y1 < under_tear + length && b.y2 > under_tear);
             let mut end = if covered { PLOT_GAP } else { under_tear };

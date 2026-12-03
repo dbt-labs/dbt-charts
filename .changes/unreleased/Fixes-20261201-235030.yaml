@@ -1,0 +1,5 @@
+kind: Fixes
+body: With a `line_category` palette, a chart of several `y:` measures now gives each measure its stroke style in `y:` order, so a measure keeps its stroke as the data changes.
+time: 2026-12-01T23:50:30.133876965Z
+custom:
+    DbtChartsIssue: "160"

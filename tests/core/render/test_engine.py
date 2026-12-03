@@ -427,31 +427,6 @@ def _numerically_canonical(svg: str) -> str:
     return ET.canonicalize(ET.tostring(root, encoding="unicode"))
 
 
-def test_spark_bar_placeholder_fades_the_chart_and_paints_the_overlay() -> None:
-    from dbt_charts.core.render.placeholder import (
-        add_placeholder_overlay,
-        apply_placeholder_opacity,
-    )
-
-    chart = _resolved(_SPARK, _SPARK_ROWS)
-    plain = _spark_svg()
-    match = re.search(r'<svg[^>]* height="([\d.]+)"', plain)
-    assert match is not None
-    height = float(match[1])
-    expected = add_placeholder_overlay(
-        apply_placeholder_opacity(plain, _BOARD_RS),
-        300.0,
-        height,
-        font=chart.style.spark_bar.font,
-        resolved_style=_BOARD_RS,
-    )
-    # The overlay (full-repr floats) and the engine's writer (0.01-rounded,
-    # `12` for `12.0`, different apostrophe) spell values differently; they must agree.
-    assert _numerically_canonical(_spark_svg(is_placeholder=True)) == (
-        _numerically_canonical(expected)
-    )
-
-
 def test_a_kpi_link_resolves_against_the_link_context() -> None:
     from dbt_charts.core.render.board_links import LinkContext, set_link_context
 
@@ -1088,42 +1063,6 @@ def test_a_nan_element_in_a_spark_columns_cell_does_not_erase_the_real_bars() ->
     }
     svg, _ = _native(table, rows, width=400.0, height=0.0)
     assert svg.count('rx="1"') == 2
-
-
-def test_a_tables_title_metrics_follow_the_engines_painted_title_block() -> None:
-    """Across the width where a long title and subtitle wrap, the band's
-    metrics track the height the engine paints for the title block."""
-    from dbt_charts.core.render.title_band import chart_title_metrics
-
-    def table(title: bool) -> dict[str, Any]:
-        return {
-            "type": "table",
-            "query": "q",
-            "title": "Quarterly revenue by region and product family for enterprise accounts"
-            if title
-            else None,
-            "subtitle": "All figures in US dollars, before refunds and adjustments"
-            if title
-            else None,
-        }
-
-    rows = [{"a": 1}]
-    tails: set[float] = set()
-    for width in range(240, 700, 20):
-        titled = _resolved(table(True), rows)
-        metrics = chart_title_metrics(
-            titled, card_padding=0.0, slot_width=float(width), pie_mode=None
-        )
-        assert metrics is not None
-        _, with_title = _native(table(True), rows, width=float(width), height=0.0)
-        _, without = _native(table(False), rows, width=float(width), height=0.0)
-        assert with_title is not None and without is not None
-        outer = float(titled.style.table.outer_padding)
-        assert with_title - without == pytest.approx(
-            metrics.ascent - outer + metrics.tail, abs=1.0
-        )
-        tails.add(metrics.tail)
-    assert len(tails) > 1, "the sweep never crossed a wrap"
 
 
 def test_board_style_envelope_carries_the_sizers_pagination_control_height() -> None:

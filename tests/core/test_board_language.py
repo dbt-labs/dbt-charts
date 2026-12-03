@@ -3,29 +3,14 @@
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Callable
-from pathlib import Path
 from typing import get_args
 
 import pytest
 from pydantic import ValidationError
 
 from dbt_charts import _engine
-from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style, reset_config
 from dbt_charts.core.compile.models.primitives import LanguageCode, Regional
-from dbt_charts.core.compile.resolve.style.board import resolve_style
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render.board_resolve import (
-    build_resolved_board_static as resolve_board,
-)
-from dbt_charts.core.render.layouts import render_tabs_layout
-from dbt_charts.core.text.format_d3 import regional_scope
-
-from .._run import Run
-
-pytestmark = pytest.mark.usefixtures("placement_scope")
 
 
 def _regional(**fields: object) -> Regional:
@@ -81,75 +66,6 @@ def test_an_unknown_language_errors_with_the_supported_ones() -> None:
 
 def test_the_language_codes_are_the_engines_catalogs() -> None:
     assert list(get_args(LanguageCode)) == _engine.languages()
-
-
-def _tab_bar(local_project: Callable[..., FilesystemProject], regional: str) -> str:
-    result = compile(f"""
-title: Tabs
-{regional}
-queries:
-  q1:
-    type: values
-    rows:
-      - {{month: Jan, revenue: 100}}
-charts:
-  c1:
-    query: q1
-    type: bar
-    x: month
-    y: revenue
-tabs:
-  A:
-    rows:
-      - c1
-  B:
-    rows:
-      - c1
-""")
-    assert result.success
-    executor = Run(
-        result.board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-    reset_config()
-    board = resolve_board(result.board)
-    with regional_scope(
-        board.regional.format_locale,
-        board.regional.time_locale,
-        board.regional.week_start,
-        board.regional.zone,
-        language=board.regional.resolved_language,
-    ):
-        svg, _ = render_tabs_layout(
-            board.layout.items,
-            executor,
-            {},
-            800.0,
-            600.0,
-            0.0,
-            tab_titles=[],
-            resolved_style=resolve_style(get_theme_style("clarity")),
-            render_cache={},
-            painted_canvas=None,
-        )
-    return svg
-
-
-@pytest.mark.parametrize(
-    ("regional", "tab"),
-    [
-        ("regional:\n  language: fr", "Onglet"),
-        ("regional:\n  locale:\n    time: de-DE", "Tab"),
-        ("regional:\n  locale:\n    time: ru-RU", "Вкладка"),
-        ("", "Tab"),
-    ],
-)
-def test_untitled_tabs_print_their_number_in_the_boards_language(
-    local_project: Callable[..., FilesystemProject], regional: str, tab: str
-) -> None:
-    svg = _tab_bar(local_project, regional)
-    assert f">{tab} 1<" in svg
-    assert f">{tab} 2<" in svg
 
 
 def _nested(root: str, nested: str) -> str:

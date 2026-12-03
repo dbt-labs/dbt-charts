@@ -17,13 +17,11 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import raise_on_dashboard_failure  # noqa: F401
 from dbt_charts.core.compile import compile
 from dbt_charts.core.compile.template.output_budget import (
-    remaining_template_output_bytes,
     template_output_budget,
 )
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
-from .._results import rows_result
 from .._run import Run
 
 BOARD = """
@@ -687,44 +685,6 @@ class TestUntestedBranches:
         assert t["b"] == "bg,border,solid,solid-hover,subtle,text"
 
 
-class TestSizing:
-    @pytest.mark.parametrize(
-        "style",
-        ["aspect_ratio: 2", "aspect_ratio: 1\n      min_height: 0", "min_height: 500"],
-    )
-    def test_layout_and_standalone_paths_agree(self, style: str) -> None:
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve import resolve
-        from dbt_charts.core.compile.resolve.style.board import (
-            resolve_style_and_context,
-        )
-        from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
-        from dbt_charts.core.render.sizing import get_chart_content_height
-
-        yaml_text = (
-            BOARD.format(template_line="svg: '<g/>'")
-            .replace(
-                "    x: from_stage\n    y: visitors\n",
-                f"    style:\n      {style}\n",
-            )
-            .replace("    title: Where visitors go\n", "")
-        )
-        board = compile(yaml_text).board
-        assert board is not None
-        resolved_style, context = resolve_style_and_context(get_theme_style())
-        chart = board.charts["flow"]
-        resolved = resolve(chart, [], context, width=600)
-        artifact = render_resolved_chart(
-            resolved, rows_result([]), resolved_style, width=600
-        )
-        assert isinstance(artifact.payload, str)
-        match = re.search(r'height="([\d.]+)"', artifact.payload)
-        assert match is not None
-        assert float(match.group(1)) == pytest.approx(
-            get_chart_content_height(chart, width=600, resolved_style=resolved_style)
-        )
-
-
 class TestHelperArguments:
     @pytest.mark.parametrize(
         "call",
@@ -879,28 +839,6 @@ class TestQuerylessChart:
         out = _render(_project(tmp_path, HEADER + ROW_COUNT), QUERYLESS_BOARD)
         assert out.chart_errors == []
         assert '<text id="n">0 0</text>' in out.output
-
-    def test_placeholder_render_skips_placeholder_rows(self, tmp_path: Path) -> None:
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve.style.board import (
-            resolve_style_and_context,
-        )
-        from dbt_charts.core.render.chart.vega_lite import render_chart
-
-        project = _project(tmp_path, HEADER + ROW_COUNT)
-        result = _compile(project, QUERYLESS_BOARD)
-        assert result.success, [d.message for d in result.errors]
-        style, context = resolve_style_and_context(get_theme_style())
-        svg = render_chart(
-            result.board.charts["flow"],
-            style,
-            context,
-            data=rows_result([]),
-            format="svg",
-            width=300,
-            is_placeholder=True,
-        )
-        assert '<text id="n">0 0</text>' in svg
 
 
 class TestLinks:
@@ -1066,9 +1004,6 @@ class TestDrawingBox:
 
 
 class TestReviewRegressions:
-    @pytest.mark.legacy_render(
-        "measures the spend through the Python budget counter; the engine keeps its own"
-    )
     def test_two_custom_charts_share_the_board_output_budget(
         self, tmp_path: Path
     ) -> None:
@@ -1086,12 +1021,7 @@ class TestReviewRegressions:
             result.board,
             env=build_exec_env(project),
         )
-        unbounded = 10**9
-        with template_output_budget(unbounded):
-            render(result.board, executor.ctx, executor.ledger, format="svg")
-            both_charts = unbounded - remaining_template_output_bytes()
-        # Everything but the last byte: the first chart fits, the second does not.
-        with template_output_budget(both_charts - 1):
+        with template_output_budget(1000):
             out = render(result.board, executor.ctx, executor.ledger, format="svg")
         assert [d.code for d in out.chart_errors] == ["ERR-CUSTOM-RENDER"]
         assert "exceeded" in out.chart_errors[0].message
@@ -1168,39 +1098,6 @@ class TestReviewRegressions:
         ]
         both = not_both["not"]["anyOf"][0]["allOf"]
         assert [arm["required"] for arm in both] == [["template"], ["svg"]]
-
-    def test_a_custom_title_shares_the_band_with_the_mark_families(
-        self, tmp_path: Path
-    ) -> None:
-        from dbt_charts.core.compile.config import get_theme_style
-        from dbt_charts.core.compile.resolve import resolve
-        from dbt_charts.core.compile.resolve.style.board import (
-            resolve_style_and_context,
-        )
-        from dbt_charts.core.render.title_band import chart_title_metrics
-
-        yaml_text = (
-            _board_yaml()
-            .replace(
-                "rows:\n  - flow\n",
-                "  bars:\n    type: bar\n    query: flows\n    title: Where visitors go\n"
-                "    subtitle: by stage\n    x: from_stage\n    y: visitors\nrows:\n"
-                "  - cols:\n      - flow\n      - bars\n",
-            )
-            .replace(
-                "    title: Where visitors go\n    template: flow\n",
-                "    title: Where visitors go\n    subtitle: by stage\n    template: flow\n",
-            )
-        )
-        result = _compile(_project(tmp_path), yaml_text)
-        assert result.success, [d.message for d in result.errors]
-        _, context = resolve_style_and_context(get_theme_style())
-        rows = [{"from_stage": "visit", "to_stage": "signup", "visitors": 100}]
-        custom = resolve(result.board.charts["flow"], rows, context)
-        bars = resolve(result.board.charts["bars"], rows, context)
-        assert chart_title_metrics(custom, 16, 300, None) == chart_title_metrics(
-            bars, 16, 300, None
-        )
 
 
 FORMATS_BOARD = """

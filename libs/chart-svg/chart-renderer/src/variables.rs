@@ -310,6 +310,29 @@ mod refinement_tests {
     }
 
     #[test]
+    fn datepicker_refines_from_timestamps() {
+        let opts = vec!["2024-01-01 10:00:00".to_string(), "2024-02-15T14:30:00.5Z".to_string()];
+        let r = refine_input_type_from_data("select", true, &opts);
+        assert_eq!(r.input_type, "datepicker");
+    }
+
+    #[test]
+    fn labels_starting_with_a_date_stay_select() {
+        let opts: Vec<String> =
+            (1..=5).map(|d| format!("2026-11-0{d} 07:00 · Loop · 20.5 mi")).collect();
+        let r = refine_input_type_from_data("select", true, &opts);
+        assert_eq!(r.input_type, "select");
+    }
+
+    #[test]
+    fn one_non_date_option_keeps_select() {
+        let mut opts = vec!["Latest ride".to_string()];
+        opts.extend((1..=5).map(|d| format!("2026-11-0{d}")));
+        let r = refine_input_type_from_data("select", true, &opts);
+        assert_eq!(r.input_type, "select");
+    }
+
+    #[test]
     fn explicit_author_type_is_never_refined() {
         let opts = vec!["10".to_string(), "20".to_string()];
         let r = refine_input_type_from_data("select", false, &opts);

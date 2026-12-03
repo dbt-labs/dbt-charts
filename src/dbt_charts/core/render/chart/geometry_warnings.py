@@ -11,19 +11,9 @@ carries the result.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
-
-from dbt_charts.core.compile.models.chart.resolved import (
-    ResolvedChart,
-    ResolvedPieChart,
-)
-from dbt_charts.core.compile.models.chart.resolved._base import (
-    _CartesianResolvedChartFields,
-)
-from dbt_charts.core.compile.models.primitives import PieMode
-from dbt_charts.core.diagnostics import WARN_LEGEND_POSITION_WIDTH_FALLBACK
 
 EngineParams = dict[str, Any]  # type-state: explicit_any — engine warning params
 # chart id -> warning code -> the engine's params for each time it raised it.
@@ -102,44 +92,3 @@ def record_geometry_warning(code: str, params: EngineParams) -> None:
             found[code] = [params]
         else:
             found.setdefault(code, []).append(params)
-
-
-def record_legend_width_fallbacks(
-    sink: GeometryWarnings, charts: Mapping[str, tuple[ResolvedChart, PieMode | None]]
-) -> None:
-    """Record, for every placed chart the resolved board says a narrow card moved off
-    its authored key edge, the warning the engine raises when it lays that chart out
-    (the engine's params). A chart the sink already holds the warning for was drawn
-    by the engine, which spoke for it; this covers the boards the current renderer
-    draws, until it is deleted."""
-    for chart_id, (chart, pie_mode) in charts.items():
-        if (
-            chart_id in sink
-            and WARN_LEGEND_POSITION_WIDTH_FALLBACK.code in sink[chart_id]
-        ):
-            continue
-        if isinstance(chart, ResolvedPieChart):
-            attachment = None if pie_mode is None else chart.attachment_in(pie_mode)
-            if attachment is None or attachment.overridden_edge is None:
-                continue
-            authored_edge, resolved_edge = (
-                attachment.overridden_edge,
-                attachment.placement,
-            )
-        elif isinstance(chart, _CartesianResolvedChartFields):
-            if chart.legend.position_overridden_by_width is None:
-                continue
-            authored_edge = chart.legend.position_overridden_by_width
-            resolved_edge = chart.legend.position.edge
-        else:
-            continue
-        params = {
-            "chart_id": chart_id,
-            "authored_edge": "key.type: direct"
-            if authored_edge == "direct"
-            else f"key.legend.position.edge: {authored_edge}",
-            "resolved_edge": resolved_edge,
-        }
-        sink.setdefault(chart_id, {}).setdefault(
-            WARN_LEGEND_POSITION_WIDTH_FALLBACK.code, []
-        ).append(params)

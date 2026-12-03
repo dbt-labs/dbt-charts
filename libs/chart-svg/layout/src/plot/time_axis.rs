@@ -261,6 +261,8 @@ impl<'a> TimeLabels<'a> {
 #[derive(Debug, Clone, Copy)]
 struct Dropped {
     ladder: bool,
+    /// Vega's overlap pass still thins the labels (an authored nominal type over dates).
+    thins: bool,
 }
 
 /// A time-part axis (`axis_x.time_unit: monthofyear` .. `hourofday`): Vega's own ticks over the part's cycle, labeled by the
@@ -374,6 +376,7 @@ impl<'a> TimeAxis<'a> {
         // drop it keeps (`keeps_dropped_grain_ladder`), d3's for an authored `time_unit: none` or any axis
         // that names its own. An axis that keeps a clock plan is that clock's (no unit to drop there).
         let dropped = domain.grain_drop.filter(|_| clock.is_none()).map(|why| Dropped {
+            thins: why == GrainDrop::AuthoredNominal,
             ladder: DroppedGrain {
                 calendar_fill: why == GrainDrop::ScaffoldBudget,
                 cadence: cadence.is_some(),
@@ -885,7 +888,7 @@ impl<'a> TimeAxis<'a> {
         }
         // A dropped grain under an authored expression keeps every label: production sets no overlap removal there, and
         // an authored angle skips the overlap ladder (`bare_label_layout`).
-        let keeps_all = self.expr.is_some() && self.dropped.is_some() || self.authored_angle.is_some() || self.parted.is_some_and(|parted| !parted.parity);
+        let keeps_all = self.expr.is_some() && self.dropped.is_some_and(|dropped| !dropped.thins) || self.authored_angle.is_some() || self.parted.is_some_and(|parted| !parted.parity);
         let shown = if keeps_all { vec![true; vega.len()] } else { parity_visible(&vega, self.labels.min_gap) };
         let labels: Vec<PlacedLabel> = aligns
             .into_iter()

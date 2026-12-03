@@ -13,8 +13,6 @@ surfaces it to the author.
 
 from __future__ import annotations
 
-import pytest
-
 from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.chart._wide_fields import (
@@ -22,21 +20,12 @@ from dbt_charts.core.compile.resolve.chart._wide_fields import (
 )
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
-    resolve_style,
 )
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 
-from .._results import rows_result
-from ._svg_render import legend_label_order, render_board_to_svg
-
-
-def _render(make_chart, chart_type: str, style: dict, rows, **kwargs):
-    theme = get_theme_style()
-    context = resolve_chart_style_context(theme)
-    chart = make_chart(chart_type, style=style, **kwargs)
-    resolved = resolve(chart, rows, chart_style_context=context)
-    artifact = render_resolved_chart(resolved, rows_result(rows), resolve_style(theme))
-    return artifact.payload
+from ._svg_render import (
+    legend_label_order,
+    render_board_to_svg,
+)
 
 
 class TestOtherFamiliesResolveToo:
@@ -74,51 +63,6 @@ rows:
   - c
 """
         assert legend_label_order(render_board_to_svg(board)) == ["south", "west"]
-
-
-class TestWideMeasureAllNullDoesNotRaise:
-    def test_a_layer_color_column_that_is_all_null_is_refused_by_name(self, make_chart):
-        """A layer colored by an all-null column is refused, whatever the
-        authored legend `values` name.
-
-        An earlier version pinned that the base label still resolved in the
-        spec when the layer's color column held no values. The spec resolved,
-        but the board it describes does not render: Vega-Lite builds the empty
-        color scale into a `NaN` legend and every mark collapses to zero height
-        (`ERR-CHART-PAINTED-NO-MARKS`). Resolving the legend entry of a chart
-        that cannot draw was the wrong thing to protect."""
-        from dbt_charts.core.compile.models.chart.authored._layer import LineLayer
-        from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-        rows = [
-            {"month": "Jan", "value": 10, "target": 5, "kind": None},
-            {"month": "Feb", "value": 15, "target": 8, "kind": None},
-        ]
-        with pytest.raises(ChartDataError) as err:
-            _render(
-                make_chart,
-                "bar",
-                {
-                    "orientation": "vertical",
-                    "stack": "zero",
-                    "key": {
-                        "visible": True,
-                        "type": "legend",
-                        "legend": {
-                            "values": ["Alpha", "Beta"],
-                            "position": {"edge": "right"},
-                        },
-                    },
-                },
-                rows,
-                x="month",
-                y="value",
-                layers=[
-                    LineLayer(type="line", y="target", color="kind", label="Alpha")
-                ],
-            )
-        assert err.value.code is not None
-        assert err.value.code.code == "ERR-LAYER-COLOR-ALL-NULL"
 
 
 class TestWideMeasureHumanizationCollisionFallsBackToRawNames:

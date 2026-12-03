@@ -187,7 +187,7 @@ pub struct StrokeStyle {
     pub join: Option<Engine<LineJoin, Auto>>,
     /// Lengths of the dashes and the blanks between them (e.g. '4 2').
     #[model(absent = "solid line")]
-    pub dasharray: Option<String>,
+    pub dasharray: Option<StrokeDasharray>,
 }
 
 /// Stroke for rule marks whose color defaults to the root font color.
@@ -210,7 +210,7 @@ pub struct FontColorStrokeStyle {
     pub join: Engine<LineJoin, Auto>,
     /// Lengths of the dashes and the blanks between them (e.g. '4 2').
     #[model(absent = "solid line")]
-    pub dasharray: Option<String>,
+    pub dasharray: Option<StrokeDasharray>,
 }
 
 /// Box border. Does not cascade: box properties reset per level. A bare string is the CSS
@@ -271,6 +271,21 @@ impl Dasharray {
         d3rs::py_str::dash_pattern_separated(self.as_str())
     }
 }
+
+/// The schema's statement of what `d3rs::py_str::dash_lengths` reads: Python floats separated by whitespace or commas.
+/// Written without inline flags so an editor's JavaScript engine reads it; the model's own copy is the same string.
+const STROKE_DASHARRAY_PATTERN: &str = r"^[\s,]*(?:[+-]?(?:(?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN])(?:[\s,]+[+-]?(?:(?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN]))*[\s,]*)?$";
+
+facet!(
+    /// A stroke's dash list: Python floats separated by spaces or commas, the rule render reads it by.
+    StrokeDasharray = "stroke_dasharray",
+    |v| {
+        d3rs::py_str::dash_lengths(v)
+            .map(|_| v.to_string())
+            .ok_or_else(|| format!("dasharray must be numbers such as '6 3', got {}", diagnostic::py_repr(&serde_json::Value::String(v.to_string()))))
+    },
+    model_core::Keywords::pattern(STROKE_DASHARRAY_PATTERN)
+);
 
 /// A separator line: whether it draws, and its color, width and line style.
 ///

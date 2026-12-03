@@ -1,5 +1,5 @@
 """Run one board through render() and return a warning code's findings, the shape an oracle table
-records from main's Python detector and asserts on both routes."""
+records from main's Python detector and asserts on the engine."""
 
 from __future__ import annotations
 
@@ -16,33 +16,29 @@ from dbt_charts.core.column_types import TypedRows
 from dbt_charts.core.compile import compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, rows_by_sql, scripted_env, typed_rows
-
-MODES = [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
 
 Rows = list[dict[str, Any]]  # type-state: explicit_any — test rows
 Case = tuple[dict[str, Any], Rows]  # type-state: explicit_any — authored YAML
 
 
-def found(
-    case: Case, code: str, mode: engine_router.EngineMode, width: int = 700
-) -> list[dict[str, Any]]:
+def found(case: Case, code: str, width: int = 700) -> list[dict[str, Any]]:
     """The findings of *code* when `case` = (chart fields, rows) renders as chart `c`.
 
     A case whose fields carry `charts` is a whole board instead.
     """
     fields, rows = case
     if "yaml" in fields:
-        return _found_run(fields, rows, code, mode)
-    return _findings(_rendered(case, mode, width).warnings, code)
+        return _found_run(fields, rows, code)
+    return _findings(_rendered(case, width).warnings, code)
 
 
-def everything(case: Case, mode: engine_router.EngineMode) -> dict[str, Any]:
+def everything(case: Case) -> dict[str, Any]:
     """Every chart error code and every warning (code, path, field, message) a plain case renders with."""
-    rendered = _rendered(case, mode, 700)
+    rendered = _rendered(case, 700)
     return {
         "errors": sorted(e.code for e in rendered.chart_errors),
         "warnings": sorted(
@@ -53,7 +49,7 @@ def everything(case: Case, mode: engine_router.EngineMode) -> dict[str, Any]:
 
 
 def _rendered(
-    case: Case, mode: engine_router.EngineMode, width: int
+    case: Case, width: int
 ) -> Any:  # type-state: explicit_any — a BoardRenderResult
     fields, rows = case
     board = (
@@ -66,14 +62,10 @@ def _rendered(
             "width": width,
         }
     )
-    engine_router.set_engine_mode(mode)
-    try:
-        result = compile(yaml.safe_dump(board))
-        assert result.success and result.board is not None, result.errors
-        run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-        return render(result.board, run.ctx, run.ledger, format="svg")
-    finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    result = compile(yaml.safe_dump(board))
+    assert result.success and result.board is not None, result.errors
+    run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
+    return render(result.board, run.ctx, run.ledger, format="svg")
 
 
 def _findings(
@@ -94,13 +86,10 @@ def _findings(
     ]
 
 
-def _found_run(
-    spec: dict[str, Any], rows: Rows, code: str, mode: engine_router.EngineMode
-) -> list[dict[str, Any]]:
+def _found_run(spec: dict[str, Any], rows: Rows, code: str) -> list[dict[str, Any]]:
     """A case that shapes the run itself: `yaml` is the whole board text; `ceiling` lowers
     DCT_MAX_ROWS_CEILING; `stopped` makes the scripted fetch stop at that limit; `by_sql` answers each query by a fragment of its sql; `duckdb` runs a real
     source; `cache` shares a persistent cache; `twice` reports the second render."""
-    engine_router.set_engine_mode(mode)
     before = os.environ.get("DCT_MAX_ROWS_CEILING")
     if spec.get("ceiling"):
         os.environ["DCT_MAX_ROWS_CEILING"] = str(spec["ceiling"])
@@ -139,7 +128,6 @@ def _found_run(
                 if cache is not None:
                     cache.close()
     finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
         if before is None:
             os.environ.pop("DCT_MAX_ROWS_CEILING", None)
         else:

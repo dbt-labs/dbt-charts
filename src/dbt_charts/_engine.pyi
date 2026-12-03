@@ -1,6 +1,7 @@
 """Type stub for the PyO3 extension `dbt_charts._engine` (crate at libs/chart-svg/python)."""
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, NotRequired, Protocol, TypedDict
 
 class RenderDiagnostic(TypedDict):
@@ -228,7 +229,7 @@ class Clock:
 
 class Host:
     """Whether the host ships the page runtime, acts on the controls it draws,
-    and what the board's template output budget has left."""
+    the board's template output ceiling and what the host already drew from it."""
 
     def __init__(
         self,
@@ -236,11 +237,13 @@ class Host:
         page_runtime: bool,
         interactive_controls: bool,
         template_output_bytes: int,
+        template_output_consumed: int,
     ) -> None: ...
 
 class RunVariables:
     """The values `plan` returned (`{name: tagged value}`, in declaration order), its
-    `variables.presets` and the names the caller set."""
+    `variables.presets`, the names the caller set and the names whose value the host
+    dropped as outside their options."""
 
     values: dict[str, Any]
 
@@ -250,6 +253,7 @@ class RunVariables:
         values: Mapping[str, Any],
         presets: Mapping[str, str],
         overridden: list[str],
+        dropped: list[str],
     ) -> None: ...
 
 class QueryCut:
@@ -320,7 +324,8 @@ class PageBackground:
 class Chrome:
     """How one render is painted: `emoji_mode` is the board's, from which the engine writes
     the body of its `<style>`; `grid` draws the 100-pixel grid pattern as the page's
-    background and `margins` the vertical guides at the page padding. `font_files` (served file
+    background, `margins` the vertical guides at the page padding and `spacing` a see-through box over every
+    margin, padding and gap, titled with its setting. `font_files` (served file
     name to bytes) makes the render standalone, its `@font-face` block carrying the faces it paints."""
 
     def __init__(
@@ -330,6 +335,7 @@ class Chrome:
         background: PageBackground,
         grid: bool,
         margins: bool,
+        spacing: bool,
         font_files: dict[str, bytes] | None,
     ) -> None: ...
 
@@ -394,6 +400,8 @@ def pie_layout(
 ) -> tuple[str, float, float, float | None]: ...
 def measure_table_natural_width(rows: Rows, layout_json: str) -> float | None: ...
 def table_title_geometry(payload_json: str) -> tuple[float, float]: ...
+def svg_to_png(svg: str, scale: float, fonts_dir: Path) -> bytes: ...
+def svg_to_pdf(svg: str, fonts_dir: Path) -> bytes: ...
 def font_loads() -> int: ...
 def geometry_decodes() -> int: ...
 def check_template(source: str) -> None: ...

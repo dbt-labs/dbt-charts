@@ -57,12 +57,12 @@ def render_template(template_path: str, **context: Any) -> str:
     """Render a template with the given context.
 
     This is the ONLY function needed for template loading. Use it for:
-    - Templates with variables: render_template("svg/grid_pattern.svg", **ctx)
-    - Static templates: render_template("svg/grid_pattern.svg")
+    - Templates with variables: render_template("controls/_styles.css", **ctx)
+    - Static templates: render_template("controls/_styles.css")
 
     Args:
         template_path: Path to template relative to templates/ directory
-                      (e.g., "svg/grid_pattern.svg")
+                      (e.g., "controls/_styles.css")
         **context: Template context variables (optional)
 
     Returns:

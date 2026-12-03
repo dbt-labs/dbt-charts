@@ -36,18 +36,11 @@ from dbt_charts.core.render.warnings import (
 )
 from dbt_charts.core.render.warnings.base import WarningContext
 
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
-
 
 def _ctx(chart_id: str, rows: list[dict[str, Any]] | None = None) -> WarningContext:
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
 
-    chart = BarChart(id=chart_id, type="bar", query_name="q", x="x", y="y")
     chart_rows = rows or [{"x": "a", "y": 1}]
-    resolved = make_test_resolved_chart(chart, chart_rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
-        board_spec=board,
         chart_results={chart_id: chart_rows},
         geometry_warnings={},
         bound_diagnostics=[],
@@ -58,14 +51,9 @@ def _ctx(chart_id: str, rows: list[dict[str, Any]] | None = None) -> WarningCont
 
 
 def _chart_title_ctx(*found: dict[str, Any]) -> WarningContext:
-    from dbt_charts.core.compile.models.chart.normalized import BarChart
 
-    chart = BarChart(id="c1", type="bar", query_name="q", x="x", y="y")
     rows: list[dict[str, Any]] = [{"x": "a", "y": 1}]
-    resolved = make_test_resolved_chart(chart, rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
-        board_spec=board,
         chart_results={"c1": rows},
         geometry_warnings={"c1": {WARN_CHART_TITLE_TRUNCATED.code: list(found)}},
     )
@@ -270,7 +258,6 @@ def test_support_table_cell_overflow_detector_is_silent_without_an_engine_warnin
 
 def test_pie_sized_mode_detector_reports_the_mode_and_ratio() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={
             "p1": {
@@ -298,7 +285,6 @@ def test_pie_sized_mode_engine_warning_reaches_its_detector() -> None:
             {"chart_id": "p2", "mode": "hybrid", "ratio": 0.5, "floor": 0.6}
         )
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings=found,
     )

@@ -16,24 +16,25 @@ dev = [
     "pytest-postgresql>=9.0.0",  # tests only: throwaway Postgres cluster
     "psycopg>=3.1",  # tests only
     "pillow>=9.0.0",  # tests only
+    "vl-convert-python>=1.9.0",  # tests only: the Vega/d3 oracle the parity tests compare against
     "pyarrow>=14.0.0",  # tests only: writes CSV/Parquet fixtures
     "filelock>=3.0",  # FileLock for xdist fixture TOCTOU guard (tests/integration/conftest.py)
     "packaging>=22",  # PEP 440 parsing (tests/core/test_packaging_metadata.py)
-    "dbt-core==1.12.5",  # Match the monorepo lock for the dbt-internal-API canaries
-    "dbt-adapters==1.24.5",  # Match the monorepo adapter API surface
+    "dbt-core==1.12.7",  # Match the monorepo lock for the dbt-internal-API canaries
+    "dbt-adapters==1.24.6",  # Match the monorepo adapter API surface
     "dbt-duckdb==1.10.0",  # Match the monorepo DuckDB adapter
-    "dbt-databricks==1.12.6",  # Databricks credential-isolation tests
-    "dbt-bigquery==1.12.3",  # BigQuery profile and adapter tests
+    "dbt-databricks==1.13.1",  # Databricks credential-isolation tests
+    "dbt-bigquery==1.12.4",  # BigQuery profile and adapter tests
     "dbt-postgres==1.10.0",  # PostgreSQL adapter tests
     "dbt-redshift==1.11.2",  # Redshift adapter tests
     "dbt-snowflake==1.12.5",  # Snowflake adapter tests
     "trino==0.338.0",  # Trino driver tests
     # Excluded on Windows: it pins mmh3<4.2, which has no cp313 Windows wheel
     # and would compile from source (minutes); the Windows subset needs no Athena.
-    "dbt-athena==1.11.1; sys_platform != 'win32'",  # Athena adapter tests
-    "dbt-clickhouse==1.10.3",  # ClickHouse adapter tests
+    "dbt-athena==1.11.2; sys_platform != 'win32'",  # Athena adapter tests
+    "dbt-clickhouse==1.10.4",  # ClickHouse adapter tests
     "dbt-sqlserver==1.11.0",  # SQL Server adapter tests (needs dbt-adapters>=1.24.1)
-    "dbt-fabric==1.10.0",  # Fabric adapter tests
+    "dbt-fabric==1.12.0",  # Fabric adapter tests
     "google-cloud-bigquery>=3.33.0",  # BigQuery warehouse-check tests
     "markdown>=3.0",  # Markdown reference and fence tests
     "mcp>=1.0.0,<2",  # MCP server tests
@@ -85,7 +86,7 @@ dependencies = [
     # Backport of stdlib importlib.resources — as_file() gains directory support
     # only in 3.12+. Used by
     # core/fonts.py:get_fonts_dir() to materialize a persistent real directory
-    # for foreign libs (StaticFiles, vl-convert, fontTools), and by
+    # for foreign libs (StaticFiles, the engine, fontTools), and by
     # agent_api/init.py for the Traversable type of the template walk.
     "importlib_resources>=6.0",
     "jinja2>=3.1.6",
@@ -98,7 +99,6 @@ dependencies = [
     "httpx>=0.24.0,<1",
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0",
-    "vl-convert-python>=1.9.0",
     "pygments>=2.21.0",
     "fonttools>=4.0",
     # plotext 6.0.0 reshaped its API and dropped the module-level functions
@@ -188,7 +188,7 @@ redshift = [
 ]
 
 databricks = [
-    "dbt-databricks>=1.12.1,<1.12.7",
+    "dbt-databricks>=1.13.0,<1.13.2",
 ]
 
 postgresql = [
@@ -290,7 +290,6 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "postgres: needs a host `pg_ctl` for `pg_cluster`; applied by tests/conftest.py",
     "windows: opt-in — test asserted Windows-safe; the release-gating Windows subset is exactly `-m windows`",
-    "legacy_render(reason): the test observes what only the current renderer produces, so it runs it alone even when `DCT_RENDER_ENGINE` names a mode for the whole run",
     "docs_derived: computed from apps/docs/** content (e.g. DOCS_DIR); selected by docs.yml's docs lane, whose path filter — unlike the main test matrix — includes apps/docs/**",
 ]
 

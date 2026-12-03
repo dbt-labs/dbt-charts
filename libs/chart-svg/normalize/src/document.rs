@@ -138,6 +138,12 @@ pub struct DocumentChart {
         schemars(required, schema_with = "crate::host_facts::nullable_text")
     )]
     pub subtitle: Option<String>,
+    /// The chart's `notes:`, as authored.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::host_facts::nullable_text")
+    )]
+    pub notes: Option<String>,
     /// A callout's message, as authored.
     #[cfg_attr(
         feature = "schema",
@@ -306,6 +312,7 @@ impl Structure {
                     id: id.to_string(),
                     title: text(&spelled, "title").or_else(|| text(&spelled, "label")),
                     subtitle: text(&spelled, "subtitle"),
+                    notes: text(&spelled, "notes"),
                     message: text(&spelled, "message"),
                     query: chart_queries.get(id).cloned(),
                     encoding: ENCODING

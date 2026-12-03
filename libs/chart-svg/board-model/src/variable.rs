@@ -29,6 +29,8 @@ use crate::ids::QueryName;
 use crate::query::Query;
 use crate::rule::Auto;
 use crate::string_enum;
+use regex::Regex;
+use std::sync::OnceLock;
 use model_core::{
     Build, Cx, Engine, FromNode, Leaf, Merge, Model, Node, ReadScalar, Scalar, Spell, TypeExpr,
 };
@@ -582,21 +584,28 @@ pub fn refine_options(values: &[String]) -> Option<Refinement> {
     })
 }
 
+/// Every value is wholly an ISO date or datetime: a calendar can only produce dates, so a label
+/// that merely starts with one, or one non-date option, keeps the select.
 fn looks_like_dates(values: &[String]) -> bool {
-    if values.len() < 2 {
-        return false;
-    }
-    let matches = values.iter().filter(|v| is_iso_date_prefix(v)).count();
-    matches as f64 / values.len() as f64 >= 0.8
+    values.len() >= 2 && values.iter().all(|v| is_iso_date_or_datetime(v))
 }
 
-fn is_iso_date_prefix(v: &str) -> bool {
-    let Some(day) = v.get(..10) else {
+fn is_iso_date_or_datetime(v: &str) -> bool {
+    static TIME: OnceLock<Option<Regex>> = OnceLock::new();
+    let time = TIME
+        .get_or_init(|| {
+            Regex::new(concat!(
+                r"^[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,6})?)?",
+                r"(Z|[+-][0-9]{2}:?[0-9]{2})?$"
+            ))
+            .ok()
+        })
+        .as_ref();
+    let (Some(day), Some(rest)) = (v.get(..10), v.get(10..)) else {
         return false;
     };
     d3rs::calendar::parse_ymd(day).is_some()
-        && v.get(10..)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['T', ' ', '\t']))
+        && (rest.is_empty() || time.is_some_and(|t| t.is_match(rest)))
 }
 
 fn looks_like_booleans(values: &[String]) -> bool {

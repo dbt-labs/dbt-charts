@@ -20,8 +20,6 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style,
 )
 
-from .._results import rows_result
-
 _BOARD_STYLE = resolve_chart_style_context(get_theme_style())
 
 
@@ -116,50 +114,6 @@ class TestTableChart:
         assert "Test Table" in svg
         assert "Alice" in svg
         assert "95" in svg
-
-    def test_table_via_render_chart(self, make_chart):
-        import json
-
-        from dbt_charts.core.render.chart.vega_lite import render_chart
-
-        chart = make_chart("table", title="Sales Data")
-        data = [
-            {"product": "Widget", "revenue": 1234.56},
-            {"product": "Gadget", "revenue": 5678.90},
-        ]
-
-        from dbt_charts.core.compile.resolve.style.board import (
-            resolve_chart_style_context,
-            resolve_style,
-        )
-
-        svg = render_chart(
-            chart,
-            resolved_style=resolve_style(get_theme_style()),
-            chart_style_context=resolve_chart_style_context(get_theme_style()),
-            data=rows_result(data),
-            format="svg",
-            width=500,
-            height=250,
-        )
-        assert svg.startswith("<svg")
-        assert "Sales Data" in svg
-        assert "Widget" in svg
-
-        json_output = render_chart(
-            chart,
-            resolve_style(get_theme_style()),
-            resolve_chart_style_context(get_theme_style()),
-            rows_result(data),
-            format="json",
-            width=500,
-            height=250,
-        )
-        parsed = json.loads(json_output)
-        assert parsed["type"] == "table"
-        assert parsed["title"] == "Sales Data"
-        assert len(parsed["columns"]) == 2
-        assert len(parsed["data"]) == 2
 
     def test_table_with_empty_data(self, make_chart):
         from ._engine_render import render_table_svg

@@ -19,13 +19,13 @@
       "path": "charts.c.projection"
     }
   ],
-  "a table of 1001 rows": [
+  "a table of 3001 rows": [
     {
       "chart": "c",
       "field": null,
       "fields": {},
-      "fix": "Aggregate or limit the query to at most 1000 rows, or set `style.pagination.mode: pages`.",
-      "message": "Table 'c': 1001 rows is more than the 1000 a scrolling table draws, so it pages instead.",
+      "fix": "Aggregate or limit the query to at most 3000 rows, or set `style.pagination.mode: pages`.",
+      "message": "Table 'c': 3001 rows is more than the 3000 a scrolling table draws, so it pages instead.",
       "path": "charts.c.style.pagination"
     }
   ],

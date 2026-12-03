@@ -1,0 +1,70 @@
+diff -ru a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2006-07-24 01:21:28.000000000 +0000
++++ b/Cargo.toml	2026-12-02 23:20:45.407598035 +0000
+@@ -38,14 +38,14 @@
+ version = "1.1.0"
+ 
+ [dependencies.fontdb]
+-version = "0.23.0"
++version = "0.24.0"
+ 
+ [dependencies.krilla]
+ version = "0.8.2"
+ features = ["raster-images"]
+ 
+ [dependencies.resvg]
+-version = "0.47.0"
++version = "0.50.0"
+ 
+ [dependencies.skrifa]
+ version = "0.42.0"
+@@ -62,4 +62,4 @@
+ version = "0.12.0"
+ 
+ [dependencies.usvg]
+-version = "0.47.0"
++version = "0.50.0"
+diff -ru a/src/filter.rs b/src/filter.rs
+--- a/src/filter.rs	2006-07-24 01:21:28.000000000 +0000
++++ b/src/filter.rs	2026-12-02 23:20:45.417527592 +0000
+@@ -15,7 +15,7 @@
+     surface: &mut Surface,
+     process_context: &ProcessContext,
+ ) -> Option<()> {
+-    let layer_bbox = group.layer_bounding_box().transform(group.transform())?;
++    let layer_bbox = group.layer_bounding_box()?.transform(group.transform())?;
+ 
+     let raster_scale = {
+         // Find out what dimensions the SVG will actually have in user space units inside of the
+@@ -24,7 +24,7 @@
+         // only return the transform in the current content stream, so it's not accurate in case we
+         // are currently in a XObject. But it's as good as it gets.
+         let actual_bbox = group
+-            .layer_bounding_box()
++            .layer_bounding_box()?
+             .transform(surface.cur_transform().to_usvg())?
+             .transform(group.transform())?;
+         // Calculate the necessary scale in the x/y direction, and take the maximum of that.
+@@ -66,8 +66,8 @@
+         // and translate by -layer_bbox.x() and -layer_bbox.y(), but we don't want that, so we
+         // inverse it.
+         .pre_concat(Transform::from_translate(
+-            group.abs_layer_bounding_box().x(),
+-            group.abs_layer_bounding_box().y(),
++            group.abs_layer_bounding_box()?.x(),
++            group.abs_layer_bounding_box()?.y(),
+         ));
+ 
+     resvg::render_node(
+diff -ru a/src/util.rs b/src/util.rs
+--- a/src/util.rs	2006-07-24 01:21:28.000000000 +0000
++++ b/src/util.rs	2026-12-02 23:20:45.417665606 +0000
+@@ -173,6 +173,8 @@
+ pub(crate) fn convert_blend_mode(blend_mode: &usvg::BlendMode) -> BlendMode {
+     match blend_mode {
+         usvg::BlendMode::Normal => BlendMode::Normal,
++        // No PDF equivalent; closest separable mode.
++        usvg::BlendMode::PlusLighter => BlendMode::Screen,
+         usvg::BlendMode::Multiply => BlendMode::Multiply,
+         usvg::BlendMode::Screen => BlendMode::Screen,
+         usvg::BlendMode::Overlay => BlendMode::Overlay,

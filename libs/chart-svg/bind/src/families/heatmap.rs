@@ -53,7 +53,7 @@ use crate::derived::Placed;
 use crate::mark_conditional::{self, MarkPatch, Rule};
 use crate::legend::legend_order;
 use crate::legend_position::{decide, placed_edge, Placement};
-use crate::families::cartesian::{self, Gated, Prelude};
+use crate::families::cartesian::{self, Prelude};
 use crate::plot::time::MAX_ORDINAL_BUCKETS;
 use crate::formats::locale::active_number_locale;
 use crate::formats::{authored_over, resolve_format_parts, column_format, AuthoredFormat, Kind, Tiers};
@@ -265,8 +265,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         _ => None,
     };
     let mut p = match &measures {
-        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, true, Gated::No, measures, placed)?,
-        None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, true, Gated::No, placed)?,
+        Some(measures) => Prelude::wide(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, measures, placed)?,
+        None => Prelude::of(&chart.cartesian, board, ChannelType::Nominal, ChannelType::Nominal, placed)?,
     };
     let failed = |diagnostic: Diagnostic| bound::Chart { title: None, subtitle: None, frame: None, family: Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("chart_id", placed.public_id.into()), table: None }) };
     let (tints, strip_key, label_divides) = (chart.style.tints == Some(true), chart.style.strip_key == Some(true), chart.style.label_divides == Some(true));
@@ -285,6 +285,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     if let Engine::Value(LabelVisible::Anchors(_)) = &labels.base.visible {
         return Err(Diagnostic::refused("heatmap: labels.visible anchors need a line or bar chart; use true to label every mark"));
     }
+    p.reject_unfitted_open_domain()?;
     // `_resolve_heatmap` reads both axes as nominal, a date band included, so `_bake_axis` rejects an affixed format on either at
     // resolve: before the rules, the rows and the render-time x gates.
     cartesian::check_text_axis_affix(&p.x_ladder, p.formats(), placed.public_id, "axis_x")?;
@@ -481,7 +482,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let format = column_format(Kind::Number, Tiers { own: declared_color.is_none().then_some(&board_format), column: declared_color.as_ref(), ..Tiers::default() }, p.formats(), None, None, &values)?;
     // `reject_native(tooltip_format)`: a native formatter has no d3 spec the legend, hover or cell labels could print with.
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
-        return Ok(failed(diag::err_format_native_in_vega_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
+        return Ok(failed(diag::err_format_native_in_chart_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
     }
     // `_label_format_fallback`: an authored `labels.format` resolves over the color values, else the labels take the tooltip's
     // format, a house percent trimming its trailing zero.
@@ -667,11 +668,11 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                 HeatColoring::Gradient { min, max, colors, .. } => {
                     let value = row_num(row, color_field).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color number"))?;
                     let shown = label_format.as_ref().map(|format| format.paint_house(&locale, value).map(LabelText::Text)).transpose()?;
-                    (Some(colors.at(*min, *max, value).map_err(diag::err_internal)?), format.paint(&locale, value)?, shown)
+                    (Some(colors.at(*min, *max, value).map_err(diag::err_internal)?), format.paint_hover(&locale, value)?, shown)
                 }
                 HeatColoring::Dates { scale, .. } => {
                     let day = row.get(color_field).and_then(date_cell_day).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color date"))?;
-                    (Some(scale.fill(day)), format.paint(&locale, day * MS_PER_DAY)?, label_format.as_ref().map(|_| LabelText::Day { day, aware: date_aware }))
+                    (Some(scale.fill(day)), format.paint_hover(&locale, day * MS_PER_DAY)?, label_format.as_ref().map(|_| LabelText::Day { day, aware: date_aware }))
                 }
                 HeatColoring::Categories { domain, fills } => {
                     // Vega keys a null by the text `null`, so a null and that text share one entry, held by whichever came
@@ -712,7 +713,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                     // `labels.field`'s column prints whatever the cell's own color, a blank cell nothing.
                     (Some(field), _) => field_text(row.get(field), field, label_is_text, |number| format.paint_house(&locale, number).map_err(String::from)).map_err(Diagnostic::refused)?.map(LabelText::Text),
                 }
-                .map(|text| CellLabel { text, ink: patch.label_color.clone().or_else(|| label_ink.clone()), weight: patch.label_weight.clone() }),
+                .map(|text| CellLabel { text, names_series: labels.base.field.is_none() && matches!(coloring, HeatColoring::Categories { .. }), ink: patch.label_color.clone().or_else(|| label_ink.clone()), weight: patch.label_weight.clone() }),
             };
             Ok(HeatCell { x: x_index[&x_band], y: y_index[&y_band], panel: panel_of[at], fill, value: number, slot: cell_slot, tooltip, native_aria, href, patch, label })
         })

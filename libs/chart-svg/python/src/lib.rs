@@ -18,6 +18,8 @@ use chart_renderer::{render_measured, Payload};
 use measure::FontBook;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use std::path::PathBuf;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -152,7 +154,22 @@ fn pie_layout<'py>(
 /// The body of a board's `<style>` for its `emoji_mode` (`monochrome`, `system-default` or `disabled`).
 #[pyfunction]
 fn board_stylesheet(emoji_mode: &str) -> PyResult<String> {
-    engine::stylesheet::board_stylesheet(emoji_mode).map_err(pyo3::exceptions::PyValueError::new_err)
+    engine::stylesheet::board_stylesheet(emoji_mode).map_err(PyValueError::new_err)
+}
+
+/// PNG of a board SVG at `scale`, text shaped from `fonts_dir` (`chart_renderer::rasterize`).
+/// Raises `ValueError` for an SVG or fonts dir the exporter refuses.
+#[pyfunction]
+fn svg_to_png<'py>(py: Python<'py>, svg: &str, scale: f32, fonts_dir: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
+    let png = py.detach(|| chart_renderer::rasterize::svg_to_png(svg, scale, &fonts_dir));
+    png.map(|bytes| PyBytes::new(py, &bytes)).map_err(PyValueError::new_err)
+}
+
+/// PDF of a board SVG with selectable text, shaped from `fonts_dir`. Raises like `svg_to_png`.
+#[pyfunction]
+fn svg_to_pdf<'py>(py: Python<'py>, svg: &str, fonts_dir: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
+    let pdf = py.detach(|| chart_renderer::rasterize::svg_to_pdf(svg, &fonts_dir));
+    pdf.map(|bytes| PyBytes::new(py, &bytes)).map_err(PyValueError::new_err)
 }
 
 /// The width a table needs to show every column, columns and outer padding
@@ -349,6 +366,8 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pie_layout, m)?)?;
     m.add_function(wrap_pyfunction!(measure_table_natural_width, m)?)?;
     m.add_function(wrap_pyfunction!(table_title_geometry, m)?)?;
+    m.add_function(wrap_pyfunction!(svg_to_png, m)?)?;
+    m.add_function(wrap_pyfunction!(svg_to_pdf, m)?)?;
     m.add_function(wrap_pyfunction!(font_loads, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_decodes, m)?)?;
     m.add_function(wrap_pyfunction!(check_template, m)?)?;

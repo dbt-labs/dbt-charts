@@ -901,7 +901,7 @@ fn render_facet(
     // Vega-Lite decides which scales a panel narrows from the data as authored;
     // only the domains it then draws follow the rows with a valid color.
     let authored_panels = ::bind::multiples::regroup(axes, &rows).map_err(|e| format!("heatmap: {e}"))?;
-    let rows = drop_invalid_color_rows(rows, &r.color, kind);
+    let rows = drop_invalid_color_rows(rows, &r.color, kind, r.style.color_gradient.null_color.is_some());
     let panels = ::bind::multiples::regroup(axes, &rows).map_err(|e| format!("heatmap: {e}"))?;
     let panel_rows_n = ::bind::multiples::panel_axis_cardinality(axes, mc.rows.as_deref());
     let panel_cols_n = ::bind::multiples::panel_axis_cardinality(axes, mc.columns.as_deref());
@@ -997,6 +997,7 @@ fn render_facet(
                 colors: GradientColors::new(&r.style.color_gradient, scale.as_ref()),
                 min: *min,
                 max: *max,
+                null_fill: r.style.color_gradient.null_color.as_deref(),
             },
             FacetColor::Categories(scale) => CellFill::Categories(scale),
             FacetColor::Dates { min, max, aware } => CellFill::Dates { min: *min, max: *max, aware: *aware },

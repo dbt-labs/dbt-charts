@@ -1,16 +1,13 @@
-"""A chart that Python's resolve rejects is rejected with the same error where the engine draws the
-board: each board below renders in AUTO (the engine) and LEGACY (the current renderer), and the two
-report the same chart errors."""
+"""A chart that resolve rejects is reported with its chart error on the engine."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
 
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from .test_area_unstacked_reads_as_stacked_warning_e2e import (
@@ -57,19 +54,12 @@ def _board(chart: str, extra: str = "") -> str:
     )
 
 
-def _errors(yaml: str, mode: engine_router.EngineMode) -> list[str]:
-    engine_router.set_engine_mode(mode)
+def _errors(yaml: str) -> list[str]:
     result = compile(yaml)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
     return [e.code for e in rendered.chart_errors]
-
-
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
 
 
 _BOARD_STYLE = {
@@ -89,6 +79,14 @@ _BOARDS = {
         "ERR-BAR-Y-START-NULL",
     ),
     "bar-y-text": ("type: bar\nx: category\ny: text", "ERR-BAR-Y-NOT-NUMERIC"),
+    "title-divides-by-zero": (
+        "type: bar\nx: category\ny: value\ntitle: '{{ queries.q.rows[0].value / 0 }}'",
+        "ERR-TEXT-ARITHMETIC",
+    ),
+    "title-overflows": (
+        "type: bar\nx: category\ny: value\ntitle: '{{ queries.q.rows[0].value ** 10000.5 }}'",
+        "ERR-TEXT-ARITHMETIC",
+    ),
     "pie-negative-theta": (
         "type: pie\ntheta: neg\ncolor: category",
         "ERR-PIE-NEGATIVE-THETA",
@@ -177,15 +175,13 @@ _BOARDS = {
 
 
 @pytest.mark.parametrize("name", sorted(_BOARDS))
-def test_the_engine_route_reports_the_chart_error_the_current_renderer_does(
+def test_the_engine_reports_the_chart_error(
     name: str,
 ) -> None:
     chart, code = _BOARDS[name]
     extra = _BOARD_STYLE.get(name, "")
     yaml = _board(chart, extra)
-    legacy = _errors(yaml, engine_router.EngineMode.LEGACY)
-    assert legacy == [code], name
-    assert _errors(yaml, engine_router.EngineMode.AUTO) == legacy, name
+    assert _errors(yaml) == [code], name
 
 
 _HEATMAP_TEXT_RULE = (
@@ -195,8 +191,7 @@ _HEATMAP_TEXT_RULE = (
 )
 
 
-def _cell_fills(yaml: str, mode: engine_router.EngineMode) -> list[str]:
-    engine_router.set_engine_mode(mode)
+def _cell_fills(yaml: str) -> list[str]:
     result = compile(yaml)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
@@ -209,9 +204,7 @@ def _cell_fills(yaml: str, mode: engine_router.EngineMode) -> list[str]:
     )
 
 
-def test_a_heatmap_text_rule_draws_the_cells_the_current_renderer_does() -> None:
+def test_a_heatmap_text_rule_draws_the_cells() -> None:
     """A rule on the cell labels' ink resolves, and with no label shown it paints the plain cells."""
     yaml = _board(_HEATMAP_TEXT_RULE)
-    legacy = _cell_fills(yaml, engine_router.EngineMode.LEGACY)
-    assert legacy
-    assert _cell_fills(yaml, engine_router.EngineMode.AUTO) == legacy
+    assert _cell_fills(yaml)

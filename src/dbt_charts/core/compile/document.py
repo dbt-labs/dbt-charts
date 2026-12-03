@@ -46,6 +46,7 @@ class DocumentChart(TypedDict):
     type: str
     title: str | None
     subtitle: str | None
+    notes: str | None
     #: A callout's body.
     message: str | None
     #: The stored name of the chart's own query.

@@ -27,8 +27,9 @@ from dbt_charts.agent_api.search import (
     search_files,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.compile import compile_file
+from dbt_charts.core.compile.engine import engine_compile_board
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.project import Project
 
 SOURCES = """\
@@ -1415,9 +1416,10 @@ rows:
 """,
         )
         query = hit.charts[0].query
-        result = compile_file(project.path("charts/b.yml").read_board())
-        assert result.board is not None, result.errors
-        assert query in {**result.query_registry, **result.board.queries}
+        compiled = engine_compile_board(
+            project.path("charts/b.yml").read_board(), project
+        )
+        assert query in document_keys(compiled)
 
     @pytest.mark.parametrize(
         ("authored", "expected"),

@@ -55,9 +55,9 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FORMAT_GRAIN_NAME_NOT_REDEFINED,
     ERR_FORMAT_INVALID,
     ERR_FORMAT_KIND_MISMATCH,
-    ERR_FORMAT_NATIVE_IN_VEGA_SLOT,
+    ERR_FORMAT_NATIVE_IN_CHART_SLOT,
     ERR_FORMAT_SIGN_BEFORE_ANCHORED_PREFIX,
-    ERR_FORMAT_TEXT_IN_VEGA_SLOT,
+    ERR_FORMAT_TEXT_IN_CHART_SLOT,
     ERR_FORMAT_TEXT_REDEFINED,
     ERR_FORMAT_TIME_DIRECTIVE_UNSUPPORTED,
     ERR_QUERY_FORMAT_SPEC,
@@ -126,10 +126,10 @@ _KIND_ESCAPE_HATCHES: dict[str, str] = {
     ),
 }
 
-# Field names whose child format slots are rendered by Vega (not Python).
-# PREDEFINED_NATIVE members bypass d3 and have no Vega equivalent; they are
-# rejected here so the author gets a compile error rather than a Vega crash.
-_VEGA_PAINTED_PARENTS = frozenset(
+# Field names whose child format slots a chart paints through d3 (not a
+# table cell or KPI value). PREDEFINED_NATIVE members bypass d3 and cannot be
+# painted there; they are rejected here so the author gets a compile error.
+_CHART_PAINTED_PARENTS = frozenset(
     {
         "axis",
         "axis_x",
@@ -139,9 +139,9 @@ _VEGA_PAINTED_PARENTS = frozenset(
         "mirror",
         "labels",  # MarkLabelsStyle / BarLabelsStyle / PointLabelsStyle
         "total_label",  # BarTotalLabelStyle: bar stack total label
-        "total",  # TotalStyle: donut center total (pie.py → Vega text-mark encoding)
-        "tooltip",  # TooltipStyle: Vega-Lite tooltip format across all chart families
-        "support_table",  # ChartSupportTableSource/Aggregate/PerSeries: _vl_format_calc emits into Vega calculate transform
+        "total",  # TotalStyle: donut center total
+        "tooltip",  # TooltipStyle: tooltip format across all chart families
+        "support_table",  # ChartSupportTableSource/Aggregate/PerSeries
     }
 )
 
@@ -154,17 +154,17 @@ def _iter_format_slots(
     node: object,  # type-state: object_annotation — recursive tree walk over a BaseModel/dict/list/tuple/leaf mix; each isinstance branch below narrows it
     path: str,
     time_capable: bool,
-    vega_painted: bool = False,
+    chart_painted: bool = False,
     axis_painted: bool = False,
     replace: Mapping[str, BaseModel | None] | None = None,
 ) -> Iterator[tuple[str, str | FormatConfig, bool, bool, bool]]:
-    """Yield (field_path, spec, time_capable, vega_painted, reject_time_affix)
+    """Yield (field_path, spec, time_capable, chart_painted, reject_time_affix)
     per format slot.
 
     ``replace`` swaps the value read for a field of ``node`` itself, keeping
     its position in field order; it does not reach into nested nodes.
 
-    ``vega_painted`` gates ERR-FORMAT-NATIVE-IN-VEGA-SLOT; ``reject_time_affix``
+    ``chart_painted`` gates ERR-FORMAT-NATIVE-IN-CHART-SLOT; ``reject_time_affix``
     marks an axis slot, where an affix beside a date spec is rejected.
     """
     if isinstance(node, BaseModel):
@@ -178,24 +178,24 @@ def _iter_format_slots(
             if value is None:
                 continue
             child_time = time_capable or name in _TIME_CAPABLE_FIELDS
-            child_vega = vega_painted or name in _VEGA_PAINTED_PARENTS
+            child_chart_painted = chart_painted or name in _CHART_PAINTED_PARENTS
             child_axis = axis_painted or name in _AXIS_FIELDS
             child = f"{path}.{name}"
             if name == "format" and isinstance(value, (str, FormatConfig)):
-                yield (child, value, child_time, child_vega, child_axis)
+                yield (child, value, child_time, child_chart_painted, child_axis)
             else:
                 yield from _iter_format_slots(
-                    value, child, child_time, child_vega, child_axis
+                    value, child, child_time, child_chart_painted, child_axis
                 )
     elif isinstance(node, dict):
         for key, value in node.items():
             yield from _iter_format_slots(
-                value, f"{path}.{key}", time_capable, vega_painted, axis_painted
+                value, f"{path}.{key}", time_capable, chart_painted, axis_painted
             )
     elif isinstance(node, (list, tuple)):
         for index, value in enumerate(node):
             yield from _iter_format_slots(
-                value, f"{path}.{index}", time_capable, vega_painted, axis_painted
+                value, f"{path}.{index}", time_capable, chart_painted, axis_painted
             )
 
 
@@ -236,7 +236,7 @@ def _validate_spec(
     formats: FormatTable | None,
     field_path: str,
     time_capable: bool,
-    vega_painted: bool = False,
+    chart_painted: bool = False,
     *,
     reject_time_affix: bool,
 ) -> None:
@@ -253,11 +253,10 @@ def _validate_spec(
     is never an *authored* format string itself, so this module's own
     per-chart walk (``_iter_format_slots``) never reaches it.
 
-    ``vega_painted=True`` is passed for slots rendered by Vega (axis labels,
-    mark value labels, ``support_table``).
-    PREDEFINED_NATIVE members bypass d3 entirely and have no Vega equivalent;
-    they are rejected here so the author gets ERR-FORMAT-NATIVE-IN-VEGA-SLOT
-    rather than a Vega runtime crash.
+    ``chart_painted=True`` is passed for slots a chart paints through d3
+    (axis labels, mark value labels, ``support_table``).
+    PREDEFINED_NATIVE members bypass d3 entirely; they are rejected here so
+    the author gets ERR-FORMAT-NATIVE-IN-CHART-SLOT.
     """
     if (
         isinstance(value, FormatConfig)
@@ -280,9 +279,9 @@ def _validate_spec(
                 replacement=GRAIN_STRFTIME[spec],
                 field_path=field_path,
             )
-        if vega_painted and spec in PYTHON_ONLY_NATIVE_NAMES:
+        if chart_painted and spec in PYTHON_ONLY_NATIVE_NAMES:
             raise CompilationError.from_code(
-                ERR_FORMAT_NATIVE_IN_VEGA_SLOT,
+                ERR_FORMAT_NATIVE_IN_CHART_SLOT,
                 spec=spec,
                 field_path=field_path,
                 available=sorted(
@@ -293,12 +292,12 @@ def _validate_spec(
                 ),
             )
         if (
-            vega_painted
+            chart_painted
             and spec in PREDEFINED_TEXT_NAMES
             and not _TOOLTIP_ENTRY_FORMAT.search(field_path)
         ):
             raise CompilationError.from_code(
-                ERR_FORMAT_TEXT_IN_VEGA_SLOT, spec=spec, field_path=field_path
+                ERR_FORMAT_TEXT_IN_CHART_SLOT, spec=spec, field_path=field_path
             )
         # A predefined TIME name has no PREDEFINED_SPECS entry: route it to the
         # time-shaped check.
@@ -320,7 +319,7 @@ def _validate_spec(
                 formats,
                 field_path,
                 time_capable,
-                vega_painted=vega_painted,
+                chart_painted=chart_painted,
                 reject_time_affix=reject_time_affix,
             )
             return
@@ -337,11 +336,11 @@ def _validate_spec(
             )
         if aliased_spec and reject_time_affix and is_time_format(aliased_spec):
             _check_time_affix_conflict(effective_value, field_path, spec)
-        # A Vega-painted time slot reached through an alias gets the same
+        # A chart-painted time slot reached through an alias gets the same
         # directive gate as the directive written inline.
         if (
             time_capable
-            and vega_painted
+            and chart_painted
             and aliased_spec
             and is_time_format(aliased_spec)
         ):
@@ -350,12 +349,12 @@ def _validate_spec(
     if time_capable and is_time_format(spec):
         # A directive portable_strftime doesn't paint must fail here, at compile -- not reach render, where it's either
         # an uncoded ValueError (ERR-INTERNAL, Python-painted slots) or a
-        # literal, unrendered letter (Vega-painted slots).
+        # literal, unrendered letter (chart-painted slots).
         bad_directive = find_unsupported_directive(spec)
         if bad_directive is not None:
             accepted = (
                 VEGA_SAFE_TIME_DIRECTIVES
-                if vega_painted
+                if chart_painted
                 else PYTHON_STRFTIME_DIRECTIVES
             )
             raise CompilationError.from_code(
@@ -371,11 +370,11 @@ def _validate_spec(
             )
         if reject_time_affix:
             _check_time_affix_conflict(value, field_path, spec)
-        # Of the accepted directives, only a Vega-painted slot risks a
+        # Of the accepted directives, only a chart-painted slot risks a
         # measure-vs-paint divergence -- a table column or the footer
         # timestamp renders through Python directly, so any directive
         # portable_strftime itself accepts is fine there.
-        if vega_painted:
+        if chart_painted:
             _raise_if_unsupported_time_directives(spec, field_path)
         return
     try:
@@ -679,8 +678,8 @@ def _validate_board(
             formats if target_spec in GRAIN_NAMES else None,
             f"style.formats.{alias}",
             True,
-            # Axes read an engine name by default, and Vega paints them.
-            vega_painted=alias in ALL_PREDEFINED_NAMES,
+            # Axes read an engine name by default, and a chart paints them.
+            chart_painted=alias in ALL_PREDEFINED_NAMES,
             reject_time_affix=True,
         )
     # Theme-baked axis format defaults (e.g. axis_quantitative.labels.format
@@ -702,13 +701,13 @@ def _validate_board(
     ):
         label_format = axis_style.labels.format
         if label_format is not None and label_format != AUTO_AXIS_FORMAT:
-            # Axis label format slots are Vega-painted — native formatters invalid.
+            # Axis label format slots are chart-painted — native formatters invalid.
             _validate_spec(
                 label_format,
                 formats,
                 f"style.charts.{slot_name}.labels.format",
                 True,
-                vega_painted=True,
+                chart_painted=True,
                 reject_time_affix=True,
             )
     # Board-level `style:` is the same authored surface as chart-local `style:`
@@ -716,15 +715,19 @@ def _validate_board(
     # authored patch, not resolved_style -- the latter carries theme content
     # this pass has no business rejecting.
     if board.authored_style is not None:
-        for field_path, spec, timed, is_vega, reject_affix in _iter_format_slots(
-            board.authored_style, "style", False
-        ):
+        for (
+            field_path,
+            spec,
+            timed,
+            is_chart_painted,
+            reject_affix,
+        ) in _iter_format_slots(board.authored_style, "style", False):
             _validate_spec(
                 spec,
                 formats,
                 field_path,
                 timed,
-                vega_painted=is_vega,
+                chart_painted=is_chart_painted,
                 reject_time_affix=reject_affix,
             )
     for chart_id, chart in board.charts.items():
@@ -741,7 +744,7 @@ def _validate_board(
             field_path,
             spec,
             timed,
-            is_vega,
+            is_chart_painted,
             reject_affix,
         ) in _iter_format_slots(
             chart,
@@ -754,6 +757,6 @@ def _validate_board(
                 formats,
                 field_path,
                 timed,
-                vega_painted=is_vega,
+                chart_painted=is_chart_painted,
                 reject_time_affix=reject_affix,
             )

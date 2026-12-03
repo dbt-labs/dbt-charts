@@ -21,7 +21,7 @@ from dbt_charts.core.render.warnings import (
     point_map_out_of_projection,
 )
 
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ...core._board_utils import make_test_resolved_chart
 
 
 def test_point_map_out_of_projection_anchors_on_projection() -> None:
@@ -35,9 +35,7 @@ def test_point_map_out_of_projection_anchors_on_projection() -> None:
         projection="albersUsa",
     )
     resolved = make_test_resolved_chart(chart, rows)
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     ctx = WarningContext(
-        board_spec=board,
         chart_results={resolved.id: rows},
         geometry_warnings={},
         bound_diagnostics=[],

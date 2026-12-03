@@ -3,7 +3,7 @@
 Each board pairs one chart error with one spec-level warning (redundant encoding, a centered stack with no
 baseline, a second y scale). The expected lists (`spec_warnings_beside_errors_main.json`:
 the chart errors and every warning's code, path, field and message) are main's own Python output, recorded
-in the main oracle worktree. Both routes (`LEGACY` and `AUTO`) must give the same list."""
+in the main oracle worktree. The engine must give the same list."""
 
 from __future__ import annotations
 
@@ -11,9 +11,7 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.render import engine_router
-
-from ._oracle_table import MODES, Case, everything, recorded_all
+from ._oracle_table import Case, everything, recorded_all
 
 _EVERYTHING = True
 
@@ -83,14 +81,6 @@ _SPEC: dict[str, dict[str, Any]] = {
 }
 
 _TABLE: dict[str, Case] = {}
-# On main the LEGACY route differs from AUTO on these boards (a normalized stack with no share is drawn with no
-# error; a null color column is ERR-ENGINE-REFUSED): a user sees the AUTO answer, which these cases pin on that route
-# alone.
-_AUTO_ONLY = {
-    *(f"a null color series beside {spec}" for spec in _SPEC),
-    "a colorless normalized stack beside nothing",
-    *(f"a colorless normalized stack beside {spec}" for spec in _SPEC),
-}
 for _error, (_fields, _rows) in _ERRORS.items():
     for _spec, _more in _SPEC.items():
         _merged = {**_BASE, **_fields, **_more}
@@ -141,20 +131,6 @@ _TABLE["a trend on bars beside a text measure"] = (
 )
 
 
-_AUTO_ONLY |= {case for case in _TABLE if "normalized stack with no share" in case}
-_ROUTES = [
-    (case, mode)
-    for case in sorted(_TABLE)
-    for mode in MODES
-    if case not in _AUTO_ONLY or mode is engine_router.EngineMode.AUTO
-]
-
-
-@pytest.mark.parametrize(("case", "mode"), _ROUTES)
-def test_the_warnings_beside_the_error_are_what_main_gave(
-    case: str, mode: engine_router.EngineMode
-) -> None:
-    assert (
-        everything(_TABLE[case], mode)
-        == recorded_all("spec_warnings_beside_errors")[case]
-    )
+@pytest.mark.parametrize("case", sorted(_TABLE))
+def test_the_warnings_beside_the_error_are_what_main_gave(case: str) -> None:
+    assert everything(_TABLE[case]) == recorded_all("spec_warnings_beside_errors")[case]

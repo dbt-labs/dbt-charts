@@ -14,15 +14,13 @@ from dbt_charts.core.render.warnings import (
     axis_label_collision as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board, make_test_resolved_chart
+from ...core._board_utils import make_test_resolved_chart
 
 
 def _ctx(collisions: dict[str, tuple[str, int]]) -> WarningContext:
     chart = LineChart(id="c1", type="line", query_name="q", x="week", y="revenue")
     resolved = make_test_resolved_chart(chart, [])
-    board = make_test_resolved_board(charts={resolved.id: resolved})
     return WarningContext(
-        board_spec=board,
         chart_results={resolved.id: []},
         geometry_warnings={
             chart_id: {

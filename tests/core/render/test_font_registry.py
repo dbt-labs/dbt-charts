@@ -42,7 +42,7 @@ from dbt_charts.core.fonts import (
 # them from its own stack and the widths we compute cannot be verified against what
 # the reader sees. Each entry needs a reason; adding one is a deliberate act.
 _UNSERVED_FAMILIES = {
-    # vl-convert-only weight faces (fonts.WEIGHT_FACE_ALIASES): never named in a
+    # Measurement-only static weight faces: never named in a
     # theme font stack a browser would resolve, so no @font-face declaration for
     # them is meaningful — the browser paints the real weight from the served
     # variable woff2 it already has. See fonts/README.md "Select figure style by

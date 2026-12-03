@@ -21,7 +21,7 @@ from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
 from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.project import InMemoryBoard
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
@@ -155,16 +155,11 @@ def test_a_dbt_columns_format_reaches_the_engine_for_a_kpi_and_a_chart_axis(
 ) -> None:
     """The lineage-derived format is a query format the engine reads: a kpi cell prints
     it, and a cartesian chart's axis reads it as the axis format's column rung."""
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
     meta = {"format": "currency"}
     assert "$1,000,000" in _svg(tmp_path, _BAR, meta=meta)
     kpi = _svg(tmp_path, "", meta=meta, template=_KPI_BOARD)
     assert ">$</tspan>" in kpi and "3,580,245" in kpi
     assert "3,580,245" not in _svg(tmp_path, "", meta={}, template=_KPI_BOARD)
-    after = engine_router.routing_counts()
-    assert after["fallback"] == before["fallback"]
-    assert after["engine"] == before["engine"] + 3
 
 
 _MIXED_BOARD = """
@@ -205,11 +200,8 @@ rows:
 def test_a_kpi_beside_a_bar_prints_the_derived_format(
     tmp_path: Path,
 ) -> None:
-    """The engine draws the board's bar and its kpi's cell, both under the same derived format."""
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()["fallback"]
+    """The board's bar and its kpi's cell are drawn, both under the same derived format."""
     svg = _svg(tmp_path, "", meta={"format": "currency"}, template=_MIXED_BOARD)
-    assert engine_router.routing_counts()["fallback"] == before
     assert ">$</tspan>" in svg and "3,580,245" in svg
 
 
@@ -312,7 +304,10 @@ def test_a_derived_column_takes_the_casing_the_result_returns(
     results.base_column_formats.return_value = {"orders": {"amount": "currency"}}
     results.execute_query.return_value = [{"month": "2026-01-01", "revenue": 1}]
 
-    gained = dbt_column_formats(planned.compiled, planned.plan, results, {})
+    results.plan = planned.plan
+    results.facts = parse_host_facts(planned.compiled.host_facts_json())
+
+    gained = dbt_column_formats(results, {})
 
     assert gained == {"q": {"revenue": "currency"}}
 
@@ -404,20 +399,6 @@ def test_an_imported_charts_dbt_column_prints_in_its_format(tmp_path: Path) -> N
     tree, ctx = _imported(tmp_path, {"format": "currency"})
 
     result = render(tree, ctx, Ledger(), format="svg")
-
-    assert result.output is not None, result.chart_errors
-    assert "$" in result.output
-
-
-def test_an_imported_charts_dbt_column_prints_in_its_format_on_the_legacy_draw(
-    tmp_path: Path,
-) -> None:
-    tree, ctx = _imported(tmp_path, {"format": "currency"})
-    engine_router.set_engine_mode(engine_router.EngineMode.LEGACY)
-    try:
-        result = render(tree, ctx, Ledger(), format="svg")
-    finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
 
     assert result.output is not None, result.chart_errors
     assert "$" in result.output

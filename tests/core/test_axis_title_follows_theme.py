@@ -4,11 +4,6 @@ came from `y_label` or the column name, on a single or a dual axis."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-
-import pytest
-
-from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
 
 from ._svg_render import render_board_to_svg
 
@@ -46,20 +41,11 @@ def _left_title_style(svg: str) -> tuple[str, str, str]:
     return attr("font-weight"), attr("fill"), attr("font-size")
 
 
-@pytest.fixture(params=[EngineMode.AUTO, EngineMode.LEGACY])
-def engine_mode(request: pytest.FixtureRequest) -> Iterator[EngineMode]:
-    set_engine_mode(request.param)
-    yield request.param
-    set_engine_mode(EngineMode.AUTO)
-
-
-@pytest.mark.usefixtures("engine_mode")
 def test_a_single_axis_title_the_theme_hides_stays_hidden_without_a_label() -> None:
     assert not re.search(r"rotate\(-90", render_board_to_svg(_board(None, False)))
     assert "Orders placed" in render_board_to_svg(_board("Orders placed", False))
 
 
-@pytest.mark.usefixtures("engine_mode")
 def test_a_dual_axis_left_title_style_ignores_where_its_text_came_from() -> None:
     plain = _left_title_style(render_board_to_svg(_board(None, True)))
     labeled = _left_title_style(render_board_to_svg(_board("Orders placed", True)))

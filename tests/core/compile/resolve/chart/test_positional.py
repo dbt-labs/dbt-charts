@@ -15,7 +15,7 @@ from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.chart.normalized import Chart
 from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.compile.resolve.chart.positional import bind_channels, columns_of
+from dbt_charts.core.compile.resolve.chart.positional import bind_channels
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_CHART_CHANNELS_INCOMPLETE,
@@ -23,7 +23,6 @@ from dbt_charts.core.diagnostics.codes_compile import (
     ERR_CHART_CHANNELS_UNBOUND,
 )
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render.placeholder import generate_placeholder_data
 
 from ....._run import Run, render_run
 from ...._svg_render import pinned_clock, render_board_svg_result
@@ -643,13 +642,6 @@ def test_an_automatic_link_reaches_a_shorthand_chart(
     twin = render("    x: status\n    y: amount\n")
     assert "/data/dw/main/orders/" in twin
     assert render("") == twin
-
-
-def test_a_heatmap_placeholder_binds_x_to_its_columns(make_chart) -> None:
-    chart = make_chart("heatmap", x=None, y=None)
-    rows = generate_placeholder_data("heatmap", chart).rows
-    bound = bind_channels(chart, columns_of(rows))
-    assert (bound.x, bound.y, bound.color) == ("x", "y", "value")
 
 
 def test_a_mark_without_labels_is_not_a_side_column_source() -> None:

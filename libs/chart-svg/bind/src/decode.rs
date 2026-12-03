@@ -22,14 +22,19 @@ use crate::time_axis::{Grain, TimeAxis};
 pub struct Decoded {
     columns: HashMap<String, Vec<Key>>,
     nested: HashMap<String, String>,
+    /// Whether the dataset holds no row: a column it does not declare has no key to read, and no type to guess.
+    no_rows: bool,
 }
 
 impl Decoded {
     /// The keys of `column`, one per row. A column the schema does not declare, or one
-    /// whose declared type is nested, is refused by name.
+    /// whose declared type is nested, is refused by name, unless the dataset holds no row.
     pub fn keys(&self, column: &str) -> Result<&[Key], Diagnostic> {
         if let Some(keys) = self.columns.get(column) {
             return Ok(keys);
+        }
+        if self.no_rows && !self.nested.contains_key(column) {
+            return Ok(&[]);
         }
         Err(Diagnostic::refused(match self.nested.get(column) {
             Some(declared) => format!("column {column:?} is declared {declared}, which has no key"),
@@ -63,7 +68,7 @@ pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
             .collect::<Result<_, _>>()?;
         columns.insert(column.clone(), keys);
     }
-    Ok(Decoded { columns, nested })
+    Ok(Decoded { columns, nested, no_rows: dataset.rows.is_empty() })
 }
 
 /// A cell of a json column of numbers, as a float column's cell reads.

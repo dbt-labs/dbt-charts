@@ -49,6 +49,30 @@ def test_a_role_address_that_resolves_to_nothing_is_an_error(address: str) -> No
     assert address in result.errors[0].message
 
 
+def test_a_bad_ink_is_one_error_for_a_board_of_many_charts() -> None:
+    result = compile_board(
+        """
+title: T
+style:
+  roles:
+    ink: chrome.nonsense
+queries:
+  q:
+    columns: [a, b]
+    values: [[x, 1]]
+charts:
+  bars: {query: q, type: bar, x: a, y: b}
+  trend: {query: q, type: line, x: a, y: b}
+rows:
+  - bars
+  - trend
+"""
+    )
+
+    assert [e.code for e in result.errors] == ["ERR-COLOR-TOKEN"]
+    assert "style.roles.ink" in result.errors[0].message
+
+
 @pytest.mark.parametrize("role", ["ink", "accent"])
 def test_a_role_bound_to_a_chart_level_token_is_refused_by_name(role: str) -> None:
     result = _compile(f"style:\n  roles:\n    {role}: single_series[1]")

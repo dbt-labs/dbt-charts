@@ -1,0 +1,3 @@
+kind: Features
+body: dct render --debug-spacing draws a labeled box over every margin, padding and gap in the render.
+time: 2026-12-01T19:56:23.924941-08:00

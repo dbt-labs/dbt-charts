@@ -9,7 +9,6 @@ Stage: RENDER
 Purpose: Provide SVG-specific utilities for dbt charts rendering.
 
 This module handles:
-- Grid pattern generation (loaded from template file)
 - SVG styles generation (loaded from template file)
 - Title rendering (using mdsvg)
 - Error message rendering (using template file)
@@ -26,9 +25,8 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
-from dbt_charts import _engine
 from dbt_charts.core.colors import InvalidColorError, parse_css_color
 from dbt_charts.core.diagnostics.codes_render import (
     ERR_CSS_COLOR_INVALID_AT_RENDER,
@@ -155,33 +153,6 @@ def px(v: float) -> int:
     return int(round(v))
 
 
-def flow_bg_attr(grows: bool) -> str:
-    """Marks a rect a live page stretches when the box around it grows: a table
-    that opens rows grows its card, the boards it sits in, and their backgrounds.
-    """
-    return ' data-dbt-flow-bg=""' if grows else ""
-
-
-def translate_group(x: int, y: int, content: str, extra_attrs: str = "") -> str:
-    """Wrap ``content`` in a translate ``<g>`` — unless the translate is a
-    no-op and there is nothing else to carry, in which case ``content`` is
-    returned unwrapped.
-
-    An untranslated, attribute-free ``<g>`` still counts against a PDF
-    writer's hard limit on graphics-state nesting even though usvg would
-    otherwise flatten a truly bare group away — the cost only shows up once
-    such groups sit between real clipping levels, which is exactly what a
-    deeply nested board does. ``x``/``y`` are pixel-snapped coordinates (the
-    caller's own ``px(...)`` output, or a literal ``0``) — this only decides
-    whether to open the wrapper, it does not do any snapping itself.
-    ``extra_attrs``, like ``authored_kind_attr``'s return value, must carry
-    its own leading space when non-empty.
-    """
-    if x == 0 and y == 0 and not extra_attrs:
-        return content
-    return f'<g transform="translate({x:d}, {y:d})"{extra_attrs}>{content}</g>'
-
-
 def authored_attrs(path: str, kind: str) -> str:
     """The ``data-authored-path``/``data-authored-kind`` pair every authoring-tagged
     *block* carries, so every emission site (chart wrapper, prose header pieces)
@@ -204,225 +175,6 @@ def authored_kind_attr(kind: str) -> str:
     """
     return f' data-authored-kind="{escape_attr(kind)}"'
 
-
-def selection_boxes(
-    outer_width: float,
-    outer_height: float,
-    padding: dict[str, float],
-    mark: tuple[float, float] | None = None,
-    grows: bool = False,
-) -> str:
-    """Two non-painting rects marking an authored block's selection boundary,
-    in the tagged group's own coordinate frame. ``outer_width``/``outer_height``
-    are the padded box's own size — the tagged group's size.
-
-    A tagged group must always contain the block's padding, never sit inside
-    it: the padded (outer) box is what a host mark traces, and the unpadded
-    (inner) box is what it hit-tests against. One rect can't serve both —
-    a ``<g>``'s client rect is the union of its children, so if the only rect
-    is the inner one, the outer box is nowhere in the DOM for the mark to
-    read.
-
-    ``.dbt-box-outer`` — padding included, inert to the pointer (a host rule). It sits
-    over the block's own ink, so intercepting events there would break
-    drag-to-select on board prose (a live feature); tracing it is purely
-    geometric.
-    ``.dbt-box-inner`` — padding excluded, the pointer target (a host rule). Insetting
-    the pointer target by the same padding turns the gutter between two
-    adjacent blocks into dead space instead of belonging to whichever block
-    happens to abut it.
-
-    ``mark`` is ``(y, height)`` for the outer rect alone, for a block that reserved
-    more height than its text fills — a heading, whose margin below the words is
-    rhythm rather than text. The inner rect deliberately does not follow it:
-    these are a mark and a hit target, and there is no reason the rhythm after a
-    heading should stop being clickable because the mark no longer covers it. On
-    such a block the "outer" rect is the shorter of the two on this axis; outer
-    names padding, not containment.
-    """
-    left, right = padding["left"], padding["right"]
-    top, bottom = padding["top"], padding["bottom"]
-    inner_width = max(outer_width - left - right, 0.0)
-    inner_height = max(outer_height - top - bottom, 0.0)
-    # ``mark`` is measured in the content's own frame, which the inner box's
-    # padding offsets from this one. Adding ``top`` converts it rather than
-    # relying on prose padding staying vertically zero.
-    mark_y, mark_height = (
-        (mark[0] + top, mark[1]) if mark is not None else (0.0, outer_height)
-    )
-    return (
-        f'<rect class="dbt-box-outer" x="0" y="{px(mark_y)}"'
-        f' width="{px(outer_width)}" height="{px(mark_height)}"'
-        f' fill="transparent"{flow_bg_attr(grows)}/>'
-        f'<rect class="dbt-box-inner" x="{px(left)}" y="{px(top)}"'
-        f' width="{px(inner_width)}" height="{px(inner_height)}"'
-        f' fill="transparent"{flow_bg_attr(grows)}/>'
-    )
-
-
-def padded_authoring_content(
-    content: str,
-    inner_width: float,
-    inner_height: float,
-    padding: dict[str, float],
-    mark: tuple[float, float] | None = None,
-    grows: bool = False,
-) -> str:
-    """The selection-boundary rects plus ``content`` translated inward by
-    ``padding`` — for a family whose content is rendered at its un-padded
-    (inner) size and needs wrapping to sit inside the padded (outer) box the
-    tagged group now carries. Vega families bake padding into the spec
-    instead (content already renders at outer size, ink pre-inset) and call
-    ``selection_boxes`` directly, without this wrap.
-    """
-    left, right = padding["left"], padding["right"]
-    top, bottom = padding["top"], padding["bottom"]
-    outer_width = inner_width + left + right
-    outer_height = inner_height + top + bottom
-    return f"{selection_boxes(outer_width, outer_height, padding, mark, grows)}" + (
-        translate_group(px(left), px(top), content)
-    )
-
-
-def card_box(
-    width: float, height: float, inset: dict[str, float] | None
-) -> tuple[float, float, float, float]:
-    """``(x, y, width, height)`` of a card rect for content rendered at the
-    inner ``width`` × ``height``: with ``inset``, the rect reaches back out over
-    the padding ``padded_authoring_content`` will translate the content in by,
-    so the card fills the outer box the way a Vega chart's background does.
-    """
-    if inset is None:
-        return 0.0, 0.0, width, height
-    left, top = inset["left"], inset["top"]
-    return -left, -top, width + left + inset["right"], height + top + inset["bottom"]
-
-
-def border_rect(
-    width: float,
-    height: float,
-    border: BorderStyle,
-    css_class: str = "",
-    grows: bool = False,
-) -> str:
-    """Stroke-only rect tracing a ``width`` x ``height`` box, inset by half the
-    stroke so the border stays inside the box; ``""`` when it draws nothing.
-    """
-    stroke = border.width
-    if stroke <= 0 or not border.color:
-        return ""
-    inset = stroke / 2.0
-    class_attr = f' class="{escape_attr(css_class)}"' if css_class else ""
-    rect_width, rect_height = max(width - stroke, 0), max(height - stroke, 0)
-    radius = max(border.radius - inset, 0)
-    return (
-        f'<rect{class_attr} x="{escape_attr(inset)}" y="{escape_attr(inset)}" '
-        f'width="{escape_attr(rect_width)}" '
-        f'height="{escape_attr(rect_height)}" '
-        f'fill="none" stroke="{escape_attr(border.color)}" stroke-width="{escape_attr(stroke)}"'
-        f"{border_dash_attrs(border, _engine.rect_perimeter(rect_width, rect_height, radius))} "
-        f'rx="{escape_attr(radius)}"{flow_bg_attr(grows)}/>'
-    )
-
-
-def round_clipped(
-    content: str,
-    width: float,
-    height: float,
-    radius: float,
-    grows_with: str | None = None,
-) -> str:
-    """``content`` clipped to a rounded box, so a square background inside it
-    cannot poke out past the corners.
-
-    The clip id is the geometry itself: two boxes sharing an id share a shape,
-    so a page holding several boards cannot make one clip stand in for another.
-    ``grows_with`` is the placement (``id``, ``id#2``) whose card grows on a
-    live page: its clip then takes an id of its own, as growing a shared one
-    would grow every card that uses it. ``#`` cannot sit in an id ``url()``
-    names, so it becomes ``-``.
-    """
-    clip_id = f"dbt-card-clip-{format_svg_numeric(width)}-{format_svg_numeric(height)}-{format_svg_numeric(radius)}"
-    if grows_with is not None:
-        clip_id = f"{clip_id}-{grows_with.replace('#', '-')}"
-    return (
-        f'<clipPath id="{escape_attr(clip_id)}"><rect width="{escape_attr(width)}" '
-        f'height="{escape_attr(height)}" rx="{escape_attr(radius)}"'
-        f"{flow_bg_attr(grows_with is not None)}/></clipPath>"
-        f'<g clip-path="url(#{escape_attr(clip_id)})">{content}</g>'
-    )
-
-
-@dataclass(frozen=True)
-class CardShadow:
-    shadow: BoxShadow
-    fill: str
-    radius: float
-
-
-def shadow_rect(
-    width: float, height: float, card: CardShadow, grows: bool = False
-) -> str:
-    """Box ``fill``ed with the canvas under a ``drop-shadow`` filter, so the
-    shadow falls outside the box and the card's own paint covers the rest.
-    """
-    shadow = card.shadow
-    return (
-        f'<rect class="dbt-card-shadow" width="{escape_attr(width)}" '
-        f'height="{escape_attr(height)}" rx="{escape_attr(card.radius)}" '
-        f'fill="{escape_attr(card.fill)}" '
-        f'style="filter: drop-shadow({shadow.dx:g}px {shadow.dy:g}px '
-        f'{shadow.blur:g}px {escape_attr(css_color(shadow.color))})"'
-        f"{flow_bg_attr(grows)}/>"
-    )
-
-
-def fit_rule_dashes(dasharray: str, length: float) -> str:
-    """An open rule's dash pattern stretched to its ``length`` so it starts and
-    ends on a dash; markdown's ``---`` takes it as the renderer's ``dash_fitter``.
-    """
-    return _engine.fit_dash_pattern(dasharray, length, False)
-
-
-def divider_dash_attr(dasharray: str | None, length: float) -> str:
-    """`` stroke-dasharray`` attribute for a divider ``length`` px long, its
-    pattern stretched so the line starts and ends on a dash; "" when solid.
-    """
-    if dasharray is None:
-        return ""
-    return f' stroke-dasharray="{escape_attr(fit_rule_dashes(dasharray, length))}"'
-
-
-def border_dash_attrs(border: BorderStyle, perimeter: float | None) -> str:
-    """SVG stroke-dasharray/-linecap/-dashoffset attributes for a dashed border.
-
-    Returns "" (solid border, the default) when ``border.dash_array`` is unset.
-    Otherwise a leading-space-separated attribute string ready to interpolate
-    directly after a rect/path's existing ``stroke-width="..."`` attribute.
-    A closed outline ``perimeter`` px long gets its pattern stretched to whole
-    periods so the loop closes on a dash; ``None`` is an open rail drawn as
-    authored.
-    """
-    if border.dash_array is None:
-        return ""
-    dashes = (
-        border.dash_array
-        if perimeter is None
-        else _engine.fit_dash(border.dash_array, perimeter, True)
-    )
-    attrs = f' stroke-dasharray="{escape_attr(",".join(f"{v:g}" for v in dashes))}"'
-    if border.line_cap is not None:
-        attrs += f' stroke-linecap="{escape_attr(border.line_cap)}"'
-    if border.dash_offset is not None:
-        attrs += f' stroke-dashoffset="{border.dash_offset:g}"'
-    return attrs
-
-
-if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.board.normalized import VariableValues
-    from dbt_charts.core.compile.models.primitives import BorderStyle, BoxShadow
-    from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
-    from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 
 from dbt_charts.core.render.template_loader import render_template
 
@@ -503,15 +255,6 @@ def extract_svg_dimensions(
     return SVGDimensions(width=width, height=height)
 
 
-def create_grid_pattern() -> str:
-    """Create an SVG pattern definition for a 100x100 grid.
-
-    Returns:
-        SVG <pattern> element for 100x100 grid overlay.
-    """
-    return render_template("svg/grid_pattern.svg")
-
-
 def generate_svg_styles(
     emoji_mode: Literal["monochrome", "system-default", "disabled"],
     font_face_css: str,
@@ -533,64 +276,6 @@ def generate_svg_styles(
     return render_template(
         "svg/styles.css", emoji_mode=emoji_mode, font_face_css=font_face_css
     )
-
-
-def render_title(
-    title: str,
-    width: float,
-    text_align: Literal["left", "center", "right"] = "left",
-    *,
-    level: int = 1,
-    root: bool,
-    resolved_style: ResolvedStyle,
-    variable_values: VariableValues,
-    base_dir: str | None,
-    error_collector: list[Diagnostic] | None,
-) -> str:
-    """Render board title using mdsvg for proper text handling.
-
-    Font size depends only on ``level`` (semantic heading). ``width`` is the
-    layout/wrap width passed to mdsvg so the title text wraps inside the
-    column — it does not influence the title's font size.
-
-    The title always renders in ``style.title.font.family`` — a board title
-    is always drawn as a heading (``board_title_markdown`` emits ``# {title}``
-    unconditionally), so there is no separate "prose" vs. "chart-title
-    narrow-card" family for it to fall back to. ``get_title_height`` measures
-    the same blocks (``title_blocks``) with the same renderer.
-
-    Args:
-        title: Authored title text; Jinja and ``style.title.font.case`` apply.
-        width: Layout width in pixels (passed to mdsvg for text wrap).
-        text_align: Text alignment ("left", "center", "right")
-        base_dir: The directory of the title's file, its images' anchor.
-        error_collector: Receives the diagnostic for an unresolvable image.
-
-    Returns:
-        SVG string for the title
-    """
-    from dbt_charts.core.compile.resolve.style.markdown_style import (
-        title_blocks,
-        title_renderer,
-    )
-    from dbt_charts.core.render.boards import resolve_display_text_from_provider
-    from dbt_charts.core.render.font_selection import record_painted_faces
-
-    # Driven through SVGRenderer rather than mdsvg's one-shot `render()` so the
-    # faces this title reached can be read back off the renderer: a title carries
-    # markdown, so it can be the only thing on a board that paints italic.
-    renderer, font_path_family = title_renderer(
-        resolved_style, level, root=root, text_align=text_align
-    )
-    resolved_title = resolve_display_text_from_provider(
-        title, variable_values, resolved_style=resolved_style
-    )
-    blocks = title_blocks(
-        title, resolved_title, level, resolved_style, base_dir, error_collector
-    )
-    svg = renderer.render(blocks, width=width, padding=0.0)
-    record_painted_faces(font_path_family, renderer.used_faces)
-    return svg
 
 
 _PAGINATOR_GROUP_RE = re.compile(r'<g class="dbt-paginator".*?</g>', re.DOTALL)

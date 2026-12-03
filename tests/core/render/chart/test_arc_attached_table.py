@@ -31,6 +31,8 @@ from dbt_charts.core.compile.models.primitives import (
 from dbt_charts.core.compile.models.style.authored.table import (
     TableColumnDefaultsConfig,
 )
+from dbt_charts.core.compile.models.style.context import ChartStyleContext
+from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.chart.pie_attachment import (
     choose_table_placement,
@@ -47,13 +49,12 @@ from dbt_charts.core.constants.pie import (
     RIGHT_PLACEMENT_MIN_WIDTH_PX,
     WEDGE_LABEL_MIN_SHARE,
 )
-from dbt_charts.core.render.chart.vega_lite import render_chart, render_resolved_chart
-from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.pie_layout import sized_pie_mode
+from dbt_charts.core.render.engine import render_native
 from dbt_charts.core.render.svg_utils import escape_attr
 
 from ...._results import rows_result
 from ..._engine_render import render_pie_svg
+from ..._pie_box import render_pie_in_box, sized_pie_mode
 
 _SVG_NS = "{http://www.w3.org/2000/svg}"
 _PIE_GAP = ATTACHED_TABLE_GAP_PX
@@ -79,6 +80,20 @@ def _shares(*pcts: float) -> list[float]:
     """Build a shares list summing to 1.0 from percentage inputs."""
     total = sum(pcts)
     return [p / total for p in pcts]
+
+
+def _render_pie(
+    chart: PieChart,
+    data: list[dict[str, object]],
+    width: float,
+    board_style: ResolvedStyle,
+    chart_style_context: ChartStyleContext,
+) -> str:
+    resolved = resolve(
+        chart, data, chart_style_context=chart_style_context, width=width
+    )
+    assert isinstance(resolved, ResolvedPieChart)
+    return render_pie_in_box(resolved, rows_result(data), board_style)
 
 
 def _modes(pcts: list[float], names: list[str], width: float) -> tuple[str, str]:
@@ -247,13 +262,17 @@ def test_arc_resolution_suppresses_label_rows_below_threshold(make_chart):
     rs, ctx = resolve_style_and_context(get_theme_style())
     resolved = resolve(chart, data, chart_style_context=ctx, width=415.0)
     assert resolved.slice_label_indices == (0, 1, 2)
-    artifact = render_resolved_chart(
-        resolved, rows_result(data), rs, width=415.0, height=415.0
+    svg, _ = render_native(
+        resolved,
+        rows_result(data),
+        width=415.0,
+        height=415.0,
+        padding=None,
+        board_style=rs,
     )
-    assert isinstance(artifact.payload, str)
     painted = re.findall(
         r'aria-roledescription="text mark"[^>]*><tspan[^>]*>([^<]*)</tspan>',
-        artifact.payload,
+        svg,
     )
     assert painted == ["Big", "Med", "Small1"]
 
@@ -296,7 +315,7 @@ def test_composed_render_wedge_paint_matches_swatch_paint(make_chart):
         {"series": "Echo", "value": 1.0},
     ]
     rs, ctx = resolve_style_and_context(get_theme_style())
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=415.0)
+    svg = _render_pie(chart, data, 415.0, rs, ctx)
     palette = list(ctx.palette)
 
     # Donut wedges are <path> elements with class="mark-arc" (the arc
@@ -365,7 +384,7 @@ def test_hybrid_render_emits_donut_and_table(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=1200.0)
+    svg = _render_pie(chart, data, 1200.0, rs, ctx)
 
     # Donut from Vega-Lite — class="marks" wrapper.
     assert 'class="marks"' in svg, "Composed output must include the VL donut SVG"
@@ -393,7 +412,7 @@ def test_hybrid_render_keeps_wheel_labels_and_titles_the_table(make_chart):
     ]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=600.0)
+    svg = _render_pie(chart, data, 600.0, rs, ctx)
     donut_text, table_text = _donut_and_table_texts(svg)
 
     assert "Big" in donut_text and "Rest" in donut_text, (
@@ -425,7 +444,7 @@ def test_hybrid_heading_uses_table_body_style_not_chart_title(make_chart):
     rs, ctx = resolve_style_and_context(get_theme_style())
     table_style = ctx.table
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=600.0)
+    svg = _render_pie(chart, data, 600.0, rs, ctx)
 
     m = re.search(r"<text[^>]*>Too small to label</text>", svg)
     assert m, f"Expected an exact 'Too small to label' text element. svg={svg!r}"
@@ -492,7 +511,7 @@ def test_full_table_render_has_no_labels_no_title_lists_every_slice(make_chart):
     ]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=300.0)
+    svg = _render_pie(chart, data, 300.0, rs, ctx)
     donut_text, table_text = _donut_and_table_texts(svg)
 
     assert donut_text == "", (
@@ -532,7 +551,7 @@ def test_full_table_two_row_donut_has_no_stripe(make_chart):
     assert resolved.full_attachment is not None
     assert resolved.full_attachment.table.style.table.row.stripe.color is None
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=500.0)
+    svg = _render_pie(chart, data, 500.0, rs, ctx)
 
     row_h = get_theme_style().charts.table.row.height
     stripe_like = [
@@ -577,7 +596,7 @@ def test_render_attached_table_mode_keeps_standard_arc_height(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=1200.0)
+    svg = _render_pie(chart, data, 1200.0, rs, ctx)
     m_w = re.search(r'<svg[^>]+\bwidth="([0-9.]+)"', svg)
     m_h = re.search(r'<svg[^>]+\bheight="([0-9.]+)"', svg)
     assert m_w and m_h, "SVG root must have width and height attributes"
@@ -601,7 +620,7 @@ def test_direct_label_mode_omits_attached_table(make_chart):
     ]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=415.0)
+    svg = _render_pie(chart, data, 415.0, rs, ctx)
     # No swatch rects from the attached table.
     swatch_rects = re.findall(
         r'<rect[^>]*\brx="3"[^>]*\bfill="#[a-fA-F0-9]+"[^>]*/?>',
@@ -622,7 +641,7 @@ def test_high_cardinality_dominant_wheel_keeps_direct_labels(make_chart):
     data = [{"series": f"S{i}", "value": 100} for i in range(8)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=700.0)
+    svg = _render_pie(chart, data, 700.0, rs, ctx)
 
     swatch_rects = re.findall(
         r'<rect[^>]*\brx="3"[^>]*\bfill="#[a-fA-F0-9]+"[^>]*/?>',
@@ -647,7 +666,7 @@ def test_attached_table_uses_chart_format_not_hardcoded_currency(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=1200.0)
+    svg = _render_pie(chart, data, 1200.0, rs, ctx)
     # No $ sign should appear in the value column when chart has no format.
     dollar_texts = re.findall(r">[\s]*\$[\s]*<", svg)
     assert not dollar_texts, (
@@ -669,7 +688,7 @@ def test_attached_table_preserves_format_config_prefix_suffix(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=1200.0)
+    svg = _render_pie(chart, data, 1200.0, rs, ctx)
     # The suffix should appear in the rendered value column.
     usd_count = len(re.findall(r"USD", svg))
     assert usd_count >= 1, (
@@ -689,35 +708,16 @@ def test_arc_layer_not_filtered_by_wedge_threshold(make_chart):
     ]
     rs, ctx = resolve_style_and_context(get_theme_style())
     resolved = resolve(chart, data, chart_style_context=ctx, width=415.0)
-    artifact = render_resolved_chart(
-        resolved, rows_result(data), rs, width=415.0, height=415.0
+    svg, _ = render_native(
+        resolved,
+        rows_result(data),
+        width=415.0,
+        height=415.0,
+        padding=None,
+        board_style=rs,
     )
-    assert isinstance(artifact.payload, str)
     # Small (~5.7%) is under the 8% label floor but still paints its wedge.
-    assert artifact.payload.count('aria-roledescription="arc mark"') == 2
-
-
-def test_resolved_pie_uses_stored_width_when_render_width_is_omitted(make_chart):
-    chart = make_chart("pie", x="series", y="value")
-    data = [{"series": "Only", "value": 1}]
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    resolved = resolve(chart, data, chart_style_context=ctx, width=415.0)
-
-    artifact = render_resolved_chart(resolved, rows_result(data), rs)
-
-    assert artifact.kind == "svg"
-    assert isinstance(artifact.payload, str)
-    assert re.match(r'<svg [^>]*width="415(\.0)?"', artifact.payload)
-
-
-def test_resolved_pie_rejects_conflicting_render_width(make_chart):
-    chart = make_chart("pie", x="series", y="value")
-    data = [{"series": "Only", "value": 1}]
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    resolved = resolve(chart, data, chart_style_context=ctx, width=415.0)
-
-    with pytest.raises(RenderError, match="finalized at width 415.0, not 500.0"):
-        render_resolved_chart(resolved, rows_result(data), rs, width=500.0)
+    assert svg.count('aria-roledescription="arc mark"') == 2
 
 
 # --------------------------------------------------------------------------
@@ -793,7 +793,7 @@ def test_wide_tabled_pie_places_table_to_the_right(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=900.0)
+    svg = _render_pie(chart, data, 900.0, rs, ctx)
     m_w = re.search(r'^<svg[^>]+\bwidth="([0-9.]+)"', svg)
     m_h = re.search(r'^<svg[^>]+\bheight="([0-9.]+)"', svg)
     assert m_w and m_h
@@ -826,7 +826,7 @@ def test_narrow_tabled_pie_places_table_below(make_chart):
     data = [{"series": f"S{i}", "value": v} for i, v in enumerate(_HYBRID_TAIL_VALUES)]
     rs, ctx = resolve_style_and_context(get_theme_style())
 
-    svg = render_chart(chart, rs, ctx, rows_result(data), format="svg", width=340.0)
+    svg = _render_pie(chart, data, 340.0, rs, ctx)
     m_w = re.search(r'^<svg[^>]+\bwidth="([0-9.]+)"', svg)
     assert m_w
     w = float(m_w.group(1))
@@ -863,9 +863,7 @@ def test_attached_table_modes_suppress_builtin_color_legend(make_chart, model_co
     def render(pairs):
         chart = make_chart("pie", x="name", y="value")
         data = [{"name": n, "value": v} for n, v in pairs]
-        return render_chart(
-            chart, themed_rs, themed_ctx, rows_result(data), format="svg", width=760.0
-        )
+        return _render_pie(chart, data, 760.0, themed_rs, themed_ctx)
 
     assert "role-legend" not in render([("A", 40), ("B", 35), ("C", 25)])
     assert "role-legend" not in render(

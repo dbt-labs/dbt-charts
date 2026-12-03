@@ -23,7 +23,6 @@ from dbt_charts.core.compile.models.chart.authored import (
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
-    resolve_style_and_context,
 )
 from dbt_charts.core.execute.env import build_exec_env
 
@@ -247,8 +246,7 @@ rows:
 """
 
     def test_kpi_label_jinja_resolves_at_render_time(self):
-        from dbt_charts.core.render.board_resolve import build_resolved_board
-        from dbt_charts.core.render.chart.rendering import render_chart_item
+        from dbt_charts.core.render import render
 
         from ..._run import Run
 
@@ -259,18 +257,13 @@ rows:
 
         executor = Run(board, env=build_exec_env(project_with_db_source()))
         variables = {"region": "EMEA"}
-        resolved_board, render_cache = build_resolved_board(board, executor, variables)
-        kpi = resolved_board.charts["rev"]
-
-        svg, _ = render_chart_item(
-            kpi,
-            executor,
-            variables,
-            300.0,
-            180.0,
-            resolved_style=resolved_board.style,
-            render_cache=render_cache,
-        )
+        svg = render(
+            board,
+            executor.under(variables),
+            executor.ledger,
+            format="svg",
+            variables=variables,
+        ).output
         # The variable must be resolved (jinja braces gone) and EMEA present
         assert "EMEA" in svg
         assert "{{ region }}" not in svg
@@ -294,24 +287,16 @@ rows:
 class TestDataChartTitleAttributeContract:
     """The HTML wrapper attribute stays ``data-chart-title`` for both KPI and
     non-KPI charts. Value sources from ``chart.label`` for KPI / ``chart.title``
-    otherwise — verified at the wire level via render_chart_item."""
+    otherwise — verified at the wire level via the board render."""
 
-    def _render_chart(self, board_yaml: str, chart_id: str) -> str:
-        from dbt_charts.core.compile.resolve import resolve
-        from dbt_charts.core.render.chart.rendering import render_chart_item
+    def _render_chart(self, board_yaml: str) -> str:
+        from dbt_charts.core.render import render
 
         from ..._run import Run
 
         board = _compile_one(board_yaml)
         executor = Run(board, env=build_exec_env(project_with_db_source()))
-        rs, ctx = resolve_style_and_context(get_theme_style())
-        chart = board.charts[chart_id]
-        data = executor.execute_chart(chart, {})
-        resolved = resolve(board.charts[chart_id], data, chart_style_context=ctx)
-        svg, _ = render_chart_item(
-            resolved, executor, {}, 400, 200, resolved_style=rs, render_cache={}
-        )
-        return svg
+        return render(board, executor.under(None), executor.ledger, format="svg").output
 
     def test_kpi_emits_data_chart_title_from_label(self):
         svg = kpi_svg(
@@ -343,7 +328,6 @@ charts:
     title: "Quarterly revenue"
 rows:
   - rev
-""",
-            "rev",
+"""
         )
         assert 'data-chart-title="Quarterly revenue"' in svg

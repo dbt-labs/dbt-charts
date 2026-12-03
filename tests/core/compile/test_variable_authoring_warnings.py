@@ -250,3 +250,32 @@ def test_redundant_label_check_reads_the_language_inherited_from_meta(
         "variables.avg_days.label"
     ]
     reset_config()
+
+
+def _data_type_paths(options: str) -> list[str | None]:
+    yaml = f"""
+variables:
+  region:
+    input: select
+    data_type: string
+    options:
+      {options}
+queries:
+  regions:
+    type: values
+    rows:
+      - region: a
+text: hello
+"""
+    result = compile(yaml)
+    assert result.success, result.errors
+    return [w.path for w in result.warnings if w.code.startswith("WARN-RESTATED-")]
+
+
+def test_data_type_static_options_already_imply_warns() -> None:
+    assert "variables.region.data_type" in _data_type_paths("static: [a, b]")
+
+
+def test_data_type_on_query_options_does_not_warn() -> None:
+    """Query options type the value by their column, so the key decides it."""
+    assert _data_type_paths("query: regions") == []

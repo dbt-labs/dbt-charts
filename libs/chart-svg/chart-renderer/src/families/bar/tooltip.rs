@@ -102,7 +102,7 @@ pub(super) fn bar_datum_aria(
         return Ok(None);
     }
     if let Some(titles) = native {
-        let mut rows = vec![(titles.x.as_str(), cat.to_string()), (value_title, value_format.paint(&active_number_locale(), value).map_err(|e| e.to_string())?)];
+        let mut rows = vec![(titles.x.as_str(), cat.to_string()), (value_title, value_format.paint_hover(&active_number_locale(), value).map_err(|e| e.to_string())?)];
         rows.extend(series.map(|s| (titles.series.as_str(), s.to_string())));
         let mut label = crate::contract::native_label(&rows);
         for row in extra {

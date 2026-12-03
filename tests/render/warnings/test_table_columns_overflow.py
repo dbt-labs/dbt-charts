@@ -24,8 +24,6 @@ from dbt_charts.core.render.warnings import (
     table_columns_overflow as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 _BOARD = resolve_chart_style_context(get_theme_style())
 
 
@@ -41,9 +39,7 @@ def _table_board() -> tuple[str, WarningContext]:
         [{"org_id": "act_x", "skips": 1}],
         chart_style_context=_BOARD,
     )
-    board = make_test_resolved_board(charts={chart.id: chart})
     return chart.id, WarningContext(
-        board_spec=board,
         chart_results={chart.id: []},
         geometry_warnings={},
         bound_diagnostics=[],

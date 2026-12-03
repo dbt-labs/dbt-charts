@@ -358,7 +358,7 @@ fn split(text: &str, sep: &Val, limit: &Val) -> Res<Val> {
     match sep {
         Val::Undefined => parts.push(Val::string(text.to_string())?),
         Val::Regex(source, flags) => {
-            let re = jsre::compile(source, &flags.replace('g', "").replace('y', "")).map_err(|e| e.into_eval(EvalError::Throws))?;
+            let re = jsre::compile(source, &flags.replace(['g', 'y'], "")).map_err(|e| e.into_eval(EvalError::Throws))?;
             let prepared = re.prepare(text)?;
             let text = prepared.as_str();
             if text.is_empty() {
@@ -512,7 +512,7 @@ fn atob(s: &str) -> Res<String> {
         return bad();
     }
     let mut data: Vec<u8> = s.bytes().filter(|c| !matches!(c, b'\t' | b'\n' | 0x0c | b'\r' | b' ')).collect();
-    if data.len() % 4 == 0 {
+    if data.len().is_multiple_of(4) {
         for _ in 0..2 {
             if data.last() == Some(&b'=') {
                 data.pop();
@@ -672,7 +672,7 @@ fn ascending(u: &Val, v: &Val) -> i32 {
 fn v8_sort(items: Vec<Val>, cmp: fn(&Val, &Val) -> i32) -> Res<Vec<Val>> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     d3rs::js_sort::js_sort(&mut order, |a, b| f64::from(cmp(&items[a], &items[b])))
-        .map_err(|_| EvalError::Limit(format!("labels.expr sorting 64 or more items")))?;
+        .map_err(|_| EvalError::Limit("labels.expr sorting 64 or more items".to_string()))?;
     Ok(order.into_iter().map(|i| items[i].clone()).collect())
 }
 
@@ -771,8 +771,8 @@ fn erfinv(x: f64) -> f64 {
         w -= 3.125;
         horner(
             &[
-                -3.644_412_064_017_819_7e-21, -1.685_059_138_182_016_6e-19, 1.285_848_071_525_640_0e-18, 1.115_787_767_802_518_1e-17,
-                -1.333_171_662_854_620_9e-16, 2.097_276_787_596_856_2e-17, 6.637_638_134_358_324e-15, -4.054_566_272_975_207e-14,
+                -3.644_412_064_017_82e-21, -1.685_059_138_182_016_6e-19, 1.285_848_071_525_64e-18, 1.115_787_767_802_518_1e-17,
+                -1.333_171_662_854_621e-16, 2.097_276_787_596_856_2e-17, 6.637_638_134_358_324e-15, -4.054_566_272_975_207e-14,
                 -8.151_934_197_605_472e-14, 2.633_509_315_308_232_3e-12, -1.297_513_325_345_353_2e-11, -5.415_412_054_294_628e-11,
                 1.051_212_273_321_532_3e-9, -4.112_633_980_346_984e-9, -2.907_036_995_788_200_5e-8, 4.234_787_782_793_24e-7,
                 -1.365_469_200_083_467_9e-6, -1.388_252_336_278_646_9e-5, 1.867_342_080_340_571_4e-4, -7.407_025_341_662_67e-4,
@@ -796,11 +796,11 @@ fn erfinv(x: f64) -> f64 {
         w = w.sqrt() - 5.0;
         horner(
             &[
-                -2.710_992_061_643_857_3e-11, -2.555_641_816_996_525_2e-10, 1.507_657_269_350_054_8e-9, -3.789_465_440_126_737e-9,
-                7.615_701_208_078_339e-9, -1.496_002_662_714_924e-8, 2.914_795_345_090_108e-8, -6.771_199_775_845_234e-8,
+                -2.710_992_061_643_857_3e-11, -2.555_641_816_996_525e-10, 1.507_657_269_350_054_8e-9, -3.789_465_440_126_737e-9,
+                7.615_701_208_078_34e-9, -1.496_002_662_714_924e-8, 2.914_795_345_090_108e-8, -6.771_199_775_845_234e-8,
                 2.290_048_222_802_665_5e-7, -9.929_827_294_231_7e-7, 4.526_062_597_223_154e-6, -1.968_177_810_553_167e-5,
                 7.599_527_703_001_776e-5, -2.150_301_193_004_447_7e-4, -1.387_193_183_362_312_2e-4, 1.010_300_464_864_534_4,
-                4.849_906_401_408_584_5,
+                4.849_906_401_408_584,
             ],
             w,
         )
@@ -811,7 +811,7 @@ fn erfinv(x: f64) -> f64 {
 }
 
 fn quantile_normal(p: f64, mean: f64, stdev: f64) -> f64 {
-    if p < 0.0 || p > 1.0 { f64::NAN } else { mean + stdev * std::f64::consts::SQRT_2 * erfinv(2.0 * p - 1.0) }
+    if !(0.0..=1.0).contains(&p) { f64::NAN } else { mean + stdev * std::f64::consts::SQRT_2 * erfinv(2.0 * p - 1.0) }
 }
 
 /// `x || 0` and `x == null ? 1 : x` applied to a numeric parameter.
@@ -1397,7 +1397,7 @@ pub fn call(name: &str, vals: &[Val], datum: &Val) -> Res<Val> {
             Val::Num(match name {
                 "densityUniform" => if x >= lo && x <= hi { 1.0 / (hi - lo) } else { 0.0 },
                 "cumulativeUniform" => if x < lo { 0.0 } else if x > hi { 1.0 } else { (x - lo) / (hi - lo) },
-                _ => if x >= 0.0 && x <= 1.0 { lo + x * (hi - lo) } else { f64::NAN },
+                _ => if (0.0..=1.0).contains(&x) { lo + x * (hi - lo) } else { f64::NAN },
             })
         }
         "sampleNormal" => {

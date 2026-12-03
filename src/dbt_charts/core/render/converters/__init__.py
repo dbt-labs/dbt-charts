@@ -5,11 +5,8 @@ Purpose: Convert SVG output to other formats (HTML, PNG, PDF).
 
 This package provides format converters:
 - html.py: SVG to HTML conversion (with wrapper page)
-- png.py: SVG to PNG conversion (using vl-convert)
-- pdf.py: SVG to PDF conversion (using vl-convert)
-
-Dependencies:
-    - vl-convert-python (for PNG/PDF export)
+- png.py: SVG to PNG conversion (through the engine)
+- pdf.py: SVG to PDF conversion (through the engine)
 """
 
 from __future__ import annotations

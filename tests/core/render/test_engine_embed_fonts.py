@@ -1,4 +1,4 @@
-"""A standalone export carries the fonts it paints, the same bytes whichever route drew it."""
+"""A standalone export carries the fonts it paints, as data URIs."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 
@@ -133,11 +133,8 @@ rows:
 }
 
 
-def _export(
-    yaml: str, mode: engine_router.EngineMode, tmp_path: Path, format: str
-) -> tuple[str, int]:
-    """The standalone export of `yaml` under `mode`, and how many boards the engine drew."""
-    engine_router.set_engine_mode(mode)
+def _export(yaml: str, tmp_path: Path, format: str) -> str:
+    """The standalone export of `yaml`."""
     result = compile_board(yaml)
     assert result.success and result.board is not None, result.errors
     run = Run(
@@ -145,27 +142,16 @@ def _export(
         build_exec_env(FilesystemProject(tmp_path)),
         clock=lambda: datetime(2026, 11, 6, tzinfo=UTC),
     )
-    before = engine_router.routing_counts()["engine"]
     rendered = render(result.board, run.ctx, run.ledger, format=format, standalone=True)
     assert rendered.board_error is None
     assert isinstance(rendered.output, str)
-    return rendered.output, engine_router.routing_counts()["engine"] - before
+    return rendered.output
 
 
 @pytest.mark.parametrize("format", ["svg", "html"])
 @pytest.mark.parametrize("name", sorted(_BOARDS))
-def test_the_engine_embeds_the_fonts_legacy_embeds(
+def test_the_engine_embeds_the_fonts_it_paints(
     name: str, format: str, tmp_path: Path
 ) -> None:
-    legacy, _ = _export(
-        _BOARDS[name], engine_router.EngineMode.LEGACY, tmp_path, format
-    )
-    engine, drawn = _export(
-        _BOARDS[name], engine_router.EngineMode.AUTO, tmp_path, format
-    )
-    assert drawn == 1, (
-        "the engine must draw this board for the comparison to mean anything"
-    )
-    faces = _FONT_FACES.findall(legacy)
+    faces = _FONT_FACES.findall(_export(_BOARDS[name], tmp_path, format))
     assert faces and all("data:" in face for face in faces)
-    assert _FONT_FACES.findall(engine) == faces

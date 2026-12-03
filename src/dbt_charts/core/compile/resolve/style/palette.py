@@ -1537,6 +1537,11 @@ def tone_colors(name: str) -> dict[str, str]:
     return {alias: color(f"{name}.{alias}") for alias in aliases}
 
 
+# The pattern palette role that tells a bar, area or pie chart's series apart in
+# place of hues.
+FILL_CATEGORY = "fill_category"
+
+
 def pattern_palette(name: str, roles: Mapping[str, str]) -> Palette:
     """The pattern palette ``name`` names: a theme pattern role (``roles`` is the
     theme's ``palettes:`` map) or a pattern palette file.
@@ -1556,25 +1561,6 @@ def pattern_palette(name: str, roles: Mapping[str, str]) -> Palette:
             f"{', '.join(list_palettes('pattern'))}."
         )
     return spine
-
-
-def fill_category_bound(roles: Mapping[str, str]) -> bool:
-    """Whether the theme binds ``palettes.fill_category``, the pattern palette that
-    tells a bar, area or pie chart's series apart in place of hues.
-
-    Raises:
-        UnknownPaletteError: the role names a palette that is not a pattern palette.
-    """
-    bound = roles.get("fill_category")
-    if bound is None:
-        return False
-    spine = _load_spine_raw(bound)
-    if spine.kind is None or spine.kind == "line":
-        raise UnknownPaletteError(
-            f"palettes.fill_category names '{bound}', which is not a pattern palette; "
-            f"it takes one of: {', '.join(list_palettes('pattern'))}."
-        )
-    return True
 
 
 def line_palette_styles(roles: Mapping[str, str]) -> tuple[LineStyle, ...]:

@@ -1,15 +1,14 @@
 """Metadata-driven variable planner for entity views.
 
 Purpose: Choose which columns to expose as board variables in a generated
-         entity view, and produce ordinary Variable instances that pass
-         through the normal dbt charts validate/normalize/render pipeline.
+         entity view, and the input type each one gets.
 
 Public API:
 - ``PlannerColumn`` — typed column descriptor (name + db type).
 - ``InvalidColumnNameError`` — raised when a column name cannot be used
   as a variable id and was not included before the check.
 - ``plan_entity_variables(cols, include)`` — select columns and emit a
-  ``{name: Variable}`` dict ready for ``AuthoredBoard.variables``.
+  ``{name: input type}`` dict.
 
 Variable id contract: a generated one-column, one-control variable's id
 exactly matches the source column name. Columns whose names are not valid
@@ -27,16 +26,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from dbt_charts.core.compile.models.variable.authored import Variable
-from dbt_charts.core.compile.resolve.chart.link_keys import (
-    is_complex_db_type as _is_complex,
-    is_identity_keyable as _is_identity_keyable,
-    is_valid_column_identifier,
-)
 from dbt_charts.core.inspect.db_types import (
     STRING_TYPES,
     TEMPORAL_TYPES,
     extract_base_type,
+)
+from dbt_charts.core.link_keys import (
+    is_complex_db_type as _is_complex,
+    is_identity_keyable as _is_identity_keyable,
+    is_valid_column_identifier,
 )
 
 _BOOLEAN_BASES: frozenset[str] = frozenset({"BOOLEAN", "BOOL"})
@@ -54,18 +52,18 @@ def _is_default_selected(col: PlannerColumn) -> bool:
     return base in _BOOLEAN_BASES or base in STRING_TYPES or base in TEMPORAL_TYPES
 
 
-def _variable_for(col: PlannerColumn) -> Variable:
-    """Build a Variable for a column using a sensible input type."""
+def _input_for(col: PlannerColumn) -> str:
+    """The variable input type for a column."""
     base = extract_base_type(col.actual_type)
 
     if base in _BOOLEAN_BASES:
-        return Variable(input="checkbox", visible=True)
+        return "checkbox"
 
     if base in TEMPORAL_TYPES:
-        return Variable(input="datepicker", visible=True)
+        return "datepicker"
 
     # String and anything else selected by caller
-    return Variable(input="text", visible=True)
+    return "text"
 
 
 @dataclass(frozen=True)
@@ -114,8 +112,8 @@ def plan_entity_variables(
     cols: list[PlannerColumn],
     *,
     include: set[str] | None = None,
-) -> dict[str, Variable]:
-    """Select columns and produce ``{name: Variable}`` for an entity board.
+) -> dict[str, str]:
+    """Select columns and produce ``{name: input type}`` for an entity board.
 
     Selection semantics:
     - No ``include``: use the metadata-chosen default set (booleans, strings,
@@ -135,7 +133,7 @@ def plan_entity_variables(
             default heuristic selection.
 
     Returns:
-        ``{column_name: Variable}`` for every selected column, in the same
+        ``{column_name: input type}`` for every selected column, in the same
         order as ``cols``. Each dict key is the variable id; it matches the
         source column name exactly.
 
@@ -163,4 +161,4 @@ def plan_entity_variables(
             "selection or rename them in the database."
         )
 
-    return {c.name: _variable_for(c) for c in selected}
+    return {c.name: _input_for(c) for c in selected}

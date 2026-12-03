@@ -31,8 +31,7 @@ from dbt_charts.core.compile.models.query.normalized import ValuesQuery
 from dbt_charts.core.compile.normalize.charts import normalize_chart
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
-from dbt_charts.core.render.converters.chart import render_chart_artifact
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 from ..._kpi_board import kpi_svg
@@ -156,15 +155,14 @@ def _render_svg(chart_type: str) -> str:
         compiled = normalize_chart(chart_id, chart_def, query_registry, sources={})
 
     resolved = resolve(compiled, data, chart_style_context=board_ctx, width=_WIDTH)
-    artifact = render_resolved_chart(
+    return render_native(
         resolved,
         rows_result(data),
-        board_rs,
         width=_WIDTH,
         height=_HEIGHT,
-        is_placeholder=False,
-    )
-    return render_chart_artifact(artifact, "svg")
+        padding=None,
+        board_style=board_rs,
+    )[0]
 
 
 def test_registry_fully_accounted_for() -> None:

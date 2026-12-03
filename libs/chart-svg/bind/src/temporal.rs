@@ -511,6 +511,10 @@ pub fn has_labeled_bucket(rows: &[serde_json::Map<String, serde_json::Value>], f
 pub fn infer_vega_type(types: &ColumnTypes, rows: &[serde_json::Map<String, serde_json::Value>], field: &str) -> Result<VegaType, String> {
     use crate::column_kind::{text_kind, window_cells, ColumnKind, Window};
     use serde_json::Value;
+    // A dataset holding no row declares no column, and its field is read as no value.
+    if rows.is_empty() {
+        return Ok(VegaType::Nominal);
+    }
     let declared = types.get(field)?;
     if !rows.first().is_some_and(|row| row.contains_key(field)) {
         return Ok(VegaType::Nominal);

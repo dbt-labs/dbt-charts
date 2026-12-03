@@ -9,12 +9,11 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.core.compile import compile
+from dbt_charts.core.compile.conditions import is_drawn
 from dbt_charts.core.compile.sizing import prose_slot_widths
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
-from dbt_charts.core.render.board_resolve import build_resolved_board
-from dbt_charts.core.render.conditions import item_is_drawn
 
 from ..._run import Run
 
@@ -36,10 +35,8 @@ def _board(body: str) -> str:
     return f"text: head\n{body}"
 
 
-def _geometry(
-    yaml: str, local_project: Callable[..., Project]
-) -> tuple[float, float, float]:
-    """The board's SVG width and height and the y of its last layout item."""
+def _geometry(yaml: str, local_project: Callable[..., Project]) -> tuple[float, float]:
+    """The board's SVG width and height."""
     result = compile(yaml)
     assert result.success, result.errors
     assert result.board is not None
@@ -52,8 +49,7 @@ def _geometry(
     assert isinstance(out.output, str)
     box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', out.output)
     assert box is not None
-    resolved, _ = build_resolved_board(result.board, executor, {}, render_first=False)
-    return float(box.group(1)), float(box.group(2)), resolved.layout.items[-1].y
+    return float(box.group(1)), float(box.group(2))
 
 
 _TABLE_CHART = _CHART + "  t:\n    query: q\n    type: table\n    columns:\n      - v\n"
@@ -93,7 +89,7 @@ _CASES = {
 
 
 @pytest.mark.parametrize("name", list(_CASES))
-def test_a_hidden_item_adds_no_height_or_offset(
+def test_a_hidden_item_adds_no_height(
     name: str, local_project: Callable[..., Project]
 ) -> None:
     hidden, without = _CASES[name]
@@ -106,7 +102,7 @@ def _slots(yaml: str) -> list[float]:
     result = compile(yaml)
     assert result.success, result.errors
     assert result.board is not None
-    slots = prose_slot_widths(result.board, 800.0, {}, item_is_drawn)
+    slots = prose_slot_widths(result.board, 800.0, {}, is_drawn)
     return sorted(slots.values())
 
 

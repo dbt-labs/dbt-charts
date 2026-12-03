@@ -28,9 +28,7 @@ existence.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -38,7 +36,6 @@ from pydantic import ValidationError
 from dbt_charts.core.compile.config import get_theme_style, reset_config
 from dbt_charts.core.compile.models.chart.normalized import BarChart
 from dbt_charts.core.compile.models.chart.resolved import ResolvedBarChart
-from dbt_charts.core.compile.models.primitives import BoardLinks
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
 from dbt_charts.core.compile.models.style.authored import (
     BarChartStylePatch,
@@ -50,9 +47,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style,
 )
-from dbt_charts.core.execute.query_results import QueryResults
-from dbt_charts.core.render.chart.mark_extents import all_marks_degenerate
-from dbt_charts.core.render.chart.rendering import render_chart_item
+from dbt_charts.core.render.engine import render_native
 
 from .._results import rows_result
 
@@ -314,20 +309,15 @@ def test_author_narrowed_compact_columns_is_read_by_the_classifier() -> None:
     assert resolved.legend.visible is False
 
     data = _stacked_data(12)
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-    svg, _height = render_chart_item(
+    svg, _height = render_native(
         resolved,
-        executor,
-        variables={},
-        available_width=_NARROW_WIDTH,
-        available_height=200,
-        resolved_style=_RESOLVED_STYLE,
-        render_cache={},
+        rows_result(data),
+        width=_NARROW_WIDTH,
+        height=200,
+        padding=None,
+        board_style=_RESOLVED_STYLE,
     )
     assert "ERR-CHART-PAINTED-NO-MARKS" not in svg
-    assert not all_marks_degenerate(svg)
 
 
 def test_yield_classifier_is_height_sensitive_not_just_width_tiered() -> None:
@@ -372,22 +362,16 @@ def test_twenty_five_series_at_narrow_card_draws_marks_with_real_height() -> Non
     """End-to-end: the actual render must not hit ERR-CHART-PAINTED-NO-MARKS."""
     data = _stacked_data(25)
     resolved = _resolved(25, _NARROW_WIDTH)
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-
-    svg, _height = render_chart_item(
+    svg, _height = render_native(
         resolved,
-        executor,
-        variables={},
-        available_width=_NARROW_WIDTH,
-        available_height=200,
-        resolved_style=_RESOLVED_STYLE,
-        render_cache={},
+        rows_result(data),
+        width=_NARROW_WIDTH,
+        height=200,
+        padding=None,
+        board_style=_RESOLVED_STYLE,
     )
 
     assert "ERR-CHART-PAINTED-NO-MARKS" not in svg
-    assert not all_marks_degenerate(svg)
 
 
 def test_a_fitted_legend_yields_when_every_entry_and_the_subtitle_are_charged() -> None:
@@ -405,20 +389,15 @@ def test_a_fitted_legend_yields_when_every_entry_and_the_subtitle_are_charged() 
     assert resolved.legend.visible is False
 
     data = _stacked_data(25)
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-    svg, _height = render_chart_item(
+    svg, _height = render_native(
         resolved,
-        executor,
-        variables={},
-        available_width=_NARROW_WIDTH,
-        available_height=200,
-        resolved_style=_RESOLVED_STYLE,
-        render_cache={},
+        rows_result(data),
+        width=_NARROW_WIDTH,
+        height=200,
+        padding=None,
+        board_style=_RESOLVED_STYLE,
     )
     assert "ERR-CHART-PAINTED-NO-MARKS" not in svg
-    assert not all_marks_degenerate(svg)
 
 
 def test_wide_measure_stacked_bar_at_narrow_card_draws_marks_with_real_height() -> None:
@@ -432,22 +411,16 @@ def test_wide_measure_stacked_bar_at_narrow_card_draws_marks_with_real_height() 
     measure_count = 25
     data = _wide_stacked_data(measure_count)
     resolved = _resolved_wide(measure_count, _NARROW_WIDTH)
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-
-    svg, _height = render_chart_item(
+    svg, _height = render_native(
         resolved,
-        executor,
-        variables={},
-        available_width=_NARROW_WIDTH,
-        available_height=200,
-        resolved_style=_RESOLVED_STYLE,
-        render_cache={},
+        rows_result(data),
+        width=_NARROW_WIDTH,
+        height=200,
+        padding=None,
+        board_style=_RESOLVED_STYLE,
     )
 
     assert "ERR-CHART-PAINTED-NO-MARKS" not in svg
-    assert not all_marks_degenerate(svg)
 
 
 def test_fourteen_series_at_floor_width_draws_marks_with_real_height() -> None:
@@ -459,22 +432,16 @@ def test_fourteen_series_at_floor_width_draws_marks_with_real_height() -> None:
     data = _stacked_data(14)
     resolved = _resolved(14, _FLOOR_WIDTH)
     assert resolved.legend.visible is False
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.return_value = data
-    executor.execute_query_result.return_value = rows_result(data)
-
-    svg, _height = render_chart_item(
+    svg, _height = render_native(
         resolved,
-        executor,
-        variables={},
-        available_width=_FLOOR_WIDTH,
-        available_height=150,
-        resolved_style=_RESOLVED_STYLE,
-        render_cache={},
+        rows_result(data),
+        width=_FLOOR_WIDTH,
+        height=150,
+        padding=None,
+        board_style=_RESOLVED_STYLE,
     )
 
     assert "ERR-CHART-PAINTED-NO-MARKS" not in svg
-    assert not all_marks_degenerate(svg)
 
 
 def test_zero_compact_columns_fails_loudly_instead_of_dividing_by_zero() -> None:

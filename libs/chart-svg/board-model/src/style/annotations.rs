@@ -180,6 +180,13 @@ impl TryFrom<String> for Dasharray {
     }
 }
 
+impl TryFrom<crate::primitives::StrokeDasharray> for Dasharray {
+    type Error = String;
+    fn try_from(v: crate::primitives::StrokeDasharray) -> Result<Self, String> {
+        Self::try_from(v.as_str())
+    }
+}
+
 impl Spell for Dasharray {
     fn spell(&self) -> Value {
         self.0.spell()

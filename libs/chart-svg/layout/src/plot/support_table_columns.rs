@@ -52,7 +52,7 @@ impl Side {
 
 /// One visual column. A `per_series:` entry expands into one column per
 /// series; the columns of one entry share `width`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Column {
     pub header: String,
     /// Shaped header width — the ink Vega's view bounds read.
@@ -80,7 +80,7 @@ pub struct Column {
     pub ribbon_cells: Vec<ComposedCell>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ColumnBlock {
     pub columns: Vec<Column>,
     pub side: Side,
@@ -131,7 +131,6 @@ pub fn warn_block_share(chart_id: &str, block_width: f64, plot_width: f64, share
 /// on that series' sub-band, `sub_offsets[i]` past the category's band center.
 /// `ribbon_rows` adds a funnel's rows between consecutive stages to every plain
 /// column: the change from the stage above.
-#[allow(clippy::too_many_arguments)]
 pub fn build_block(
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
@@ -161,7 +160,6 @@ pub fn build_block(
 }
 
 /// [`build_block`] over entries already resolved against the rows: a bound chart's strip.
-#[allow(clippy::too_many_arguments)]
 pub fn block_of(
     entries: &[StripEntry],
     cell_copies: usize,
@@ -249,7 +247,7 @@ pub fn block_of(
             for (si, series) in series_order.iter().enumerate() {
                 let series_centers: Vec<f64> = centers.iter().map(|c| c + offsets[si]).collect();
                 let (series_cells, _bare_w) =
-                    build_cells(&lines[si], &series_centers, &numerals, spec, fonts, numeral_family, font_size)?;
+                    build_cells(&lines[si], &series_centers, numerals, spec, fonts, numeral_family, font_size)?;
                 for (ci, mut cell) in series_cells.into_iter().enumerate() {
                     if lines[si][ci].is_none() {
                         continue;
@@ -280,7 +278,7 @@ pub fn block_of(
             let values: Vec<Option<CellValue>> = lines[i].iter().chain(ribbons).cloned().collect();
             let positions: Vec<f64> = centers.iter().chain(&ribbon_centers).copied().collect();
             let (mut cells, _bare_w) =
-                build_cells(&values, &positions, &numerals, spec, fonts, numeral_family, font_size)?;
+                build_cells(&values, &positions, numerals, spec, fonts, numeral_family, font_size)?;
             let ribbon_cells: Vec<ComposedCell> =
                 cells.split_off(centers.len()).into_iter().zip(ribbons).filter(|(_, change)| change.is_some()).map(|(cell, _)| cell).collect();
             link_cells(&mut cells, entry, domain, links);
@@ -507,13 +505,6 @@ mod tests {
             .collect()
     }
 
-    fn ratio_rows() -> Vec<serde_json::Map<String, Value>> {
-        [("A", 0.05), ("B", 0.6), ("C", 0.07)]
-            .iter()
-            .map(|(c, u)| serde_json::from_value(serde_json::json!({"cat": c, "units": u})).unwrap())
-            .collect()
-    }
-
     fn block_of(entries: serde_json::Value) -> Result<ColumnBlock, Diagnostic> {
         block_over(&rows(), entries)
     }
@@ -625,13 +616,6 @@ mod tests {
         let texts: Vec<&str> = block.columns[0].cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["1,200,000", "30", "8"]);
         assert_eq!(block.columns[0].header, "R, $");
-    }
-
-    /// The `x` of `<text ...>{text}</text>` in `svg`.
-    fn text_x(svg: &str, text: &str) -> f64 {
-        let end = svg.find(&format!(">{text}</text>")).unwrap_or_else(|| panic!("{text}: {svg}"));
-        let tag = &svg[svg[..end].rfind("<text x=\"").unwrap() + 9..end];
-        tag[..tag.find('"').unwrap()].parse().unwrap()
     }
 
     fn text_fill(svg: &str, text: &str) -> String {

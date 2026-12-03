@@ -100,6 +100,18 @@ ERR_TEXT_TYPE_ERROR = REGISTRY.register(
     )
 )
 
+ERR_TEXT_ARITHMETIC = REGISTRY.register(
+    ErrorCode(
+        code="ERR-TEXT-ARITHMETIC",
+        domain="render",
+        title="Text arithmetic divided by zero or overflowed",
+        message_template="Text divided by zero or produced a number out of range. Guard the divisor, for example `{{{{ a / b if b else '-' }}}}`.",
+        doc="Fired when text, such as a board's `text:` or a chart's title, divides or takes a remainder by zero, or computes a number too large to represent.",
+        summary="Fired when text divides by zero or overflows.",
+        docs_topic="board",
+    )
+)
+
 ERR_TEXT_MAPPING_VALUE = REGISTRY.register(
     ErrorCode(
         code="ERR-TEXT-MAPPING-VALUE",
@@ -322,24 +334,13 @@ ERR_FORMAT_UNSUPPORTED = REGISTRY.register(
     )
 )
 
-ERR_FORMAT_CONVERTER_UNAVAILABLE = REGISTRY.register(
-    ErrorCode(
-        code="ERR-FORMAT-CONVERTER-UNAVAILABLE",
-        domain="render",
-        title="Format conversion library is not installed",
-        message_template="{format!r} rendering requires vl-convert-python. Install it with: pip install vl-convert-python",
-        doc="Fired when a PNG or PDF export runs in an environment where vl-convert-python is not installed. Install it: `pip install vl-convert-python`.",
-        docs_topic="errors",
-    )
-)
-
 ERR_FORMAT_CONVERSION_FAILED = REGISTRY.register(
     ErrorCode(
         code="ERR-FORMAT-CONVERSION-FAILED",
         domain="render",
         title="Format conversion failed",
         message_template="{format!r} export failed while converting the rendered board ({detail}). Try exporting {alt_formats} instead, or split the board into smaller boards.",
-        doc="Fired when the vl-convert-python converter raises while turning a rendered board into PNG or PDF bytes. On PDF exports, the most common permanent cause is the PDF format's own 28-level graphics-state nesting limit: a sufficiently large or deeply nested board can exceed it. Try a different export format, or split the board into smaller boards. The underlying converter message is preserved in the diagnostic detail.",
+        doc="Fired when the PNG or PDF exporter raises while turning a rendered board into PNG or PDF bytes. On PDF exports, the most common permanent cause is the PDF format's own 28-level graphics-state nesting limit: a sufficiently large or deeply nested board can exceed it. Try a different export format, or split the board into smaller boards. The underlying converter message is preserved in the diagnostic detail.",
         docs_topic="errors",
     )
 )
@@ -463,7 +464,7 @@ ERR_TICKS_STEP_NOT_QUANTITATIVE = REGISTRY.register(
         domain="render",
         title="a bare ticks.step requires a quantitative x-axis",
         message_template="style.axis_x.ticks.step without ticks.time_unit is a numeric tick interval, but {field!r} resolved to a {vl_type!r} scale. {remedy}",
-        doc="Fired when `style.axis_x.ticks.step` is set without `ticks.time_unit` on an x-axis that does not resolve to a quantitative scale. A bare `step` is the numeric cadence lever (it sets the minimum tick step, Vega-Lite's `tickMinStep`) and only a quantitative scale has a numeric tick interval. On a temporal axis, author `ticks.time_unit` alongside `step` to name a calendar cadence. On a discrete axis (ordinal or nominal) there is no tick interval to set; remove `ticks.step`. A horizontal bar is the case worth calling out: its `axis_x` is the categorical axis and its measure is `axis_y`, so `orientation: vertical` is usually what the author wanted.",
+        doc="Fired when `style.axis_x.ticks.step` is set without `ticks.time_unit` on an x-axis that does not resolve to a quantitative scale. A bare `step` is the numeric cadence lever (it sets the minimum step between ticks) and only a quantitative scale has a numeric tick interval. On a temporal axis, author `ticks.time_unit` alongside `step` to name a calendar cadence. On a discrete axis (ordinal or nominal) there is no tick interval to set; remove `ticks.step`. A horizontal bar is the case worth calling out: its `axis_x` is the categorical axis and its measure is `axis_y`, so `orientation: vertical` is usually what the author wanted.",
         summary="Fired when a bare `ticks.step` is set on a non-quantitative x-axis.",
         docs_topic="charts",
     )
@@ -2539,8 +2540,8 @@ WARN_OUTLIERS_TORN_UNSUPPORTED = REGISTRY.register(
         domain="render",
         title="Bars past the axis cannot be torn off the chart on this chart",
         message_template="Chart {chart_id!r}: a bar passes the pinned `axis_y` domain maximum, but `style.outliers.variant: torn` cannot draw this chart shape, so the chart is drawn plain.",
-        fix_template="On a horizontal or stacked chart, set style.outliers.variant to torn_with_cap to cap the long bar. Otherwise raise the axis_y domain maximum past the bar.",
-        doc="Fires when a bar passes a pinned `axis_y` domain maximum on a chart where `variant` is `torn` and the chart is horizontal, stacked, normalized, has a bar layer, small multiples, ranged (`y_start`) or has a mirrored value axis. Torn bars run off the top of a vertical card, so these shapes draw every bar at its true length instead; the chart is never switched to the cap variant for you. A bar only `median_multiplier` would tear draws plain on these shapes, without a warning.",
+        fix_template="On a stacked chart or a horizontal one with a reversed value axis, set style.outliers.variant to torn_with_cap to cap the long bar. Otherwise raise the axis_y domain maximum past the bar.",
+        doc="Fires when a bar passes a pinned `axis_y` domain maximum on a chart where `variant` is `torn` and the chart is stacked, normalized, a horizontal bar under a reversed value axis, has a bar layer, small multiples, ranged (`y_start`) or has a mirrored value axis. Torn bars run off the card's top (a horizontal bar's right edge), so these shapes draw every bar at its true length instead; the chart is never switched to the cap variant for you. A bar only `median_multiplier` would tear draws plain on these shapes, without a warning.",
         summary="Fired when a bar passes a pinned axis maximum but the chart shape cannot draw an off-the-chart bar.",
         docs_topic="charts",
     )
@@ -2620,6 +2621,20 @@ WARN_LABEL_STYLE_WITHOUT_LABELS = REGISTRY.register(
         fix_template="Set `{visible_path}: true` to draw the labels this key styles, or delete `{path}`.",
         doc="Fires when a bar, line or scatter chart's own style sets a value-label key (a leaf under `marks.bar.labels`, `marks.line.labels` or `marks.point.labels` other than `visible`, or under `marks.text` on a chart with no annotations) while its labels resolve to `false` or `auto`, which draw no labels. A line draws value labels when either `marks.line.labels` or `marks.point.labels` is visible. Emitted at render by `bind/src/checks.rs`.",
         summary="Fired when value-label styling is set on a chart that draws no value labels.",
+        docs_topic="charts",
+        redundant=True,
+    )
+)
+
+WARN_POINT_SIZE_SET_WITH_SIZE_CHANNEL = REGISTRY.register(
+    WarningCode(
+        code="WARN-POINT-SIZE-SET-WITH-SIZE-CHANNEL",
+        domain="render",
+        title="Point size set on a scatter chart that sizes its points by a column",
+        message_template="`{path}: {value}` changes nothing on screen: this scatter chart sizes its points by `size: {field}`. Remove the key, or remove `size:` to draw every point at one size.",
+        fix_template="Delete `{path}`; the `size:` column and `style.size.range` set the point sizes. Remove `size:` instead to draw every point at the size this key sets.",
+        doc="Fires when a scatter chart's own style sets `marks.point.size` while the chart binds a `size:` column. The column gives each point its own size, scaled by `style.size` (`range` and `type`), so the one constant size the key sets is never drawn. Emitted at render by `bind/src/checks.rs`.",
+        summary="Fired when a scatter chart sets a constant point size and also sizes its points by a column.",
         docs_topic="charts",
         redundant=True,
     )

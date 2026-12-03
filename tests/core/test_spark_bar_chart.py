@@ -14,15 +14,12 @@ import pytest
 from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 
-from .._results import rows_result
 from ._svg_render import render_board_svg_result
 
 if TYPE_CHECKING:
     from dbt_charts.core.compile.models.style.context import ChartStyleContext
 from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.resolve import resolve
-from dbt_charts.core.render.chart.vega_lite import render_chart
-from dbt_charts.core.render.placeholder import generate_placeholder_data
 
 from ._engine_render import render_spark_bar_svg
 from ._one_chart_board import chart_svg
@@ -312,42 +309,6 @@ class TestSparkBarRenderChart:
         assert svg.startswith("<svg")
         assert 'data-chart-type="spark_bar"' in svg
         assert "<rect" in svg
-
-    def test_render_chart_spark_bar_json(self, make_chart) -> None:
-        """render_chart returns JSON format correctly."""
-        from dbt_charts.core.compile.config import (
-            get_theme_style,
-        )
-
-        chart = make_chart("spark_bar", x="frequency", y="value")
-        data = [
-            {"value": "A", "frequency": 100},
-        ]
-
-        rs, ctx = resolve_style_and_context(get_theme_style())
-        json_str = render_chart(chart, rs, ctx, rows_result(data), format="json")
-
-        result = json.loads(json_str)
-        assert result["type"] == "spark_bar"
-        assert result["data"] == data
-
-
-class TestSparkBarPlaceholder:
-    """Tests for spark bar placeholder data generation."""
-
-    def test_placeholder_data_spark_bar(self) -> None:
-        """Placeholder data is generated for spark_bar charts."""
-        data = generate_placeholder_data("spark_bar").rows
-
-        assert len(data) > 0
-        # Should have value and frequency fields
-        first_row = data[0]
-        assert any(isinstance(v, str) for v in first_row.values()), (
-            "Should have string category"
-        )
-        assert any(isinstance(v, (int, float)) for v in first_row.values()), (
-            "Should have numeric frequency"
-        )
 
 
 class TestSparkBarEmpty:

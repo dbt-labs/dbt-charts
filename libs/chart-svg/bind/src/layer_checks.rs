@@ -12,7 +12,7 @@ use board_model::ids::ChartId;
 use board_model::primitives::Curve;
 use board_model::rule::Auto;
 use column_types::Dataset;
-use diagnostic::{codes, diag, refuse, Diagnostic};
+use diagnostic::{codes, diag, Diagnostic};
 use model_core::Engine;
 use serde_json::{json, Value};
 
@@ -106,27 +106,28 @@ fn pinned(layer: &Layer<'_>) -> bool {
 }
 
 /// Raises the first error production raises about `layers` of the chart `host` (and about its `field_labels`, which a layer
-/// extends), in production's order.
-pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+/// extends), in production's order. A bar's rail beside a layer on its own y axis raises its endpoint error only on a card wide
+/// enough to fire it (`Plane::with_wide_error`), so the first error of the checks after it is returned beside it: the error a
+/// tiny card, which has no rail, raises instead.
+pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<Option<Diagnostic>, Diagnostic> {
     let query = crate::hoisted(host.fields.shared.base.query.as_ref())?;
     // A run without the chart's data is the family's own needs-data error, raised where it reads the rows.
     let base = match query {
         Some(query) => match run.datasets.get(query) {
             Some(base) => base,
-            None => return Ok(()),
+            None => return Ok(None),
         },
         None => run.rows_of(None, id)?,
     };
     field_labels(host, layers, base)?;
     if layers.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     if host.family == Family::Bar {
         axis_kinds(id, host, layers, base, run, placed.public_id)?;
     }
     // A bar's own bind raises the endpoint error where the card's width decides whether the rail fires
-    // (`Plane::with_wide_error`). Production raises it ahead of the checks below, so a bar that would also fail one of them
-    // is refused rather than shown the wrong error.
+    // (`Plane::with_wide_error`). Production raises it ahead of the checks below on a card that fires it.
     let deferred = host.family == Family::Bar && endpoint_axis_position(host, layers, placed).is_err();
     if host.family != Family::Bar {
         endpoint_axis_position(host, layers, placed)?;
@@ -143,10 +144,22 @@ pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Laye
         }
         multiples(id, host, layers, base, run, placed)
     };
-    if deferred {
-        return rest().map_err(|_| Diagnostic::refused(refuse!("a bar's rail beside a layer on its own y axis, with a second layer error, is not supported")));
+    match (deferred, rest()) {
+        (true, Err(tiny)) => Ok(Some(tiny)),
+        (_, Err(error)) => Err(error),
+        (_, Ok(())) => untyped_y(host, layers).map(|()| None),
     }
-    rest()
+}
+
+/// A layer with no `y:` fails production's payload parse after every check above (chart-renderer reads a layer's `y` as a
+/// string): that chart's own error card. An area is its line family there.
+fn untyped_y(host: &Host<'_>, layers: &[Layer<'_>]) -> Result<(), Diagnostic> {
+    if layers.iter().all(|layer| layer.base().y.is_some()) {
+        return Ok(());
+    }
+    let family = if host.family == Family::Area { "line" } else { host.family.name() };
+    let message = format!("{family}: layer payload: invalid type: null, expected a string");
+    Err(Diagnostic::new(&diagnostic::codes::ERR_ENGINE_REFUSED, [("message", message.into())]).with_sink_param("raised", serde_json::json!(true)))
 }
 
 /// `_channels.py::_validate_field_labels`: a `field_labels` key names a column of the chart's rows or one a layer names.
@@ -344,18 +357,25 @@ fn multiples(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], base: &Dataset
     Ok(())
 }
 
-/// `_domain.py::_reject_non_positive_log_layer_data`: a layer on a log value axis it shares draws no value `<= 0`.
-pub fn require_positive_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+/// `_domain.py::_reject_non_positive_log_layer_data`: a layer on a log axis it shares draws no value `<= 0`. On `Side::X`
+/// a layer without its own `x:` reads the base's `x_field`.
+pub fn require_positive_layers(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunResult, placed: &Placed<'_>, side: crate::plot::domain::Side, x_field: &str) -> Result<(), Diagnostic> {
     let query = crate::hoisted(host.fields.shared.base.query.as_ref())?;
     let base = run.rows_of(query, id)?;
     for layer in layers {
-        let Some(y) = layer.base().y.as_deref() else { continue };
-        if layer.base().axis_y.as_ref().is_some_and(|axis| axis.position == Some(board_model::style::axis::YAxisPosition::Right)) {
-            continue;
-        }
+        let field = match side {
+            crate::plot::domain::Side::X => layer.base().x.as_deref().unwrap_or(x_field),
+            crate::plot::domain::Side::Y => {
+                let Some(y) = layer.base().y.as_deref() else { continue };
+                if layer.base().axis_y.as_ref().is_some_and(|axis| axis.position == Some(board_model::style::axis::YAxisPosition::Right)) {
+                    continue;
+                }
+                y
+            }
+        };
         let own = crate::layers::layer_dataset(id, *layer, base, run)?;
-        let values: Vec<f64> = own.rows.iter().filter_map(|row| crate::rows::row_num(row, y)).collect();
-        crate::plot::domain::require_positive(placed.public_id, crate::plot::domain::Side::Y, y, &values)?;
+        let values: Vec<f64> = own.rows.iter().filter_map(|row| crate::rows::row_num(row, field)).collect();
+        crate::plot::domain::require_positive(placed.public_id, side, field, &values)?;
     }
     Ok(())
 }
@@ -384,7 +404,7 @@ fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Datase
     }
     let (true, Some(Columns::One(_)), Some(x)) = (colored, &host.fields.y, host.fields.x.as_ref()) else { return Ok(()) };
     let x_type = field_channel(&base.schema, &base.rows, x.as_str(), Role::Dimension)?;
-    let p = crate::families::cartesian::Prelude::of(host.fields, board, x_type, ChannelType::Quantitative, true, crate::families::cartesian::Gated::Yes, placed)?;
+    let p = crate::families::cartesian::Prelude::of(host.fields, board, x_type, ChannelType::Quantitative, placed)?;
     let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, host.fields.color.as_ref().map(|color| color.as_str()), &[], |facts| x_errors::x_is_band(facts, &base.schema, &base.rows))?;
     if band {
         return Err(diag::err_step_band_multi_series(placed.public_id));

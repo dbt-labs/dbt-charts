@@ -1,7 +1,6 @@
 """Render-time capture of the engine's warnings no Python detector words.
 
-The engine decides every warning it raises. A code Python's detectors also report is dropped
-(`engine.REPORTED_BY_DETECTORS`); every other is relayed whole: its code, the chart it names
+The engine decides every warning it raises. Each is relayed whole: its code, the chart it names
 and its params, which `warnings/engine_relayed.py` turns into the registry's own message.
 """
 

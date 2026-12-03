@@ -14,7 +14,7 @@ pub(crate) mod dash;
 pub mod embed_fonts;
 pub mod families;
 pub mod layout;
-pub mod font_normalize;
+pub mod rasterize;
 pub mod frame;
 pub mod href;
 pub mod knockout;

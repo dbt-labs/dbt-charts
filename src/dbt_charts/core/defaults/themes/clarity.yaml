@@ -116,10 +116,6 @@ style:
         font:
           extends: body
           size: 24
-        affix:
-          font:
-            extends: body
-            size: 11
         glyph:
           font:
             extends: body

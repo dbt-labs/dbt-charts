@@ -3,8 +3,7 @@
 //! `cargo run --release -p normalize --example compile_corpus [-- <passes> [<name fragment>]]`
 //! prints the median, p95 and max over every accepted board and the slowest few; a name fragment
 //! runs only the boards containing it, for a profiler. The SQL seam is opaque and no project file
-//! exists, so this is the pure-Rust cost. `libs/chart-svg/bench_compile.py` times the same boards
-//! through `_engine.compile` next to Python's `compile_file`.
+//! exists, so this is the pure-Rust cost.
 
 use std::collections::BTreeMap;
 use std::time::Instant;

@@ -4,7 +4,7 @@
 //! an obstacle for the names after it.
 
 use crate::plot::placement::{
-    nearer_foreign, path_distance, segment_box_distance, Field, Obstacle, EPS, LINE_PAD,
+    nearer_foreign, path_distance, segment_beyond, segment_box_distance, Field, Obstacle, EPS, LINE_PAD,
 };
 use crate::vega_bounds::Bounds;
 use diagnostic::{codes, Diagnostic};
@@ -102,6 +102,41 @@ pub fn band_ink(ink: &str, fill: &str, fill_opacity: f64, canvas: &str) -> Resul
         (c::SERIES_NAME_LIGHT_INK_MIN_CONTRAST, c::SERIES_NAME_LIGHT_INK_CHROMA_STRETCH)
     };
     dbt_charts_color::colorful_readable_ink(ink, &ground, floor, stretch)
+}
+
+/// What fills an area's band: the mark's `on` and the paint and opacity it draws in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BandFill {
+    pub on: crate::pattern::LabelOn,
+    pub paint: String,
+    pub opacity: f64,
+}
+
+/// The ink a series' name `b` takes inside its band `runs`, and the ground it stands on. On a light tile or an open fill
+/// it is the series `ink` as it reads on the canvas, and on solid ink the canvas. Where a tile holds the name's middle
+/// it stands on a ground, as a bar's value does: the canvas under a light tile, the tile's ink under a dark one, where
+/// it takes the more contrasting of the canvas and the `neutral` text ink.
+pub fn band_name(fill: &BandFill, ink: &str, b: &Bounds, runs: &[(f64, f64, f64)], (canvas, font_size): (&str, f64), neutral: impl FnOnce() -> Result<String, Diagnostic>) -> Result<(String, Option<scene::Node>), Diagnostic> {
+    use crate::pattern::LabelOn;
+    let held = match &fill.on {
+        LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. } => {
+            let (hi, lo) = band_window(b, runs);
+            (hi..=lo).contains(&((b.y1 + b.y2) / 2.0)).then(|| scene::Bounds { x1: runs[0].0, y1: hi, x2: runs[runs.len() - 1].0, y2: lo })
+        }
+        _ => None,
+    };
+    let on_canvas = || band_ink(ink, canvas, 1.0, canvas).map_err(diagnostic::diag::err_internal);
+    let Some(band) = held else {
+        let ink = match &fill.on {
+            LabelOn::LightPattern { .. } | LabelOn::Canvas => on_canvas()?,
+            LabelOn::Ink => canvas.to_string(),
+            LabelOn::Color | LabelOn::DarkPattern { .. } => band_ink(ink, &fill.paint, fill.opacity, canvas).map_err(diagnostic::diag::err_internal)?,
+        };
+        return Ok((ink, None));
+    };
+    let (ground_ink, ground) = crate::plot::bar_labels::pattern_ground(&fill.on, &neutral()?, canvas)?;
+    let ink = if matches!(fill.on, LabelOn::LightPattern { .. }) { on_canvas()? } else { ground_ink };
+    Ok((ink, Some(crate::plot::bar_labels::ground_node(&ground, &(*b).into(), &band, font_size))))
 }
 
 pub struct Name {
@@ -326,10 +361,15 @@ fn lerp_at(pts: &[(f64, f64)], x: f64) -> f64 {
 fn run_box_distance(run: &[(f64, f64)], b: &Bounds) -> f64 {
     match run {
         [only] => segment_box_distance(*only, *only, b),
-        _ => run
-            .windows(2)
-            .map(|w| segment_box_distance(w[0], w[1], b))
-            .fold(f64::INFINITY, f64::min),
+        _ => {
+            let mut best = f64::INFINITY;
+            for w in run.windows(2) {
+                if !segment_beyond(w[0], w[1], b, best) {
+                    best = best.min(segment_box_distance(w[0], w[1], b));
+                }
+            }
+            best
+        }
     }
 }
 
@@ -349,7 +389,7 @@ fn runs_y_at(runs: &[Vec<(f64, f64)>], x: f64) -> f64 {
             off(a).total_cmp(&off(b))
         })
         .expect("a named line has a point");
-    lerp_at(&run, x)
+    lerp_at(run, x)
 }
 
 fn runs_distance(runs: &[Vec<(f64, f64)>], p: (f64, f64)) -> f64 {
@@ -398,7 +438,7 @@ fn runs_ink_distance(runs: &[Vec<(f64, f64)>], q: &curve::Quad) -> f64 {
             _ => run.windows(2).map(|w| (w[0], w[1])).collect(),
         };
         for (a, c) in segments {
-            if segment_box_distance(a, c, &b) < best {
+            if !segment_beyond(a, c, &b, best) && segment_box_distance(a, c, &b) < best {
                 best = best.min(curve::quad_segment_distance(q, a, c));
             }
         }
@@ -748,9 +788,10 @@ fn line_cand(
             ink_overlap(inks, o)
         }
     };
-    let stroke_hits = others
+    let to_others: Vec<Vec<f64>> = others.iter().map(|runs| inks.iter().map(|q| distance(runs, q)).collect()).collect();
+    let stroke_hits = to_others
         .iter()
-        .filter(|runs| inks.iter().any(|q| distance(runs, q) < LINE_PAD))
+        .filter(|to_inks| to_inks.iter().any(|d| *d < LINE_PAD))
         .count()
         + usize::from(straight && distance(own, &inks[0]) < LINE_PAD);
     let mean = |pts: &[(f64, f64)]| {
@@ -777,10 +818,11 @@ fn line_cand(
     });
     let clear = inks
         .iter()
-        .flat_map(|q| {
-            others
+        .enumerate()
+        .flat_map(|(i, q)| {
+            to_others
                 .iter()
-                .map(|runs| distance(runs, q))
+                .map(move |to_inks| to_inks[i])
                 .chain(solid(field).map(|o| o.gap(&curve::quad_bounds(q))))
         })
         .fold(FAR, f64::min);
@@ -866,8 +908,8 @@ fn crest_height(own: &[Vec<(f64, f64)>], x1: f64, x2: f64, font: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// A band name sits in the vertical window the band keeps open across the box's whole width.
-fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) -> Cand {
+/// The vertical window `(top, bottom)` a band keeps open across the whole width of `b`.
+pub fn band_window(b: &Bounds, runs: &[(f64, f64, f64)]) -> (f64, f64) {
     let inside = || runs.iter().filter(|r| r.0 > b.x1 && r.0 < b.x2);
     let at = |pick: fn(&(f64, f64, f64)) -> f64, x: f64| {
         lerp_at(&runs.iter().map(|r| (r.0, pick(r))).collect::<Vec<_>>(), x)
@@ -880,6 +922,15 @@ fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) 
         .map(|r| r.2)
         .chain([b.x1, b.x2].map(|x| at(|r| r.2, x)))
         .fold(f64::INFINITY, f64::min);
+    (hi, lo)
+}
+
+/// A band name sits in the vertical window the band keeps open across the box's whole width.
+fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) -> Cand {
+    let at = |pick: fn(&(f64, f64, f64)) -> f64, x: f64| {
+        lerp_at(&runs.iter().map(|r| (r.0, pick(r))).collect::<Vec<_>>(), x)
+    };
+    let (hi, lo) = band_window(&b, runs);
     let h = b.y2 - b.y1;
     let slack = lo - hi - h;
     let top = (hi + lo) / 2.0 - h / 2.0;
@@ -1682,11 +1733,11 @@ mod tests {
             }]
         };
         assert!(matches!(
-            follow_where_clear(&place, true)[0],
+            follow_where_clear(place, true)[0],
             Outcome::Collides(_)
         ));
         assert!(matches!(
-            follow_where_clear(&place, false)[0],
+            follow_where_clear(place, false)[0],
             Outcome::Placed(_)
         ));
     }
@@ -1746,7 +1797,7 @@ mod tests {
         let collides = |out: &[Outcome]| out.iter().any(|o| matches!(o, Outcome::Collides(_)));
         assert!(collides(&place(true)), "the scene no longer sets the trap");
         for auto in [true, false] {
-            let out = follow_where_clear(&place, auto);
+            let out = follow_where_clear(place, auto);
             assert!(!collides(&out), "{out:?}");
             assert!(out
                 .iter()

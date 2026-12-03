@@ -103,9 +103,9 @@ jobs:
             --repo "${{ github.repository }}" \
             --dry-run
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
 
       - uses: ./.github/actions/setup-rust
 
@@ -157,9 +157,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # the wheel version comes from tags
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
 
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b  # v1.51.0
         with:
@@ -198,9 +198,9 @@ jobs:
           merge-multiple: true
           path: dist/
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
 
       - run: uv publish --trusted-publishing always dist/*
 
@@ -222,9 +222,9 @@ jobs:
           merge-multiple: true
           path: dist/
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
 
       - name: Refuse anything but one dev version
         # Each job stamps its own version, so one that saw a fresh tag builds stable.

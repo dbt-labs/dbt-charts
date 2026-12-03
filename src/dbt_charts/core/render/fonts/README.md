@@ -29,7 +29,7 @@ Included assets:
     `just rebuild-text-font-subsets`.
 - `InterVariable-Medium.ttf`, `InterVariable-SemiBold.ttf`, `InterVariable-Bold.ttf`
   - Static wght=500/600/700 instances of `InterVariable.ttf`, renamed to their own
-    families. Same vl-convert-only role and mechanism as the Source Serif
+    families. Same measurement-only role and mechanism as the Source Serif
     Medium/SemiBold pair below — see "Select figure style by family". Built
     with `just rebuild-weight-faces`.
 - `InterVariable-MediumItalic.ttf`, `InterVariable-SemiBoldItalic.ttf`,
@@ -56,7 +56,7 @@ Included assets:
     recipe below; rebuild with `just rebuild-text-font-subsets`.
 - `DBTSansTabular-Medium.ttf`, `DBTSansTabular-SemiBold.ttf`, `DBTSansTabular-Bold.ttf`
   - Static wght=500/600/700 instances of `DBTSansTabular-Regular.ttf`, renamed to
-    their own families. Same vl-convert-only role and mechanism as the Source
+    their own families. Same measurement-only role and mechanism as the Source
     Serif Medium/SemiBold pair above — see "Select figure style by family".
     Built with `just rebuild-weight-faces`.
 - `DBTSerifOldstyleTabular-Regular.ttf`
@@ -85,8 +85,8 @@ Included assets:
 - `SourceSerif4Variable.ttf`
   - **Adobe Source Serif 4, tag `4.004R`, `VAR/SourceSerif4Variable-Roman.ttf`,
     instanced at `opsz=14` with the `wght` 200–900 axis kept.** Read for
-    measurement by fontTools and ReportLab, and painted from directly by
-    vl-convert in static exports — none of the three can read woff2.
+    measurement by fontTools, and painted from directly by the engine's PNG
+    and PDF export — neither can read woff2.
   - **`opsz=14` is the load-bearing part of that sentence, not the version.**
     Adobe's face varies advance width with optical size and defaults to
     `opsz=20`; at that default, 209 of the 231 codepoints we already shipped
@@ -138,11 +138,8 @@ Included assets:
   - Static wght=500/600 instances of Adobe's original (unstripped) Source Serif 4
     Variable Roman release, renamed to their own families (`dbt Serif Medium`,
     `dbt Serif SemiBold` — not `Source Serif 4 …`, see the vl-convert prefix-collision
-    note below). vl-convert-only: `fonts.WEIGHT_FACE_ALIASES` maps
-    `(Source Serif 4, weight)` to these, and
-    `font_support.normalize_svg_font_weights_for_vl_convert` rewrites the vl-convert
-    copy of any `font-family="Source Serif 4…" font-weight="500|600"` tag to the
-    matching family — the browser never sees these names, since it correctly
+    note below). measurement-only: PNG and PDF exports paint weights from the variable
+    file (patched usvg binds the `wght` axis), so only the measurer reads these. The browser never sees these names, since it correctly
     interpolates the real weight from `SourceSerif4Variable.woff2`. See
     "Select figure style by family" below. Built with
     `design/experiments/chart-lab/tools/build_static_weight_instance.py`
@@ -152,8 +149,8 @@ Included assets:
     re-instance correctly; Adobe's full release does not have that problem.
 
 - `NotoEmoji-Regular.ttf`
-  - Google Noto Emoji monochrome static font, registered for vl-convert-backed
-    chart rendering. ReportLab fallback is deferred (see task worksheet).
+  - Google Noto Emoji monochrome static font, read by the engine's PNG and PDF
+    export.
   - Subsetted to `dbt_charts.core.fonts.EMOJI_CODEPOINTS` — a fixed, approved
     72-codepoint chart-emoji set (status, trend, time, money, ops, org/geo,
     marks, docs, faces, weather). No digit keycaps: a keycap glyph needs a bare
@@ -218,7 +215,7 @@ Included assets:
     ☀️/🌧️/❄️, ⚙️/🛠️, ✏️, 🗓️) are authored in their canonical VS16-forcing
     spelling, so U+FE0F lands in `EMOJI_CODEPOINTS` as a side effect of keeping
     those glyphs; it was kept deliberately rather than stripped back out,
-    because vl-convert/resvg static exports (PNG/SVG) have no such
+    because the engine's PNG/PDF exports have no such
     color-font-preference override — only the browser path is defeated.
     Don't test or document composition against a VS16 spelling, or against a
     sequence this font doesn't carry both halves of.
@@ -307,26 +304,10 @@ the engine's table family still emits `font-feature-settings: 'tnum'` beside its
 family, which is fine: the family is doing the work and the declaration is inert
 decoration for renderers that would honor it.
 
-The same defect, same fix, applies to **font weight**. resvg does not interpolate a
-variable font's `wght` axis from a numeric `font-weight` request either: below its
-internal synthetic-bold threshold (~600) every weight paints as Regular, and at/above
-it resvg applies a fixed embolden pass rather than the font's real SemiBold cut —
-confirmed by rendering the same weight through `to_png()` and diffing the output
-byte-for-byte, not by eye (two visually-similar-looking renders turned out to be
-literally the same PNG more than once while chasing this). The browser has no such
-limitation — it paints the real weight from the served variable woff2. So, same
-mechanism as oldstyle figures: `fonts.WEIGHT_FACE_ALIASES` maps every
-`(vendored family, cascaded weight)` pair the built-in theme system produces to a
-dedicated static face selected by family name, and
-`font_support.normalize_svg_font_weights_for_vl_convert` rewrites the vl-convert-bound
-SVG copy only. `tests/core/render/test_theme_weight_face_coverage.py` walks
-every built-in theme and fails if one starts cascading a weight with no row in
-`WEIGHT_FACE_ALIASES` — the covered set is closed (500 and 600 across all three
-variable families, plus 700 on Inter and dbt Sans Tabular for an authored `bold`,
-which the rewrite reads as 700) and is meant to stay that way; a new weight needs a
-new static face, not a broader fallback. Source Serif 4 has no 700 face yet: its
-instances must be cut from Adobe's full release, so a bold serif still rasterizes as
-Regular.
+**Font weight** needs no family trick: PNG and PDF exports run a patched usvg that sets the
+variable font's `wght` axis from any numeric `font-weight`, so 450 and 700 paint from
+the variable files. The static weight instances above remain only so the measurer can
+read a weight's own advances.
 
 **A new family name sharing a string prefix with an already-registered family is not
 safe by default — verify it, don't assume it.** `Source Serif 4 Medium`/

@@ -206,7 +206,7 @@ mod tests {
             flat(1000.0),
             flat(2000.0),
         ];
-        assert_eq!(assign_slots(&[apart.clone()], 10)[2], 1);
+        assert_eq!(assign_slots(std::slice::from_ref(&apart), 10)[2], 1);
         assert_ne!(assign_slots(&[apart, crossing], 10)[2], 1);
     }
 }

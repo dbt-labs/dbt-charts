@@ -17,7 +17,7 @@
 //!   the own or board single-series ink at the rhythm slot.
 //!
 //! `engine`'s `tests/it/derived.rs` replays `derived_production.json`, recorded from
-//! production's style finalization by `record_derived_style.py`.
+//! production's style finalization.
 
 use board_model::board::BoardBody;
 use board_model::chart::Chart;
@@ -28,11 +28,11 @@ use board_model::style::marks::SeriesLabelFontStyle;
 use board_model::style::legend::LegendStyle;
 use board_model::style::style::Style;
 use color::Rgba;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use board_model::facet::{Color, DisplayText};
 use board_model::ids::ChartId;
 use crate::run::RunResult;
-use model_core::{Engine, Leaf, Patch, Resolved, SetLeaves, Tri};
+use model_core::{Engine, Leaf, Patch, Resolved, Tri};
 
 /// The least contrast a value label's neutral ink keeps against the canvas it sits on.
 pub const OUTSIDE_INK_CONTRAST: f64 = 4.5;
@@ -40,8 +40,8 @@ pub const OUTSIDE_INK_CONTRAST: f64 = 4.5;
 /// A style as one layer authored it, leaf by leaf.
 pub type StylePatch = <Style as Leaf>::Patch;
 
-use crate::families::cartesian::unsupported;
 use crate::bound::{CardFill, Frame, Sizing};
+use crate::style::fonts::expand_direct_font;
 use crate::style::legend::{walked_key_visible, walked_legend, walked_position};
 use crate::style::title::walked_title;
 use crate::style::{set, Tiers};
@@ -137,42 +137,6 @@ pub struct DerivedChart {
     pub legend_boxed: bool,
     /// The author's `key.type` is `direct` on a family that can draw it, hidden key or not (`Placed::typed_asks`).
     pub asked_endpoints: bool,
-}
-
-/// The leaves of a tier's `key.legend` patch the walks read; any other set leaf is refused.
-pub(crate) const LEGEND_WALKED: [&str; 11] = ["limit", "direction", "title.visible", "background", "padding", "border.width", "border.color", "border.radius", "border.dash_array", "border.line_cap", "border.dash_offset"];
-/// The font leaves of a family tier's legend `title` and `label` that `walked_legend` reads: a block the family
-/// sets arrives with each of them filled.
-pub(crate) const LEGEND_FONTS: [&str; 16] = [
-    "label.font.family",
-    "label.font.color",
-    "label.font.size",
-    "label.font.weight",
-    "label.font.style",
-    "label.font.decoration",
-    "label.font.case",
-    "label.font.line_height",
-    "title.font.family",
-    "title.font.color",
-    "title.font.size",
-    "title.font.weight",
-    "title.font.style",
-    "title.font.decoration",
-    "title.font.case",
-    "title.font.line_height",
-];
-
-pub(crate) fn refuse_unwalked(slot: &str, patch: &impl SetLeaves, walked: &[&str]) -> Result<(), Diagnostic> {
-    let mut unwalked = None;
-    patch.set_leaves("", &mut |path| {
-        if !walked.contains(&path) {
-            unwalked.get_or_insert_with(|| path.to_string());
-        }
-    });
-    match unwalked {
-        Some(leaf) => Err(unsupported(refuse!("a chart or family that sets `{slot}.{leaf}` is not supported"))),
-        None => Ok(()),
-    }
 }
 
 /// The legend and title walks of a family whose `charts.<slot>` carries an edge legend, and the painted
@@ -284,7 +248,7 @@ impl<'a> Placed<'a> {
     }
 
     /// The direct key as this chart draws it: `offset` and `height` from the chart's own tier, its family's, then the
-    /// board's `charts.key.direct`. A tier that authors the font is refused by name: only the board's font is walked.
+    /// board's `charts.key.direct`. The font walks leaf by leaf the same tiers, a named font expanded as written.
     pub fn direct_key(&self) -> Result<DirectKey, Diagnostic> {
         let total = &self.scope().charts.key.direct;
         let style = self.scope();
@@ -304,13 +268,39 @@ impl<'a> Placed<'a> {
             ],
             _ => return Err(diag::err_internal("the direct key is asked of a bar, line or area chart")),
         };
-        for tier in tiers.iter().flatten() {
-            refuse_unwalked("key.direct.font", tier.font, &[])?;
+        let (own_at, family_at) = self.slot_paths("key.direct.font");
+        // The named font a tier extends is merged as written: the board's emoji family is stacked once, on the total's.
+        let written;
+        let fonts = match board_model::style::font::hook::emoji_family(&self.scope().font.emoji) {
+            Some(emoji) => {
+                written = crate::style::fonts::as_written(&self.scope().fonts, emoji)?;
+                &written
+            }
+            None => &self.scope().fonts,
+        };
+        let expanded = [
+            tiers[0].as_ref().map(|tier| expand_direct_font(tier.font, fonts, &own_at)).transpose()?,
+            tiers[1].as_ref().map(|tier| expand_direct_font(tier.font, fonts, &family_at)).transpose()?,
+        ];
+        let mut font = total.base.base.font.clone();
+        macro_rules! walk {
+            ($($leaf:ident),*) => {$(
+                if let Some(set) = expanded.iter().flatten().find_map(|tier| tier.font.$leaf.clone()) {
+                    font.font.$leaf = set;
+                }
+            )*};
+        }
+        walk!(family, color, size, weight, style, decoration, case, line_height);
+        if let Some(set) = expanded.iter().flatten().find_map(|tier| tier.compact_size) {
+            font.compact_size = set;
+        }
+        if let Some(set) = expanded.iter().flatten().find_map(|tier| tier.compact_weight.clone()) {
+            font.compact_weight = set;
         }
         Ok(DirectKey {
             offset: tiers.iter().flatten().find_map(|t| t.offset).unwrap_or(total.base.base.offset),
             height: tiers.iter().flatten().find_map(|t| t.height).unwrap_or(total.height),
-            font: total.base.base.font.clone(),
+            font,
             position: tiers.iter().flatten().find_map(|t| t.position.clone()).unwrap_or_else(|| total.base.position.clone()),
             overlay_x: tiers.iter().flatten().find(|t| !t.overlay_x.is_empty()).map_or_else(Vec::new, |t| t.overlay_x.clone()),
         })

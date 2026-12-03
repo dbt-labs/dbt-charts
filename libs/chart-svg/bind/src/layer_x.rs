@@ -153,14 +153,23 @@ impl Slots {
         Self { at, header, unplaced: off_start.clone() }
     }
 
+    /// A point scale of dates: each x text stands in the slot of the instant `iso_of` reads it at, the band whose key it is.
+    pub fn instants(domain: &BandDomain, iso_of: &HashMap<String, String>, header: HashMap<String, String>) -> Self {
+        let slot_of: HashMap<&str, usize> = domain.keys().iter().enumerate().filter_map(|(slot, key)| match key {
+            Key::Text(iso) => Some((iso.as_str(), slot)),
+            _ => None,
+        }).collect();
+        let at = iso_of.iter().filter_map(|(text, iso)| slot_of.get(iso.as_str()).map(|slot| (text.clone(), (*slot, Pos::Band(*slot))))).collect();
+        Self { at, header, unplaced: HashSet::new() }
+    }
+
     /// A time scale: each x text at its instant on the scale's grain, in the slot of its bucket among the scale's. A date the
     /// scale does not hold joins an ungrained one as data (`TimeDomain::widen`) and only moves a grained one's end
     /// (`TimeDomain::reach`; `bars` names the texts a bar layer holds), as every layer's x joins production's scale.
-    pub fn time(domain: &mut TimeDomain, texts: &[String], bars: &HashSet<String>, chart_id: &str, x_field: &str) -> Result<Self, Diagnostic> {
+    pub fn time(domain: &mut TimeDomain, texts: &[String], bars: &HashSet<String>, (chart_id, x_field): (&str, &str), hours24: bool) -> Result<Self, Diagnostic> {
         let mut instants = Vec::with_capacity(texts.len());
         for text in texts {
             let instant = domain.axis.read(text).map_err(|unreadable| unreadable.diagnostic(chart_id, x_field, "bar"))?.clone();
-            crate::families::line::refuse_clock("a bar layer", [&instant])?;
             instants.push((text, instant));
         }
         let held = |domain: &TimeDomain, pos: f64| domain.buckets.iter().any(|bucket| bucket.pos == pos);
@@ -188,9 +197,15 @@ impl Slots {
         poses.dedup();
         let mut at = HashMap::new();
         let mut header = HashMap::new();
+        // Timed rows over a grainless axis head their hover by the time of day, as the base's do.
+        let clock = domain.clock_header(hours24)?;
         for (text, instant) in instants {
             let slot = poses.binary_search_by(|pos| pos.total_cmp(&instant.pos)).expect("a layer date is a pos of the shared time scale");
-            header.insert(text.clone(), crate::temporal::tooltip_header_date(instant.date, domain.header_grain()).map_err(diag::err_internal)?);
+            let head = match &clock {
+                Some(clock) => clock.text(instant.at).map_err(diag::err_internal)?,
+                None => crate::temporal::tooltip_header_date(instant.date, domain.header_grain()).map_err(diag::err_internal)?,
+            };
+            header.insert(text.clone(), head);
             at.insert(text.clone(), (slot, Pos::Time(instant)));
         }
         Ok(Self { at, header, unplaced: HashSet::new() })

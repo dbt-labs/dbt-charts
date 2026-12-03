@@ -15,6 +15,9 @@ SPARSE_CEILING_PX: Final[float] = 90.0
 # Clear space the time-axis cadence ladder requires between neighboring labels:
 # closer than this, labels that don't overlap still read as one run of text.
 TEMPORAL_LABEL_GAP_PX: Final[float] = 8.0
+# Clear space a log axis's labels keep between neighbors, wider than the theme's `labels.min_gap` so each label
+# visibly sits under its own gridline when only a few of the 1..9 rungs print.
+LOG_LABEL_MIN_GAP_PX: Final[float] = 32.0
 # An ordinal bar chart becomes an indistinguishable comb of gridlines well
 # before decades of buckets pile up. 60 buckets (5 years of monthly ticks) is
 # the point where individual bars stop being resolvable at typical chart

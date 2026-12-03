@@ -4,7 +4,6 @@
 //! d3's nice of the tallest bin. A row with a null x lands in no bin yet joins the count domain as a group
 //! of its own. The count axis never bakes a headroom or a count, and a binned scale ticks every edge whatever
 //! `ticks.count` says, as production does. An empty bin draws nothing but keeps its place on the x scale.
-//! What the bind does not model yet refuses by name.
 //!
 //! A nominal `color:` stacks each bin: one series per value, ranked by the rows that carry it (highest
 //! first, the name breaking a tie) and seated in the palette in that order, the first at the stack's base. A
@@ -24,10 +23,10 @@ use board_model::primitives::LinkOpen;
 use board_model::ids::ChartId;
 use color::Rgba;
 use d3rs::bin::{bin, vega_constant_extent, Thresholds};
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use board_model::style::axis::TextAlign;
 use board_model::style::font::LetterCase;
-use model_core::{Engine, SetLeaves};
+use model_core::Engine;
 
 use crate::category_colors::series_colors;
 use crate::color_scale::{ContinuousColor, ScaleTarget};
@@ -40,7 +39,7 @@ use crate::bound::{
 use crate::decode::decode;
 use crate::derived::{DerivedChart, Placed};
 use crate::effective_palette;
-use crate::families::cartesian::{self, axis_format, hex, no_data, single_series, unsupported, value, Prelude};
+use crate::families::cartesian::{self, axis_format, hex, no_data, single_series, value, Prelude};
 use crate::formats::locale::{active_number_locale, d3_format};
 use crate::legend::legend_order;
 use crate::pie::field_display_text;
@@ -54,47 +53,6 @@ const MAXBINS: f64 = 10.0;
 
 /// A series that paints nothing.
 const TRANSPARENT: Rgba = (0.0, 0.0, 0.0, 0.0);
-
-/// The scope this bind does not model yet, refused by name before anything is read.
-fn refuse_unported(chart: &BarChart) -> Result<(), Diagnostic> {
-    let fields = &chart.cartesian;
-    let unported = [
-        ("`layers:`", !chart.layers.is_empty()),
-        ("`annotations:`", !chart.annotations.is_empty()),
-        ("`multiples:`", fields.multiples.is_some()),
-        ("`tooltip:` columns", !chart.tooltip.tooltip.is_empty()),
-        ("`sort:`", fields.sort.is_some()),
-        ("`support_table:`", fields.support_table.is_some()),
-        ("`pattern:`", chart.pattern.pattern.is_some()),
-    ];
-    match unported.into_iter().find_map(|(field, set)| set.then_some(field)) {
-        Some(field) => Err(unsupported(refuse!("a histogram with {field} is not supported"))),
-        None => Ok(()),
-    }
-}
-
-/// The leaves of the chart's own style the walks read: its axes (the shared `axis` and each one's own), key, title, bar paint, band width and
-/// corner radius. A histogram's own `style:` is written into `charts.bar` (`family_slots!`) while its marks
-/// and frame are read from `charts.histogram`, so any other leaf would draw with the theme's value.
-const OWN_WALKED: [&str; 8] = ["axis", "axis_x", "axis_y", "key", "title", "marks.bar.color", "marks.bar.band_width", "marks.bar.border.radius"];
-
-/// The leaf a `color:` series paints from: the chart's own categorical palette (its single-series ink paints
-/// no series of a colored chart).
-const COLOR_WALKED: [&str; 2] = ["color.categorical", "color.gradient"];
-
-fn refuse_own_style(placed: &Placed<'_>, colored: bool) -> Result<(), Diagnostic> {
-    let mut unwalked = None;
-    placed.own.charts.bar.set_leaves("", &mut |path| {
-        let read = |walked: &str| path == walked || path.starts_with(&format!("{walked}."));
-        if !OWN_WALKED.iter().any(|walked| read(walked)) && !(colored && COLOR_WALKED.iter().any(|walked| read(walked))) {
-            unwalked.get_or_insert_with(|| path.to_string());
-        }
-    });
-    match unwalked {
-        Some(leaf) => Err(unsupported(refuse!("a histogram that sets `style.{leaf}` is not supported"))),
-        None => Ok(()),
-    }
-}
 
 /// A `color:`: the stack's series, base first, the legend over them and each row's series.
 struct Colored {
@@ -240,9 +198,7 @@ fn continuous_color(values: &[Option<f64>], xs: &[Option<f64>], scale: &Continuo
 /// `chart` bound over its run, in the style of the board body that places it. No rows is
 /// [`bound::Cartesian::NoData`] in the chart's frame, once the chart's own style has passed the refusals.
 pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, placed: &Placed<'_>) -> Result<bound::Chart, Diagnostic> {
-    refuse_unported(chart)?;
     let color_field = chart.cartesian.color.as_ref().map(ColorColumn::as_str);
-    refuse_own_style(placed, color_field.is_some())?;
     let title = placed.chart_text(id, chart.cartesian.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(id, chart.cartesian.shared.subtitle.as_ref(), run)?;
     let p = Prelude::counting(&chart.cartesian, board, ChannelType::Quantitative, placed)?;
@@ -252,6 +208,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         }
         cartesian::refuse_scale(placed.public_id, scale, "histogram", axis)?;
     }
+    p.reject_unfitted_open_domain()?;
     let x_field = p.x_field;
     let x_format = axis_format(&p.x_ladder, p.formats())?;
     let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
@@ -466,7 +423,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
             };
             for (href, rows) in runs {
                 // An affixed tooltip format paints the count itself, affix and all (`histogram/bind.rs`).
-                let count_text = if affixed { tooltip_format.paint(&locale, rows as f64)? } else { d3_format(&y_format.spec, rows as f64).map_err(diag::err_internal)? };
+                let count_text = if affixed { tooltip_format.paint_hover(&locale, rows as f64)? } else { d3_format(&y_format.spec, rows as f64).map_err(diag::err_internal)? };
                 let mut entries = vec![TooltipEntry { title: p.x_title.clone(), value: span.clone() }, TooltipEntry { title: p.y_title.clone(), value: count_text }];
                 if let Some(colored) = &colored {
                     entries.push(TooltipEntry { title: colored.title.clone(), value: colored.series[series].display.clone() });
@@ -497,10 +454,8 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         Some(colored) => (colored.series, colored.legend.into_iter().collect(), colored.gradient, colored.hinge_problem),
         None => (vec![single_series(placed, p.y_field, &p.y_title, &derived)?], Vec::new(), None, None),
     };
-    // The chart's own bar style, written into `charts.bar`, wins over the histogram's.
     let bar = &placed.style.charts.histogram.marks.bar;
-    let own = &placed.own.charts.bar.marks.bar;
-    let (radius, band_width) = (own.border.radius.unwrap_or(bar.border.radius), own.band_width.unwrap_or(bar.band_width));
+    let (radius, band_width) = (bar.border.radius, bar.band_width);
     let baselines = Baselines { zero: false, unity: false, x_threshold: false, x_unity: false };
     let plot = bound::Plane::new(bound::PlaneParts {
         rows: dataset.rows.len(),
@@ -509,11 +464,11 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         panel_x: Vec::new(),
         cell_axes: false,
         // A count axis bakes no ladder, so no tick label is composed into it.
-        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: y_estimate, labeling: y_labeling }), title: y_shown }],
+        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: y_estimate, labeling: y_labeling, ordinal: false }), title: y_shown }],
         panels: Panels::Single,
         series,
         layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
-        naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
+        naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored_gradient: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
         legends,
         retired_legends: Vec::new(),
         support: None,
@@ -530,6 +485,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         layer_gradients: Vec::new(),
         pattern: None,
         view: None,
+        held: None,
         mark_style: MarkStyle { points: None, bars: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
     })
     .map_err(bound::Invalid::within("histogram plot"))?;

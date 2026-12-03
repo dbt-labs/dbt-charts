@@ -10,9 +10,6 @@ from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile.engine import engine_compile
 from dbt_charts.core.fonts import get_fonts_dir
-from dbt_charts.core.render import board_resolve
-
-from .._svg_render import SAMPLE_BOARD_YAML, render_board_as
 
 BOARD = """\
 source: wh
@@ -66,7 +63,9 @@ def run_facts(
         automatic_links={},
         x_date_ranges={},
         fk_column_links={},
-        variables=_engine.RunVariables(values={}, presets=presets or {}, overridden=[]),
+        variables=_engine.RunVariables(
+            values={}, presets=presets or {}, overridden=[], dropped=[]
+        ),
         clock=_engine.Clock(
             rendered_at="2026-11-06T00:00:00Z",
             data_as_of=_engine.DataAsOf.NoCacheHit()
@@ -78,6 +77,7 @@ def run_facts(
             page_runtime=False,
             interactive_controls=False,
             template_output_bytes=10_000_000,
+            template_output_consumed=0,
         ),
         images={},
         image_failures={},
@@ -106,6 +106,7 @@ def render(
                 background=_engine.PageBackground.Own(),
                 grid=False,
                 margins=False,
+                spacing=False,
                 font_files=None,
             ),
         ),
@@ -119,6 +120,7 @@ def test_a_preset_that_is_not_text_is_refused_at_the_edge() -> None:
             values={},
             presets={"period": 7},  # pyright: ignore[reportArgumentType] — the wrong type is the case
             overridden=[],
+            dropped=[],
         )
 
 
@@ -143,6 +145,7 @@ def test_an_image_that_is_not_a_data_uri_text_is_refused_at_the_edge() -> None:
                 page_runtime=False,
                 interactive_controls=False,
                 template_output_bytes=0,
+                template_output_consumed=0,
             ),
             images={"logo": 3},  # pyright: ignore[reportArgumentType] — the wrong type is the case
             image_failures={},
@@ -415,16 +418,3 @@ def test_a_warning_on_an_inline_chart_names_a_box_the_board_reports(
         "WARN-AXIS-LABEL-COLLISION",
     }
     assert {d["chart"] for d in rendered.diagnostics} == set(rendered.boxes) == {"row0"}
-
-
-@pytest.mark.parametrize("output_format", ["svg", "json", "yaml", "text", "terminal"])
-def test_no_format_resolves_a_board_the_engine_draws(
-    monkeypatch: pytest.MonkeyPatch, output_format: str
-) -> None:
-    """The resolved board, and its sizing pass, are built only when the engine refuses the board."""
-
-    def spy(*args: object, **kwargs: object) -> tuple[object, object]:
-        raise AssertionError("the engine draws this board; it must not be resolved")
-
-    monkeypatch.setattr(board_resolve, "resolve_prepared_board", spy)
-    assert render_board_as(SAMPLE_BOARD_YAML, output_format)

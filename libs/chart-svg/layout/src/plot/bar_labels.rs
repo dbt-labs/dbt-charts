@@ -12,7 +12,7 @@ use measure::shaped::{self, FontBook};
 use serde_json::Value;
 use scene::{Attrs, Bounds, Node, Role, Shape};
 
-use crate::contract::{aria_attrs, linked, mark_group, value_label_group, ItemRole};
+use crate::contract::{aria_attrs, linked_receded, mark_group, value_label_group, ItemRole};
 use super::constants::LABEL_FIT_LINE_HEIGHT_MULTIPLIER;
 use crate::chrome::font::weight_css;
 use crate::geom::{Insets, Size};
@@ -22,6 +22,7 @@ use crate::plot::annotation::{intersection, rule_gray, DataMark};
 use crate::plot::layer_labels::LayerCaptions;
 use crate::plot::placement::{Obstacle, EPS};
 use crate::plot::torn_outlier::Torn;
+use crate::selected::Recede;
 use crate::text_ink;
 use crate::vega_bounds::Bounds as Ink;
 
@@ -105,6 +106,27 @@ pub fn label_box(width: f64, font_size: f64) -> (f64, f64) {
     (width + 2.0 * LABEL_FIT_PADDING, LABEL_FIT_LINE_HEIGHT_MULTIPLIER * font_size)
 }
 
+/// What a label held on a pattern fill takes, as `(ink, ground)`: the ground rectangle's color, and the
+/// text color that reads on it. Over a tile cut out of ink the ground is that ink and the text is the
+/// more contrasting of the canvas and `neutral`; over a tile of ink on the canvas it is the canvas and
+/// `neutral`.
+pub fn pattern_ground(on: &LabelOn, neutral: &str, canvas: &str) -> Result<(String, String), Diagnostic> {
+    let LabelOn::DarkPattern { ground } = on else { return Ok((neutral.to_string(), canvas.to_string())) };
+    let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, ground).map_err(diag::err_internal);
+    let ink = if on_ground(neutral)? > on_ground(canvas)? { neutral } else { canvas };
+    Ok((ink.to_string(), ground.clone()))
+}
+
+/// A label's ground: its [`label_box`] around the middle of its `ink`, kept half a seam inside `mark`.
+pub fn ground_node(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64) -> Node {
+    let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
+    let (w, h) = label_box(ink.x2 - ink.x1, font_size);
+    let half = STACK_EDGE_W / 2.0;
+    let (x1, x2) = ((center.0 - w / 2.0).max(mark.x1 + half), (center.0 + w / 2.0).min(mark.x2 - half));
+    let (y1, y2) = ((center.1 - h / 2.0).max(mark.y1 + half), (center.1 + h / 2.0).min(mark.y2 - half));
+    Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), Attrs::new().set("fill", fill).set("pointer-events", "none"))
+}
+
 /// The room a label needs inside its bar along the measure axis: its [`label_box`] on that axis.
 pub fn label_need(horizontal: bool, width: f64, font_size: f64) -> f64 {
     let (box_w, box_h) = label_box(width, font_size);
@@ -174,7 +196,6 @@ pub fn painted_extent(px: &dyn Fn(f64) -> f64, (start, end): (f64, f64), value: 
 /// `bottom` and `above` labels follow the bar's direction. `middle_aligned`
 /// floats free of its bar and keeps its spot, in ink wherever its bar does not
 /// reach under the text.
-#[allow(clippy::too_many_arguments)]
 pub fn plain_label_place(
     position: &str,
     value: f64,
@@ -493,6 +514,8 @@ pub struct Site<'a> {
     pub series_fill: Option<&'a str>,
     /// The bar's link, which wraps its label too (`labels.rs`, `label_sites`).
     pub href: Option<&'a Href>,
+    /// How far the bar's selection recedes it: its label recedes with it.
+    pub recede: Option<Recede>,
     /// What the bar's matched `style.conditional` rules set: the label's ink and weight over the text mark's.
     pub patch: Option<&'a bind::mark_conditional::MarkPatch>,
     /// What a label over the bar's fill takes.
@@ -677,7 +700,6 @@ fn offset_table(horizontal: bool, position: &str, authored: (Option<f64>, Option
 /// every bar. Then outside just past the bar's other end (`ends`, `extent`'s end first), clear of
 /// every bar. A label that `follow`s a crossing in its layer takes only the far side of its bar end,
 /// whether or not a line meets it. `None` keeps the label where it is.
-#[allow(clippy::too_many_arguments)]
 pub fn other_side_of_the_bar_end(face: &Outside, spot: &LabelSpot, over_bar: bool, center: f64, (extent, ends): (f64, Option<(f64, f64)>), ink: Ink, (lines, follow): (&[Obstacle], bool), bars: &[Ink]) -> Option<(LabelSpot, Ink, bool, bool)> {
     let blocked = |b: &Ink| lines.iter().any(|o| o.slack(b) < -EPS);
     if !follow && !blocked(&ink) {
@@ -713,7 +735,6 @@ pub fn other_side_of_the_bar_end(face: &Outside, spot: &LabelSpot, over_bar: boo
 /// One text layer's labels [`place`] places, as mark layer `layer`'s group: the value labels' stamped
 /// `value_label_group` (bare text marks where none is described), a stack total's plain text group. Only the authored labels raise the
 /// crowd warning.
-#[allow(clippy::too_many_arguments)]
 pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), captions: &mut LayerCaptions, book: &FontBook, (chart_id, link_open): (&str, LinkOpen)) -> Result<(Vec<Node>, Option<Diagnostic>, bool), Diagnostic> {
     let placed = place(labels, horizontal, sites, at, size, torn, book)?;
     let printed = placed.iter().any(|label| !label.blank);
@@ -741,7 +762,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
     let follows: Vec<_> = placed.iter().zip(&own).map(|(label, own)| own.is_none().then(|| swaps(label, true).filter(|_| follow)).flatten()).collect();
     for (Placed { site, spot, side, ink, blank, extent: _, ends, inner_segment }, swap) in placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))) {
         let authored = site.patch.and_then(|patch| patch.label_color.as_deref()).or(labels.color.as_deref());
-        let painted = LabelFace { family: &family, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
+        let painted = LabelFace { family, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
         let mut over_bar = inside_bar(position) && !matches!(side, Some(LabelSide::Out(_)));
         let (mut spot, mut ink) = (spot, ink);
         if let Some((swapped, swapped_ink, now_over_bar, _)) = swap {
@@ -754,7 +775,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             }
         }
         let inside = over_bar && !blank && !matches!(side, Some(LabelSide::Bare));
-        let pattern = |on: &LabelOn| matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern);
+        let pattern = |on: &LabelOn| matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. });
         // A pattern's label keeps its ground only where its ink's center is on the bar.
         let held = match (ink, site.rect) {
             (Some(ink), Some(rect)) if inside && pattern(site.on) => {
@@ -767,13 +788,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         let (knocked, series_ink);
         let fill = match (authored, ink) {
             (None, _) if inside && pattern(on) => {
-                knocked = match on {
-                    LabelOn::DarkPattern { ground } => {
-                        let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, ground).map_err(diag::err_internal);
-                        if on_ground(neutral_outside)? > on_ground(canvas)? { neutral_outside.to_string() } else { canvas.to_string() }
-                    }
-                    _ => neutral_outside.to_string(),
-                };
+                knocked = pattern_ground(on, neutral_outside, canvas)?.0;
                 knocked.as_str()
             }
             (None, Some(ink)) if inside => {
@@ -787,17 +802,8 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             }
         };
         if let Some((ink, rect)) = held {
-            let ground = match on {
-                LabelOn::DarkPattern { ground } => ground.as_str(),
-                _ => canvas,
-            };
-            let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
-            let (w, h) = label_box(ink.x2 - ink.x1, labels.size);
-            let half = STACK_EDGE_W / 2.0;
-            let (x1, x2) = ((center.0 - w / 2.0).max(rect.x1 + half), (center.0 + w / 2.0).min(rect.x2 - half));
-            let (y1, y2) = ((center.1 - h / 2.0).max(rect.y1 + half), (center.1 + h / 2.0).min(rect.y2 - half));
-            let attrs = Attrs::new().set("fill", ground).set("pointer-events", "none");
-            nodes.push(linked(site.href, link_open, Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), attrs)));
+            let ground = pattern_ground(on, neutral_outside, canvas)?.1;
+            nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground_node(&ground, &ink, &rect, labels.size)));
         }
         // A horizontal bar passes no width: its text runs along the bar and flips out when it does not fit.
         if let Some(ink) = ink {
@@ -808,7 +814,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         }
         let text = site.label.text.as_deref().filter(|_| !blank);
         let node = label_node(&spot, (0.0, 0.0), &painted, fill, site.aria, labels.kind != LabelKind::Total, text, ink).map_err(diag::err_internal)?;
-        nodes.push(linked(site.href, link_open, node));
+        nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], node));
     }
     let crowded = (labels.kind == LabelKind::Values).then(|| crowded_worst(inks)).flatten().map(|(label_width, slot_width)| {
         diag::warn_value_labels_crowd_width(chart_id, label_width, slot_width).with_sink_param("layer", serde_json::Value::Null)

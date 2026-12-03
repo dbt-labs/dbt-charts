@@ -283,7 +283,7 @@ pub fn layout(bound: &Bound, cell: Rect, measure: &Measure) -> Result<Layout, Di
     // other linear axis; the row's height plays no part, so any y serves.
     let x_visible = |pw: f64| -> Vec<bool> {
         let x_scale = Continuous::linear([bin_start, bin_stop], [0.0, pw]);
-        crate::families::scatter::visible_tick_labels(x_tick_labels, ax_x.labels.min_gap.unwrap_or(0.0), false, |i| {
+        crate::families::scatter::visible_tick_labels(x_tick_labels, ax_x.labels.min_gap.unwrap_or(0.0), None, |i| {
             let pos = x_scale.scale(x_ticks_domain[i]);
             let align = crate::families::line::flush_align(pos, pw, x_flush);
             vega_fit::text_ink_rows(pos, 0.0, x_label_ws[i].min(x_limit), x_font_size, align, x_edge.baseline(), crate::text::line_count(&x_tick_labels[i]))

@@ -23,12 +23,8 @@ from dbt_charts.core.compile.resolve.style.legend_position import (
     decide_legend_position,
 )
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.warnings import (
-    legend_position_width_fallback as detector,
-)
 
 from ....core._board_utils import (
-    legend_width_fallback_context,
     make_test_resolved_chart,
 )
 
@@ -260,18 +256,12 @@ def test_pie_without_an_edge_keeps_the_width_heuristic() -> None:
     assert _attachment(narrow).placement == "bottom"
 
 
-def test_pie_side_edge_on_a_tiny_card_falls_back_loudly() -> None:
+def test_pie_side_edge_on_a_tiny_card_records_the_overridden_edge() -> None:
     resolved = make_test_resolved_chart(
         _pie({"edge": "left"}), _pie_rows(_HYBRID), width=340.0
     )
     assert _attachment(resolved).placement == "bottom"
     assert _attachment(resolved).overridden_edge == "left"
-    warnings = detector.detect(
-        legend_width_fallback_context(resolved, _pie_rows(_HYBRID), "hybrid")
-    )
-    assert len(warnings) == 1
-    assert "left" in warnings[0].message
-    assert "bottom" in warnings[0].message
 
 
 def test_a_radial_decision_honors_align_and_ignores_overlay() -> None:

@@ -104,16 +104,6 @@ def record_painted_faces(font_family: str, used_faces: Set[str]) -> None:
     sinks[-1].add(registry_family(font_family))
 
 
-def italic_sink_is_open() -> bool:
-    """Whether anything is collecting painted italics right now.
-
-    Lets a caller that *needs* the answer tell "no italics were painted" apart from
-    "nobody was listening" — two states ``painted_italic_families`` cannot
-    distinguish, and which differ by a whole font file in the output.
-    """
-    return bool(_sinks.get())
-
-
 def painted_italic_families() -> Set[str]:
     """The families whose italic face has been painted, per the innermost sink.
 

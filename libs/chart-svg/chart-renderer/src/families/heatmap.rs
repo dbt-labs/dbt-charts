@@ -118,12 +118,12 @@ pub(crate) fn drop_invalid_color_rows(
     rows: Vec<serde_json::Map<String, Value>>,
     field: &str,
     kind: ColorKind,
+    null_painted: bool,
 ) -> Vec<serde_json::Map<String, Value>> {
     let valid = |row: &serde_json::Map<String, Value>| match kind {
         ColorKind::Categories => true,
         ColorKind::Dates => row.get(field).and_then(date_cell_day).is_some(),
-        // `ColorGradient` does not model `null_color`, so this route paints no null gradient cell.
-        ColorKind::Gradient => ::bind::families::heatmap::keeps_gradient_row(row, field, false),
+        ColorKind::Gradient => ::bind::families::heatmap::keeps_gradient_row(row, field, null_painted),
     };
     rows.into_iter().filter(|row| valid(row)).collect()
 }
@@ -146,6 +146,9 @@ pub(crate) struct ColorGradient {
     pub(crate) domain: Option<crate::common::DomainBounds>,
     /// The author's choice of the nice-widened tick ladder; unset follows `legend_drawn`.
     pub(crate) nice: Option<bool>,
+    /// The fill of a cell with no value; unset leaves such a cell off the grid.
+    #[serde(default)]
+    pub(crate) null_color: Option<String>,
     #[serde(default)]
     palette: Value,
     #[serde(default)]
@@ -242,7 +245,7 @@ impl ColorGradient {
             resolved_stops: baked.then(|| self.resolved_stops.clone()),
             domain: self.domain,
             nice: self.nice,
-            null_color: None,
+            null_color: self.null_color.clone(),
             hinge: self.hinge.clone(),
             arm_mode: self.arm_mode.clone(),
         };
@@ -426,7 +429,7 @@ pub(crate) fn category_legend_entries<'a>(scale: &'a CategoryScale, authored: Op
 /// How a cell takes its fill from its color value.
 #[derive(Clone, Copy)]
 pub(crate) enum CellFill<'a> {
-    Gradient { colors: GradientColors<'a>, min: f64, max: f64 },
+    Gradient { colors: GradientColors<'a>, min: f64, max: f64, null_fill: Option<&'a str> },
     Categories(&'a CategoryScale),
     /// A date column on a time scale, in day numbers.
     Dates { min: f64, max: f64, aware: bool },
@@ -501,13 +504,14 @@ impl<'a> CellLabeling<'a> {
     }
 
     /// The label of one cell, or `None` where its `labels.field` is null. The value is the cell's
-    /// color measure, a category's own name, a date as the legend spells it, or the `labels.field` column. The ink is the
-    /// rule's or the author's font color, else the one `label_ink` finds to read on the cell's fill.
-    fn of_cell(&self, row: &serde_json::Map<String, Value>, value: Option<LabelValue>, fill: &str, patch: &crate::conditional::MarkPatch) -> Result<Option<CellLabel>, String> {
+    /// color measure, a category's own name, a date as the legend spells it, or the `labels.field` column. Its ink is
+    /// picked where the cell is drawn ([`CellLabel::ink`]).
+    fn of_cell(&self, row: &serde_json::Map<String, Value>, value: Option<LabelValue>, patch: &crate::conditional::MarkPatch) -> Result<Option<CellLabel>, String> {
         let is_house = self.ml.format.as_ref().is_some_and(ResolvedFormat::is_house);
+        let names_series = self.ml.field.is_none() && matches!(value, Some(LabelValue::Name(_)));
         let text = match (&self.ml.field, value) {
             (None, Some(LabelValue::Number(value))) => crate::common::format_mark_label(self.ml.format.as_ref(), value, is_house)?,
-            (None, Some(LabelValue::Text(text))) => text,
+            (None, Some(LabelValue::Text(text) | LabelValue::Name(text))) => text,
             (None, None) => return Ok(None),
             (Some(_), _) => {
                 let (text, blank) = self.ml.field_text(is_house, self.field_is_text, Some(row), 0.0)?;
@@ -518,8 +522,7 @@ impl<'a> CellLabeling<'a> {
             }
         };
         let authored = patch.font_color.as_deref().or_else(|| self.ml.font.as_ref().and_then(|f| f.color.as_deref()));
-        let ink = ::layout::families::heatmap::label_ink(authored, self.canvas, fill)?;
-        Ok(Some(CellLabel { text, ink, weight: patch.font_weight.clone() }))
+        Ok(Some(CellLabel { text, names_series, authored: authored.map(str::to_string), canvas: self.canvas.to_string(), weight: patch.font_weight.clone() }))
     }
 }
 
@@ -528,14 +531,26 @@ impl<'a> CellLabeling<'a> {
 pub(crate) enum LabelValue {
     Number(f64),
     Text(String),
+    /// A category's name: a series' name, not a value.
+    Name(String),
 }
 
 /// A cell's value label as bind decides it; layout fits it.
 pub(crate) struct CellLabel {
     pub(crate) text: String,
-    pub(crate) ink: String,
+    names_series: bool,
+    /// The rule's or the author's font color, which stands on a tile as it does on a flat fill.
+    authored: Option<String>,
+    canvas: String,
     /// A conditional rule's weight, over the labels' own.
     weight: Option<String>,
+}
+
+impl CellLabel {
+    /// The label's `(ink, ground)` on a cell painted `fill`, which it reads `on`.
+    pub(crate) fn ink(&self, fill: &str, on: &::layout::pattern::LabelOn) -> Result<(String, Option<String>), Diagnostic> {
+        ::layout::families::heatmap::cell_label_ink(self.authored.as_deref(), &self.canvas, fill, on, self.names_series)
+    }
 }
 
 /// How a cell's rect draws: its opacity and stroke, and how far the stroke grows its bounds.
@@ -657,18 +672,24 @@ pub(crate) fn bind_cells(
         let (Some(&x), Some(&y)) = (x_index.get(xv.as_str()), y_index.get(yv.as_str())) else { continue };
         let patch = crate::conditional::MarkPatch::of(c.conditional, row, crate::conditional::MarkKind::Rect)?;
         let (fill, cv, label_value) = match c.fill {
-            CellFill::Gradient { colors, min, max } => {
-                let Some(cv) = row_num(row, c.color_field) else { continue };
-                let paint = match c.patterns.spec() {
-                    // A pattern ramp stands for the gradient: inked in the end of it the value leans to.
-                    Some(spec) if spec.scale != board_model::palette::PatternKind::Categorical => {
-                        let end = if spec.scale == board_model::palette::PatternKind::Diverging && cv < 0.0 { min } else { max };
-                        c.patterns.step(c.patterns.step_of(cv, min, max)?, &colors.at(min, max, end)?)?
-                    }
-                    _ => ::layout::pattern::Paint::Color(colors.at(min, max, cv)?),
-                };
-                (paint, HeatmapValue::Number(cv), Some(LabelValue::Number(cv)))
-            }
+            CellFill::Gradient { colors, min, max, null_fill } => match row_num(row, c.color_field) {
+                // A null cell is on the grid only when the scale has a `null_color`; the tooltip reads `null`.
+                None => {
+                    let Some(fill) = null_fill else { continue };
+                    (::layout::pattern::Paint::Color(fill.to_string()), HeatmapValue::Category(NULL_CATEGORY), None)
+                }
+                Some(cv) => {
+                    let paint = match c.patterns.spec() {
+                        // A pattern ramp stands for the gradient: inked in the end of it the value leans to.
+                        Some(spec) if spec.scale != board_model::palette::PatternKind::Categorical => {
+                            let end = if spec.scale == board_model::palette::PatternKind::Diverging && cv < 0.0 { min } else { max };
+                            c.patterns.step(c.patterns.step_of(cv, min, max)?, &colors.at(min, max, end)?)?
+                        }
+                        _ => ::layout::pattern::Paint::Color(colors.at(min, max, cv)?),
+                    };
+                    (paint, HeatmapValue::Number(cv), Some(LabelValue::Number(cv)))
+                }
+            },
             CellFill::Dates { min, max, aware } => {
                 let Some(day) = row.get(c.color_field).and_then(date_cell_day) else { continue };
                 // A date label reads as the legend does; the tooltip prints the epoch milliseconds as a number.
@@ -686,7 +707,7 @@ pub(crate) fn bind_cells(
                         .iter()
                         .position(|d| *d == name)
                         .ok_or_else(|| format!("heatmap: color {name:?} is not in its own category domain"))?;
-                    let value = if null_cell { None } else { Some(LabelValue::Text(name.clone())) };
+                    let value = if null_cell { None } else { Some(LabelValue::Name(name.clone())) };
                     (scale.fills[slot].clone(), HeatmapValue::Category(&scale.domain[slot]), value)
                 }
             }
@@ -718,7 +739,7 @@ pub(crate) fn bind_cells(
         let ghost = if c.mirror { ghost_label.or_else(|| aria.clone()) } else { None };
         let fill = patch.fill.clone().map_or(fill, ::layout::pattern::Paint::Color);
         let label = match &c.labels {
-            Some(labeling) => labeling.of_cell(row, label_value, fill.color(), &patch)?,
+            Some(labeling) => labeling.of_cell(row, label_value, &patch)?,
             None => None,
         };
         cells.push(Cell { x, y, fill, aria, href: href.zip(link_open), ghost, patch, label });
@@ -788,8 +809,11 @@ fn value_labels(cells: &[Cell], x_scale: &BandScale, y_scale: &BandScale, face: 
     for cell in cells {
         let Some(label) = &cell.label else { continue };
         let at = (x_scale.position_at(cell.x), y_scale.position_at(cell.y), cell_w, cell_h);
-        let Some(text) = value_label(at, face, (&label.text, label.weight.as_deref(), &label.ink), cell.aria.as_deref(), fonts)? else { continue };
+        let mark = cell.fill.for_mark(cell_w.min(cell_h), "none", 0.0);
+        let (ink, ground) = label.ink(cell.fill.color(), &mark.label_on)?;
+        let Some(text) = value_label(at, face, (&label.text, label.weight.as_deref(), &ink), cell.aria.as_deref(), fonts)? else { continue };
         described |= cell.aria.is_some();
+        labels.extend(::layout::families::heatmap::cell_label_ground(ground.as_deref(), &text, at, face.size));
         labels.push(crate::href::linked(cell.anchor(), text));
     }
     value_label_layer(labels, described)
@@ -2048,6 +2072,12 @@ mod tests {
 
     // ── The family contract ──────────────────────────────────────────────
 
+    /// The ink a cell's label is drawn in.
+    fn drawn_ink(cell: &super::Cell) -> String {
+        let label = cell.label.as_ref().expect("a label per cell");
+        label.ink(cell.fill.color(), &cell.fill.for_mark(100.0, "none", 0.0).label_on).unwrap().0
+    }
+
     fn bound(mutate: impl FnOnce(&mut Value)) -> (Payload, super::bind::Bound) {
         let payload: Payload = serde_json::from_value(heatmap_payload(mutate)).unwrap();
         let bound = super::bind::bind(&payload).expect("heatmap binds");
@@ -2207,8 +2237,9 @@ mod tests {
                     let (r, g, b, _) = dbt_charts_color::parse_css_color(color).unwrap();
                     dbt_charts_color::rgb01_to_hex(r, g, b)
                 };
-                let ratio = dbt_charts_color::wcag_contrast(&hex(&label.ink), &hex(cell.fill.color())).unwrap();
-                assert!(ratio >= 4.5, "{canvas}: {} on {} is {ratio:.2}", label.ink, cell.fill.color());
+                let ink = drawn_ink(cell);
+                let ratio = dbt_charts_color::wcag_contrast(&hex(&ink), &hex(cell.fill.color())).unwrap();
+                assert!(ratio >= 4.5, "{canvas}: {ink} on {} is {ratio:.2}", cell.fill.color());
             }
         }
     }
@@ -2223,14 +2254,14 @@ mod tests {
                 .map(|i| json!({"region": format!("r{i}"), "category": "c", "revenue": i * 5}))
                 .collect::<Vec<_>>());
         });
-        let mut by_lightness: Vec<(f64, &str)> = bound
+        let mut by_lightness: Vec<(f64, String)> = bound
             .cells
             .iter()
-            .map(|c| (dbt_charts_color::hex_to_oklch(&::layout::families::heatmap::hex(c.fill.color()).unwrap()).unwrap().0, c.label.as_ref().unwrap().ink.as_str()))
+            .map(|c| (dbt_charts_color::hex_to_oklch(&::layout::families::heatmap::hex(c.fill.color()).unwrap()).unwrap().0, drawn_ink(c)))
             .collect();
         by_lightness.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(by_lightness.last().map(|c| c.1), Some(::layout::families::heatmap::NEUTRAL_INK), "{by_lightness:?}");
-        assert_eq!(by_lightness.first().map(|c| c.1), Some("#ffffff"), "{by_lightness:?}");
+        assert_eq!(by_lightness.last().map(|c| c.1.as_str()), Some(::layout::families::heatmap::NEUTRAL_INK), "{by_lightness:?}");
+        assert_eq!(by_lightness.first().map(|c| c.1.as_str()), Some("#ffffff"), "{by_lightness:?}");
     }
 
     /// On a dark canvas the darkest cell's label is as strong against the canvas as the neutral
@@ -2245,10 +2276,10 @@ mod tests {
                 .collect::<Vec<_>>());
         });
         let neutral = dbt_charts_color::wcag_contrast(::layout::families::heatmap::NEUTRAL_INK, "#ffffff").unwrap();
-        let light: Vec<&str> = bound.cells.iter().map(|c| c.label.as_ref().unwrap().ink.as_str()).filter(|ink| dbt_charts_color::is_light_canvas(&::layout::families::heatmap::hex(ink).unwrap()).unwrap()).collect();
+        let light: Vec<String> = bound.cells.iter().map(drawn_ink).filter(|ink| dbt_charts_color::is_light_canvas(&::layout::families::heatmap::hex(ink).unwrap()).unwrap()).collect();
         assert!(!light.is_empty());
         for ink in light {
-            let ratio = dbt_charts_color::wcag_contrast(&::layout::families::heatmap::hex(ink).unwrap(), "#181818").unwrap();
+            let ratio = dbt_charts_color::wcag_contrast(&::layout::families::heatmap::hex(&ink).unwrap(), "#181818").unwrap();
             assert!(ratio >= neutral - 0.05, "{ink} is {ratio:.2} against the canvas, want {neutral:.2}");
         }
     }

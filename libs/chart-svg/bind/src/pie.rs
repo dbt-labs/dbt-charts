@@ -139,7 +139,7 @@ pub fn bind_pie(
     // `pattern_series`: a pattern that is not the chart's `color:` splits the series on its own, so it is the color field.
     let authored_pattern = chart.pattern.pattern.as_ref().map(|column| column.as_str());
     // A theme that binds `palettes.fill_category` patterns a pie that authors no `pattern:` by its `color:` field (`identity_series`).
-    let fill_series = crate::pattern::identity_series(placed.style.palettes.contains_key("fill_category"), authored_pattern, chart.radial.color.as_ref().map(|color| color.as_str()), &[], false);
+    let fill_series = crate::pattern::identity_series(placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY), authored_pattern, chart.radial.color.as_ref().map(|color| color.as_str()), &[], false);
     let pattern_field = authored_pattern.or(fill_series);
     let color = pattern::series_field(pattern_field, authored_color, &[]);
     let automatic = match crate::tooltip::automatic_link(&chart.tooltip.tooltip, &chart.radial.shared.base, placed, board, run) {
@@ -302,6 +302,8 @@ pub fn bind_pie(
     let key = pie_key(placed, style);
     let mut slices = Vec::with_capacity(rows.len());
     let mut swatches = Vec::with_capacity(rows.len());
+    // `prepare_label_data` renders the authored template for every row its `where` keeps, whether or not the slice paints one.
+    let mut label_chunks = Vec::new();
     for (idx, row) in rows.iter().enumerate() {
         let ruled = rules.patch(row)?;
         let patch = SlicePatch { fill: ruled.color.clone(), opacity: ruled.opacity, stroke: ruled.stroke.clone(), stroke_width: ruled.stroke_width };
@@ -324,11 +326,11 @@ pub fn bind_pie(
             aria.push(format!("{ROLE_HEADER_SWATCHED}{}", tooltip_name(row, field)));
         }
         aria.extend([
-            format!("%: {}", d3_format(".0%", share).map_err(diag::err_internal)?),
-            format!("{MUTED}{value_title}: {}", tooltip.paint(&locale, thetas[idx])?),
+            format!("%: {}", crate::formats::hover_share(share)?),
+            format!("{MUTED}{value_title}: {}", tooltip.paint_hover(&locale, thetas[idx])?),
         ]);
         aria.extend(extra.rows(row, &dataset.schema, &locale)?);
-        aria.push(format!("{MUTED}{ROLE_TOTAL}Σ: {}", tooltip.paint(&locale, total)?));
+        aria.push(format!("{MUTED}{ROLE_TOTAL}Σ: {}", tooltip.paint_hover(&locale, total)?));
         let aria = aria.join("; ");
         let scope = Scope { row, theta_field: theta, color_field: identity, percent: share, total };
         // `prepare_label_data`: a slice its `where` rejects gets no label.
@@ -343,13 +345,17 @@ pub fn bind_pie(
             }
             Some(Err(WhereError::Unmodeled(why))) => return chart_error(diag::err_pie_label_where_unsupported(placed.public_id, why)),
         };
+        if let (true, Some(_), Some(template)) = (kept, &labels.template, template.as_ref()) {
+            if let Ok(chunks) = template.chunks(&scope) {
+                label_chunks.extend(chunks);
+            }
+        }
         let label = if kept && key.visible && key.kind != KeyKind::Legend && shares[idx] > WEDGE_LABEL_MIN_SHARE {
             let Some(template) = template.as_ref() else { return Err(diag::err_internal("a pie labels a slice only under a template that parses")) };
             let lines = match template.render(&scope) {
                 Ok(lines) => lines,
                 Err(message) => return render_failure(message, false),
             };
-            run.env.charge_rendered(lines.join("\n").len())?;
             // A rule's fill replaces the slice's paint, so its label ink follows it unless the rule
             // inks the label itself.
             let ink = match (&ruled.label_color, &patch.fill) {
@@ -374,6 +380,9 @@ pub fn bind_pie(
     // `merge_unset(board_pie, primary)`: a pie-typed chart whose own `style:` sets the hole takes the
     // donut's derived caption too.
     let auto = hole > 0.0 && (donut || own_hole(placed).is_some());
+    if labels.template.is_some() {
+        run.env.record(crate::run::Ledger::Labels(id.clone()), label_chunks);
+    }
     let center = match center_caption(chart, auto, theta, field_labels)? {
         Some(caption) => Some(center(placed, donut, caption, declared.as_ref(), total, &vote, &locale)?),
         None => None,
@@ -382,6 +391,7 @@ pub fn bind_pie(
         template: template.to_string(),
         held: held_value(run, name),
         recede_contrast: Some(&placed.style.charts.hover_emphasis).filter(|hover| hover.visible).map(|hover| hover.recede_contrast),
+        canvas: canvas.clone(),
     });
     let declared_name = declared.as_ref().map(|_| {
         let query = query.expect("a declared format names the chart's query");

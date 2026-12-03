@@ -113,7 +113,6 @@ type Measure<'a> = &'a mut dyn FnMut(&str) -> Result<f64, Diagnostic>;
 /// data's first to its last (`resolve_vega_label_layout`, a line or area's continuous scale).
 /// `label_auto`: no `labels.time_unit` was authored (or the one authored named no period the data
 /// spans), so daily and weekly data try their native labels before the bucketed ladder.
-#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     span: &[Date],
     data: TimeUnit,

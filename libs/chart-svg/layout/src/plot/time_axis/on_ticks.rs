@@ -461,6 +461,7 @@ impl TimeAxis<'_> {
         // A bare axis also thins what still collides once the ladder has tried every strategy
         // (`bare_label_layout`).
         let thin = cadence.parity
+            || self.dropped.is_some_and(|dropped| dropped.thins)
             || self.dropped.is_some()
                 && cadence.collision.is_some()
                 && self.labels.crowding.skip;

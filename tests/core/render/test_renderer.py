@@ -214,7 +214,6 @@ def test_bar_band_width_warning_uses_narrowest_placement_no_tabs() -> None:
     )
 
 
-@pytest.mark.legacy_render("reads the truncation sink the fallback draw records into")
 def test_truncated_titles_warn_once_for_a_chart_placed_twice() -> None:
     """Each placement paints the chart; the narrowest one speaks, once per field."""
     long_text = (

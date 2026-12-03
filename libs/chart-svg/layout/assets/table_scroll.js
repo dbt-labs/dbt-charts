@@ -7,11 +7,11 @@
    carries a copy inside the SVG that mounts its own board. #}*/
 (function () {
     var LINE = 40;
-    /*{# A wheel step at least this large is a mouse notch; a trackpad's small #}*/
-    /*{# deltas apply directly and settle on a row once they stop. #}*/
+    /*{# A wheel step at least this large is a mouse notch, which glides; a #}*/
+    /*{# trackpad's small deltas apply directly. #}*/
     var STEP = 50;
-    var NOTCH_ROWS = 3;
-    var NOTCH_MS = 140;
+    /*{# A glide closes 63% of the remaining way every GLIDE_MS. #}*/
+    var GLIDE_MS = 45;
     var SETTLE_MS = 160;
     var KEY_MS = 120;
     var PAGE_MS = 450;
@@ -280,6 +280,7 @@
                 window.cancelAnimationFrame(frame);
                 frame = 0;
             }
+            gliding = 0;
             pagerPage = 0;
         }
 
@@ -331,8 +332,49 @@
             return true;
         }
 
-        /*{# Free input (trackpad, touch, thumb) moves directly and comes to rest on #}*/
-        /*{# the nearest row once it stops. #}*/
+        /*{# A wheel glide eases state toward a target each notch pushes further; #}*/
+        /*{# a notch mid-glide keeps its speed, as native scrolling does. `gliding` #}*/
+        /*{# is the last frame's time, -1 before the first frame, 0 when no glide runs. #}*/
+        var gliding = 0;
+        function glide(dx, dy) {
+            var x = Math.min(maxX, Math.max(0, target.x + dx));
+            var y = Math.min(maxY, Math.max(0, target.y + dy));
+            if (x === target.x && y === target.y) {
+                return false;
+            }
+            if (reducedMotion()) {
+                return animateTo(x, y, 0);
+            }
+            window.clearTimeout(idleTimer);
+            if (!gliding) {
+                stopEasing();
+                gliding = -1;
+                frame = window.requestAnimationFrame(glideStep);
+            }
+            target.x = x;
+            target.y = y;
+            showThumbs();
+            return true;
+        }
+        function glideStep(now) {
+            var k = 1 - Math.exp(-(gliding > 0 ? now - gliding : 16) / GLIDE_MS);
+            gliding = now;
+            state.x += (target.x - state.x) * k;
+            state.y += (target.y - state.y) * k;
+            if (Math.abs(target.x - state.x) < 0.5 && Math.abs(target.y - state.y) < 0.5) {
+                state.x = target.x;
+                state.y = target.y;
+                frame = 0;
+                gliding = 0;
+                settleSoon();
+            } else {
+                frame = window.requestAnimationFrame(glideStep);
+            }
+            paint();
+        }
+
+        /*{# Free input (wheel, trackpad, touch, thumb) comes to rest on the #}*/
+        /*{# nearest row once it stops. #}*/
         var idleTimer = 0;
         var drag = null;
         function settleSoon() {
@@ -392,11 +434,8 @@
                 dx = 0;
             }
             var notch = event.deltaMode !== 0 || Math.max(Math.abs(dx), Math.abs(dy)) >= STEP;
-            var moved = notch && dy && snapsRows()
-                ? scrollRows(Math.sign(dy) * NOTCH_ROWS, NOTCH_MS)
-                : notch && dx
-                    ? animateTo(target.x + dx * scale(), target.y, NOTCH_MS)
-                    : scrollBy(dx * scale(), dy * scale());
+            var s = scale();
+            var moved = notch ? glide(dx * s, dy * s) : scrollBy(dx * s, dy * s);
             if (moved) {
                 event.preventDefault();
             }

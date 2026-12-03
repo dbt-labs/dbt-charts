@@ -1323,8 +1323,8 @@ ERR_PALETTE_REBIND_UNSATISFIED = REGISTRY.register(
         domain="compile",
         title="A palette role is rebound to a palette of the wrong family",
         message_template="{field_path} is set to {bound!r}, a {family} palette, but this role needs a {required} palette.",
-        doc="Fired when a board or project layer rebinds `category`, `sequence`, or `diverge` under `style.palettes` to a palette of another family. Themes read `category` as an ordered categorical stop list and `sequence`/`diverge` as continuous ramps, so each role accepts one family, on every theme alike. Bind a categorical palette to `category`, a sequential one to `sequence`, and a diverging one to `diverge`.",
-        summary="Fired when `style.palettes.category`, `sequence`, or `diverge` names a palette of the wrong family.",
+        doc="Fired when a board or project layer rebinds `category`, `sequence`, `diverge`, or `fill_category` under `style.palettes` to a palette of another family. Themes read `category` as an ordered categorical stop list, `sequence`/`diverge` as continuous ramps, and `fill_category` as the pattern palette that tells a bar, area, or pie chart's series apart, so each role accepts one family, on every theme alike. Bind a categorical palette to `category`, a sequential one to `sequence`, a diverging one to `diverge`, and a pattern palette to `fill_category`.",
+        summary="Fired when `style.palettes.category`, `sequence`, `diverge`, or `fill_category` names a palette of the wrong family.",
         docs_topic="charts",
     )
 )
@@ -1428,14 +1428,14 @@ ERR_FONT_REGISTRY = REGISTRY.register(
     )
 )
 
-ERR_FORMAT_NATIVE_IN_VEGA_SLOT = REGISTRY.register(
+ERR_FORMAT_NATIVE_IN_CHART_SLOT = REGISTRY.register(
     ErrorCode(
-        code="ERR-FORMAT-NATIVE-IN-VEGA-SLOT",
+        code="ERR-FORMAT-NATIVE-IN-CHART-SLOT",
         domain="compile",
         title="Native formatter used in a chart format slot",
         message_template='Format {spec!r} at {field_path} is a native formatter with no d3 spec form and cannot be used in chart slots (axis labels, mark value labels, support_table, heatmap and map tooltips). Move it to a table cell (or a KPI value, for the percent names), or transform the value in the query to match a plain d3 spec (for a whole-number percent, divide by 100 and then use a d3 percent spec such as ".1%"). Valid alternatives: {available}.',
-        doc="Fired when a native name appears in a chart format slot it cannot paint: `percent_number`, `percent_number_delta` and `percentage_points_delta` anywhere a chart paints (axis label, mark value-label format), and every native (`duration` and `bytes` too) in a support_table format or a heatmap or map tooltip. These names bypass d3 entirely and are only valid in Python-rendered slots (KPI headline and table cells). To keep the value in a chart slot, transform it in the query to match a plain d3 spec: for a whole-number percent, divide by 100 and then use a d3 percent spec such as `.1%`.",
-        summary="Python-only native formatter used in a chart slot.",
+        doc="Fired when a native name appears in a chart format slot it cannot paint: `percent_number`, `percent_number_delta` and `percentage_points_delta` anywhere a chart paints (axis label, mark value-label format), and every native (`duration` and `bytes` too) in a support_table format or a heatmap or map tooltip. These names bypass d3 entirely and are only valid in slots that paint a native formatter (KPI headline and table cells). To keep the value in a chart slot, transform it in the query to match a plain d3 spec: for a whole-number percent, divide by 100 and then use a d3 percent spec such as `.1%`.",
+        summary="A native formatter used in a chart slot.",
         docs_topic="charts",
     )
 )
@@ -1452,9 +1452,9 @@ ERR_FORMAT_KIND_MISMATCH = REGISTRY.register(
     )
 )
 
-ERR_FORMAT_TEXT_IN_VEGA_SLOT = REGISTRY.register(
+ERR_FORMAT_TEXT_IN_CHART_SLOT = REGISTRY.register(
     ErrorCode(
-        code="ERR-FORMAT-TEXT-IN-VEGA-SLOT",
+        code="ERR-FORMAT-TEXT-IN-CHART-SLOT",
         domain="compile",
         title="Text format name used in a chart format slot",
         message_template="Format {spec!r} at {field_path} is a text format and cannot be used in chart slots (axis labels, mark value labels, support_table). Use it on a table column, a KPI value or a chart `tooltip:` entry; a number or date slot takes a number or time name or a d3 spec.",
@@ -2349,18 +2349,6 @@ ERR_HTML_POLICY_CEILING_INVALID = REGISTRY.register(
         doc="Fired when the project's `dbt_charts.yml` cannot be read as a YAML mapping, or its `html_policy_ceiling` is not one of the tiers.",
         summary="Fired when the project config is not a YAML mapping or its html policy ceiling is not a tier.",
         docs_topic="board",
-    )
-)
-
-ERR_VARIABLE_CYCLE = REGISTRY.register(
-    ErrorCode(
-        code="ERR-VARIABLE-CYCLE",
-        domain="compile",
-        title="Variables depend on each other in a cycle",
-        message_template="Circular variable dependency detected: {cycle}. Variables cannot depend on each other in a cycle. Check the options queries for these variables.",
-        fix_template="Make the options query of one variable stop reading the other.",
-        doc="Fired when the options queries of variables read each other's values in a cycle.",
-        docs_topic="variables",
     )
 )
 

@@ -315,17 +315,6 @@ fn table_preview(table: &bind::bound::Table) -> (Vec<TableRow>, Option<TableRow>
     (rows, (total > TABLE_PREVIEW_ROWS).then(|| row_of(total - 1)))
 }
 
-/// The family a chart resolves to: a funnel is a bar, a donut a pie, and the map spellings their long names.
-fn resolved_type(family: &str) -> &str {
-    match family {
-        "funnel" => "bar",
-        "donut" => "pie",
-        "map" => "geoshape",
-        "bubble_map" => "point_map",
-        other => other,
-    }
-}
-
 /// A chart as a document shows it: its authored fields and, when it reads a query, that query's stored name and rows.
 struct Shown {
     fields: Map<String, Value>,
@@ -466,7 +455,7 @@ impl<'a> Built<'a> {
                 }
             }
             if let Some(family) = document.charts.iter().find(|c| c.id == public).map(|c| c.family.as_str()) {
-                shown.chart_type = Some(resolved_type(family).to_string());
+                shown.chart_type = Some(bind::board::resolved_family(family).to_string());
                 // A table the engine does not draw yet is listed as its author styled it, its cells as the query stored them.
                 if family == "table" && shown.table.is_none() {
                     if let Some(rows) = rows {

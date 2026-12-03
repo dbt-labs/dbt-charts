@@ -195,7 +195,6 @@ fn gradient(vals: &[Val]) -> Res<Val> {
                 stops.push(max.clone());
             }
         }
-        let color = color;
         let stops: Vec<Val> =
             stops.iter().map(|at| Val::Object(vec![("offset".into(), fraction(at)), ("color".into(), color.call(at))])).collect();
         let point = |p: &Val, i: usize, default: f64| if p.truthy() { pair(p, i) } else { Val::Num(default) };
@@ -259,8 +258,7 @@ pub fn call(name: &str, vals: &[Val]) -> Option<Res<Val>> {
 /// `getScale(projection, (group || this).context)` over the projections a chart can name: none. A name that is a
 /// scale finds one that has no projection's `path` or `scale()`; a name that is no scale finds nothing.
 fn projection(vals: &[Val], group_at: usize, member: &str) -> Res<()> {
-    if let Some(found) = lookup(vals, 0, group_at, |_| Ok(()))? {
-        let _ = found;
+    if lookup(vals, 0, group_at, |_| Ok(()))?.is_some() {
         return throws(match member {
             "scale" => "p.scale is not a function".to_string(),
             m => format!("Cannot read properties of undefined (reading '{m}')"),
@@ -370,7 +368,7 @@ fn selection_resolve(vals: &[Val]) -> Res<Val> {
     if store(arg(vals, 0))?.is_empty() {
         return Ok(Val::Object(Vec::new()));
     }
-    Err(EvalError::Limit(format!("labels.expr resolving a selection over the chart's source rows")))
+    Err(EvalError::Limit("labels.expr resolving a selection over the chart's source rows".to_string()))
 }
 
 /// `vlSelectionTuples(items, base)`: one selection tuple per scenegraph item, over `base`.
@@ -388,7 +386,7 @@ fn selection_tuples(vals: &[Val]) -> Res<Val> {
         let datum = item.property(&Val::Str("datum".into()))?;
         let mut tuple: Vec<(String, Val)> = if fields.truthy() {
             let Val::Array(defs) = &fields else {
-                return throws(format!("base.fields.map is not a function"));
+                return throws("base.fields.map is not a function".to_string());
             };
             let mut values = Vec::with_capacity(defs.len());
             for def in defs {
@@ -426,7 +424,7 @@ fn is_scene(scene: &Val) -> bool {
 
 /// The scenegraph items an `intersect` walks: the marks the chart has drawn.
 fn marks_drawn() -> EvalError {
-    EvalError::Limit(format!("labels.expr intersecting the marks the chart has drawn"))
+    EvalError::Limit("labels.expr intersecting the marks the chart has drawn".to_string())
 }
 
 /// `intersect(box, opt, group)`: the scenegraph items inside the box.

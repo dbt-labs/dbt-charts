@@ -486,7 +486,7 @@ impl Dice {
             return self.pick(LEAVES).to_string();
         }
         match self.below(8) {
-            0 | 1 | 2 | 3 => {
+            0..=3 => {
                 let name = names[self.below(names.len())];
                 let args: Vec<String> = (0..self.below(5)).map(|_| self.expr(depth - 1, names)).collect();
                 format!("{name}({})", args.join(","))

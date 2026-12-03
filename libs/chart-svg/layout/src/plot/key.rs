@@ -12,6 +12,7 @@ use super::legend::{placed_at, strip_reach, SideLegend};
 use crate::geom::{Insets, Size};
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // one or two per chart
 pub enum Key {
     Symbols(SideLegend),
     Bar(GradientLegend),

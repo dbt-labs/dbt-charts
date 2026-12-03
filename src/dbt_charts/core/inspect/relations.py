@@ -19,11 +19,6 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from dbt_charts.core.compile.host_facts import HostQuery
-from dbt_charts.core.compile.models.query.normalized import (
-    AnyQuery,
-    SchemaQuery,
-    SqlQuery,
-)
 from dbt_charts.core.compile.sql_guard import (
     SKELETON_PLACEHOLDER_PREFIX,
     UnparseableSqlError,
@@ -65,41 +60,8 @@ class BoardRelations:
     undetermined: tuple[str, ...]
 
 
-def relations_read_by(queries: dict[str, AnyQuery]) -> BoardRelations:
-    """Collect the distinct relations *queries* read.
-
-    `http` and `values` queries reach no warehouse and contribute nothing.
-
-    Pass `CompileResult.query_registry`, not `Board.queries` — an inline chart
-    query only ever lands in the registry, so a board authored the ordinary way
-    has an empty `Board.queries` and would report reading nothing at all.
-
-    The result is flat: a board whose queries name different `source`s returns
-    one set, with nothing to say which credential should reach which relation.
-    Probing per connection means filtering *queries* by `source` before calling.
-    """
-    found: set[Relation] = set()
-    undetermined: list[str] = []
-
-    for query_name, query in queries.items():
-        if isinstance(query, SchemaQuery):
-            found.update(schema_relations(query.schema_name, query.table))
-        elif isinstance(query, SqlQuery):
-            parsed = _sql_query_relations(query.setup_sql, query.sql)
-            if parsed is None:
-                undetermined.append(query_name)
-            else:
-                found.update(parsed)
-        # The remaining member, ValuesQuery, reaches no warehouse and
-        # contributes nothing. An `assert_never` else-branch would say so
-        # structurally, but AnyQuery is closed today, so pyright rejects the
-        # narrowing it needs as unnecessary.
-
-    return BoardRelations(frozenset(found), tuple(sorted(undetermined)))
-
-
 def relations_read_by_facts(queries: Mapping[str, HostQuery]) -> BoardRelations:
-    """`relations_read_by` over the engine's host facts, which carry the same authored fields.
+    """The relations the engine's host facts show the board reads.
 
     *queries* is keyed as the caller wants undetermined queries named.
     """

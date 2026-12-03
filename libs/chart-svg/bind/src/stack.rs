@@ -6,8 +6,7 @@ use d3rs::stack::{stack, Offset, Order};
 use serde_json::Value;
 
 use crate::bound::TooltipEntry;
-use diagnostic::{diag, Diagnostic};
-use crate::formats::locale::d3_format;
+use diagnostic::Diagnostic;
 use crate::rows::{row_num, row_str};
 
 /// A stack's series as its legend lists them and its hover ranks them (`apply_legend_entry_order`,
@@ -114,8 +113,7 @@ pub fn share_entry(span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
     if share.is_nan() {
         return Ok(None);
     }
-    let value = d3_format(".0%", share).map_err(diag::err_internal)?;
-    Ok(Some(TooltipEntry { title: "%".into(), value }))
+    Ok(Some(TooltipEntry { title: "%".into(), value: crate::formats::hover_share(share)? }))
 }
 
 /// A bound stack: the series of one stacked chart piled over its columns (a bar's categories, an area's

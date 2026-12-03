@@ -1,11 +1,10 @@
-"""End-to-end: WARN-SERIES-LABELS-REPEAT-WORD surfaces from render() on both routes, and only where every
+"""End-to-end: WARN-SERIES-LABELS-REPEAT-WORD surfaces from render(), and only where every
 series label repeats a word the title or `y_label` can say once."""
 
 from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,7 @@ import yaml
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -178,16 +177,13 @@ _ORACLE = json.loads(
 )
 
 
-def _warnings(
-    fields: dict[str, Any], rows: list[dict[str, Any]], mode: engine_router.EngineMode
-) -> list[Diagnostic]:
+def _warnings(fields: dict[str, Any], rows: list[dict[str, Any]]) -> list[Diagnostic]:
     board = {
         "queries": {"q": {"sql": "SELECT * FROM t", "source": "test_source"}},
         "charts": {"c": {"type": "line", "query": "q", "x": "month", **fields}},
         "rows": ["c"],
         "width": 600,
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
@@ -196,21 +192,10 @@ def _warnings(
     return [w for w in rendered.warnings if w.code == _CODE]
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
 @pytest.mark.parametrize("case", sorted(_CASES))
-def test_series_labels_warn_only_where_they_all_repeat_a_word(
-    case: str, mode: engine_router.EngineMode
-) -> None:
+def test_series_labels_warn_only_where_they_all_repeat_a_word(case: str) -> None:
     fields, rows, expected = _CASES[case]
-    found = _warnings(fields, rows, mode)
+    found = _warnings(fields, rows)
     if expected is None:
         assert found == []
         return
@@ -225,17 +210,16 @@ def test_series_labels_warn_only_where_they_all_repeat_a_word(
 @pytest.mark.parametrize("case", sorted([*_CASES, *_MORE]))
 def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
     """One value per case, recorded from the Python detector before its deletion: the message, fix, path and
-    field of its one warning, or null where it stayed silent. LEGACY and AUTO both give it."""
+    field of its one warning, or null where it stayed silent."""
     fields, rows = (_CASES.get(case) or _MORE[case])[:2]
-    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
-        found = [
-            {
-                "path": w.path,
-                "field": w.field,
-                "message": w.message,
-                "fix": w.fix,
-                "fields": dict(w.fields),
-            }
-            for w in _warnings(fields, rows, mode)
-        ]
-        assert found == ([_ORACLE[case]] if _ORACLE[case] else []), mode
+    found = [
+        {
+            "path": w.path,
+            "field": w.field,
+            "message": w.message,
+            "fix": w.fix,
+            "fields": dict(w.fields),
+        }
+        for w in _warnings(fields, rows)
+    ]
+    assert found == ([_ORACLE[case]] if _ORACLE[case] else [])

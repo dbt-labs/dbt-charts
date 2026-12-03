@@ -68,7 +68,7 @@ fn rows_at(ring: &[(f64, f64)], x: f64) -> Vec<(f64, f64)> {
         .map(|(a, z)| a.1 + (x - a.0) / (z.0 - a.0) * (z.1 - a.1))
         .collect();
     ys.sort_by(f64::total_cmp);
-    ys.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    ys.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).collect()
 }
 
 /// `COLUMN`-wide slices of the polygon, one box per run of rows it covers there: the runs at

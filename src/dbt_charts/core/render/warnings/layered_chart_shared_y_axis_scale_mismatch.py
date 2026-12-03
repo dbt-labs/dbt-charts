@@ -1,7 +1,6 @@
 """Detector: WARN_LAYERED_CHART_SHARED_Y_AXIS_SCALE_MISMATCH — see its `doc` in `core/diagnostics/codes_render.py` for what this fires on.
 
-The engine decides it from the y axis the chart is drawn with (`bind::plot::layered_scale::detect`): the engine's own bind for a chart it
-draws, chart-renderer's payload for a chart it draws. A chart is on one route, so no diagnostic is relayed twice.
+The engine decides it from the y axis the chart is drawn with (`bind::plot::layered_scale::detect`); this relays the diagnostic it raised.
 """
 
 from __future__ import annotations

@@ -4,7 +4,7 @@
 //! drawn plot.
 
 use bind::bound::PlotHeight;
-use diagnostic::{diag, Diagnostic};
+use diagnostic::Diagnostic;
 
 use crate::facet::constants::VEGA_SUBTITLE_PADDING;
 use crate::plot::constants::{COMPACT_LEGEND_ROW_PX, LEGEND_CHROME_HEIGHT_PX, LEGEND_ROW_HEIGHT_PX, PLOT_HEIGHT_FLOOR_IRREDUCIBLE_PX, PLOT_HEIGHT_FLOOR_RATIO, ROW_LEGEND_TOTAL_PX};

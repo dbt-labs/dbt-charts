@@ -37,22 +37,8 @@ from dbt_charts.core.compile.config import (
 from dbt_charts.core.compile.models.board.normalized import (
     Board,
     Layout,
-    TitleShift,
     VariableValues,
 )
-from dbt_charts.core.compile.models.board.resolved import (
-    ResolvedBoard,
-    ResolvedLayout,
-)
-from dbt_charts.core.compile.models.chart.normalized import (
-    NON_ASPECT_RATIO_TYPES,
-    AreaChart,
-    BarChart,
-    LineChart,
-    ScatterChart,
-)
-from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
-from dbt_charts.core.compile.models.primitives import PieMode
 from dbt_charts.core.compile.template.daterange import (
     BoardClock,
     board_clock,
@@ -62,31 +48,29 @@ from dbt_charts.core.compile.template.variables import (
     check_option_values,
     normalize_render_values,
     parse_variable_json_strings,
+    stale_option_values,
     variable_value_is_absent,
 )
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
-from dbt_charts.core.execute.category_colors import DefaultView
-from dbt_charts.core.execute.collect import (
-    collect_layout_chart_query_names,
-)
+from dbt_charts.core.execute.cache_backend import ResultRows
 from dbt_charts.core.execute.column_formats import dbt_column_formats
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
-from dbt_charts.core.execute.query_results import DrawnResults, collect
+from dbt_charts.core.execute.query_results import QueryResults, collect
 from dbt_charts.core.execute.run import Failed, run_misses
 from dbt_charts.core.render.board_variables import (
     board_variables,
     context_variables,
     daterange_presets,
+    dropped_variables,
     overridden_variables,
     variable_defs,
     variable_options,
 )
 from dbt_charts.core.render.boards import (
     engine_board_svg,
-    legacy_board_svg,
 )
 from dbt_charts.core.render.chart.automatic_link import with_link_schema
 from dbt_charts.core.render.chart.bind_diagnostics import (
@@ -96,9 +80,7 @@ from dbt_charts.core.render.chart.bind_diagnostics import (
 from dbt_charts.core.render.chart.geometry_warnings import (
     GeometryWarnings,
     collect_geometry_warnings,
-    record_legend_width_fallbacks,
 )
-from dbt_charts.core.render.chart.spec_builders import additive_padding
 from dbt_charts.core.render.chart.table_align import (
     collect_table_align_no_visible_effects,
     collect_table_numeric_align_lefts,
@@ -112,7 +94,6 @@ from dbt_charts.core.render.chart.table_page_squeeze import (
     collect_table_page_squeezes,
 )
 from dbt_charts.core.render.chart.table_text_lines import collect_table_text_lines
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 from dbt_charts.core.render.controls import (
     interactive_controls,
     page_runtime,
@@ -133,10 +114,8 @@ from dbt_charts.core.render.errors import (
     RenderError,
 )
 from dbt_charts.core.render.font_selection import collect_painted_italic_families
-from dbt_charts.core.render.layout_sizing import build_chart_datasets
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
-from dbt_charts.core.render.sizing import resolve_active_tab_index
 from dbt_charts.core.render.svg_utils import strip_pagination_chrome
 from dbt_charts.core.render.tab_scope import drop_hidden_tabs, scope_tabs
 from dbt_charts.core.render.thumbnail import cartoonize
@@ -155,7 +134,6 @@ from dbt_charts.core.render.warnings.chart_facts import (
     DrawnCharts,
     chart_facts_of,
     collect_drawn_charts,
-    drawn_charts_from_resolve,
     with_drawn_charts,
 )
 from dbt_charts.core.text.format_d3 import regional_scope
@@ -180,61 +158,6 @@ _ENGINE_DOCUMENTS = {
     "text-data": _engine.Format.Text,
     "terminal": _engine.Format.Text,
 }
-
-
-def _collect_active_layout_charts(
-    board: ResolvedBoard, variables: VariableValues
-) -> dict[str, tuple[ResolvedChart, float, float, TitleShift, PieMode | None]]:
-    """Map chart_id -> (the chart instance, its laid-out width, height and title
-    shift, and a pie's sized mode) for the active-tab subtree.
-
-    Reads each ``ResolvedLayoutItem`` directly rather than looking a chart id
-    up in ``board.charts`` — the catalog holds one entry per id, but a shared
-    chart id can carry several distinct ``ResolvedChart`` instances in the
-    layout tree, each resolved at its own item's width
-    (``_resolve_layout_item`` keys its variant cache by
-    ``(chart_id, width, style)``). Reading the item directly makes
-    ``resolution_width == width`` hold by construction for whatever is
-    returned here — there is no catalog entry that can belong to a
-    different placement than the one being judged.
-
-    A tabs layout descends into only the active tab's item — like
-    ``active_layout_items`` — instead of every tab. Zero-width items (an
-    inactive tab or a collapsed ``details:`` chart, never laid out) are
-    excluded outright; a chart placed twice at different real widths within
-    the active subtree keeps its narrowest placement — that is where
-    crowding shows.
-    """
-    charts: dict[
-        str, tuple[ResolvedChart, float, float, TitleShift, PieMode | None]
-    ] = {}
-
-    def _walk(layout: ResolvedLayout) -> None:
-        items = layout.items
-        if layout.type == "tabs" and items:
-            active = resolve_active_tab_index(
-                len(items),
-                layout.tab_variable,
-                list(layout.tab_slugs),
-                variables,
-            )
-            items = (items[active],)
-        for item in items:
-            if item.chart is not None and item.width:
-                existing = charts.get(item.chart.id)
-                if existing is None or item.width < existing[1]:
-                    charts[item.chart.id] = (
-                        item.chart,
-                        item.width,
-                        item.height,
-                        item.title_shift,
-                        item.pie_mode,
-                    )
-            if item.board is not None:
-                _walk(item.board.layout)
-
-    _walk(board.layout)
-    return charts
 
 
 def _tab_variables(layout: Layout) -> set[str]:
@@ -290,10 +213,7 @@ def _draw_captures(format: str, controls: bool) -> Generator[_DrawCaptures]:
 
 
 def _collect_render_warnings(
-    board: ResolvedBoard | None,
-    compiled_board: Board,
-    authored_chart_heights: dict[str, float],
-    results: DrawnResults,
+    results: QueryResults,
     variables: VariableValues,
     captured: _DrawCaptures,
     geometry_warnings: GeometryWarnings,
@@ -314,82 +234,30 @@ def _collect_render_warnings(
     unrelated theme-family default; a *data* detector runs off the query
     result alone and does not care whether the chart has a width at all. See
     ``render/warnings/registry.py``'s module docstring for the split.
-
-    ``authored_chart_heights`` is the snapshot ``build_resolved_board`` took of
-    each chart's real assigned slot height, for charts under an authored
-    ancestor, captured before cols-alignment could overwrite it — see
-    ``layout_sizing._snapshot_authored_slot_heights``.
     """
     # Fast path: skip all spec/query work when no detectors are registered.
     # Avoids double-building vega specs on every SVG render for zero benefit.
     if not _warnings_registry.DETECTORS:
         return []
 
-    # Restrict to charts the layout actually renders — same set that
-    # the pre-render pass executed.
-    # Base-chart queries only: this walk never sees a layer's own `query:`, so
-    # it is not a usable gate for one (see the layer_results loop below).
-    pre_executed_query_names = collect_layout_chart_query_names(compiled_board)
-
-    # A tabs layout's inactive-tab charts reach here only when the format walks
-    # every tab (a drawn format empties them, `scope_tabs`). Then they are
-    # data-resolved (ResolvedBoard.charts must agree with the query's rows)
-    # but never laid out — the render-first vl-convert measurement the active
-    # tab gets is exactly the cost this skips, so these items (and a collapsed `details:` chart, sized
-    # the same unmeasured way) keep width=height=0.0.
-    #
-    # That absence of a real width only invalidates GEOMETRY detectors —
-    # truncation, band width, panel width — which judge
-    # something that was never painted at any width. It says nothing about
-    # DATA detectors (WARN-QUERY-RETURNED-ZERO-ROWS, formatter/currency
-    # nudges, pie share/segment checks, …): the query still executed and
-    # a genuine defect in its result is real regardless of whether the chart
-    # is on-screen right now. See registry.py's module docstring for the
-    # detector-kind split this gate exists to preserve. The engine route draws from the
-    # compiled model and has no resolved layout to read.
-    active_charts = (
-        {} if board is None else _collect_active_layout_charts(board, variables)
-    )
+    # Charts the plan shows: the ones the layout actually renders, whose queries the
+    # pre-render pass collected.
+    shown = results.plan["chart_queries"]
 
     chart_results: dict[str, Rows] = {}
-    for chart_id, chart in compiled_board.charts.items():
-        if chart.query_name not in pre_executed_query_names:
+    for chart_id, queries in shown.items():
+        if queries["query"] is None:
             continue
         # Unconditional on width: chart_results feeds data detectors, which
         # must run whether or not this chart is currently on-screen.
         # Omit failed charts so detectors can distinguish failure from genuine
         # zero rows: absent from chart_results = failed execute.
         with contextlib.suppress(Exception):  # noqa: BLE001 — query failure already recorded elsewhere
-            if chart.query_name:
-                # Read the collected rows; nothing is re-executed.
-                chart_results[chart_id] = results.execute_query(
-                    chart.query_name, variables
-                )
+            # Read the collected rows; nothing is re-executed.
+            chart_results[chart_id] = results.execute_query(queries["query"], variables)
 
-    # What each chart was drawn with: the engine's export when it drew the board, else the
-    # resolve the fallback drew with. An engine draw that raised drew nothing.
-    if drawn.charts is not None:
-        drawn_charts = drawn.charts
-    elif board is None:
-        drawn_charts = {}
-    else:
-        drawn_charts = drawn_charts_from_resolve(
-            board,
-            {chart_id: chart for chart_id, (chart, *_) in active_charts.items()},
-            chart_results,
-        )
-    charts = with_drawn_charts(charts, drawn_charts)
-    if board is not None:
-        # The fallback's resolve isolates a chart it cannot resolve as that chart's error; no detector judges it.
-        unresolved = charts.keys() - board.charts.keys()
-        charts_failed = charts_failed | dict.fromkeys(
-            unresolved, "the fallback's resolve failed this chart"
-        )
-        charts = {
-            chart_id: facts
-            for chart_id, facts in charts.items()
-            if chart_id not in unresolved
-        }
+    # What each chart was drawn with: the engine's export. An engine draw that raised drew nothing.
+    charts = with_drawn_charts(charts, {} if drawn.charts is None else drawn.charts)
 
     # chart id → layer query name → rows, for typed overlay layers whose own
     # `query:` differs from the base chart's (the shape the deterministic
@@ -400,37 +268,21 @@ def _collect_render_warnings(
     # layers, so every layout-reachable layer query has already run.
     layer_results: dict[str, dict[str, Rows]] = {}
     for chart_id in chart_results:
-        chart = compiled_board.charts[chart_id]
-        if not isinstance(chart, (AreaChart, BarChart, LineChart, ScatterChart)):
-            continue
-        for layer in chart.layers:
-            query_name = layer.query
-            if query_name is None or query_name == chart.query_name:
+        for key in shown[chart_id]["layers"]:
+            if key is None or key == shown[chart_id]["query"]:
                 continue
             with contextlib.suppress(Exception):  # noqa: BLE001 — query failure already recorded elsewhere
-                layer_results.setdefault(chart_id, {})[query_name] = (
-                    results.execute_query(query_name, variables)
+                layer_results.setdefault(chart_id, {})[key] = results.execute_query(
+                    key, variables
                 )
 
     # chart id → truncation record, for every chart whose query was cut by
     # execution.max_rows/max_result_bytes this render; the zero-rows detector reads it.
-    truncations_by_query = results.truncations
     chart_truncations = {
-        chart_id: truncations_by_query[chart.query_name]
-        for chart_id, chart in compiled_board.charts.items()
-        if chart.query_name is not None and chart.query_name in truncations_by_query
+        chart_id: results.truncations[key]
+        for chart_id, queries in shown.items()
+        if (key := queries["query"]) is not None and key in results.truncations
     }
-
-    if board is not None:
-        _record_fallback_geometry(
-            board,
-            authored_chart_heights,
-            results,
-            variables,
-            chart_results,
-            active_charts,
-            geometry_warnings,
-        )
 
     if bound.found is None:
         raise RenderError.from_code(
@@ -438,7 +290,6 @@ def _collect_render_warnings(
             message="no route recorded the engine's bind diagnostics for this render",
         )
     ctx = WarningContext(
-        board_spec=board,
         charts=charts,
         charts_failed=charts_failed,
         bound_diagnostics=bound.found,
@@ -450,74 +301,9 @@ def _collect_render_warnings(
         table_align_no_visible_effects=captured.table_align_no_visible_effects,
         table_page_squeezes=captured.table_page_squeezes,
         engine_relayed=captured.engine_relayed,
-        authored_chart_heights=authored_chart_heights,
-        layout_charts={
-            chart_id: chart for chart_id, (chart, *_) in active_charts.items()
-        },
         chart_truncations=chart_truncations,
-        pie_modes={
-            chart_id: mode
-            for chart_id, (*_, mode) in active_charts.items()
-            if mode is not None
-        },
     )
     return run_all(ctx)
-
-
-def _record_fallback_geometry(
-    board: ResolvedBoard,
-    authored_chart_heights: dict[str, float],
-    results: DrawnResults,
-    variables: VariableValues,
-    chart_results: dict[str, Rows],
-    active_charts: dict[
-        str, tuple[ResolvedChart, float, float, TitleShift, PieMode | None]
-    ],
-    geometry_warnings: GeometryWarnings,
-) -> None:
-    """The geometry the current renderer's charts are judged on that its draw does not
-    record. A warning judged against an ancestor's authored height needs that height,
-    which the sizing and painted renders do not carry: those charts render once more,
-    with it, and that render replaces the chart's record from the earlier ones. The
-    engine draws each chart with its authored height and raises the legend-width
-    fallback itself."""
-    card_padding = float(board.style.frame.card_padding)
-    rerendered: list[str] = []
-    with collect_geometry_warnings() as rerendered_geometry:
-        for chart_id, authored_height in authored_chart_heights.items():
-            if chart_id not in chart_results or chart_id not in active_charts:
-                continue
-            chart, layout_width, layout_height, title_shift, pie_mode = active_charts[
-                chart_id
-            ]
-            if chart.chart_type in NON_ASPECT_RATIO_TYPES:
-                continue
-            # A render failure must not block the render: the main pass reports it.
-            with contextlib.suppress(Exception):  # noqa: BLE001 — render failure is reported by the main pass
-                chart_datasets = build_chart_datasets(chart, results, variables)
-                render_resolved_chart(
-                    chart,
-                    chart_datasets[chart.query_name],
-                    board.style,
-                    width=layout_width,
-                    height=layout_height,
-                    padding=additive_padding(card_padding, chart.layout_padding),
-                    datasets=chart_datasets,
-                    title_shift=title_shift,
-                    authored_height=authored_height,
-                    pie_mode=pie_mode,
-                )
-                rerendered.append(chart_id)
-    for chart_id in rerendered:
-        geometry_warnings.pop(chart_id, None)
-    geometry_warnings.update(rerendered_geometry)
-    record_legend_width_fallbacks(
-        geometry_warnings,
-        {
-            chart_id: (chart, pie_mode)
-            for chart_id, (chart, *_, pie_mode) in active_charts.items()
-        },
-    )
 
 
 def _render_variables(
@@ -554,30 +340,37 @@ def _render_variables(
 def _collect_default_view(
     board: Board,
     default_ctx: ExecContext | None,
+    view_keys: list[str],
     merged_variables: VariableValues,
     builtin_variables: VariableValues | None,
     query_names: set[str],
     max_workers: int,
-) -> DefaultView | None:
-    """The drawn queries' rows under the board's variable defaults, or None when
-    there is no second view to read: no context for it, or the render already
-    runs under the defaults (then the one collection is the cached call)."""
+) -> _engine.DefaultView:
+    """The rows of *view_keys* (the plan's ``default_view``) under the board's variable
+    defaults, as the engine ranks category colors from them; ``SameAsRun`` when there is
+    no second view to read: no context for it, or the render already runs under the
+    defaults (then the one collection is the cached call). A query whose default read
+    fails is left out: its chart ranks from the rows it draws."""
     if default_ctx is None:
-        return None
+        return _engine.DefaultView.SameAsRun()
     default_variables = _render_variables(
         board, {}, builtin_variables, current_board_clock()
     )
     if default_variables == merged_variables:
-        return None
+        return _engine.DefaultView.SameAsRun()
     ledger = Ledger()
     names = query_names & set(default_ctx.plan["queries"])
     found = lookup_names(default_ctx, ledger, names, resume_incremental=False)
     outcomes = run_misses(default_ctx, ledger, found, max_workers)
-    return DefaultView(
-        DrawnResults.of(
-            collect(default_ctx, ledger, found, outcomes, default_variables), board
-        ),
-        default_variables,
+    collected = collect(default_ctx, ledger, found, outcomes, default_variables)
+    rows: dict[str, ResultRows] = {}
+    for key in view_keys:
+        try:
+            rows[key] = collected.execute_query_result(key, default_variables)
+        except DbtChartsError:
+            continue
+    return _engine.DefaultView.Rows(
+        _engine.Datasets({key: result.engine_rows for key, result in rows.items()})
     )
 
 
@@ -624,6 +417,7 @@ def render(
     max_rows_per_query: int = NO_ROW_CAP,
     strict_variables: bool = True,
     default_view_ctx: ExecContext | None = None,
+    dropped: frozenset[str] = frozenset(),
     **options: Any,
 ) -> RenderResult:
     overrides = variables or {}  # type-state: silent_fallback — None: no overrides
@@ -642,6 +436,7 @@ def render(
         ),
         daterange_presets(ctx.plan["variables"]["presets"]),
         overridden_variables(frozenset(overrides)),
+        dropped_variables(dropped),
         context_variables(injected_context - registry.keys()),
         board_clock(board.clock(ctx.rendered_at)),
     ):
@@ -791,17 +586,19 @@ def _render(
             return RenderResult(output=None, board_error=e.to_diagnostic())
     query_names = set(ctx.plan["reads"])
     tab_variables = _tab_variables(board.layout)
-    if strict_variables:
-        # scope_tabs empties hidden tabs, but the registry still holds their
-        # variables: an override of one is checked against its options, so the
-        # query behind them is collected too.
-        query_names |= {
-            option_query
-            for name, var in variable_registry.items()
-            if name in parsed_variables
-            and name not in tab_variables
-            and (option_query := var.get_option_query())
-        }
+    choice_registry = {
+        name: var
+        for name, var in variable_registry.items()
+        if name not in tab_variables
+    }
+    # scope_tabs empties hidden tabs, but the registry still holds their
+    # variables: an override of one is checked against its options, so the
+    # query behind them is collected too.
+    query_names |= {
+        option_query
+        for name, var in choice_registry.items()
+        if name in parsed_variables and (option_query := var.get_option_query())
+    }
     query_started = time.perf_counter()
 
     # Partition: hits are served from the memo or store, only misses go to the
@@ -809,9 +606,23 @@ def _render(
     # all three into the QueryResults render reads.
     found = lookup_names(ctx, ledger, query_names, resume_incremental=False)
     outcomes = run_misses(ctx, ledger, found, resolved_max_workers)
-    results = DrawnResults.of(
-        collect(ctx, ledger, found, outcomes, merged_variables), board
-    )
+    results = collect(ctx, ledger, found, outcomes, merged_variables)
+    if not strict_variables:
+        # A live host's dependent select keeps its value when the parent
+        # changes. The caller drops the last one its refreshed options no longer
+        # hold and renders again, so an earlier select wins over a later one.
+        try:
+            stale = stale_option_values(
+                choice_registry,
+                parsed_variables,
+                lambda name, var: resolve_option_cells(
+                    name, var, results, merged_variables
+                ),
+            )
+        except DbtChartsError as e:
+            return RenderResult(output=None, board_error=e.to_diagnostic())
+        if stale:
+            return RenderResult(stale_variable=stale[-1])
     try:
         board, selected = drop_hidden_tabs(
             board,
@@ -831,10 +642,7 @@ def _render(
         # A hidden default moved its tab selection: the rows are the same, read
         # under the variables the render now draws with.
         merged_variables = selected
-        results = DrawnResults.of(
-            collect(ctx, ledger, found, outcomes, merged_variables), board
-        )
-    whole_board = board
+        results = collect(ctx, ledger, found, outcomes, merged_variables)
     if format not in EVERY_TAB_FORMATS:
         try:
             board = scope_tabs(board, merged_variables)
@@ -847,6 +655,7 @@ def _render(
     default_view = _collect_default_view(
         board,
         default_view_ctx,
+        ctx.plan["default_view"],
         merged_variables,
         builtin_variables,
         query_names,
@@ -859,11 +668,7 @@ def _render(
     # by the tabs layout with the slugs.
     if strict_variables:
         check_option_values(
-            {
-                name: var
-                for name, var in variable_registry.items()
-                if name not in tab_variables
-            },
+            choice_registry,
             parsed_variables,
             lambda name, var: resolve_option_cells(
                 name, var, results, merged_variables
@@ -921,7 +726,6 @@ def _render(
     # Per-chart error collector: single append site in render_chart_item.
     # All formats share this collector so callers get chart_errors regardless of format.
     error_collector: list[Diagnostic] = []
-    authored_chart_heights: dict[str, float] = {}
 
     # Every painted render of a chart records into these; the narrowest placement's set
     # is kept and sizing probes record none (see `claim_placement`).
@@ -934,10 +738,7 @@ def _render(
         _set_filter_variables_context(frozenset())
         render_sinks.close()
 
-    from dbt_charts.core.render.board_resolve import (
-        prepare_board,
-        resolve_prepared_board,
-    )
+    from dbt_charts.core.render.prepare_board import prepare_board
 
     # Interactivity is opt-in and only meaningful on a host that can re-run the queries
     # behind a control (`dct serve`, Cloud, Playground). The controls are drawn either
@@ -973,8 +774,7 @@ def _render(
                 board,
                 results,
                 merged_variables,
-                default_view,
-                dbt_column_formats(ctx.compiled, ctx.plan, results, merged_variables),
+                dbt_column_formats(results, merged_variables),
             )
     except DbtChartsError as e:
         return _failed_before_draw(e.to_diagnostic())
@@ -989,16 +789,11 @@ def _render(
         for chart_id, chart in board.charts.items()
         if chart.warnings_ignore
     }
-    # Set only when the engine refuses the board.
-    resolved_board: ResolvedBoard | None = None
 
     def _finalize_warnings(
         captured: _DrawCaptures,
     ) -> tuple[list[Diagnostic], list[Diagnostic]]:
         all_warnings = _collect_render_warnings(
-            resolved_board,
-            prepared,
-            authored_chart_heights,
             results,
             merged_variables,
             captured,
@@ -1029,6 +824,9 @@ def _render(
     margins_enabled = options.get(
         "margins", False
     )  # type-state: silent_fallback — debug overlay flag, absent means off
+    spacing_enabled = options.get(
+        "spacing", False
+    )  # type-state: silent_fallback — debug overlay flag, absent means off
     # An artifact nobody serves has to carry its own fonts: `/static/fonts/…` is
     # root-relative and resolves only while a server is running, so a file on disk, in
     # a mailbox or in a bucket paints in fallback type at wrap points measured for a
@@ -1045,8 +843,7 @@ def _render(
     embed_fonts = format in ("html", "svg") and bool(options.get("standalone"))
 
     # Draw the board once; output formats only wrap or convert it. It is drawn by the
-    # engine from the compiled model, and the board is resolved only when the engine
-    # refuses it. The formats that walk every tab write their payload as a separate
+    # engine from the compiled model. The formats that walk every tab write their payload as a separate
     # document below; the draw fills the capture sinks and the error collector.
     #
     # A board-level failure in the draw does NOT return immediately: a data format's
@@ -1065,58 +862,10 @@ def _render(
                 background,
                 grid_enabled,
                 margins_enabled,
+                spacing_enabled,
                 embed_fonts,
                 error_collector,
             )
-        if svg_content is None:
-            # Open the sizing-pass sinks before the resolve so that chart title
-            # truncations detected during render-first sizing are captured. KPI,
-            # callout, table and spark_bar draw again in the draw below and are caught
-            # by its own sinks. Each chart is resolved once and the sizing pass reuses
-            # that resolution: table heights use actual row counts, and charts are
-            # rendered to get true heights (render-first sizing, unconditional: a
-            # data-bearing format's own layout walk never computes real heights). A
-            # chart's own resolve failure is recorded per chart and the tile renders
-            # as an error; only a failure that is not chart-scoped lands here.
-            try:
-                with (
-                    board_variables(merged_variables),
-                    # A pooled table draws its tallest rows per page, so the sizer must
-                    # measure it pooled too or the slot it reserves is too short.
-                    interactive_controls(controls),
-                    page_runtime(format == "html"),
-                    variable_options(
-                        linked_variable_options(prepared, results, merged_variables)
-                    ),
-                    variable_defs(board_variable_defs(prepared)),
-                ):
-                    resolved_board, render_cache = resolve_prepared_board(
-                        prepared,
-                        results,
-                        merged_variables,
-                        render_first=True,
-                        authored_slot_heights=authored_chart_heights,
-                        hug_board=whole_board,
-                    )
-            except DbtChartsError as e:
-                return _failed_before_draw(e.to_diagnostic())
-            except Exception as e:  # noqa: BLE001 — any crash is this board's ERR-INTERNAL, not a server error
-                return _failed_before_draw(
-                    RenderError.from_unexpected(e).to_diagnostic()
-                )
-            with _draw_captures(format, controls) as captured:
-                # The engine refused it above.
-                svg_content = legacy_board_svg(
-                    resolved_board,
-                    results,
-                    merged_variables,
-                    background,
-                    grid_enabled,
-                    render_cache=render_cache,
-                    margins=margins_enabled,
-                    error_collector=error_collector,
-                    embed_fonts=embed_fonts,
-                )
     except DbtChartsError as e:
         # Board-level fatal: a render-domain code escaped chart isolation (e.g.
         # ERR_NO_LAYOUT, MissingRequiredVariablesError). Surface as board_error so

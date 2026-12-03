@@ -1,0 +1,3 @@
+kind: Fixes
+body: A `style.palettes.fill_category` set to a palette that is not a pattern palette is now one error when the board compiles, even on a board that draws no pattern fill, such as a line-only board.
+time: 2026-12-01T19:17:52.957297-08:00

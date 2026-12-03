@@ -502,7 +502,6 @@ pub struct RailPlacement {
 /// room, when it stands just inside the plot's bottom edge and the kept labels it would crowd fold too, the bottom
 /// series' among them. `extra_px` is each label's height past one line; `high_on_top` says which end of the domain is
 /// the plot's top.
-#[allow(clippy::too_many_arguments)]
 fn fold_rail(
     anchors: &[(String, f64)],
     pixel_gap: f64,
@@ -596,7 +595,6 @@ fn warn_fold(chart_id: &str, anchors: &[(String, f64)], pixel_gap: f64, room: &R
 /// else the rail keeps what the width allows. A rail with no step that holds every label folds
 /// ([`RailFold`]) at the step that keeps the most labels, the earliest of equals.
 /// `high_on_top` says which end of the y domain is the plot's top, and `floor` the room the fold's entry has below it.
-#[allow(clippy::too_many_arguments)]
 pub fn place_rail_labels(
     chart_id: &str,
     anchors: &[(String, f64)],

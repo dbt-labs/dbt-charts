@@ -1,0 +1,3 @@
+kind: Features
+body: A left or right value axis whose `title.angle` is 0 stands its title flat above the numbers instead of turned beside them, except on a chart with a support table.
+time: 2026-12-01T14:01:00.000000000Z

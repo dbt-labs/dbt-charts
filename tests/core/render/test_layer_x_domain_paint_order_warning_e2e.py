@@ -3,20 +3,13 @@ returns, on an axis with no derivable order, pins a paint-order domain and
 fires an advisory warning.
 
 Proves the full seam — compile -> render() -> RenderResult.warnings — not a
-hand-built WarningContext. The record happens inside the emitter, which for a
-Vega-family chart runs during the render-first *sizing* pass and is served from
-the render cache in the main pass, so this is the only test that can catch the
-sink being opened in the wrong pass.
+hand-built WarningContext.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
-import pytest
-
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, rows_by_sql, scripted_env
@@ -104,20 +97,3 @@ def test_a_layer_that_adds_no_categories_is_silent() -> None:
 
     codes = {w.code for w in render_result.warnings}
     assert _CODE not in codes
-
-
-@pytest.fixture
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-@pytest.mark.usefixtures("_auto_mode")
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_the_warning_reaches_the_user_on_both_routes(
-    mode: engine_router.EngineMode,
-) -> None:
-    engine_router.set_engine_mode(mode)
-    assert _CODE in {w.code for w in _render(_DISJOINT_LAYER_ROWS).warnings}

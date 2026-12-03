@@ -11,13 +11,8 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from pathlib import Path
 
 import pytest
-
-from dbt_charts.core.compile import compile
-from dbt_charts.core.render import prose
-from dbt_charts.core.render.board_resolve import build_resolved_board_static
 
 from ._svg_render import render_board_to_svg
 
@@ -307,47 +302,6 @@ def test_edges_follow_the_card_gap_and_padding_the_theme_sets() -> None:
     assert_on(column_starts(svg, ["READOUT"])["READOUT"], card_edges(svg, 3))
 
 
-@pytest.mark.legacy_render(
-    reason="counts the Python prose grid plan the sizing pass and the current renderer share"
-)
-def test_one_plan_serves_sizing_and_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The grid is decided once per run, and both passes read it."""
-    calls: list[int] = []
-    real = prose._run_grid
-
-    def counting(*args: object) -> int:
-        calls.append(1)
-        return real(*args)
-
-    monkeypatch.setattr(prose, "_run_grid", counting)
-    yaml = board(
-        1200,
-        prose_row(passage("ONE", 600)),
-        prose_row(passage("TWO", 1400)),
-        cards(3),
-    )
-    render_board_to_svg(yaml)
-    assert len(calls) == 1
-
-    result = compile(yaml)
-    resolved = build_resolved_board_static(result.board)
-    for item, source in zip(
-        resolved.layout.items, result.board.layout.items, strict=True
-    ):
-        assert item.board.prose_plan is source.board.prose_plan
-
-
-def test_a_board_replanned_at_another_width_follows_the_new_width(
-    tmp_path: Path,
-) -> None:
-    result = compile(board(1200, prose_row(passage("ONE", 1400)), cards(3)))
-    nested = result.board.layout.items[0].board
-    prose.plan_board_prose(result.board, {}, 1200 - 2 * 36.0)
-    assert nested.prose_plan.grid == 3
-    prose.plan_board_prose(result.board, {}, 960 - 2 * 36.0)
-    assert nested.prose_plan.grid == 2
-
-
 def _text_block(marker: str, chars: int) -> str:
     return "\n".join("  " + line for line in passage(marker, chars).split("\n"))
 
@@ -413,25 +367,6 @@ def test_prose_after_a_card_row_follows_that_rows_gap() -> None:
     # the board footer sits below the prose and is not part of it
     starts = [x for x in column_starts(svg, ["READOUT"])["READOUT"] if 50 <= x <= 1000]
     assert_on(starts, card_edges(svg, 3))
-
-
-def test_a_sibling_cards_row_gap_does_not_leak_into_the_next_card() -> None:
-    """Card 2's prose sits on the row holding it, not on card 1's inner row."""
-    yaml = (
-        f"width: 1200\n{QUERY}style:\n  gap: 0\ncols:\n"
-        "  - width: 33.33%\n    rows:\n      - style:\n          gap: 100\n"
-        "        cols:\n          - a\n          - b\n"
-        "  - width: 66.67%\n    rows:\n"
-        f"      - text: |\n          {passage('CARD', 1400)}\n"
-        "      - c\n"
-    )
-    result = compile(yaml)
-    prose.plan_board_prose(result.board, {}, 1200 - 2 * 36.0)
-    card = result.board.layout.items[1].board.layout.items[0].board
-    assert card.prose_plan.grid == 3
-    assert card.prose_plan.gap == 20.0
-    starts = column_starts(render_board_to_svg(yaml), ["CARD"])["CARD"]
-    assert len(starts) == 2
 
 
 @pytest.mark.parametrize("width", [1205, 1400])

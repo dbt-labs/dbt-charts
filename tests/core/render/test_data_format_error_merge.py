@@ -8,14 +8,10 @@ from dbt_charts.core.compile.models.primitives import BoardLinks
 failed query's collected error. The merge keeps one diagnostic per chart.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.query_results import QueryResults
-from dbt_charts.core.render import (
-    board_resolve as _board_resolve_mod,
-)
-from dbt_charts.core.render.board_resolve import build_resolved_board_static
 
 from ..._lookup import render_via
 from ..._results import rows_result
@@ -29,14 +25,7 @@ def _render(mock):
     board = _compile_two_chart_board()
     mock.cache_hit_ats = []
     mock.rendered_at = PINNED_RENDER_TIME
-    with (
-        patch.object(
-            _board_resolve_mod,
-            "build_resolved_board",
-            return_value=(build_resolved_board_static(board), {}),
-        ),
-    ):
-        return render_via(mock, board, format="json")
+    return render_via(mock, board, format="json")
 
 
 def test_failure_in_both_passes_is_reported_once():

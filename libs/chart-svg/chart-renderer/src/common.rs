@@ -1773,35 +1773,6 @@ mod format_y_label_tests {
         assert_eq!(format_y_label(2.0, None, Some(&tl), Some(&slot), 1, 4).unwrap(), "2 xP3");
     }
 
-    /// An axis keeps d3's log `tickFormat` blanking unless production composes
-    /// a `labelExpr` over `datum.value`.
-    #[test]
-    fn only_a_numeral_labelexpr_defeats_the_log_blanking() {
-        let axis = |format: serde_json::Value| -> AxisStyle {
-            serde_json::from_value(serde_json::json!({
-                "grid": {"visible": true, "threshold": null, "width": 1.5, "color": "#D0D3D9", "opacity": 1.0},
-                "ticks": {"color": "#D0D3D9", "visible": false, "count": 6.0, "length": 6.0, "offset": 1.0},
-                "labels": {
-                    "font": {"family": "Inter", "color": "#626366", "size": 11.0, "weight": "400"},
-                    "padding": 6.0, "min_gap": null, "format": format, "visible": true
-                },
-                "title": {"font": {"family": "Inter", "size": 11.0, "weight": "600", "color": "#8A8C8F"}, "padding": 10.0, "visible": false},
-                "position": null, "mirror": null, "band_position": 0.5, "scale": {},
-                "tick_values": [], "domain_max": null, "domain_min": null,
-                "ruler": null, "tick_label": null,
-                "time_unit": null, "fiscal_year_start_month": 1, "fill": null, "line": null,
-                "is_quantitative": true, "zero_anchored": false
-            }))
-            .unwrap()
-        };
-        assert!(!axis(serde_json::json!({"spec": ".3~s"})).composes_numeral_expr());
-        assert!(!axis(serde_json::json!({"spec": ",.0f"})).composes_numeral_expr());
-        assert!(axis(serde_json::json!({"spec": ",.0f", "suffix": " pts"})).composes_numeral_expr());
-        assert!(axis(serde_json::json!({"spec": "$,.0f"})).composes_numeral_expr());
-        assert!(axis(serde_json::json!({"spec": ",.2s", "notation": "narrative"})).composes_numeral_expr());
-        assert!(axis(serde_json::json!({"spec": "bytes"})).composes_numeral_expr());
-    }
-
     #[test]
     fn negative_anchor_puts_the_sign_before_the_currency_symbol() {
         // d3's "$" spec flag places the symbol INSIDE the sign —
@@ -2038,6 +2009,25 @@ pub fn series_color(
         return Ok(::layout::pattern::Paint::Color(hue.to_string()));
     }
     plan.category(idx, idx, palette_domain.len(), hue)
+}
+
+/// Each series of `palette_domain`'s place in the order of the palette slots their colors take (`::bind::bound::style_ranks`): the
+/// board scale's slot where it binds the field, else the series' position in the domain, as `series_color` seats the color. A line
+/// palette's styles and a dash pattern's lists go out in this order, so a series wears the style of its color's slot.
+pub fn style_ranks_by_series(
+    palette_domain: &[String],
+    scale: Option<&CategoryColorScale>,
+    palette_len: usize,
+) -> Result<std::collections::HashMap<String, usize>, String> {
+    let slots = palette_domain
+        .iter()
+        .enumerate()
+        .map(|(position, series)| match scale {
+            Some(scale) => ::bind::category_colors::slot_for(scale, series, palette_len),
+            None => Ok(position),
+        })
+        .collect::<Result<Vec<usize>, String>>()?;
+    Ok(palette_domain.iter().cloned().zip(::bind::bound::style_ranks(slots)).collect())
 }
 
 /// The companion ink `value`'s fill pairs with, mirroring
@@ -2442,11 +2432,11 @@ mod format_slot_tests {
     #[test]
     fn a_signed_magnitude_places_its_sign_against_the_prefix() {
         let glued = slot(json!({"spec": ",.0f", "prefix": "US$", "suffix": "/mo"}));
-        assert_eq!(glued.paint_signed(&active_number_locale(), '+', 500.0).unwrap(), "+US$500/mo");
+        assert_eq!(glued.span_difference(&active_number_locale(), false, 0.0, 500.0).unwrap(), "+US$500/mo");
         let after = slot(json!({"spec": ",.0f", "prefix": "US$", "sign_placement": "after_prefix"}));
-        assert_eq!(after.paint_signed(&active_number_locale(), '\u{2212}', 500.0).unwrap(), "US$\u{2212}500");
+        assert_eq!(after.span_difference(&active_number_locale(), false, 500.0, 0.0).unwrap(), "US$\u{2212}500");
         let bare = slot(json!({"spec": ",.0f", "suffix": " CHF"}));
-        assert_eq!(bare.paint_signed(&active_number_locale(), '+', 500.0).unwrap(), "+500 CHF");
+        assert_eq!(bare.span_difference(&active_number_locale(), false, 0.0, 500.0).unwrap(), "+500 CHF");
     }
 
     /// Oracle: `format_d3(value, spec, prefix, suffix, notation, placement)`

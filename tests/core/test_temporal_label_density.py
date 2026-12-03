@@ -19,6 +19,7 @@ import pytest
 
 from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.models.chart.normalized import BarChart, LineChart
+from dbt_charts.core.compile.models.chart.resolved import ResolvedChart
 from dbt_charts.core.compile.models.style.authored import (
     AxisXStylePatch,
     BarChartStylePatch,
@@ -28,11 +29,22 @@ from dbt_charts.core.compile.models.style.authored import (
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from .._results import rows_result
 
 _BOARD_RS, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+
+
+def _render(resolved: ResolvedChart, data: list[dict]) -> str:
+    return render_native(
+        resolved,
+        rows_result(data),
+        width=600,
+        height=300,
+        padding=None,
+        board_style=_BOARD_RS,
+    )[0]
 
 
 def _annual_data(start: int = 2008, end: int = 2025) -> list[dict]:
@@ -80,7 +92,7 @@ class TestValidation:
         )
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         with pytest.raises(ChartDataError, match="labels.values"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
     def test_label_values_on_bar_auto_orient_horizontal_raises(self):
         # Bar auto-orients horizontal whenever x is nominal (non-temporal) —
@@ -100,7 +112,7 @@ class TestValidation:
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         assert resolved.orientation == "horizontal"
         with pytest.raises(ChartDataError, match="labels.values"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
     def test_label_values_on_forced_horizontal_bar_raises_even_with_iso_x(self):
         # An authored orientation: horizontal (not auto-inferred) with x data
@@ -121,7 +133,7 @@ class TestValidation:
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         assert resolved.orientation == "horizontal"
         with pytest.raises(ChartDataError, match="never honors it"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
     def test_label_values_on_quantitative_x_axis_raises(self):
         style = LineChartStylePatch(
@@ -131,7 +143,7 @@ class TestValidation:
         chart = LineChart(id="num_line", type="line", x="x", y="y", style=style)
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         with pytest.raises(ChartDataError, match="labels.values"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
     def test_label_values_on_axis_y_raises_at_resolve(self):
         """axis_y.labels is AxisLabelStylePatch — values is structurally absent.
@@ -158,7 +170,7 @@ class TestValidation:
         )
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         with pytest.raises(ChartDataError, match="ISO"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
 
 class TestBucketStringDomains:
@@ -187,7 +199,7 @@ class TestBucketStringDomains:
         chart = BarChart(id="mdyd_bar", type="bar", x="m", y="v", style=style)
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         with pytest.raises(ChartDataError, match="labels.values"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)
 
     def test_subdaily_timestamps_on_forced_ordinal_axis_rejected(self):
         """Sub-daily timestamps skip bucket normalization; on an authored
@@ -203,4 +215,4 @@ class TestBucketStringDomains:
         chart = LineChart(id="hr_line", type="line", x="m", y="v", style=style)
         resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
         with pytest.raises(ChartDataError, match="labels.values"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_RS)
+            _render(resolved, data)

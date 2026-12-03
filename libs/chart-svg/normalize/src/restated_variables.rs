@@ -102,7 +102,11 @@ macro_rules! judge {
                 out.push(finding("input", Value::from(input.as_str()), "the input its options infer"));
             }
         }
-        if let Tri::Value(data_type) = var.data_type {
+        // Query or column options type the value by their column, so `data_type` there always
+        // decides something.
+        let statics_type = !signals.options_query && !signals.has_column;
+        if let (Tri::Value(data_type), true) = (&var.data_type, statics_type) {
+            let data_type = *data_type;
             let effective = authored.or_else(|| inferred(&signals));
             let choice = matches!(
                 effective,

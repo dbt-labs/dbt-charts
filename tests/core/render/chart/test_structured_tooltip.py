@@ -4,10 +4,10 @@ Walking-skeleton scope: line, multi-series line, bar (vertical + horizontal,
 grouped + stacked), and pie/donut. Asserts on the **rendered SVG aria-label**,
 following the same pattern as ``test_tooltip_dedup.py`` — the structured
 builder's output is VL's native ``description`` channel, not an appended
-``encoding.tooltip`` array (see ``emitters/_tooltip.py`` for the role markers).
+``encoding.tooltip`` array.
 
-Header/series rows are role-tagged with zero-width Unicode markers (see
-``emitters/_tooltip.py``'s ``ROLE_*`` constants) and carry a bare value with
+Header/series rows are role-tagged with zero-width Unicode markers (the
+``ROLE_*`` constants below) and carry a bare value with
 no field-name prefix — tests assert on the marker + value, not on the old
 ``"Field: value"`` shape those rows used before this slice.
 """
@@ -28,16 +28,16 @@ from dbt_charts.core.compile.models.style.authored import (
     PieChartStylePatch,
 )
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.render.chart.emitters._tooltip import (
-    MUTED,
-    ROLE_HEADER_SWATCHED,
-    ROLE_TOTAL,
-)
 
 from ..._engine_render import render_pie_svg
 from ..._svg_render import render_board_to_svg
 
 _BOARD_RS, _BOARD_CTX = resolve_style_and_context(get_theme_style())
+
+# The engine's zero-width role markers (libs/chart-svg layout `contract.rs`).
+ROLE_HEADER_SWATCHED = "\u2064"
+ROLE_TOTAL = "\u2063"
+MUTED = "\u2060"
 
 
 @pytest.fixture(autouse=True)

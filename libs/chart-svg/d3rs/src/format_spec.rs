@@ -210,7 +210,7 @@ pub fn grain_strftime(grain_name: &str) -> &'static str {
 /// `PYTHON_STRFTIME_DIRECTIVES`: the directives `portable_strftime` paints.
 pub const STRFTIME_DIRECTIVES: &str = "aAbBcCdDefFgGhHIjklLmMnpPqQrRsSTuUVwWxXyYzZ";
 
-/// `VEGA_SAFE_TIME_DIRECTIVES`: the directives a Vega-painted slot measures as it paints.
+/// `VEGA_SAFE_TIME_DIRECTIVES`: the directives a chart-painted slot measures as it paints.
 pub const VEGA_SAFE_DIRECTIVES: &str = "aAbBcdeGHIjLmMpqQSuUVwWxXyY";
 
 /// `find_unsupported_directive`: the first `%<letter>` (any character after the optional `-_0`

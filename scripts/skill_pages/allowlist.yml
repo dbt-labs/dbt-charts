@@ -134,6 +134,11 @@ objects:
     path: chart:line.style.marks.point
     label: marks.point
     keys: []
+  s_size:
+    path: chart:scatter.style.size
+    label: size
+    keys: [range, type]
+    detail: [range]
   s_area_mark:
     path: chart:area.style.marks.area
     label: marks.area

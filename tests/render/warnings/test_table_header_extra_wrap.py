@@ -11,8 +11,6 @@ from __future__ import annotations
 from dbt_charts.core.diagnostics import WARN_TABLE_HEADER_EXTRA_WRAP
 from dbt_charts.core.render.warnings import WarningContext, table_header_extra_wrap
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _params(column: str, lines: int = 3) -> dict[str, object]:
     return {
@@ -28,7 +26,6 @@ def _params(column: str, lines: int = 3) -> dict[str, object]:
 
 def _ctx(*found: dict[str, object]) -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={"orgs": {WARN_TABLE_HEADER_EXTRA_WRAP.code: list(found)}},
     )
@@ -59,7 +56,6 @@ def test_one_warning_per_column() -> None:
 
 def test_nothing_recorded_yields_nothing() -> None:
     ctx = WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings={},
         bound_diagnostics=[],

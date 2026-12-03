@@ -17,7 +17,7 @@ from dbt_charts.core.compile.resolve.style.board import (
     resolve_style_and_context,
 )
 from dbt_charts.core.render.chart.geometry_warnings import collect_geometry_warnings
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
+from dbt_charts.core.render.engine import render_native
 
 from ...._results import rows_result
 
@@ -55,7 +55,14 @@ def test_truncating_labels_records_the_full_series_names(make_resolved_chart):
     resolved, data = make_resolved_chart([long_name, "B"])
 
     with collect_geometry_warnings() as warnings:
-        render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE, width=600)
+        render_native(
+            resolved,
+            rows_result(data),
+            width=600,
+            height=300.0,
+            padding=None,
+            board_style=_BOARD_STYLE,
+        )
 
     # An unbreakable name is cut even without its value, so the values stay.
     [warning] = warnings[resolved.id]["WARN-SERIES-LABEL-TRUNCATED"]
@@ -68,6 +75,13 @@ def test_labels_within_the_cap_record_nothing(make_resolved_chart):
     resolved, data = make_resolved_chart(["Revenue", "Costs"])
 
     with collect_geometry_warnings() as warnings:
-        render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE, width=600)
+        render_native(
+            resolved,
+            rows_result(data),
+            width=600,
+            height=300.0,
+            padding=None,
+            board_style=_BOARD_STYLE,
+        )
 
     assert "WARN-SERIES-LABEL-TRUNCATED" not in warnings.get(resolved.id, {})

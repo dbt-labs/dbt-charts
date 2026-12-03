@@ -232,7 +232,7 @@ PREDEFINED_TIME_SPECS: dict[str, str] = {
 class NativeFormat(NamedTuple):
     """A format that bypasses d3. ``python`` paints Python slots (KPI, table);
     ``vega``, when present, is the matching Vega expression over a value
-    expression, which makes the name valid in Vega-painted slots too."""
+    expression, which makes the name valid in chart-painted slots too."""
 
     python: Callable[[Any], tuple[str, str]]  # type-state: explicit_any — a raw cell
     vega: Callable[[str], str] | None = None
@@ -379,9 +379,10 @@ VEGA_ARMS: dict[str, Callable[[str], str]] = {
     for name, native in PREDEFINED_NATIVE.items()
     if native.vega is not None
 }
-# Natives without a Vega arm are valid only in Python-painted slots (KPI,
-# table). Vega-painted slots (axis labels, mark labels, number_format, time_format,
-# support_table) must reject these at compile; Vega has no equivalent renderer.
+# Natives without a Vega arm are valid only in slots that paint a native
+# formatter (KPI, table). Chart-painted slots (axis labels, mark labels,
+# number_format, time_format, support_table) must reject these at compile:
+# they paint through a d3 spec, which cannot carry the native.
 PYTHON_ONLY_NATIVE_NAMES: frozenset[str] = frozenset(PREDEFINED_NATIVE) - frozenset(
     VEGA_ARMS
 )

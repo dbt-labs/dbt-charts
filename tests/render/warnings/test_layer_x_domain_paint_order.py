@@ -13,8 +13,6 @@ from dbt_charts.core.render.warnings import (
     layer_x_domain_paint_order as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _params(chart_id: str, x_field: str, sample: str, n_new: int) -> dict[str, object]:
     return {
@@ -33,7 +31,6 @@ def _ctx(*found: dict[str, object]) -> WarningContext:
             WARN_LAYER_X_DOMAIN_PAINT_ORDER.code, []
         ).append(params)
     return WarningContext(
-        board_spec=make_test_resolved_board(charts={}),
         chart_results={},
         geometry_warnings=by_chart,
     )

@@ -6,33 +6,20 @@ Migrated from type: error to type: callout (Task F — consolidate-palettes).
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
 
-from dbt_charts.core.compile import compile
 from dbt_charts.core.compile.config import (
     get_theme_style,
     reset_config,
 )
 from dbt_charts.core.compile.models.chart.authored import CalloutChart
-from dbt_charts.core.compile.models.primitives import BoardLinks
-from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import (
     resolve_chart_style_context,
     resolve_style,
-    resolve_style_and_context,
 )
 from dbt_charts.core.compile.resolve.style.palette import color as resolve_palette_color
-from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.execute.query_results import QueryResults
-from dbt_charts.core.project import Project
-from dbt_charts.core.render.chart.rendering import render_chart_item
 from dbt_charts.core.render.engine import render_callout_card
 from dbt_charts.core.render.svg_utils import extract_svg_dimensions
 
@@ -153,43 +140,6 @@ def test_explicit_callout_chart_message_does_not_emit_overflowing_line() -> None
     assert all(full_sentence not in line for line in text_lines)
 
 
-def test_explicit_callout_chart_never_shrinks_below_layout_slot_height() -> None:
-    from dbt_charts.core.compile.models.chart.normalized import (
-        CalloutChart as CalloutChart,
-    )
-
-    callout_v2 = CalloutChart(
-        id="explicit_callout_sentence",
-        type="callout",
-        title="Explicit callout chart: long sentence should wrap across several lines",
-        message=(
-            "The renderer should use as much of the visible card width as it safely can, "
-            "while still keeping the error block readable and visually balanced inside a "
-            "multi-column layout, even when the sentence is long enough to force a more "
-            "obvious wrap pattern than a short status message would."
-        ),
-        query_is_inline=False,
-    )
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    svg, height = render_chart_item(
-        resolve(callout_v2, [], chart_style_context=ctx),
-        executor,
-        variables={},
-        available_width=384,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-    )
-
-    # The layout already reserved a 300px slot for this row; callout must not
-    # render shorter than that and leave the row visually inconsistent with
-    # its siblings — even though the message's own natural height is smaller.
-    assert height == pytest.approx(300.0)
-    assert 'data-chart-height="300.0"' in svg
-
-
 def test_explicit_callout_chart_static_layout_height_matches_rendered_height() -> None:
     """The engine sizes the slot of a callout to the height the card draws at."""
     message = (
@@ -213,141 +163,38 @@ def test_explicit_callout_chart_static_layout_height_matches_rendered_height() -
     assert slot_height == pytest.approx(extract_svg_dimensions(rendered).height)
 
 
-@pytest.mark.usefixtures("placement_scope")
-def test_chart_data_error_fallback_wraps_message(make_chart) -> None:
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-
-    chart = make_chart("bar", x="x", y="y", title="Broken chart")
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.side_effect = ChartDataError(
-        "expects exactly 1 row", chart_id=chart.id
-    )
-    executor.execute_query_result.side_effect = executor.execute_query.side_effect
-
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    svg, height = render_chart_item(
-        resolve(chart, [], chart_style_context=ctx),
-        executor,
-        variables={},
-        available_width=220,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-    )
+def test_chart_data_error_fallback_wraps_message() -> None:
+    svg = _broken_board_svg("Broken chart")
 
     svg_text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", svg)).strip()
-    assert "expects exactly 1 row" in svg_text
+    assert _FAILED_CODE in svg_text
     assert svg.count("<text") >= 3
-    assert height > 60
+    assert extract_svg_dimensions(svg).height > 60
     assert "dbt-chart-callout" in svg
-    assert (
-        '<svg xmlns="http://www.w3.org/2000/svg" class="dbt-chart-callout"' not in svg
-    )
 
 
-@pytest.mark.usefixtures("placement_scope")
-def test_chart_error_fallback_layout_item_matches_authored_callout_padding(
-    local_project: Callable[..., Project],
-) -> None:
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-    from dbt_charts.core.render.chart.rendering import render_layout_item
+def test_chart_error_fallback_layout_item_matches_authored_callout_padding() -> None:
+    svg = _broken_board_svg("Broken chart")
 
-    from ...._run import Run
-    from ..._board_utils import apply_static_layout
-
-    yaml_content = """
-queries:
-  kpi_bad:
-    columns: [revenue]
-    values:
-      - [124000]
-      - [98000]
-charts:
-  implicit_error_revenue:
-    type: bar
-    query: kpi_bad
-    x: missing_column
-    y: revenue
-rows:
-  - implicit_error_revenue
-"""
-    result = compile(yaml_content)
-    assert result.success and result.board is not None
-
-    board = apply_static_layout(result.board)
-    executor = Run(
-        board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-    from dbt_charts.core.render.board_resolve import (
-        build_resolved_board_static as resolve_board,
-    )
-
-    resolved_board = resolve_board(board)
-    item = resolved_board.layout.items[0]
-    svg, _ = render_layout_item(
-        item,
-        executor,
-        variables={},
-        card_gap=0.0,
-        available_width=item.width,
-        available_height=item.height,
-        resolved_style=resolve_style(get_theme_style()),
-        render_cache={},
-        painted_canvas=None,
-    )
-
+    width = re.search(r'data-chart-width="([\d.]+)"', svg)
     assert "dbt-chart-callout" in svg
-    assert f'data-chart-width="{item.width}"' in svg
-    assert f'width="{item.width}"' in svg
+    assert width is not None and f'width="{width.group(1)}"' in svg
 
 
-@pytest.mark.usefixtures("placement_scope")
-def test_callout_chart_layout_item_uses_full_item_width_without_outer_card_padding(
-    local_project: Callable[..., Project],
-) -> None:
-    from dbt_charts.core.compile.resolve.style.board import resolve_style
-    from dbt_charts.core.render.chart.rendering import render_layout_item
-
-    from ...._run import Run
-    from ..._board_utils import apply_static_layout
-
-    yaml_content = """
-charts:
-  e:
-    type: callout
-    message: The renderer should use as much of the visible card width as it safely can.
-rows:
-  - e
-"""
-    result = compile(yaml_content)
-    assert result.success and result.board is not None
-
-    board = apply_static_layout(result.board)
-    executor = Run(
-        board,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-    from dbt_charts.core.render.board_resolve import (
-        build_resolved_board_static as resolve_board,
+def test_callout_chart_layout_item_uses_full_item_width_without_outer_card_padding() -> (
+    None
+):
+    svg = chart_svg(
+        {
+            "type": "callout",
+            "message": "The renderer should use as much of the visible card width as it safely can.",
+        }
     )
 
-    resolved_board = resolve_board(board)
-    item = resolved_board.layout.items[0]
-    svg, _ = render_layout_item(
-        item,
-        executor,
-        variables={},
-        card_gap=0.0,
-        available_width=item.width,
-        available_height=item.height,
-        resolved_style=resolve_style(get_theme_style()),
-        render_cache={},
-        painted_canvas=None,
-    )
-
+    width = re.search(r'data-chart-width="([\d.]+)"', svg)
+    assert width is not None
     assert '<g transform="translate(16.0, 16.0)">' not in svg
-    assert f'width="{item.width}"' in svg
+    assert f'width="{width.group(1)}"' in svg
 
 
 def test_chart_patch_callout_requires_message() -> None:
@@ -392,116 +239,81 @@ def test_callout_card_reads_structural_style_from_charts_callout() -> None:
     )
 
 
-def test_vl_chart_error_tile_renders_through_engine_with_code_hint_and_error_link(
-    make_chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dbt_charts import _engine
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MODEL_COLUMN_MISSING
+def test_chart_error_tile_renders_with_code_hint_and_error_link() -> None:
+    svg = _broken_board_svg("Broken chart")
 
-    engine_calls: list[str] = []
-    real_render = _engine.render_chart
-
-    def spy(
-        rows: Any, datasets: Any, layout_json: str
-    ) -> tuple[str, list[dict[str, object]], float | None]:
-        engine_calls.append(layout_json)
-        return real_render(rows, datasets, layout_json)
-
-    monkeypatch.setattr(_engine, "render_chart", spy)
-    chart = make_chart("bar", x="region", y="revenue")
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.side_effect = ChartDataError.from_code(
-        ERR_DBT_MODEL_COLUMN_MISSING,
-        query_name="q",
-        column_name="revenu",
-        model="orders",
-        available=["revenue", "region"],
-    )
-    executor.execute_query_result.side_effect = executor.execute_query.side_effect
-    rs, ctx = resolve_style_and_context(get_theme_style())
-
-    svg, _ = render_chart_item(
-        resolve(chart, [], chart_style_context=ctx),
-        executor,
-        variables={},
-        available_width=400,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-    )
-
-    assert len(engine_calls) == 1
-    assert "ERR-DBT-MODEL-COLUMN-MISSING" in svg
-    assert "Did you mean" in svg
+    assert _FAILED_CODE in svg
+    assert "Available columns" in svg
     assert (
-        "https://docs.dbtcharts.com/reference/errors/queries/#err-dbt-model-column-missing"
+        f"https://docs.dbtcharts.com/reference/errors/queries/#{_FAILED_CODE.lower()}"
         in svg
     )
     assert "About this error" in svg
 
 
-def _failed_tile_svg(make_chart, theme: str, title: str | None) -> str:
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MODEL_COLUMN_MISSING
+_FAILED_CODE = "ERR-CHART-COLUMN-NOT-IN-RESULT"
 
-    chart = make_chart("bar", x="region", y="revenue", title=title)
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.side_effect = ChartDataError.from_code(
-        ERR_DBT_MODEL_COLUMN_MISSING,
-        query_name="q",
-        column_name="revenu",
-        model="orders",
-        available=["revenue", "region"],
+_BROKEN_BOARD = """
+queries:
+  q:
+    type: values
+    rows:
+      - {region: East, revenue: 10}
+charts:
+  broken:
+    query: q
+    type: bar
+    x: region
+    y: revenu
+    title: __TITLE__
+rows:
+  - broken
+"""
+
+
+def _broken_board_svg(title: str, theme: str = "clarity") -> str:
+    from ..._svg_render import render_board_to_svg
+
+    return render_board_to_svg(
+        f"extends: {theme}\n" + _BROKEN_BOARD.replace("__TITLE__", repr(title))
     )
-    executor.execute_query_result.side_effect = executor.execute_query.side_effect
-    rs, ctx = resolve_style_and_context(get_theme_style(theme))
-    svg, _ = render_chart_item(
-        resolve(chart, [], chart_style_context=ctx),
-        executor,
-        variables={},
-        available_width=400,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-    )
-    return svg
+
+
+def _failed_tile_svg(theme: str, title: str) -> str:
+    return _broken_board_svg(title, theme)
 
 
 @pytest.mark.parametrize("theme", ["clarity", "paper", "stark", "vivid", "neon"])
-def test_failed_tile_is_quiet_not_negative_tone(make_chart, theme: str) -> None:
-    svg = _failed_tile_svg(make_chart, theme, "Revenue by region").lower()
+def test_failed_tile_is_quiet_not_negative_tone(theme: str) -> None:
+    svg = _failed_tile_svg(theme, "Revenue by region").lower()
 
     for role in ("bg", "border", "solid", "text"):
         assert resolve_palette_color(f"negative.{role}").lower() not in svg
     assert 'stroke-width="0"' in svg
 
 
-def test_failed_tile_leads_with_the_code_and_ends_on_a_link_to_its_entry(
-    make_chart,
-) -> None:
+def test_failed_tile_leads_with_the_code_and_ends_on_a_link_to_its_entry() -> None:
     from dbt_charts.core.diagnostics import REGISTRY
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MODEL_COLUMN_MISSING
 
-    svg = _failed_tile_svg(make_chart, "clarity", "Revenue by region")
+    svg = _failed_tile_svg("clarity", "Revenue by region")
 
-    code = ERR_DBT_MODEL_COLUMN_MISSING.code
-    assert svg.index(code) < svg.index("Did you mean") < svg.index("About this error")
+    code = _FAILED_CODE
+    assert (
+        svg.index(code) < svg.index("Available columns") < svg.index("About this error")
+    )
     # The registry title line is gone: the code headline names the error.
     assert REGISTRY.get(code).title not in svg
     assert "See the docs" not in svg
     # The code is not a link; the one link is the closing one, on the code's anchor.
     assert f"{code}</text></a>" not in svg
-    assert svg.count("<a ") == 1
+    assert svg.count('<a href="https://docs.dbtcharts.com/reference/errors/') == 1
     link = re.search(r'<a href="([^"]+)"[^>]*><text[^>]*>About this error', svg)
     assert link is not None and link.group(1).endswith(f"#{code.lower()}")
 
 
 @pytest.mark.parametrize("theme", ["clarity", "paper", "stark", "vivid", "neon"])
-def test_failed_tile_is_striped_with_a_stripe_off_the_panel(
-    make_chart, theme: str
-) -> None:
-    svg = _failed_tile_svg(make_chart, theme, "Revenue by region")
+def test_failed_tile_is_striped_with_a_stripe_off_the_panel(theme: str) -> None:
+    svg = _failed_tile_svg(theme, "Revenue by region")
     style = resolve_style(get_theme_style(theme)).chart_defaults.callout_error
 
     assert "<pattern" in svg and 'patternTransform="rotate(45)"' in svg
@@ -533,31 +345,27 @@ def test_every_theme_shows_its_stripes_with_about_the_same_contrast() -> None:
     assert max(ratios.values()) < 1.3 * min(ratios.values()), ratios
 
 
-def test_failed_tile_headline_is_set_in_the_themes_code_family(make_chart) -> None:
-    svg = _failed_tile_svg(make_chart, "clarity", "Revenue by region")
+def test_failed_tile_headline_is_set_in_the_themes_code_family() -> None:
+    svg = _failed_tile_svg("clarity", "Revenue by region")
     style = resolve_style(get_theme_style("clarity"))
     family = style.chart_defaults.callout_error.code_family
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MODEL_COLUMN_MISSING
-
     assert "monospace" in family and family != "monospace"
     escaped = family.replace("'", "&apos;")
-    code = ERR_DBT_MODEL_COLUMN_MISSING.code
+    code = _FAILED_CODE
     assert f'font-family="{escaped}" fill=' in svg and code in svg
 
 
-def test_failed_tile_draws_its_warning_glyph_from_primitives(make_chart) -> None:
-    svg = _failed_tile_svg(make_chart, "clarity", "Revenue by region")
+def test_failed_tile_draws_its_warning_glyph_from_primitives() -> None:
+    svg = _failed_tile_svg("clarity", "Revenue by region")
 
     assert "<circle" in svg and 'stroke-linejoin="round"' in svg
     assert "\u26a0" not in svg
 
 
-def test_failed_tile_keeps_the_charts_authored_title_above_the_tile(
-    make_chart,
-) -> None:
-    svg = _failed_tile_svg(make_chart, "clarity", "revenue by region")
+def test_failed_tile_keeps_the_charts_authored_title_above_the_tile() -> None:
+    svg = _failed_tile_svg("clarity", "revenue by region")
 
-    assert svg.index("revenue by region") < svg.index("ERR-DBT-MODEL-COLUMN-MISSING")
+    assert svg.index("revenue by region") < svg.index(_FAILED_CODE)
 
 
 _ROW_BOARD = """
@@ -768,51 +576,6 @@ def test_a_board_that_draws_cards_frames_the_failed_tile_too(theme: str) -> None
     for chart_id in ("ok", "broken"):
         classes = {n.get("class") for n in _group(svg, chart_id).iter()}
         assert "dbt-card-border" in classes and "dbt-card-shadow" in classes, chart_id
-
-
-def test_a_render_stage_failure_draws_its_tile_where_the_band_puts_the_body(
-    make_chart,
-) -> None:
-    from dbt_charts.core.diagnostics.chart_data import ChartDataError
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MODEL_COLUMN_MISSING
-    from dbt_charts.core.render.chart.spec_builders import additive_padding
-    from dbt_charts.core.render.title_band import chart_title_metrics
-
-    chart = make_chart(
-        "bar", x="region", y="revenue", title="Revenue", subtitle="By region, 2026"
-    )
-    executor = MagicMock(spec=QueryResults, board=SimpleNamespace(links=BoardLinks()))
-    executor.execute_query.side_effect = ChartDataError.from_code(
-        ERR_DBT_MODEL_COLUMN_MISSING,
-        query_name="q",
-        column_name="revenu",
-        model="orders",
-        available=["revenue"],
-    )
-    executor.execute_query_result.side_effect = executor.execute_query.side_effect
-    rs, ctx = resolve_style_and_context(get_theme_style())
-    resolved = resolve(chart, [], chart_style_context=ctx)
-    card_padding = float(rs.frame.card_padding)
-    padding = additive_padding(card_padding, resolved.layout_padding)
-
-    svg, _ = render_chart_item(
-        resolved,
-        executor,
-        variables={},
-        available_width=400,
-        available_height=300,
-        resolved_style=rs,
-        render_cache={},
-        padding=padding,
-    )
-
-    metrics = chart_title_metrics(
-        resolved, card_padding, 400 - padding["left"] - padding["right"], None
-    )
-    assert metrics is not None
-    stripes = re.search(r'<rect x="0" y="([\d.]+)"[^>]*fill="url\(#err-stripes', svg)
-    assert stripes is not None
-    assert float(stripes.group(1)) == pytest.approx(metrics.ascent + metrics.tail)
 
 
 def test_a_failed_callout_with_its_own_style_still_draws_its_tile() -> None:

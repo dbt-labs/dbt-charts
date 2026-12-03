@@ -23,10 +23,6 @@ from dbt_charts.core.render.renderer import render
 
 from ..._run import Run
 
-pytestmark = pytest.mark.legacy_render(
-    reason="asserts the layout the Python sizing pass writes onto the board"
-)
-
 _TALL_TEXT = json.dumps("# Tall card\n\n" + "line\n\n" * 18)
 _MID_TEXT = json.dumps("# Mid card\n\n" + "line\n\n" * 12)
 _CANVAS = re.compile(
@@ -92,23 +88,6 @@ def _row_cells(board: Board) -> list[LayoutItem]:
     return row.layout.items
 
 
-def test_nested_cols_charts_match_the_direct_chart_beside_them(
-    render_board: RenderBoard,
-) -> None:
-    board, canvases, _ = render_board(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - chart_direct
-      - cols:
-          - chart_nested_a
-          - chart_nested_b
-""")
-
-    row_height = _row_cells(board)[1].height
-    assert canvases == pytest.approx([row_height] * 3)
-
-
 def test_nested_cols_titles_share_the_rows_baseline(
     render_board: RenderBoard,
 ) -> None:
@@ -125,57 +104,6 @@ rows:
 
     assert len(baselines) == 3
     assert baselines == pytest.approx([baselines[0]] * 3, abs=0.5)
-
-
-def test_nested_cols_fills_a_row_with_no_direct_chart(
-    render_board: RenderBoard,
-) -> None:
-    board, canvases, _ = render_board(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - cols:
-          - chart_nested_a
-          - chart_nested_b
-""")
-
-    row_height = _row_cells(board)[0].height
-    assert canvases == pytest.approx([row_height] * 2)
-
-
-def test_nested_cols_fills_at_every_depth(render_board: RenderBoard) -> None:
-    board, canvases, _ = render_board(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - cols:
-          - chart_nested_a
-          - cols:
-              - chart_nested_b
-              - chart_nested_c
-""")
-
-    row_height = _row_cells(board)[0].height
-    assert canvases == pytest.approx([row_height] * 3)
-
-
-def test_nested_cols_fills_what_its_own_title_leaves(
-    render_board: RenderBoard,
-) -> None:
-    board, canvases, _ = render_board(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - title: Nested title
-        cols:
-          - chart_nested_a
-          - chart_nested_b
-""")
-
-    nested = _row_cells(board)[1].board
-    assert nested is not None
-    assert 0 < nested.layout.content_height < _row_cells(board)[1].height
-    assert canvases == pytest.approx([nested.layout.content_height] * 2)
 
 
 def test_authored_height_in_a_nested_cols_stays_authored(
@@ -195,21 +123,6 @@ rows:
 """)
 
     assert canvases == pytest.approx([200.0, 200.0])
-
-
-def test_a_root_title_does_not_stretch_a_root_cols(
-    render_board: RenderBoard,
-) -> None:
-    board, canvases, _ = render_board("""
-title: Root title
-cols:
-  - chart_a
-  - chart_b
-""")
-
-    assert board.layout.type == "cols"
-    assert board.layout.items[0].height == pytest.approx(canvases[0])
-    assert board.layout.items[0].height < board.layout.height
 
 
 _MORE_CHARTS = """
@@ -320,17 +233,6 @@ def test_stacked_charts_divide_the_cell(render_stack: RenderStack) -> None:
     assert _stack_end(cell) == pytest.approx(cell.height)
 
 
-def test_a_chart_takes_what_a_caption_leaves(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(_beside_tall_text("text: A caption", "chart_a"))
-
-    cell = _cell(board)
-    assert cell.board is not None
-    caption, chart = cell.board.layout.items
-    assert caption.height < cell.height / 4
-    assert boxes["chart_a"] == pytest.approx(chart.height)
-    assert _stack_end(cell) == pytest.approx(cell.height)
-
-
 def test_a_stack_inside_a_stack_fills_too(render_stack: RenderStack) -> None:
     board, boxes = render_stack(
         _beside_tall_text(
@@ -360,16 +262,6 @@ def test_a_cols_row_in_a_stack_fills_its_share(render_stack: RenderStack) -> Non
     cell = _cell(board)
     assert boxes["chart_a"] == pytest.approx(boxes["chart_b"])
     assert boxes["chart_a"] == pytest.approx(boxes["chart_c"], rel=0.5)
-    assert _stack_end(cell) == pytest.approx(cell.height)
-
-
-def test_a_kpi_stays_compact_and_the_chart_takes_the_rest(
-    render_stack: RenderStack,
-) -> None:
-    board, boxes = render_stack(_beside_tall_text("kpi_a", "chart_a"))
-
-    cell = _cell(board)
-    assert boxes["kpi_a"] < cell.height / 4
     assert _stack_end(cell) == pytest.approx(cell.height)
 
 
@@ -417,16 +309,6 @@ def test_a_custom_chart_takes_its_share_of_a_stack(
     assert _stack_end(_cell(board)) == pytest.approx(_cell(board).height)
 
 
-def test_a_stack_with_nothing_to_grow_stays_at_its_content(
-    render_stack: RenderStack,
-) -> None:
-    board, boxes = render_stack(_beside_tall_text("kpi_a", "kpi_b"))
-
-    cell = _cell(board)
-    assert boxes["kpi_a"] == pytest.approx(boxes["kpi_b"])
-    assert _stack_end(cell) < cell.height / 2
-
-
 def test_a_chart_with_an_authored_height_keeps_it(render_stack: RenderStack) -> None:
     board, boxes = render_stack(_beside_tall_text("fixed_a", "chart_a"))
     _, alone = render_stack("""
@@ -450,37 +332,6 @@ def test_a_tile_height_stays_a_ceiling(render_stack: RenderStack) -> None:
 
     assert boxes["chart_a"] <= 200.0
     assert _stack_end(_cell(board)) == pytest.approx(_cell(board).height)
-
-
-@pytest.mark.parametrize("chart_id", ["custom_a", "callout_a", "chart_a"])
-def test_a_lone_item_in_a_rows_wrapper_matches_a_direct_item(
-    render_stack: RenderStack, chart_id: str
-) -> None:
-    board, boxes = render_stack(_beside_tall_text(chart_id))
-    _, direct = render_stack(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - {chart_id}
-""")
-
-    assert boxes[chart_id] == pytest.approx(direct[chart_id])
-    assert boxes[chart_id] == pytest.approx(_cell(board).height)
-
-
-def test_a_nested_chart_grows_to_a_taller_table_beside_it(
-    render_stack: RenderStack,
-) -> None:
-    board, boxes = render_stack("""
-rows:
-  - cols:
-      - table_a
-      - rows:
-          - chart_a
-""")
-
-    assert boxes["chart_a"] == pytest.approx(_cell(board).height)
-    assert boxes["chart_a"] == pytest.approx(boxes["table_a"], abs=1.0)
 
 
 def test_a_nested_grid_fills_the_cell(render_stack: RenderStack) -> None:
@@ -524,40 +375,6 @@ rows:
     assert boxes["chart_a"] > boxes["chart_direct"] * 0.8
 
 
-def test_a_root_stack_stays_at_its_content(render_stack: RenderStack) -> None:
-    board, boxes = render_stack("""
-title: Root title
-rows:
-  - chart_a
-  - chart_b
-""")
-
-    assert boxes["chart_a"] == pytest.approx(board.layout.items[0].height)
-    assert board.layout.items[1].y + board.layout.items[1].height < board.layout.height
-
-
-def test_a_pinned_table_cell_does_not_stretch_a_nested_chart(
-    render_stack: RenderStack,
-) -> None:
-    board, boxes = render_stack("""
-rows:
-  - cols:
-      - rows:
-          - chart_a
-      - height: 2000
-        rows:
-          - table_a
-""")
-
-    _, drawn = render_stack("""
-rows:
-  - table_a
-""")
-
-    assert _cell(board).height == pytest.approx(2000.0)
-    assert boxes["chart_a"] == pytest.approx(drawn["table_a"], abs=1.0)
-
-
 def test_a_pinned_table_cell_does_not_stretch_a_direct_chart(
     render_stack: RenderStack,
 ) -> None:
@@ -575,24 +392,6 @@ rows:
 """)
 
     assert boxes["chart_a"] == pytest.approx(drawn["table_a"], abs=1.0)
-
-
-def test_a_chart_reused_in_two_rows_fills_each_row(render_stack: RenderStack) -> None:
-    board, boxes = render_stack(f"""
-rows:
-  - cols:
-      - text: {_TALL_TEXT}
-      - chart_a
-  - cols:
-      - chart_a
-      - chart_b
-""")
-
-    tall_row = board.layout.items[0].board
-    assert tall_row is not None
-    text, chart = tall_row.layout.items
-    assert chart.height == pytest.approx(text.height)
-    assert chart.height > boxes["chart_b"]
 
 
 def test_a_pinned_grid_row_stays_pinned(render_stack: RenderStack) -> None:

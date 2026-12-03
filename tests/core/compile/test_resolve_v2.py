@@ -1088,7 +1088,7 @@ def test_resolve_point_map_negative_size_row_never_votes() -> None:
 def test_heatmap_sub_dollar_color_measure_tooltip_avoids_si_milli() -> None:
     """emitters/heatmap.py and structured_tooltip.py both format the color
     channel with tooltip_format -- heatmap's tooltip IS in scope for the
-    sub-$1 vote, not "adjacent Vega-painted" out-of-scope work. A sub-$1
+    sub-$1 vote, not "adjacent chart-painted" out-of-scope work. A sub-$1
     color column must not misread as SI milli."""
     from dbt_charts.core.compile.config import get_default_theme_name, get_theme_style
     from dbt_charts.core.compile.models.style.authored import StylePatch

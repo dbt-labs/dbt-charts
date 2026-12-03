@@ -77,6 +77,8 @@ type PointDatum<'a> = (f64, f64, String, f64, &'a serde_json::Map<String, Value>
 struct XFrame {
     ticks: Vec<f64>,
     labels: Vec<String>,
+    /// The log ticks behind `labels`, when their thinning is by cadence.
+    log: Option<LogTicks>,
     /// The scale Vega's axis description reads; a temporal axis owns its own caption.
     scale: Option<CaptionScale>,
     points: Vec<f64>,
@@ -166,7 +168,17 @@ impl LinearX {
     /// collapsed domain at the midpoint; a `NaN` scale (an unparsable
     /// authored domain) draws every mark at the plot's origin.
     pub(crate) fn frac(&self, domain: (f64, f64), v: f64) -> f64 {
-        finite_frac(Continuous::new(self.transform, [domain.0, domain.1], [0.0, 1.0]).scale(v))
+        finite_frac(self.unit(domain).scale(v))
+    }
+
+    /// The scale's map from `domain` to the plot's `[0, 1]` fraction.
+    fn unit(&self, domain: (f64, f64)) -> Continuous {
+        Continuous::new(self.transform, [domain.0, domain.1], [0.0, 1.0])
+    }
+
+    /// The value at plot fraction `frac` of `domain`.
+    pub(crate) fn value_at(&self, domain: (f64, f64), frac: f64) -> f64 {
+        self.unit(domain).invert(frac)
     }
 
     /// Ticks, labels and rules at plot width `pw`.
@@ -662,10 +674,9 @@ struct LegendStack {
 }
 
 /// A log value axis: the nice'd power-of-ten domain (d3-scale `log.js`
-/// `nice`), d3's log ticks and the `tickFormat` minor-mantissa mask.
-/// Vega-Lite compiles a log axis with `labelOverlap: "greedy"`
-/// (`compile/axis/properties.ts:279-284`, `vega_fit::greedy_visible`) and no
-/// default `tickCount` (`:304`), so `count` is the axis's own `tickCount`
+/// `nice`) and d3's log ticks, which `visible_tick_labels` thins by mantissa cadence.
+/// Vega-Lite compiles a log axis with no
+/// default `tickCount` (`compile/axis/properties.ts:304`), so `count` is the axis's own `tickCount`
 /// (the x axis's baked 6) or d3's unset-count default of 10 (a log y axis
 /// carries no baked ladder).
 #[derive(Clone)]
@@ -673,7 +684,7 @@ struct LogAxis {
     lo: f64,
     hi: f64,
     ticks: Vec<f64>,
-    mantissa_visible: Vec<bool>,
+    log: Option<LogTicks>,
     from_left: Continuous,
     from_top: Continuous,
 }
@@ -719,15 +730,15 @@ impl LogAxis {
             }
             None => scale.ticks(count),
         };
-        // Vega's `noSkip` keeps every label of an axis with explicit values.
-        let mantissa_visible = if ax.authored_scale_values().is_some() || ax.composes_numeral_expr() {
-            vec![true; ticks.len()]
-        } else {
-            let visible = scale.log_tick_visible(count);
-            ticks.iter().map(|&tick| visible(tick)).collect()
-        };
-        let unit = |range: [f64; 2]| Continuous::new(d3rs::scale::Transform::Log { base }, [lo, hi], range);
-        Ok(Self { lo, hi, ticks, mantissa_visible, from_left: unit([0.0, 1.0]), from_top: unit([1.0, 0.0]) })
+        // Vega's `noSkip` keeps every label of an axis with explicit values: the plain overlap rule thins it.
+        let log = ax.authored_scale_values().is_none().then(|| LogTicks { base, values: ticks.clone() });
+        let unit = |range: [f64; 2]| Self::unit(base, (lo, hi), range);
+        Ok(Self { lo, hi, ticks, log, from_left: unit([0.0, 1.0]), from_top: unit([1.0, 0.0]) })
+    }
+
+    /// The log map from `domain` onto `range`.
+    fn unit(base: f64, domain: (f64, f64), range: [f64; 2]) -> Continuous {
+        Continuous::new(d3rs::scale::Transform::Log { base }, [domain.0, domain.1], range)
     }
 
     /// The value's fraction of the plot height from the top.
@@ -741,20 +752,34 @@ impl LogAxis {
     }
 }
 
-/// Which tick labels survive `labelOverlap`: a log axis runs Vega's greedy
-/// strategy and every other continuous one parity. Only the mantissa
-/// survivors (non-empty labels) are candidates — a blanked tick never blocks
-/// its neighbors. `ink(i)` is label `i`'s bounds at the current plot size.
+/// The ticks of a log axis whose labels are thinned by mantissa cadence: d3's own, not authored.
+#[derive(Clone)]
+pub(crate) struct LogTicks {
+    base: f64,
+    values: Vec<f64>,
+}
+
+/// Which tick labels survive `labelOverlap`: a log axis of d3's own ticks runs the
+/// mantissa cadence (`layout::plot::label::log_cadence_visible`) and every other
+/// continuous one parity. Only the labels that print text are candidates.
+/// `ink(i)` is label `i`'s bounds at the current plot size.
 pub(crate) fn visible_tick_labels(
     labels: &[String],
     separation: f64,
-    greedy: bool,
+    log: Option<&LogTicks>,
     ink: impl Fn(usize) -> vega_fit::Bounds,
 ) -> Vec<bool> {
     let survivors: Vec<usize> = (0..labels.len()).filter(|&i| !labels[i].is_empty()).collect();
     let bounds: Vec<vega_fit::Bounds> = survivors.iter().map(|&i| ink(i)).collect();
     let mut visible = vec![false; labels.len()];
-    let shown = if greedy { vega_fit::greedy_visible(&bounds, separation) } else { vega_fit::parity_visible(&bounds, separation) };
+    let shown = match log {
+        Some(LogTicks { base, values }) => {
+            let values: Vec<f64> = survivors.iter().map(|&i| values[i]).collect();
+            let boxes: Vec<scene::Bounds> = bounds.iter().map(|&b| b.into()).collect();
+            ::layout::plot::label::log_cadence_visible(*base, &values, &boxes, separation)
+        }
+        None => vega_fit::parity_visible(&bounds, separation),
+    };
     for (&i, v) in survivors.iter().zip(shown) {
         visible[i] = v;
     }
@@ -763,14 +788,77 @@ pub(crate) fn visible_tick_labels(
 
 /// A log x axis over the data extent, whose padded domain waits on the plot width.
 #[derive(Clone, Copy)]
-struct LogX<'a> {
+pub(crate) struct LogX<'a> {
     ax: &'a AxisStyle,
     extent: (f64, f64),
 }
 
-impl LogX<'_> {
+impl<'a> LogX<'a> {
+    pub(crate) fn over(ax: &'a AxisStyle, x_min: f64, x_max: f64) -> Self {
+        Self { ax, extent: (x_min, x_max) }
+    }
+
     fn ladder(&self, pw: f64) -> Result<LogAxis, String> {
         Ok(log_x_axis(self.ax, self.extent.0, self.extent.1, pw)?.0)
+    }
+}
+
+/// A quantitative x scale a line draws on: linear-family, or log over the data extent.
+pub(crate) enum QuantX<'a> {
+    Linear(Box<LinearX>),
+    Log(LogX<'a>),
+}
+
+impl QuantX<'_> {
+    pub(crate) fn is_log(&self) -> bool {
+        matches!(self, Self::Log(_))
+    }
+
+    /// The scale's domain on a plot `pw` wide.
+    pub(crate) fn domain_at(&self, pw: f64) -> Result<(f64, f64), String> {
+        match self {
+            Self::Linear(lin) => Ok(lin.domain_at(pw)),
+            Self::Log(log) => log.ladder(pw).map(|ladder| (ladder.lo, ladder.hi)),
+        }
+    }
+
+    pub(crate) fn frac(&self, domain: (f64, f64), v: f64) -> f64 {
+        match self {
+            Self::Linear(lin) => lin.frac(domain, v),
+            Self::Log(log) => finite_frac(LogAxis::unit(log.ax.log_base(), domain, [0.0, 1.0]).scale(v)),
+        }
+    }
+
+    /// The value at plot fraction `frac` of `domain`.
+    pub(crate) fn value_at(&self, domain: (f64, f64), frac: f64) -> f64 {
+        match self {
+            Self::Linear(lin) => lin.value_at(domain, frac),
+            Self::Log(log) => LogAxis::unit(log.ax.log_base(), domain, [0.0, 1.0]).invert(frac),
+        }
+    }
+
+    /// The log ladder's ticks at plot width `pw`, which thin their labels by mantissa cadence; none on a linear scale.
+    pub(crate) fn log_ticks(&self, pw: f64) -> Result<Option<LogTicks>, String> {
+        match self {
+            Self::Linear(_) => Ok(None),
+            Self::Log(log) => Ok(log.ladder(pw)?.log),
+        }
+    }
+
+    /// Ticks, labels and rules at plot width `pw`; a log ladder's label is blank on a rung d3 drops the mantissa of.
+    pub(crate) fn at(
+        &self,
+        pw: f64,
+        labeling: impl FnOnce(&[f64]) -> Result<Labeling, String>,
+    ) -> Result<(Vec<f64>, Vec<String>, [Option<f64>; 2], (f64, f64)), String> {
+        match self {
+            Self::Linear(lin) => lin.at(pw, labeling),
+            Self::Log(log) => {
+                let (ladder, labels) = log_x_axis(log.ax, log.extent.0, log.extent.1, pw)?;
+                let fracs = ladder.ticks.iter().map(|&tv| ladder.frac_from_left(tv)).collect();
+                Ok((fracs, labels, [None, None], (ladder.lo, ladder.hi)))
+            }
+        }
     }
 }
 
@@ -1078,8 +1166,7 @@ impl LinearX {
 }
 
 /// A log x axis over the data extent on a plot `pw` wide, with each tick's
-/// label: the authored format (else the default axis format), blank on a rung
-/// d3 drops the mantissa of.
+/// label: the authored format (else the default axis format).
 fn log_x_axis(ax_x: &AxisStyle, x_min: f64, x_max: f64, pw: f64) -> Result<(LogAxis, Vec<String>), String> {
     let x_tick_count = ax_x.ticks.count.unwrap_or(6.0) as usize;
     let ladder = LogAxis::new(ax_x, x_min, x_max, x_tick_count, ax_x.ticks.step, pw)?;
@@ -1087,18 +1174,15 @@ fn log_x_axis(ax_x: &AxisStyle, x_min: f64, x_max: f64, pw: f64) -> Result<(LogA
         .ticks
         .iter()
         .enumerate()
-        .map(|(i, &tv)| match (ladder.mantissa_visible[i], ax_x.labels.format.as_ref()) {
-            (false, _) => Ok(String::new()),
-            (true, slot) => {
-                // Vega labels an unformatted log axis with d3's bare `,` specifier.
-                let label = match slot {
-                    Some(slot) if ax_x.labels.expr.is_some() => ::bind::formats::locale::d3_format(&slot.spec, tv),
-                    Some(slot) => slot.paint_tick(&active_number_locale(), tv).map_err(|e| e.to_string()),
-                    None => ::bind::formats::locale::d3_format(",", tv),
-                }
-                .map_err(|e| format!("scatter x label format: {e}"))?;
-                ax_x.labels.apply_expr("x", tv, label, i, ladder.ticks.len())
+        .map(|(i, &tv)| {
+            // Vega labels an unformatted log axis with d3's bare `,` specifier.
+            let label = match ax_x.labels.format.as_ref() {
+                Some(slot) if ax_x.labels.expr.is_some() => ::bind::formats::locale::d3_format(&slot.spec, tv),
+                Some(slot) => slot.paint_tick(&active_number_locale(), tv).map_err(|e| e.to_string()),
+                None => ::bind::formats::locale::d3_format(",", tv),
             }
+            .map_err(|e| format!("scatter x label format: {e}"))?;
+            ax_x.labels.apply_expr("x", tv, label, i, ladder.ticks.len())
         })
         .collect::<Result<_, String>>()?;
     Ok((ladder, labels))
@@ -1134,6 +1218,7 @@ struct PlainXPaint<'a> {
     ax_x: &'a AxisStyle,
     ticks: &'a [f64],
     labels: &'a [String],
+    log: Option<&'a LogTicks>,
     plot_left: f64,
     plot_w: f64,
     plot_bottom: f64,
@@ -1239,7 +1324,7 @@ fn plain_x_axis(p: &PlainXPaint, fonts: &FontBook) -> Result<Vec<Node>, String> 
             let widths: Result<Vec<f64>, String> =
                 p.labels.iter().map(|lbl| fonts.measure(lbl, x_family, x_font_size)).collect();
             let widths = widths?;
-            Ok::<Vec<bool>, String>(visible_tick_labels(p.labels, ax_x.labels.min_gap.unwrap_or(0.0), ax_x.is_log_scale(), |i| {
+            Ok::<Vec<bool>, String>(visible_tick_labels(p.labels, ax_x.labels.min_gap.unwrap_or(0.0), p.log, |i| {
                 let pos = p.ticks[i] * plot_w;
                 vega_fit::text_ink_rows(
                     pos,
@@ -1492,13 +1577,13 @@ impl PlainXAxis {
         })
     }
 
-    pub(crate) fn ticks_at(&self, pw: f64, ax_x: &AxisStyle, fonts: &FontBook) -> Result<(Vec<f64>, Vec<String>, [Option<f64>; 2]), String> {
-        let (mut ticks, labels, mut rules) = match &self.scale {
-            PlainXScale::Point { shown, fracs, .. } => (fracs.clone(), shown.clone(), [None, None]),
-            PlainXScale::Linear(lin) => lin.at(pw, |ticks| ax_x.labeling(ticks, fonts)).map(|(ticks, labels, rules, _)| (ticks, labels, rules))?,
+    pub(crate) fn ticks_at(&self, pw: f64, ax_x: &AxisStyle, fonts: &FontBook) -> Result<(Vec<f64>, Vec<String>, [Option<f64>; 2], Option<LogTicks>), String> {
+        let (mut ticks, labels, mut rules, log) = match &self.scale {
+            PlainXScale::Point { shown, fracs, .. } => (fracs.clone(), shown.clone(), [None, None], None),
+            PlainXScale::Linear(lin) => lin.at(pw, |ticks| ax_x.labeling(ticks, fonts)).map(|(ticks, labels, rules, _)| (ticks, labels, rules, None))?,
             PlainXScale::Log { ax, extent } => {
                 let (ladder, labels) = log_x_axis(ax, extent.0, extent.1, pw)?;
-                (ladder.ticks.iter().map(|&tv| ladder.frac_from_left(tv)).collect(), labels, [None, None])
+                (ladder.ticks.iter().map(|&tv| ladder.frac_from_left(tv)).collect(), labels, [None, None], ladder.log)
             }
         };
         if let Some(round) = &self.nominal_round {
@@ -1509,7 +1594,7 @@ impl PlainXAxis {
             ticks.iter_mut().for_each(round);
             rules.iter_mut().flatten().for_each(round);
         }
-        Ok((ticks, labels, rules))
+        Ok((ticks, labels, rules, log))
     }
 
     /// The plot-width fraction one kept row lands on, `xv` its numeric x.
@@ -1595,7 +1680,7 @@ impl PlainXAxis {
         if ax_x.labels.visible == Some(false) {
             return Ok(sized);
         }
-        let (ticks, labels, _) = self.ticks_at(pw, ax_x, fonts)?;
+        let (ticks, labels, _, _) = self.ticks_at(pw, ax_x, fonts)?;
         let (size, family) = (ax_x.labels.font.size_or(11.0), ax_x.labels.font.family_or("sans-serif"));
         let limit = ax_x.labels.max_width.unwrap_or(vega_fit::DEFAULT_VL_LABEL_LIMIT);
         let mut below = 0.0_f64;
@@ -1632,7 +1717,7 @@ impl PlainXAxis {
         (plot_bottom, floor_y): (f64, f64),
         fonts: &FontBook,
     ) -> Result<Vec<Node>, String> {
-        let (ticks, labels, _) = self.ticks_at(plot_w, ax_x, fonts)?;
+        let (ticks, labels, _, log) = self.ticks_at(plot_w, ax_x, fonts)?;
         let caption = AxisCaption::new(&self.title, &ax_x.title, self.caption_scale(ax_x, plot_w)?).bare_if_undrawn(ax_x);
         let x_rules = crate::common::thresholds(&self.x_rules);
         plain_x_axis(
@@ -1640,6 +1725,7 @@ impl PlainXAxis {
                 ax_x,
                 ticks: &ticks,
                 labels: &labels,
+                log: log.as_ref(),
                 plot_left,
                 plot_w,
                 plot_bottom,
@@ -1930,7 +2016,8 @@ fn rule_aria(tooltip_labels: bool, spec: &str, title: &str, datum: f64) -> Resul
     if !tooltip_labels {
         return Ok(None);
     }
-    let v = ::bind::formats::locale::d3_format(spec, datum)
+    let v = ResolvedFormat { spec: spec.to_string(), ..ResolvedFormat::default() }
+        .paint_hover(&::bind::formats::locale::active_number_locale(), datum)
         .map_err(|e| format!("scatter: baseline rule tooltip format: {e}"))?;
     Ok(Some(format!("{title}: {v}")))
 }
@@ -2267,7 +2354,7 @@ fn render_facet(bound: &bind::Bound, fonts: &FontBook) -> Result<String, Diagnos
     // multiples (vl-convert: unrecognized scale `child_layer_0_y`), a categorical y's
     // layers included.
     if YSides::of(overlays).is_some() || (shape.y_nominal && !overlays.is_empty()) {
-        return Err(diagnostic::refuse!("scatter: multiples with a dual-axis layer not supported").into());
+        return Err("scatter: multiples with a dual-axis layer not supported".to_string().into());
     }
     let ax_y = &r.style.axis_y;
     let has_mirror = ax_y.mirror_requested("scatter")?;
@@ -4882,9 +4969,9 @@ mod tests {
         assert!(origin > 16.0 + 20.0, "the plot starts past the label gutter: {origin}");
     }
 
-    /// Authored `scale.values` keep every label (`noSkip`), where the same ladder blanks its minors.
+    /// Authored `scale.values` keep every label (`noSkip`): only the plain overlap rule thins them, where the default ladder is thinned by cadence.
     #[test]
-    fn authored_log_values_keep_every_mantissa_labeled() {
+    fn authored_log_values_are_not_thinned_by_cadence() {
         let ladder = |values: Option<serde_json::Value>| {
             let mut json = make_scatter_payload(false);
             let mut scale = serde_json::json!({"continuous": {"type": "log", "domain": [1e8, 1e10]}});
@@ -4894,10 +4981,10 @@ mod tests {
             json["resolved"]["style"]["axis_y"]["scale"] = scale;
             let payload: Payload = serde_json::from_value(json).unwrap();
             let r: ScatterResolved = serde::Deserialize::deserialize(&payload.resolved).unwrap();
-            LogAxis::new(&r.style.axis_y, 1e8, 1e10, 10, None, 300.0).unwrap().mantissa_visible
+            LogAxis::new(&r.style.axis_y, 1e8, 1e10, 10, None, 300.0).unwrap().log.is_some()
         };
-        assert!(ladder(None).contains(&false), "the default ladder blanks its minors");
-        assert!(ladder(Some(serde_json::json!([2e8, 6e8, 1e9]))).iter().all(|v| *v));
+        assert!(ladder(None));
+        assert!(!ladder(Some(serde_json::json!([2e8, 6e8, 1e9]))));
     }
 
     /// An authored log domain keeps its order: a descending pair inverts the
@@ -6673,14 +6760,14 @@ mod tests {
     }
 
     /// A quantitative x that names a format of its own (`x_tooltip_format`)
-    /// paints that slot, affix included.
+    /// paints that slot at a hover's digits, affix included.
     #[test]
     fn a_quantitative_x_paints_its_own_tooltip_format() {
         let mut p = make_scatter_payload(true);
         p["resolved"]["style"]["tooltip_format"] = serde_json::json!({"spec": ",.2~f", "prefix": "US$"});
         p["resolved"]["x_tooltip_format"] = serde_json::json!({"spec": ",.1f", "suffix": " k"});
         let svg = render_json(p);
-        assert!(svg.contains("aria-label=\"⁤SMB; Pipeline: US$140; Spend: 18.0 k\""), "{svg}");
+        assert!(svg.contains("aria-label=\"⁤SMB; Pipeline: US$140; Spend: 18 k\""), "{svg}");
     }
 
     /// Oracle: production's wide scatter card (`NativeTooltipAffixFeature`,
@@ -7047,6 +7134,30 @@ mod tests {
         let svg = render_json(layered_payload(layer));
         assert!(svg.contains(">Pipeline</text>") && svg.contains(">Trend</text>"), "{svg}");
         assert!(!svg.contains("Pipeline, Trend"), "{svg}");
+    }
+
+    /// A layer's hover and value-label hover read its value through the layer's
+    /// format, as the base's own points read theirs, affix or none.
+    #[test]
+    fn a_layer_hover_paints_its_value_in_the_layer_format() {
+        for labeled in [false, true] {
+            let mut layer = line_layer("trend", "Trend");
+            layer["axis_y"]["labels"] = serde_json::json!({"format": ",.1f"});
+            layer["line_mark"]["labels"]["visible"] = serde_json::json!(labeled);
+            let mut p = layered_payload(layer);
+            p["resolved"]["style"]["tooltip_format"] = serde_json::json!(",.1f");
+            for (row, trend) in p["rows"].as_array_mut().unwrap().iter_mut().zip([79.987654, 80.0, 76.765432]) {
+                row["trend"] = serde_json::json!(trend);
+            }
+            p["resolved"]["x_tooltip_format"] = serde_json::json!(",.0f");
+            with_board_font(&mut p);
+            let arias = crate::contract::aria_labels(&render_json(p));
+            let (layer, base): (Vec<String>, Vec<String>) = arias.into_iter().filter(|a| a.contains("Spend: ")).partition(|a| a.contains("Trend:"));
+            crate::contract::assert_layer_hover_digits(&format!("labeled: {labeled}"), &layer);
+            // The layer's x row reads as the points' own x row does.
+            let x_row = |a: &String| a.split("; ").find(|row| row.contains("Spend: ")).unwrap().trim_start_matches(|c: char| !c.is_ascii_alphabetic()).to_string();
+            assert!(layer.iter().all(|a| base.iter().any(|b| x_row(b) == x_row(a))), "{layer:#?} {base:#?}");
+        }
     }
 
     /// A data-fit y whose extremes land on nice ticks clears them one step; a zero edge stays, an authored bound is verbatim.

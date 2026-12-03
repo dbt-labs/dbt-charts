@@ -31,6 +31,7 @@ from dbt_charts.core.execute.plan import make_context
 from dbt_charts.core.execute.plan_reader import (
     cache_refs,
     embedded_queries,
+    env_sources,
     with_adhoc_query,
 )
 from dbt_charts.core.execute.planned import Planned
@@ -94,7 +95,7 @@ def execute_board_sql(
     cached, so it leaves no entry and appears in no entry's ``used_by``.
     """
     limit = min(limit, MAX_QUERY_LIMIT)
-    loaded = load_board(path, project)
+    loaded = load_board(path, project, env_sources(env))
     if isinstance(loaded, BoardFailure):
         return _failed(loaded.errors, loaded.error_code)
     overrides = variables or {}

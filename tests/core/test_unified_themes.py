@@ -369,3 +369,35 @@ def test_inkwell_draws_every_series_in_its_ink() -> None:
     categorical = get_theme_style("inkwell").charts.color.categorical
     assert [c.upper() for c in categorical.palette] == [ink]
     assert [c.upper() for c in categorical.single_series_palette] == [ink]
+
+
+def _inline_board(theme_line: str, chart_type: str, values: list[int]) -> str:
+    rows = "\n".join(f"      - [m{i}, {v}]" for i, v in enumerate(values))
+    return (
+        f"{theme_line}title: t\nwidth: 640\n"
+        f"queries:\n  q:\n    columns: [m, v]\n    values:\n{rows}\n"
+        f"charts:\n  c:\n    query: q\n    type: {chart_type}\n    x: m\n    y: v\n"
+        "rows:\n  - c\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("chart_type", "values", "marker"),
+    [
+        ("area", [10, 14, 13, 19], 'class="mark-rule role-axis-tick"'),
+        ("line", [40, 55, 50, 70], 'class="torn-baseline"'),
+    ],
+)
+def test_inkwell_draws_no_tick_marks_or_torn_edge_while_base_does(
+    chart_type: str, values: list[int], marker: str
+) -> None:
+    """Inkwell hides the grid, so its area draws no ticks and its non-zero line
+    no torn edge; the base theme keeps both."""
+    from ._svg_render import render_board_to_svg
+
+    inkwell = render_board_to_svg(
+        _inline_board("extends: inkwell\n", chart_type, values)
+    )
+    base = render_board_to_svg(_inline_board("", chart_type, values))
+    assert marker in base
+    assert marker not in inkwell

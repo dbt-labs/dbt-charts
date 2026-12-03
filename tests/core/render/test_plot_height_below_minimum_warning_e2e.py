@@ -1,15 +1,14 @@
 """End-to-end: WARN-PLOT-HEIGHT-BELOW-MINIMUM surfaces from render() for a bar whose chrome
-starves the plot, on the whole-board engine and on the current renderer it falls back to."""
+starves the plot."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from .test_area_unstacked_reads_as_stacked_warning_e2e import (
@@ -18,7 +17,6 @@ from .test_area_unstacked_reads_as_stacked_warning_e2e import (
 )
 
 _CODE = "WARN-PLOT-HEIGHT-BELOW-MINIMUM"
-_MODES = [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
 
 _ROWS = [
     {
@@ -64,14 +62,7 @@ queries:
 """
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-def _codes(mode: engine_router.EngineMode, board: str) -> list[str]:
-    engine_router.set_engine_mode(mode)
+def _codes(board: str) -> list[str]:
     result = compile(board)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))
@@ -90,12 +81,10 @@ _STARVED: list[Any] = [
 ]
 
 
-@pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize("board", _STARVED)
-def test_a_starved_bar_warns_once(mode: engine_router.EngineMode, board: str) -> None:
-    assert _codes(mode, board).count(_CODE) == 1
+def test_a_starved_bar_warns_once(board: str) -> None:
+    assert _codes(board).count(_CODE) == 1
 
 
-@pytest.mark.parametrize("mode", _MODES)
-def test_a_wide_card_does_not_warn(mode: engine_router.EngineMode) -> None:
-    assert _CODE not in _codes(mode, _board(640))
+def test_a_wide_card_does_not_warn() -> None:
+    assert _CODE not in _codes(_board(640))

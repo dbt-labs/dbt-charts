@@ -376,6 +376,15 @@ pub fn nearer_foreign(own: f64, foreign: f64) -> bool {
     foreign < own - EPS
 }
 
+/// How far rounding can put the nearest point a distance test finds outside its segment's box, with room to spare.
+const BEYOND_SLACK: f64 = 1e-6;
+
+/// Whether every point of the segment `a`-`c` is farther from `b` than `best`, read off the segment's box: a nearest
+/// distance can skip it without testing it.
+pub fn segment_beyond(a: (f64, f64), c: (f64, f64), b: &Bounds, best: f64) -> bool {
+    gap(&Bounds::spanning(a.0, a.1, c.0, c.1), b) > best + BEYOND_SLACK
+}
+
 pub fn path_distance(path: &[(f64, f64)], p: (f64, f64)) -> f64 {
     let to_segment = |a: (f64, f64), b: (f64, f64)| {
         let (vx, vy) = (b.0 - a.0, b.1 - a.1);
@@ -386,7 +395,16 @@ pub fn path_distance(path: &[(f64, f64)], p: (f64, f64)) -> f64 {
     match path {
         [] => f64::INFINITY,
         [only] => to_segment(*only, *only),
-        _ => path.windows(2).map(|w| to_segment(w[0], w[1])).fold(f64::INFINITY, f64::min),
+        _ => {
+            let at = Bounds::new(p.0, p.1, p.0, p.1);
+            let mut best = f64::INFINITY;
+            for w in path.windows(2) {
+                if !segment_beyond(w[0], w[1], &at, best) {
+                    best = best.min(to_segment(w[0], w[1]));
+                }
+            }
+            best
+        }
     }
 }
 

@@ -307,6 +307,10 @@
         } else {
             all = state.rows.filter(function(row) { return row.summary ? !filtered : _passes(state, row); });
         }
+        /*{# Measuring a header's marks flushes layout. Before the rows move, that #}*/
+        /*{# lays out the open page; after, a scrolling pool has every row in the #}*/
+        /*{# document until table_scroll.js parks the far ones. #}*/
+        _markHeaders(state);
         var pages = Math.max(1, Math.ceil(all.length / state.pageRows));
         state.page = Math.min(Math.max(state.page, 1), pages);
         var first = (state.page - 1) * state.pageRows;
@@ -336,7 +340,6 @@
         var isData = function(row) { return !row.summary; };
         _layoutPager(state, all.filter(isData).length, pages,
             all.slice(0, first).filter(isData).length, onPage.filter(isData).length);
-        _markHeaders(state);
     }
 
     /*{# The engine draws the pager, x scrollbar and frozen edge to end under the #}*/

@@ -10,6 +10,9 @@ use indexmap::IndexMap;
 use crate::column_kind::{channel_type, ChannelType, ColumnKind, Role};
 use crate::wide::WIDE_LABEL_FIELD;
 
+/// The theme palette role that patterns a chart by its series in place of hues.
+pub const FILL_CATEGORY: &str = "fill_category";
+
 /// The scale a pattern field draws on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatternScale {
@@ -158,7 +161,7 @@ pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<Strin
         )));
     }
     let ramp = scale == PatternScale::Ramp;
-    let authored = input.palette.unwrap_or(if input.by_series { "fill_category" } else { default_palette(scale) });
+    let authored = input.palette.unwrap_or(if input.by_series { FILL_CATEGORY } else { default_palette(scale) });
     let pattern = palette::pattern_palette(authored, roles).map_err(|e| diag::err_internal(e.to_string()))?;
     let kind = pattern.kind;
     if ramp == (kind == PatternKind::Categorical) {

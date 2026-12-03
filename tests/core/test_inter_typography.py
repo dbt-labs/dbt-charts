@@ -23,7 +23,6 @@ from dbt_charts.core.render.chart_interactivity import (
 )
 from dbt_charts.core.render.converters.pdf import to_pdf
 from dbt_charts.core.render.converters.png import to_png
-from dbt_charts.core.render.placeholder import add_placeholder_overlay
 
 from .._run import Run
 
@@ -93,15 +92,6 @@ def test_svg_timestamp_uses_inter_and_tabular_figures(
     svg_output = _render_svg(local_project)
     assert f'font-family="{_FONT_FAMILY_PRIMARY},' in svg_output
     assert "font-variant-numeric: tabular-nums lining-nums;" in svg_output
-
-
-def test_placeholder_overlay_uses_inter() -> None:
-    from dbt_charts.core.compile.models.primitives import FontStyle
-
-    svg = '<svg width="200" height="100"></svg>'
-    _style = resolve_style(get_theme_style())
-    result = add_placeholder_overlay(svg, 200, 100, FontStyle(family="Inter"), _style)
-    assert 'font-family="Inter"' in result
 
 
 def test_chart_tooltip_script_uses_inter_and_tabular_values() -> None:

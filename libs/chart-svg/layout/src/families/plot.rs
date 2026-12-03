@@ -13,22 +13,23 @@
 //! accepts. It is not a plot floor: production has no plot floor in the plan, and the ratio it
 //! estimates one by (`PLOT_HEIGHT_FLOOR_RATIO`, the draft quirk class Q2f-floor-legend) is not decided.
 
+use crate::board::align::Reading;
 use bind::bound::{self, Cartesian, Family as BoundFamily, Mark, Panels, Plane};
 use board_model::style::board::PaddingStyle;
 use crate::legend_view::pin_plot_box;
 use bind::formats::locale::NumberLocale;
 use board_model::style::style::Style;
-use diagnostic::{diag, refuse, Diagnostic};
+use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
 use scene::Extent;
 
 use crate::facet::solve::fit_box;
 use crate::families::Decisions;
-use crate::family::{card_extent, Constraints, Family, Height, Layout};
+use crate::family::{card_extent, Align, Constraints, Family, Height, Layout};
 use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::plot::bars::{bars, horizontal_floor, over_bars, painted_bar_layer};
-use crate::plot::cartesian::{canvas_hex, draw, floor, plan_strip, plot_height, Env, Heading, Painted};
+use crate::plot::cartesian::{canvas_hex, draw, floor, plan_at, plan_strip, plot_height, Env, Heading, Painted};
 use crate::plot::facet::{self, mirror_ghosts};
 pub use crate::plot::facet::DrawMemo;
 use crate::plot::layer_labels::LayerCaptions;
@@ -99,6 +100,19 @@ impl PlotCard<'_> {
 }
 
 impl PlotCard<'_> {
+    /// The plot box of the card laid out at `c`, where the card can draw its plot between edges a column shares
+    /// ([`crate::family::Align::x`]): a single plot with no strip, rail, names above its bars or legend view. `None` for
+    /// any other: it keeps its own edges. With it, how the plot reads, which decides which neighbors it aligns with.
+    pub fn alignable_plot(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Option<(Rect, Reading)>, Diagnostic> {
+        let Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) = &self.chart.family else { return Ok(None) };
+        let alone = plane.frame().is_none() && plane.panels() == &Panels::Single && plane.support().is_none() && plane.names_above().is_none() && plane.naming().rail.is_none() && plane.view().is_none_or(|view| view.unviewed.is_none());
+        if !alone {
+            return Ok(None);
+        }
+        let (laid, hidden) = self.layout_hiding(c, book)?;
+        Ok((!hidden).then_some((laid.data_box, Reading::of(plane))))
+    }
+
     /// The layout, and the series its plot's in-plot names left to a key (none where the plot draws no names).
     pub(crate) fn laid(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
         if let Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) = &self.chart.family {
@@ -109,7 +123,6 @@ impl PlotCard<'_> {
         if let Some(named) = crate::plot::named_layout::named(self, c, book, strip_hidden)? {
             return Ok((named, Vec::new()));
         }
-        c.align.refuse_unhonored("a line, an area, a bar or a scatter")?;
         let band = c.band.unwrap_or_default();
         let (Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))), Some(frame)) = (&self.chart.family, &self.chart.frame) else {
             return Err(diag::err_internal(format!("chart {} is not a plot with a frame", self.id)));
@@ -119,7 +132,7 @@ impl PlotCard<'_> {
         };
         let line = match layer.mark {
             Mark::Lines(_) if over.iter().all(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_) | Mark::BarLayer(_))) => Some(Metrics::of_plot(plane, c.width)?),
-            Mark::Areas(_) if over.iter().all(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::BarLayer(_))) => Some(Metrics::of_plot(plane, c.width)?),
+            Mark::Areas(_) if over.iter().all(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_) | Mark::BarLayer(_))) => Some(Metrics::of_plot(plane, c.width)?),
             Mark::Points { .. } if over.iter().all(|layer| matches!(layer.mark, Mark::Dots(_) | Mark::Lines(_) | Mark::Areas(_) | Mark::BarLayer(_))) => None,
             Mark::Bars if over.iter().all(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Areas(_) | Mark::Dots(_) | Mark::BarLayer(_))) => None,
             _ => return Err(diag::err_internal(format!("chart {} is not one line, area or points layer, or bars under line, dot or bar layers", self.id))),
@@ -142,13 +155,18 @@ impl PlotCard<'_> {
         let drawn = crate::plot::legend::plane(plane, plane.tier_width(c.width), &env(Strip::Decide))?;
         // A tiny card draws a plane of its own (its rail gone, its series in a legend), whose legend warning the bind leaves to it: the bind
         // speaks for the plane the rail stands on, and a mirrored plane that errors above the tiny width has no warning beside that error.
-        let tiny_values: Vec<Diagnostic> = if !std::ptr::eq(drawn, &**plane) || plane.wide_error().is_some_and(bind::mirror::is_render_error) {
-            drawn.diagnostics().iter().filter(|d| d.code == diagnostic::codes::WARN_LEGEND_VALUES_UNRESOLVED.id).cloned().collect()
+        let tiny_drawn = !std::ptr::eq(drawn, &**plane);
+        // The bind reports the rail plane's warnings itself, unless its rail-off plane errors above the tiny width.
+        let rail_reported = !plane.wide_error().is_some_and(bind::mirror::is_render_error);
+        let tiny_values: Vec<Diagnostic> = if tiny_drawn || plane.wide_error().is_some_and(bind::mirror::is_render_error) {
+            // The rail plane may already warn of the same entries (a layered chart's does beside a direct key): one warning, not two.
+            drawn.diagnostics().iter().filter(|d| d.code == diagnostic::codes::WARN_LEGEND_VALUES_UNRESOLVED.id && !(rail_reported && plane.diagnostics().iter().any(|rail| rail.code == d.code && rail.message() == d.message()))).cloned().collect()
         } else {
             Vec::new()
         };
         if let Some(unviewed) = drawn.view().and_then(|view| view.unviewed.as_ref()) {
-            let fixed = |height: f64| Constraints { width: c.width, height: Height::Fill(height), band: c.band, frozen: c.frozen.clone(), align: c.align.clone() };
+            c.align.refuse_unhonored("a plot with a legend view")?;
+            let fixed = |height: f64| Constraints { width: c.width, height: Height::Fill(height), band: c.band, frozen: c.frozen, align: c.align.clone() };
             let chart_of = |plane: &Plane, padding: PaddingStyle| bound::Chart { title: self.chart.title.clone(), subtitle: self.chart.subtitle.clone(), frame: Some(bound::Frame { padding, ..frame.clone() }), family: Ok(BoundFamily::Cartesian(Cartesian::Plane(Box::new(plane.clone())))) };
             let height = match c.height {
                 Height::Fill(height) => height,
@@ -185,6 +203,7 @@ impl PlotCard<'_> {
         let cell = Size { width: c.width, height };
         // A point, line, area or bar layer's panels are composed; every other plot of panels is refused by its plan.
         if plane.panels() != &Panels::Single && matches!(layer.mark, Mark::Points { .. } | Mark::Bars | Mark::Lines(_) | Mark::Areas(_)) {
+            c.align.refuse_unhonored("a plot of panels")?;
             // `title_shift.rs::shift_vega_payload`: the padding carries the shift less the whole pixels the title's offset takes back
             // (`facet::draw` adds them there), so the title lands near its own shift and the plot a body shift lower.
             let ((left, right, top, bottom), lift) = band.padded((frame.padding.left, frame.padding.right, frame.padding.top, frame.padding.bottom));
@@ -220,7 +239,7 @@ impl PlotCard<'_> {
         }
         // The plan refuses a legend taller than its cell by name; the contract's error is for the cell
         // it accepts and the floor still rules out (no legend: a caller's bug).
-        let mut planned = plan_strip(self.chart, heading.as_ref(), cell, held_width, &env(strip))?;
+        let planned = plan_strip(self.chart, heading.as_ref(), cell, held_width, &env(strip))?;
         // Names above their bars give each category a row of its own, which the card grows to hold (`horizontal.rs`: `h` is the payload's
         // height raised to `horizontal_min_height`).
         let (cell, planned) = match plane.names_above().filter(|_| planned.names_above()).map(|(_, above)| above) {
@@ -244,6 +263,16 @@ impl PlotCard<'_> {
                 planned = plan_strip(self.chart, heading.as_ref(), Size { height: cell.height + growth, ..cell }, held_width, &env(strip))?;
             }
         }
+        // A column's or a row's shared edges: the plot is drawn again at them, its title and its other edges where they settled.
+        if c.align != Align::default() {
+            if plane.support().is_some() {
+                c.align.refuse_unhonored("a plot with a support strip")?;
+            }
+            let natural = planned.plot;
+            let (x, width) = c.align.x.map_or((natural.x, natural.width), |x| (x.start, x.end - x.start));
+            let (y, height) = c.align.y.map_or((natural.y, natural.height), |y| (y.start, y.end - y.start));
+            planned = plan_at(self.chart, heading.as_ref(), cell, Rect { x, y, width, height }, &env(strip))?;
+        }
         c.height.resolve(self.id, natural, min_height)?;
         crate::observed::y_rungs(self.id, planned.y.placement.rungs.iter().filter(|rung| rung.visible).map(|rung| rung.value).collect());
         // A single bar plot with no length along the measure draws nothing (`collapsed_bars`).
@@ -251,9 +280,7 @@ impl PlotCard<'_> {
             let horizontal = plane.orient() == bind::bound::Orient::Horizontal;
             let stroked = plane.layers().iter().any(|layer| matches!(layer.mark, Mark::Lines(_) | Mark::Dots(_)));
             let holds_value = layer.panels.iter().flatten().any(|datum| datum.y1 != datum.y0);
-            if let Err(collapsed) = crate::plot::bars::collapsed_bars(horizontal, (planned.plot.width, planned.plot.height), stroked, (self.id, cell.width), plane.rows(), holds_value) {
-                return Err(collapsed);
-            }
+            crate::plot::bars::collapsed_bars(horizontal, (planned.plot.width, planned.plot.height), stroked, (self.id, cell.width), plane.rows(), holds_value)?;
         }
         let decisions = Decisions { legend: planned.legend_side() };
         let painted_warnings = std::cell::RefCell::new(Vec::new());
@@ -273,7 +300,9 @@ impl PlotCard<'_> {
                         Mark::Dots(_) => layer_dots(plot, (index, 0), size, metrics.pad, (book, self.id), (&canvas, &painted.marks), Some((&scope, &mut clip_defined)))?,
                         Mark::BarLayer(mark) => {
                             bar_layers += 1;
-                            painted_bar_layer(plot, (index, bar_layers - 1, 0), (&plot.layers()[index], mark), size, (&canvas, &scope), Some(metrics.pad), &mut clip_defined, &mut undercoat)?
+                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (&plot.layers()[index], mark), size, (&canvas, &scope), Some(metrics.pad), &mut clip_defined, (&mut undercoat, &painted.marks), (book, self.id))?;
+                            painted_warnings.borrow_mut().extend(crowded);
+                            nodes
                         }
                         _ => {
                             // The x scale's inset is the base's alone (`bake_edge_size`); the layer keeps its own stroke and points.
@@ -315,7 +344,9 @@ impl PlotCard<'_> {
                         Mark::Dots(_) => layer_dots(plot, (index, 0), size, layer_pad(plot)?, (book, self.id), (&canvas, &marks), Some((&scope, &mut clip_defined)))?,
                         Mark::BarLayer(mark) => {
                             bar_layers += 1;
-                            painted_bar_layer(plot, (index, bar_layers - 1, 0), (over, mark), size, (&canvas, &scope), Some(layer_pad(plot)?), &mut clip_defined, &mut undercoat)?
+                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (over, mark), size, (&canvas, &scope), Some(layer_pad(plot)?), &mut clip_defined, (&mut undercoat, &marks), (book, self.id))?;
+                            painted_warnings.borrow_mut().extend(crowded);
+                            nodes
                         }
                         _ => layer_lines(plot, (index, 0), None, size, Some((&scope, &mut clip_defined)), (book, self.id), (&canvas, &marks), &[])?,
                     });
@@ -361,4 +392,3 @@ impl PlotCard<'_> {
         Ok((Layout { nodes, data_box: plot, insets, min_height, title: planned.title(), decisions, diagnostics }, drawn.unnamed))
     }
 }
-

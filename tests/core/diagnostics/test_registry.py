@@ -529,6 +529,7 @@ def test_warning_code_redundant_flag_exists() -> None:
         "WARN-RESTATED-FORMAT",
         "WARN-AXIS-TITLE-ALREADY-HIDDEN",
         "WARN-LABEL-STYLE-WITHOUT-LABELS",
+        "WARN-POINT-SIZE-SET-WITH-SIZE-CHANNEL",
     }
     for code in REDUNDANT_CODES:
         dc = REGISTRY.get(code)

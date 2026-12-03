@@ -91,7 +91,7 @@ impl StripKey {
     /// Refuses a strip wider than the `avail` px its card gives it.
     pub fn fits(self, avail: f64) -> Result<Self, String> {
         if self.width > avail {
-            return Err(diagnostic::refuse!("a strip key wider than its card ({:.0} px of {avail:.0}) is not supported", self.width));
+            return Err(format!("a strip key wider than its card ({:.0} px of {avail:.0}) is not supported", self.width));
         }
         Ok(self)
     }

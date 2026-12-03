@@ -373,18 +373,6 @@ impl AxisStyle {
         }
     }
 
-    /// Whether production's axis carries a `labelExpr` that reads `datum.value`
-    /// (`inject_axis_numeral_expr`, `compose_axis_format`): a baked ruler or
-    /// `tick_label`, an affix, a currency symbol, an SI notation, or one of the
-    /// two natives with a Vega arm. Such an axis paints every tick itself, so a
-    /// log axis keeps the labels d3's `tickFormat` would have blanked.
-    pub fn composes_numeral_expr(&self) -> bool {
-        if self.ruler.is_some() || self.tick_label.is_some() {
-            return true;
-        }
-        self.labels.format.as_ref().is_some_and(|slot| slot.composes_numeral_expr())
-    }
-
     /// A quantitative tick of an axis whose emitter hands `labels.format` to
     /// Vega as `format` and composes no numeral expression (a vertical bar's
     /// continuous x): an axis with a baked ruler or `tick_label` ladder paints
@@ -468,7 +456,7 @@ impl AxisStyle {
         let slot = ResolvedFormat::deserialize(format)
             .map_err(|e| format!("{family}: axis_y.mirror.format is not a ResolvedFormat: {e}"))?;
         let tick_label = set("tick_label")
-            .map(|tl| TickLabelConfig::deserialize(tl))
+            .map(TickLabelConfig::deserialize)
             .transpose()
             .map_err(|e| format!("{family}: axis_y.mirror.tick_label is not a ResolvedTickLabel: {e}"))?;
         Ok(Some(MirrorGhost { format: Some(slot), ruler: None, tick_label, expr, case: self.labels.font.case.clone(), primary: Box::new(self.clone()) }))

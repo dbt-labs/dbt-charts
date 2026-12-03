@@ -12,7 +12,7 @@ use crate::apply::{
     apply_conditional_move, apply_deletions, apply_map_key_deletions, apply_move,
     conditional_move_fires, deletions_that_fire, map_key_deletion_fires, Applied, MigrationError,
 };
-use crate::catalog::{current, current_grammar, entries, Date};
+use crate::catalog::{current, current_grammar, entries, grammar, Date};
 use crate::decl::Deletion;
 use crate::doc::{document_keys, map};
 use crate::locate::move_source_locations;
@@ -493,17 +493,23 @@ pub fn plan_text(node: &Node, stop_target: Option<&str>) -> Result<TextPlan, Tex
     apply_live_moves(&mut staged, reg, &mut out, stop_target)?;
     // A live move past the stop target is not written; recognition still reads the document it would rewrite.
     let mut live = staged.clone();
-    if stop_target.is_some() {
-        apply_live_moves(&mut live, reg, &mut Applied::default(), None)?;
-    }
-    let recognized = recognize(&live, reg).map_err(|_| {
-        let why = current_grammar()
-            .and_then(|g| crate::validate::first_rejection(g.root(), node))
-            .unwrap_or_default();
-        TextError::Unsupported(format!(
-            "Unsupported YAML syntax; current schema rejected it: {why}"
-        ))
-    })?;
+    // A move past the stop target that fails is the run that reaches it to report; it leaves the document as it came.
+    let deferred = stop_target.is_some() && apply_live_moves(&mut live, reg, &mut Applied::default(), None).is_err();
+    let recognized = match recognize(&live, reg) {
+        Ok(recognized) => recognized,
+        // Nothing older is owed, and the board fails only for the move its own target reaches.
+        Err(_) if deferred && out.edits.is_empty() && stop_rejection(stop_target, &staged).is_none() => {
+            return Ok(TextPlan::Current)
+        }
+        Err(_) => {
+            let why = current_grammar()
+                .and_then(|g| crate::validate::first_rejection(g.root(), node))
+                .unwrap_or_default();
+            return Err(TextError::Unsupported(format!(
+                "Unsupported YAML syntax; current schema rejected it: {why}"
+            )));
+        }
+    };
     if out.edits.is_empty()
         && (recognized == cur.version || stop_target.is_some_and(|t| is_newer(&recognized, t)))
     {
@@ -538,7 +544,12 @@ pub fn plan_text(node: &Node, stop_target: Option<&str>) -> Result<TextPlan, Tex
     let rejection = if stop_target.is_none() {
         rejection_of(&staged)
     } else {
-        reach_current(&staged, &identifier, reg)?
+        match reach_current(&staged, &identifier, reg) {
+            Ok(rejection) => rejection,
+            // The projection to the current grammar met the move past the stop target that fails; the stop target's own grammar judges.
+            Err(_) if deferred => stop_rejection(stop_target, &staged),
+            Err(e) => return Err(e),
+        }
     };
     if let Some(why) = rejection {
         return Err(TextError::Incomplete(format!(
@@ -580,6 +591,12 @@ fn rejection_of(doc: &Node) -> Option<String> {
             .and_then(|g| crate::validate::first_rejection(g.root(), doc))
             .unwrap_or_default(),
     )
+}
+
+/// Why the stop target's own grammar rejects `doc`, if it does.
+fn stop_rejection(stop_target: Option<&str>, doc: &Node) -> Option<String> {
+    let g = stop_target.and_then(grammar)?;
+    crate::validate::first_rejection(g.root(), doc)
 }
 
 /// Continues a throwaway copy from `identifier` to the current grammar through

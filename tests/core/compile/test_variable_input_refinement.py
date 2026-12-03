@@ -79,7 +79,7 @@ class TestDateDetection:
 
     def test_iso_datetime_with_t_separator_becomes_datepicker(self):
         var = Variable(input="select", input_auto_detected=True)
-        options = ["2024-01-01T10:00:00", "2024-02-15T14:30:00"]
+        options = ["2024-01-01T10:00:00", "2024-02-15T14:30:00.5Z"]
         result = refine_input_type_from_data(var, options)
         assert result.input_type == "datepicker"
 
@@ -108,10 +108,30 @@ class TestDateDetection:
         result = refine_input_type_from_data(var, options)
         assert result.input_type == "select"
 
+    def test_labels_starting_with_a_date_stay_select(self):
+        """A label like '2026-11-03 07:00 · Loop' is not a date a calendar can pick."""
+        var = Variable(input="select", input_auto_detected=True)
+        options = [f"2026-11-0{d} 07:00 · Loop · 20.5 mi" for d in range(1, 6)]
+        result = refine_input_type_from_data(var, options)
+        assert result.input_type == "select"
+
+    def test_one_non_date_option_keeps_select(self):
+        """A calendar cannot show a non-date option such as a 'Latest' default."""
+        var = Variable(input="select", input_auto_detected=True)
+        options = ["Latest ride", *(f"2026-11-0{d}" for d in range(1, 6))]
+        result = refine_input_type_from_data(var, options)
+        assert result.input_type == "select"
+
     def test_partial_dates_not_detected(self):
         """Month-only strings like '2024-01' should not trigger date detection."""
         var = Variable(input="select", input_auto_detected=True)
         options = ["2024-01", "2024-02", "2024-03"]
+        result = refine_input_type_from_data(var, options)
+        assert result.input_type == "select"
+
+    def test_week_dates_not_detected(self):
+        var = Variable(input="select", input_auto_detected=True)
+        options = ["2024-W01-1", "2024-W02-1"]
         result = refine_input_type_from_data(var, options)
         assert result.input_type == "select"
 

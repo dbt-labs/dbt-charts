@@ -1140,28 +1140,6 @@ def test_adjacent_text_rows_inside_a_nested_section_warn() -> None:
     assert len(_adjacent(yaml_text)) == 1
 
 
-def test_the_size_floor_is_two_columns_worth_of_the_packers_own_measure() -> None:
-    """The floor approximates render constants compile cannot import.
-
-    `columns_earned` is `line_count // MIN_LINES_PER_COLUMN`, so one column's
-    worth of lines does not earn a second column. The test suite is not bound by
-    the compile-to-render layering, so it pins the arithmetic against the real
-    constants and catches a drift in either.
-    """
-    from dbt_charts.core.compile.validate.board_warnings import (
-        _MIN_FRAGMENTING_CHARS,
-    )
-    from dbt_charts.core.render.column_packer import (
-        MIN_CHARS,
-        MIN_LINES_PER_COLUMN,
-        columns_earned,
-    )
-
-    assert columns_earned(MIN_LINES_PER_COLUMN * 2 - 1, 3) == 1
-    assert columns_earned(MIN_LINES_PER_COLUMN * 2, 3) == 2
-    assert _MIN_FRAGMENTING_CHARS == 2 * MIN_LINES_PER_COLUMN * MIN_CHARS
-
-
 def test_an_exclusion_ends_a_run_rather_than_being_skipped_over() -> None:
     """Passage, caption, passage is zero warnings — not one spanning the caption.
 

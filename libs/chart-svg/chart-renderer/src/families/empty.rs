@@ -63,7 +63,7 @@ pub fn render(chart_type: &str, payload: &Payload, fonts: &FontBook) -> Result<S
         // (`spark_bar.py:109`) and the render paints no bar rows: its ordinary
         // path is the empty chart, with nothing to decide here.
         "spark_bar" => spark_bar::render(payload, fonts)?,
-        other => return Err(diagnostic::refuse!("{other}: empty result set not supported").into()),
+        other => return Err(format!("{other}: empty result set not supported").into()),
     })
 }
 

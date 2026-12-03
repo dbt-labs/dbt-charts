@@ -11,6 +11,10 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, TypedRows
+from dbt_charts.core.compile.models.source import (
+    DuckDBSourceConfig,
+    ResolvedSourceConfig,
+)
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
 from dbt_charts.core.project import Project
 
@@ -236,6 +240,35 @@ class TestQueryBoardReturnsData:
         assert result.sql is not None
         assert result.errors == []
         assert result.available_queries == []
+
+    def test_a_source_value_rendered_from_env_var_reaches_the_connection(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import duckdb
+
+        from dbt_charts.agent_api.query import query_board
+
+        with duckdb.connect(str(tmp_path / "wh.duckdb")) as conn:
+            conn.execute("create table t as select 7 as a")
+        monkeypatch.setenv("WH_PATH", str(tmp_path / "wh.duckdb"))
+        (tmp_path / "dbt_charts.yml").write_text(
+            "sources:\n  db:\n    type: duckdb\n"
+            "    path: \"{{ env_var('WH_PATH') }}\"\n"
+        )
+        path = _write_board(
+            tmp_path, SIMPLE_BOARD.replace('"select 1 as a, 2 as b"', "select a from t")
+        )
+        project = local_project(tmp_path)
+
+        result = query_board(
+            "revenue", path, project, env=build_exec_env(project, read_only=True)
+        )
+
+        assert result.errors == []
+        assert result.data == [{"a": 7}]
 
 
 class TestQueryBoardUnknownName:
@@ -1125,6 +1158,12 @@ def _byte_cut(*_args: object) -> TypedRows:
     )
 
 
+# The source the boards name, so a compile against the env's registry finds it.
+_BOARD_DB: dict[str, ResolvedSourceConfig] = {
+    "db": DuckDBSourceConfig(type="duckdb", path=":memory:")
+}
+
+
 class TestByteCutReportsTruncated:
     """A result cut at max_result_bytes holds fewer rows than the caller's limit,
     so only the result's own truncation reason can say it is incomplete."""
@@ -1143,7 +1182,11 @@ class TestByteCutReportsTruncated:
 
         path = _write_board(tmp_path, SIMPLE_BOARD)
         project = FilesystemProject(tmp_path)
-        env = scripted_env(ScriptedBackend(side_effect=_byte_cut), project=project)
+        env = scripted_env(
+            ScriptedBackend(side_effect=_byte_cut),
+            project=project,
+            named_sources=_BOARD_DB,
+        )
         result = query_board("revenue", path, project, env=env, limit=50)
         assert result.success, result.errors
         assert result.row_count == 2
@@ -1174,7 +1217,9 @@ rows:
         path = _write_board(tmp_path, board)
         project = FilesystemProject(tmp_path)
         rows = [{"n": n} for n in range(3)]
-        env = scripted_env(ScriptedBackend(rows), project=project)
+        env = scripted_env(
+            ScriptedBackend(rows), project=project, named_sources=_BOARD_DB
+        )
         result = query_board("padded", path, project, env=env, limit=50)
         assert result.success, result.errors
         assert result.row_count == 1
@@ -1203,7 +1248,9 @@ rows:
         path = _write_board(tmp_path, board)
         project = FilesystemProject(tmp_path)
         rows = [{"n": n} for n in range(3)]
-        env = scripted_env(ScriptedBackend(rows), project=project)
+        env = scripted_env(
+            ScriptedBackend(rows), project=project, named_sources=_BOARD_DB
+        )
         result = query_board("c", path, project, env=env, limit=50)
         assert result.success, result.errors
         assert result.data == [{"n": 3}]

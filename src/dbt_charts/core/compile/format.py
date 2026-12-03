@@ -39,7 +39,7 @@ from dbt_charts.core.compile.models.primitives import (
 from dbt_charts.core.compile.models.style.theme.kpi import KpiCompactStyle
 from dbt_charts.core.diagnostics.codes_compile import (
     ERR_FORMAT_GRAIN_NAME_NOT_REDEFINED,
-    ERR_FORMAT_NATIVE_IN_VEGA_SLOT,
+    ERR_FORMAT_NATIVE_IN_CHART_SLOT,
     ERR_FORMAT_SIGN_BEFORE_ANCHORED_PREFIX,
 )
 from dbt_charts.core.font_measure import compose_decimal_units
@@ -526,7 +526,7 @@ def column_format(
     written; the name it returns resolves through ``formats`` whole, and the
     default's own affix fills only what that name leaves unset.
 
-    ``values`` is what a Vega-painted slot will paint: Vega bakes one spec per
+    ``values`` is what a chart-painted slot will paint: a chart bakes one spec per
     slot, so any value inside the sub-unit band pulls an engine SI member to its
     plain-digit sibling. ``notation`` is the destination's register when the
     format sets none. ``inferred`` is the column's type-default name
@@ -565,7 +565,7 @@ def _finished(
 ) -> _Fields:
     """``fields`` with the destination's notation and the sub-unit vote applied.
 
-    Money only: a Vega-painted ``number`` slot already paints its sub-1 values
+    Money only: a chart-painted ``number`` slot already paints its sub-1 values
     per value (the guarded digit register), so a slot-wide swap would strip SI
     compaction from the slot's larger values for nothing."""
     if notation is not None and fields["notation"] is None:
@@ -581,16 +581,16 @@ def _finished(
 
 
 def reject_native(fmt: ResolvedFormat, field_path: str) -> ResolvedFormat:
-    """``fmt``, or ``ERR-FORMAT-NATIVE-IN-VEGA-SLOT`` if it is a native.
+    """``fmt``, or ``ERR-FORMAT-NATIVE-IN-CHART-SLOT`` if it is a native.
 
-    For a slot Vega paints from a bare d3 ``format`` that cannot carry the
+    For a slot a chart paints from a bare d3 ``format`` that cannot carry the
     native's expression arm (support table, heatmap and geo tooltips). Checked
     on the resolved format, so a native inherited from a measure format is
     caught as well as an authored one.
     """
     if fmt.spec in PREDEFINED_NATIVE:
         raise CompilationError.from_code(
-            ERR_FORMAT_NATIVE_IN_VEGA_SLOT,
+            ERR_FORMAT_NATIVE_IN_CHART_SLOT,
             spec=fmt.spec,
             field_path=field_path,
             available=sorted(ALL_PREDEFINED_NAMES - PREDEFINED_NATIVE.keys()),

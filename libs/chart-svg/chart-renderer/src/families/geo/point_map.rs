@@ -679,7 +679,7 @@ fn bind_marks(
                 rows_described.push((lon_title.clone(), coordinate_text(lon_field)?));
             }
             if let Some(field) = r.size.as_deref() {
-                rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(&active_number_locale(), size_values[i])?));
+                rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint_hover(&active_number_locale(), size_values[i])?));
             }
             if let Some(field) = color_field {
                 rows_described.push((field_title(r, field)?, color_text(row, field)?));
@@ -709,7 +709,7 @@ fn bind_marks(
             rows_described.push((lon_title.clone(), coordinate_text(lon_field)?));
         }
         if let (Some(field), Some(_)) = (r.size.as_deref(), &size_title) {
-            rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint(&active_number_locale(), size_values[i])?));
+            rows_described.push((field_title(r, field)?, r.style.tooltip_format.paint_hover(&active_number_locale(), size_values[i])?));
         }
         if let Some(field) = color_field {
             rows_described.push((field_title(r, field)?, color_text(row, field)?));

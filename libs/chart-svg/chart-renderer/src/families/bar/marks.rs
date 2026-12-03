@@ -366,7 +366,7 @@ pub(crate) fn layer_bar_labels(
     centers: &[f64],
     position: &dyn Fn(f64) -> f64,
     plot_h: f64,
-    aria: impl Fn(&BarLayerMark) -> Option<String>,
+    aria: impl Fn(&BarLayerMark) -> Result<Option<String>, String>,
     link: Option<&crate::href::DatumLink>,
     (board_style, canvas, under, strikes): (Option<&crate::BoardStyle>, &str, &[::layout::plot::annotation::DataMark], &[::layout::plot::placement::Obstacle]),
     (crowd, bar_widths): (crate::families::layers::LabelCrowd, &[f64]),
@@ -383,7 +383,7 @@ pub(crate) fn layer_bar_labels(
             Ok(LabelPoint {
                 center,
                 extent,
-                aria: aria(mark),
+                aria: aria(mark)?,
                 series_fill: None,
                 blank,
                 side,

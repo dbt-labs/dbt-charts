@@ -1,0 +1,5 @@
+kind: Fixes
+body: An `options` variable whose values start with a date, or that mixes in a non-date option, stays a select instead of becoming a date picker.
+time: 2026-12-02T23:22:03.942151816Z
+custom:
+    DbtChartsIssue: "175"

@@ -94,7 +94,7 @@ fn badge(ctx: &AnnotationCtx, p: &Placed, center: (f64, f64), stroke: &Stroke) -
 fn rule_tip(ctx: &AnnotationCtx, p: &Placed) -> String {
     let ann = ctx.annotations.iter().find(|a| a.index == p.index).expect("a placed item comes from an annotation");
     let label = p.label.replace(';', &SEMICOLON_ESCAPE.to_string());
-    format!("{ROLE_HEADER}{label};{MUTED}: {}", ann.anchor_text())
+    format!("{ROLE_HEADER}{label};{MUTED}: {}", ann.tip_text())
 }
 
 /// What a rule's hover emphasis finds its pieces by: one id per rule per chart panel.
@@ -146,14 +146,14 @@ fn mark(m: &Mark, style: &Style) -> Node {
             Node::rect(Role::Annotation, (*x, *y, *w, *h), attrs)
         }
         Mark::Polyline(points) => {
-            let d = scene_path(&line_path(&[points.clone()], d3_curve(style.line().curve)));
+            let d = scene_path(&line_path(std::slice::from_ref(points), d3_curve(style.line().curve)));
             let attrs = stroked(Attrs::new().set("fill", "none").num("opacity", style.line().opacity), &style.line().stroke, d.length(), false);
             Node::path(Role::Annotation, d, attrs)
         }
         Mark::Area { hi, lo } => {
             let curve = d3_curve(style.line().curve);
             let back: Vec<(f64, f64)> = lo.iter().rev().copied().collect();
-            let mut d = scene_path(&line_path(&[hi.clone()], curve)).0;
+            let mut d = scene_path(&line_path(std::slice::from_ref(hi), curve)).0;
             let mut back_commands = scene_path(&line_path(&[back], curve)).0.into_iter();
             let Some(PathCommand::M(x, y)) = back_commands.next() else { panic!("an area's lower edge starts with a moveto") };
             d.push(PathCommand::L(x, y));

@@ -20,12 +20,15 @@ template = { path = "../template" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
+schemars = { version = "1", features = ["indexmap2"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 yaml = { path = "../yaml" }
 
 [features]
+# `JsonSchema` for the chart facts wire structs, which the engine's drift test exports; never in a shipped build.
+schema = ["dep:schemars"]
 # Scope guards and locale builders the engine's tests build payloads and active scopes with.
 test-support = []
 

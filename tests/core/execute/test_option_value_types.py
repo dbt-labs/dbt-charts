@@ -133,3 +133,21 @@ def test_a_failed_options_query_is_not_stored_as_the_consumers_failure(
         outcome = run_misses(run.ctx, run.ledger, found, None)["q"]
     assert isinstance(outcome, Failed)
     assert outcome.record is None
+
+
+def test_an_options_query_reading_no_variable_runs_once_as_its_own_probe(
+    tmp_path: Path, local_project: LocalProject
+) -> None:
+    project = _project(tmp_path, local_project)
+    with ProjectSession.from_project(project) as session:
+        runs: list[str] = []
+        session.env.observers.append(lambda _type, status, _ms: runs.append(status))
+        loaded = compile_board(project.read_text("charts/b.yml")).board
+        assert loaded is not None
+        run = BoardRun(loaded, env=session.env, variables={"flag": "true"})
+        found = lookup_names(
+            run.ctx, run.ledger, ["q", "flag_options"], resume_incremental=False
+        )
+        outcomes = run_misses(run.ctx, run.ledger, found, None)
+    assert not any(isinstance(o, Failed) for o in outcomes.values()), outcomes
+    assert runs == ["success", "success"]

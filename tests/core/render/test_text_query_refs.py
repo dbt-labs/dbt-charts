@@ -17,10 +17,7 @@ from dbt_charts.core.compile.models.primitives import FormatConfig, FormatTable
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.project import Project
 from dbt_charts.core.render import render
-from dbt_charts.core.render.board_variables import board_data_provider
-from dbt_charts.core.render.boards import resolve_display_text_from_provider
 from dbt_charts.core.render.render_result import RenderResult
-from dbt_charts.core.render.sizing import get_markdown_text_height
 
 from ..._run import Run
 
@@ -269,106 +266,6 @@ def test_format_kind_mismatch_keeps_the_existing_error(
         )
         == "ERR-TABLE-FORMAT-KIND-MISMATCH"
     )
-
-
-def test_unscoped_provider_raises(local_project: Callable[..., Project]) -> None:
-    executor = _executor(
-        _board_text("{{ queries.summary.one.net_revenue }}"), local_project
-    )
-    with pytest.raises(RuntimeError, match="no data provider is scoped"):
-        resolve_display_text_from_provider(
-            "{{ queries.summary.one.net_revenue }}",
-            {},
-            resolved_style=executor.board.resolved_style,
-        )
-
-
-def test_fenced_code_is_left_alone(local_project: Callable[..., Project]) -> None:
-    executor = _executor(_board_text("x"), local_project)
-    with board_data_provider(executor):
-        out = resolve_display_text_from_provider(
-            "```\n{{ queries[name] }}\n```\n{{ queries.summary.one.vs_plan }}",
-            {},
-            resolved_style=executor.board.resolved_style,
-        )
-    assert out == "```\n{{ queries[name] }}\n```\n0.042"
-
-
-def test_measured_height_equals_painted_height_for_a_rows_list(
-    local_project: Callable[..., Project],
-) -> None:
-    from dbt_charts.core.render.boards import _render_text_svg
-    from dbt_charts.core.render.prose import plan_board_prose
-
-    text = (
-        "{% for r in queries.top_regions.rows %}\n"
-        "- {{ r.region }}: {{ r.revenue | format('currency') }}\n"
-        "{% endfor %}"
-    )
-    executor = _executor(_board_text(text), local_project)
-    board = executor.board
-    executor.execute_query("top_regions", {})
-    style = board.resolved_style
-    with board_data_provider(executor):
-        plan_board_prose(board, {}, 800.0)
-        measured = get_markdown_text_height(
-            board.text,
-            400.0,
-            {},
-            text_style=style.text,
-            resolved_style=style,
-            base_dir=None,
-            plan=board.prose_plan,
-        )
-        _, painted = _render_text_svg(
-            board.text,
-            {},
-            400.0,
-            resolved_style=style,
-            text_style=style.text,
-            base_dir=None,
-            error_collector=None,
-            plan=board.prose_plan,
-        )
-    assert measured == painted
-    assert measured > 0
-
-
-@pytest.mark.parametrize(
-    ("text_block", "code"),
-    [
-        ("{{ queries.top_regions.one.region }}", "ERR-TEXT-QUERY-ROW-COUNT"),
-        ("{{ queries.summary.one.net_revnue }}", "ERR-TEXT-QUERY-UNKNOWN-COLUMN"),
-        ("{{ queries.summary.net_revenue }}", "ERR-TEXT-QUERY-ACCESS"),
-        ("{{ 'x' if queries.summary.one.churn > 0.05 }}", "ERR-TEXT-NULL-COMPARISON"),
-    ],
-)
-def test_codes_survive_the_lenient_sizing_and_prose_sites(
-    text_block: str, code: str, local_project: Callable[..., Project]
-) -> None:
-    from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.render.prose import plan_board_prose
-
-    executor = _executor(_board_text(text_block), local_project)
-    board = executor.board
-    for name in executor.ctx.plan["queries"]:
-        executor.execute_query(name, {})
-    style = board.resolved_style
-    with board_data_provider(executor):
-        with pytest.raises(DbtChartsError) as sizing:
-            get_markdown_text_height(
-                board.text,
-                400.0,
-                {},
-                text_style=style.text,
-                resolved_style=style,
-                base_dir=None,
-                plan=None,
-            )
-        with pytest.raises(DbtChartsError) as prose:
-            plan_board_prose(board, {}, 800.0)
-    assert sizing.value.code is not None and sizing.value.code.code == code
-    assert prose.value.code is not None and prose.value.code.code == code
 
 
 def test_nested_board_error_carries_its_code(

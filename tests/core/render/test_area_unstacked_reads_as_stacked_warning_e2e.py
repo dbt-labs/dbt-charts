@@ -1,13 +1,9 @@
 """End-to-end: WARN-AREA-UNSTACKED-READS-AS-STACKED surfaces from render()
 for an unstacked area chart whose two series never cross.
 
-Proves the full seam -- compile() -> render() -> RenderResult.warnings --
-not a hand-built WarningContext. Dropping the pass-through in renderer.py
-or the `area_unstacked_reads_as_stacked` entry in
-`registry.py`'s `_DATA_DETECTORS` would leave this failing while every unit
-test in `tests/render/warnings/test_area_unstacked_reads_as_stacked.py`
-still passes, since those tests call `detector.detect()` directly against a
-hand-built `WarningContext`.
+The engine decides the warning (`bind/src/plot/overlap.rs`, pinned against
+production's recorded detector in `engine/tests/it/area_warning.rs`); this
+proves the seam -- compile() -> render() -> RenderResult.warnings -- relays it.
 """
 
 from __future__ import annotations

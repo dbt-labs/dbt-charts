@@ -28,6 +28,7 @@
 )]
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use quick_xml::events::attributes::Attribute;
 use scene::{AttrValue, Attrs, Chars, Child, Element, Escape, Node, PathCommand, PathData, Run, Shape, Transform};
@@ -64,70 +65,104 @@ pub const GEOMETRY_TOLERANCE: f64 = 0.005;
 /// An infinity is a layout bug and panics. `NaN` prints as `NaN`: Vega's 0/0 for a normalized stack
 /// with no total is output the goldens pin.
 pub fn geometry(v: f64) -> String {
+    let mut out = String::new();
+    geometry_into(&mut out, v);
+    out
+}
+
+fn geometry_into(out: &mut String, v: f64) {
     assert!(!v.is_infinite(), "a coordinate must not be infinite");
-    let fixed = format!("{v:.2}");
-    match fixed.trim_end_matches('0').trim_end_matches('.') {
-        "-0" | "" => "0".to_string(),
-        trimmed => trimmed.to_string(),
+    let start = out.len();
+    let _ = write!(out, "{v:.2}");
+    let kept = out.get(start..).map_or(0, |fixed| fixed.trim_end_matches('0').trim_end_matches('.').len());
+    out.truncate(start + kept);
+    if matches!(out.get(start..), Some("-0" | "")) {
+        out.truncate(start);
+        out.push('0');
     }
 }
 
 /// Any other number: shortest round-trip, with `-0` as `0`. A family that hashes a number into an
 /// id hashes this text.
 pub fn number(v: f64) -> String {
+    let mut out = String::new();
+    number_into(&mut out, v);
+    out
+}
+
+fn number_into(out: &mut String, v: f64) {
     assert!(!v.is_infinite(), "a number must not be infinite");
     if v == 0.0 {
-        "0".to_string()
+        out.push('0');
     } else {
-        v.to_string()
+        let _ = write!(out, "{v}");
+    }
+}
+
+/// `values` printed as geometry, each led by its separator.
+fn geometries_into(out: &mut String, values: &[(char, f64)]) {
+    for &(lead, v) in values {
+        out.push(lead);
+        geometry_into(out, v);
     }
 }
 
 /// A path as d3-path writes it: `M12.5,3L4,0A5,5,0,0,1,9,2Z`, no spaces.
 pub fn path_d(path: &PathData) -> String {
     let mut out = String::new();
-    for command in path.commands() {
-        match *command {
-            PathCommand::M(x, y) => out.push_str(&format!("M{},{}", geometry(x), geometry(y))),
-            PathCommand::L(x, y) => out.push_str(&format!("L{},{}", geometry(x), geometry(y))),
-            PathCommand::C(x1, y1, x2, y2, x, y) => out.push_str(&format!(
-                "C{},{},{},{},{},{}",
-                geometry(x1),
-                geometry(y1),
-                geometry(x2),
-                geometry(y2),
-                geometry(x),
-                geometry(y)
-            )),
-            PathCommand::A { rx, ry, rot, large, sweep, x, y } => out.push_str(&format!(
-                "A{},{},{},{},{},{},{}",
-                geometry(rx),
-                geometry(ry),
-                number(rot),
-                u8::from(large),
-                u8::from(sweep),
-                geometry(x),
-                geometry(y)
-            )),
-            PathCommand::Z => out.push('Z'),
-        }
-    }
+    path_into(&mut out, path);
     out
 }
 
-fn transform_text(transforms: &[Transform]) -> String {
-    transforms
-        .iter()
-        .map(|t| match *t {
-            Transform::Translate { x, y } => format!("translate({},{})", geometry(x), geometry(y)),
-            Transform::Scale(k) => format!("scale({})", number(k)),
-            Transform::Rotate { deg, about: None } => format!("rotate({})", number(deg)),
-            Transform::Rotate { deg, about: Some((x, y)) } => {
-                format!("rotate({} {} {})", number(deg), geometry(x), geometry(y))
+fn path_into(out: &mut String, path: &PathData) {
+    for command in path.commands() {
+        match *command {
+            PathCommand::M(x, y) => geometries_into(out, &[('M', x), (',', y)]),
+            PathCommand::L(x, y) => geometries_into(out, &[('L', x), (',', y)]),
+            PathCommand::C(x1, y1, x2, y2, x, y) => geometries_into(out, &[('C', x1), (',', y1), (',', x2), (',', y2), (',', x), (',', y)]),
+            PathCommand::A { rx, ry, rot, large, sweep, x, y } => {
+                geometries_into(out, &[('A', rx), (',', ry)]);
+                out.push(',');
+                number_into(out, rot);
+                out.push_str(if large { ",1" } else { ",0" });
+                out.push_str(if sweep { ",1" } else { ",0" });
+                geometries_into(out, &[(',', x), (',', y)]);
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+            PathCommand::Z => out.push('Z'),
+        }
+    }
+}
+
+fn transform_into(out: &mut String, transforms: &[Transform]) {
+    for (i, t) in transforms.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        match *t {
+            Transform::Translate { x, y } => {
+                out.push_str("translate");
+                geometries_into(out, &[('(', x), (',', y)]);
+            }
+            Transform::Scale(k) => {
+                out.push_str("scale(");
+                number_into(out, k);
+            }
+            Transform::Rotate { deg, about } => {
+                out.push_str("rotate(");
+                number_into(out, deg);
+                if let Some((x, y)) = about {
+                    geometries_into(out, &[(' ', x), (' ', y)]);
+                }
+            }
+        }
+        out.push(')');
+    }
+}
+
+fn transform_text(transforms: &[Transform]) -> String {
+    let mut out = String::new();
+    transform_into(&mut out, transforms);
+    out
 }
 
 /// `s` with each character `escape` maps replaced by its reference, in one
@@ -221,10 +256,15 @@ fn chars_into(out: &mut String, chars: &Chars) {
 }
 
 fn attr_into(out: &mut String, name: &str, value: &str) {
+    attr_with(out, name, |out| out.push_str(value));
+}
+
+/// ` name="…"` with the value `write` puts in place.
+fn attr_with(out: &mut String, name: &str, write: impl FnOnce(&mut String)) {
     out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
-    out.push_str(value);
+    write(out);
     out.push('"');
 }
 
@@ -232,8 +272,8 @@ fn attrs_into(out: &mut String, attrs: &Attrs) {
     for (name, value, escape) in attrs.iter() {
         match value {
             AttrValue::Text(text) => attr_into(out, name, &attr_value(text, name, escape)),
-            AttrValue::Num(n) => attr_into(out, name, &number(*n)),
-            AttrValue::Geom(n) => attr_into(out, name, &geometry(*n)),
+            AttrValue::Num(n) => attr_with(out, name, |out| number_into(out, *n)),
+            AttrValue::Geom(n) => attr_with(out, name, |out| geometry_into(out, *n)),
         }
     }
 }
@@ -242,7 +282,7 @@ fn open_into(out: &mut String, tag: &str, geometry_attrs: &[(&str, String)], nod
     out.push('<');
     out.push_str(tag);
     if !node.transform.is_empty() {
-        attr_into(out, "transform", &transform_text(&node.transform));
+        attr_with(out, "transform", |out| transform_into(out, &node.transform));
     }
     for (name, value) in geometry_attrs {
         attr_into(out, name, value);
@@ -318,8 +358,15 @@ fn node_into(out: &mut String, node: &Node) {
         ),
         Shape::Path(path) => leaf_into(out, "path", &[("d", path_d(path))], node),
         Shape::Poly { points, closed } => {
-            let points = points.iter().map(|(x, y)| format!("{},{}", geometry(*x), geometry(*y))).collect::<Vec<_>>().join(" ");
-            leaf_into(out, if *closed { "polygon" } else { "polyline" }, &[("points", points)], node);
+            let mut text = String::new();
+            for (i, &(x, y)) in points.iter().enumerate() {
+                if i > 0 {
+                    text.push(' ');
+                }
+                geometry_into(&mut text, x);
+                geometries_into(&mut text, &[(',', y)]);
+            }
+            leaf_into(out, if *closed { "polygon" } else { "polyline" }, &[("points", text)], node);
         }
         Shape::Text { at, runs, .. } => {
             let at = [("x", geometry(at.0)), ("y", geometry(at.1))];

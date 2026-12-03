@@ -1,0 +1,3 @@
+kind: Fixes
+body: Log axes label a steady 1-2-5, 1-3, or power-of-ten set, so labels like `$0.5, $4, $30` no longer appear at random.
+time: 2026-12-01T19:41:08.678216-08:00

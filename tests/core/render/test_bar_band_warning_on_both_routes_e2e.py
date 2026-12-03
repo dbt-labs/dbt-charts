@@ -1,15 +1,11 @@
-"""A bar chart whose bands are too narrow reaches `RenderResult.warnings` on the route the
-board is drawn by: the whole-board engine and the current renderer its refusals fall back to."""
+"""A bar chart whose bands are too narrow reaches `RenderResult.warnings`."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import date, timedelta
 
-import pytest
-
 from dbt_charts.core.compile import compile
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -41,19 +37,7 @@ cols:
 _ROWS = [{"day": date(2026, 1, 1) + timedelta(days=i), "val": i} for i in range(100)]
 
 
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-
-
-@pytest.mark.parametrize(
-    "mode", [engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO]
-)
-def test_a_narrow_bar_band_warns_on_both_routes(
-    mode: engine_router.EngineMode,
-) -> None:
-    engine_router.set_engine_mode(mode)
+def test_a_narrow_bar_band_warns() -> None:
     result = compile(_BOARD)
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(_ROWS)))

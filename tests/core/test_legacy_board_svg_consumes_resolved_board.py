@@ -1,20 +1,10 @@
-"""legacy_board_svg and render_nested_board consume ResolvedBoard.
-
-Verifies:
-- legacy_board_svg() accepts ResolvedBoard (not Board)
-- render_nested_board() accepts ResolvedBoard
-- renderer.render() calls resolve_board() before legacy_board_svg()
-- legacy_board_svg() does not call get_theme_style().frame.* directly
-- End-to-end SVG renders correctly
-"""
+"""End-to-end board SVG: frame margin, nested-board borders, titles."""
 
 from __future__ import annotations
 
 import re
 from typing import Any
 from unittest.mock import MagicMock
-
-import pytest
 
 from dbt_charts.core.column_types import ColumnType
 from dbt_charts.core.execute.cache_backend import ResultRows
@@ -69,114 +59,11 @@ def _make_executor() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Signature / annotation tests
-# ---------------------------------------------------------------------------
-
-
-class TestSignatures:
-    def test_legacy_board_svg_accepts_resolved_board(self):
-        import inspect
-
-        from dbt_charts.core.render.boards import legacy_board_svg
-
-        sig = inspect.signature(legacy_board_svg)
-        board_param = sig.parameters.get("board")
-        assert board_param is not None
-        annotation = str(board_param.annotation)
-        assert "ResolvedBoard" in annotation, (
-            f"legacy_board_svg.board must be ResolvedBoard, got: {annotation}"
-        )
-
-    def test_render_nested_board_accepts_resolved_board(self):
-        import inspect
-
-        from dbt_charts.core.render.boards import render_nested_board
-
-        sig = inspect.signature(render_nested_board)
-        board_param = sig.parameters.get("board")
-        assert board_param is not None
-        annotation = str(board_param.annotation)
-        assert "ResolvedBoard" in annotation, (
-            f"render_nested_board.board must be ResolvedBoard, got: {annotation}"
-        )
-
-    def test_renderer_calls_resolve_board_or_build_resolved_board(self):
-        """renderer.py must call resolve_board (V1) or build_resolved_board (V2)."""
-        import inspect
-
-        from dbt_charts.core.render import renderer as renderer_mod
-
-        src = inspect.getsource(renderer_mod)
-        assert "resolve_board" in src or "build_resolved_board" in src
-
-    def test_legacy_board_svg_no_board_config_reads(self):
-        """legacy_board_svg must not call get_theme_style().frame.* directly."""
-        import inspect
-
-        from dbt_charts.core.render.boards import legacy_board_svg
-
-        src = inspect.getsource(legacy_board_svg)
-        assert "get_theme_style().frame.margin" not in src
-        assert "get_theme_style().frame.card_padding" not in src
-        assert "get_theme_style().frame.card_gap" not in src
-        assert "get_theme_style().frame.max_width" not in src
-
-
-# ---------------------------------------------------------------------------
-# ResolvedBoard shape
-# ---------------------------------------------------------------------------
-
-
-class TestMergedBoardShape:
-    def test_visible_variables_property_filters_hidden(self):
-        """ResolvedBoard.visible_variables excludes hidden variables."""
-        from dbt_charts.core.compile.config import reset_config
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-
-        reset_config()
-        board = _compile_board(
-            """
-id: var-board
-source: duckdb
-rows:
-  - bar1
-charts:
-  bar1:
-    type: bar
-    x: cat
-    y: val
-    query:
-      sql: SELECT 'A' AS cat, 10 AS val
-variables:
-  visible_var:
-    input: text
-    default: hello
-  hidden_var:
-    input: text
-    default: secret
-    visible: false
-"""
-        )
-        resolved = resolve_board(board)
-        visible = resolved.visible_variables
-        assert isinstance(visible, dict)
-        assert "visible_var" in visible, "visible_var must appear in visible_variables"
-        assert "hidden_var" not in visible, (
-            "hidden_var must be excluded by visible_variables"
-        )
-
-
-# ---------------------------------------------------------------------------
 # End-to-end
 # ---------------------------------------------------------------------------
 
 
 class TestEndToEnd:
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_render_produces_svg(self):
 
         board = _compile_board()
@@ -184,9 +71,6 @@ class TestEndToEnd:
         result = render_via(executor, board, format="svg").output
         assert isinstance(result, str) and "<svg" in result
 
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_render_with_title_produces_svg(self):
         """Title rendering still works after ResolvedBoard migration."""
 
@@ -283,9 +167,6 @@ text: Hello
         assert wide_h - narrow_h == 40.0, "each extra margin px adds 2px of height"
         assert (narrow_w, wide_w) == (120.0, 160.0), "total_width is the board width"
 
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_nested_board_border_dash_array_emits_svg_dasharray(self):
         """A nested board's own style.border.dash_array reaches its stroked
         border rect (render_nested_board) when authored directly on that
@@ -321,9 +202,6 @@ rows:
         assert 'stroke-dasharray="4,4"' in svg
         assert 'stroke-linecap="round"' in svg
 
-    @pytest.mark.legacy_render(
-        "draws against a MagicMock executor whose rows are not a real run's results"
-    )
     def test_render_nested_board(self):
         """Nested board layout renders without crash."""
 

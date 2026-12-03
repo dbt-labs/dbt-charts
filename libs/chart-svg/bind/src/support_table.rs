@@ -10,13 +10,13 @@ use model_core::Tri;
 use crate::style::set;
 use indexmap::IndexMap;
 use crate::rows::{last_y_ascending_order, row_str, x_ranked_rows};
-use diagnostic::{codes, diag, py_str_repr, refuse, Diagnostic};
+use diagnostic::{codes, diag, py_str_repr, Diagnostic};
 use board_model::primitives::LinkOpen;
 use board_model::style::table::SupportTablePosition;
 use board_model::rule::Auto;
 use model_core::Engine;
 use crate::bound::{Key, Scale, ScaleKind, Series, SeriesKey};
-use crate::families::cartesian::{unsupported, Prelude};
+use crate::families::cartesian::Prelude;
 use crate::kpi::declared_column_format;
 use crate::style::axis::{AxisLadder, AxisName};
 use board_model::board::Board;
@@ -811,7 +811,7 @@ pub fn validate_against_data(
             // [x, color] and expects multiple rows per x (the ambiguity
             // guard's per_series carve-out, support_table_attachment.py's
             // `is_normal_per_series` at :319-322).
-            if entry.aggregate.is_some() || entry.per_series.is_some() {
+            if entry.aggregate.is_some() || entry.per_series.is_some() || entry.by_measure {
                 continue;
             }
             // `parse_config` rejects any entry with neither `source`,
@@ -920,7 +920,7 @@ pub(crate) fn reject_native(
     field_path: &str,
 ) -> Result<ResolvedFormat, Diagnostic> {
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
-        return Err(diag::err_format_native_in_vega_slot(format.spec, field_path, crate::formats::non_native_names()));
+        return Err(diag::err_format_native_in_chart_slot(format.spec, field_path, crate::formats::non_native_names()));
     }
     Ok(format)
 }
@@ -1027,9 +1027,8 @@ pub(crate) fn key_text(key: &Key) -> String {
 
 /// The x domain and the series list a strip is indexed by: the texts the rows group by, and a
 /// `color:` field's series values (a measure or layer series names no row). A category axis has one
-/// column per category and a time axis one per distinct date the rows name, in date order; a line's numeric x one per distinct value, in numeric order; every other x
-/// refuses by name.
-pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, Value>], x_field: &str, numeric_x: bool) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
+/// column per category and a time axis one per distinct date the rows name, in date order; a numeric x one per distinct value, in numeric order.
+pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, Value>], x_field: &str) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
     let domain = match &x.kind {
         ScaleKind::Band(domain) | ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => {
             let keys: Vec<String> = domain.keys().iter().map(key_text).collect();
@@ -1050,7 +1049,6 @@ pub fn axis_keys(x: &Scale, series: &[Series], rows: &[serde_json::Map<String, V
         }
         // A histogram carries no `support_table:`, so its empty x axis never reaches a strip.
         ScaleKind::NoNumbers => unreachable!("a histogram's x axis over no numbers carries no support table"),
-        ScaleKind::Linear(_) | ScaleKind::Padded(_) if !numeric_x => return Err(unsupported(refuse!("a support table on an x that is not a category or time axis is not supported"))),
         // A numeric x has one column per distinct value, in numeric order.
         ScaleKind::Linear(_) | ScaleKind::Padded(_) => {
             let mut values: Vec<(f64, String)> = Vec::new();
@@ -1124,11 +1122,11 @@ pub struct Site<'a> {
     pub fonts: &'a IndexMap<String, NamedFont>,
     /// A funnel's table adds a row between each pair of stages: the change from the one above (`ribbon_rows`).
     pub ribbon_rows: bool,
-    /// Whether a numeric x carries columns of its own (a line's does; a bar's continuous x is refused).
-    pub numeric_x: bool,
     /// A funnel's measure-axis label ink (`axis_y.labels.font.color`, as production reads it): an `auto` cell ink takes it
     /// over the table's `neutral_color` (`bake_neutral_ink`'s `stage_ink`). `None` on any other chart.
     pub stage_ink: Option<&'a str>,
+    /// A list `y:`'s rows as queried, before they fold a row per measure: the strip reads them and paints each cell once per measure.
+    pub prefold: Option<(&'a [serde_json::Map<String, Value>], usize)>,
 }
 
 /// `resolve_support_table_position`: an unset `position:` is `top` over a horizontal category axis and the side the
@@ -1213,11 +1211,15 @@ pub fn bind(
         }
         None => rows,
     };
-    let (domain, plotted) = axis_keys(x, series, rows, p.x_field, site.numeric_x)?;
+    let (domain, plotted) = axis_keys(x, series, rows, p.x_field)?;
     // Production inherits the chart's own `axis_y` format alone, and only for a single y column.
     let measure_format = AxisLadder::own_axis_format(AxisName::Y, &p.tiers);
     let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(), false);
     let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats())?;
+    let config = match site.prefold {
+        Some((queried, measures)) => config.folded_from(queried, measures),
+        None => config,
+    };
     // Production reads the order only for a `per_series:` entry, which names its chart's one `y` column.
     let series_order = match (order, color_field, y) {
         (SeriesOrder::LastYAscending, Some(color_field), [y]) if config.entries.iter().any(|entry| entry.per_series.is_some()) => last_y_ascending_order(&x_ranked_rows(rows, p.x_field, &domain)?, p.x_field, y, color_field, &plotted)?,

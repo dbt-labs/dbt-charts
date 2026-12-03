@@ -1,11 +1,8 @@
-"""A placed pie's mode is decided once, by the size stage, and read by everyone
-after it: the title band, the render, the ink inset and the warning detectors."""
+"""A pie drawn in the box it was sized in never trips the sized-mode guard."""
 
 from __future__ import annotations
 
 from typing import Any
-
-import pytest
 
 from dbt_charts.core.board import render_dashboard
 from dbt_charts.core.compile.models.source import (
@@ -16,10 +13,6 @@ from dbt_charts.core.project import InMemoryBoard
 
 from .._scripted_env import ScriptedBackend, scripted_env
 
-pytestmark = pytest.mark.legacy_render(
-    reason="the Python size stage decides a pie's mode; the engine route has none"
-)
-
 ROWS = [
     {"segment": "North America", "sessions": 40},
     {"segment": "Europe", "sessions": 25},
@@ -27,42 +20,6 @@ ROWS = [
     {"segment": "Latin America", "sessions": 12},
     {"segment": "Other", "sessions": 3},
 ]
-
-BOARD = """
-source: examples_db
-queries:
-  q: SELECT segment, sessions FROM t
-charts:
-  mix:
-    query: q
-    type: pie
-    theta: sessions
-    color: segment
-    title: "Session mix"
-  bars:
-    query: q
-    type: bar
-    x: segment
-    y: sessions
-    title: "Sessions"
-cols:
-  - mix
-  - bars
-"""
-
-ROWS_BOARD = BOARD.replace("cols:\n  - mix\n  - bars", "rows:\n  - mix\n  - bars")
-NESTED_BOARD = BOARD.replace(
-    "cols:\n  - mix\n  - bars",
-    "style:\n  frame:\n    card_padding: 24\nrows:\n  - cols:\n      - rows:\n          - mix\n      - bars",
-)
-
-# A grid cell whose wrapper authors its height takes that height without asking
-# the height provider.
-GRID_BOARD = BOARD.replace(
-    "cols:\n  - mix\n  - bars",
-    "grid:\n  columns: 12\n  items:\n    - item:\n        height: 300\n        rows:\n"
-    "          - mix\n      width: 6\n    - item: bars\n      width: 6",
-)
 
 
 def _registry(rows: list[dict[str, Any]]) -> ExecEnv:
@@ -72,31 +29,6 @@ def _registry(rows: list[dict[str, Any]]) -> ExecEnv:
             "examples_db": DuckDBSourceConfig(type="duckdb", path=":memory:")
         },
     )
-
-
-@pytest.mark.parametrize("source", [BOARD, ROWS_BOARD, NESTED_BOARD, GRID_BOARD])
-def test_the_size_stage_decides_each_placed_pie_once(
-    source: str, tmp_path, local_project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dbt_charts.core.render import pie_layout
-
-    calls: list[str] = []
-    decide = pie_layout.decide_pie_mode
-
-    def counting(chart: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append(chart.id)
-        return decide(chart, *args, **kwargs)
-
-    monkeypatch.setattr(pie_layout, "decide_pie_mode", counting)
-    project = local_project(tmp_path)
-    render_dashboard(
-        board=InMemoryBoard(source, path=project.path("charts/_t.yml")),
-        env=_registry(ROWS),
-        format="svg",
-        project=project,
-        result_cache=None,
-    )
-    assert calls == ["mix"], calls
 
 
 GUARD_BOARD = """
@@ -147,67 +79,6 @@ def test_a_pie_pinned_into_a_smaller_box_than_it_was_sized_in_warns(
     assert warning.chart == "mix"
 
 
-def test_a_mode_left_on_the_layout_item_by_an_earlier_pass_is_decided_afresh() -> None:
-    """Like every sizing field, the item's mode belongs to one pass: a board
-    rendered twice sizes its pies twice, not once."""
-    from dbt_charts.core.compile import compile
-    from dbt_charts.core.render import render
-
-    from .._run import Run
-
-    yaml = """
-title: Mix
-charts:
-  mix:
-    query: q
-    type: pie
-    theta: sessions
-    color: segment
-queries:
-  q:
-    sql: SELECT segment, sessions FROM t
-    source: test_source
-rows:
-  - mix
-"""
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    registry = _registry(ROWS)
-    executor = Run(result.board, env=registry)
-    item = result.board.layout.items[0]
-    item.pie_mode = "full_table"
-    render(result.board, executor.ctx, executor.ledger, format="svg")
-    assert item.pie_mode == "direct"
-
-
-def _placed_pie_modes(yaml: str, rows: list[dict[str, Any]]) -> list[str | None]:
-    """Render ``yaml`` and return the mode the size stage left on each placed pie."""
-    from dbt_charts.core.compile import compile
-    from dbt_charts.core.compile.models.board.normalized import Layout
-    from dbt_charts.core.render import render
-
-    from .._run import Run
-
-    result = compile(yaml)
-    assert result.success and result.board is not None, result.errors
-    executor = Run(
-        result.board,
-        env=_registry(rows),
-    )
-    render(result.board, executor.ctx, executor.ledger, format="svg")
-
-    def walk(layout: Layout) -> list[str | None]:
-        found: list[str | None] = []
-        for item in layout.items:
-            if item.chart is not None and item.chart.type in ("pie", "donut"):
-                found.append(item.pie_mode)
-            if item.board is not None:
-                found += walk(item.board.layout)
-        return found
-
-    return walk(result.board.layout)
-
-
 _SIZED_PIE = """
 charts:
   mix:
@@ -225,26 +96,6 @@ queries:
     sql: SELECT segment, sessions FROM t
     source: test_source
 """
-
-
-def test_a_grid_pie_with_an_authored_height_is_sized_a_mode() -> None:
-    """The grid takes an authored height without asking the height provider,
-    so nothing on the measuring path ever decides this pie's mode."""
-    grid = (
-        "grid:\n  columns: 12\n  items:\n    - item:\n        height: 300\n"
-        "        rows:\n          - mix\n      width: 6\n    - item: bars\n"
-        "      width: 6\n"
-    )
-    modes = _placed_pie_modes(_SIZED_PIE + grid, ROWS)
-    assert modes and None not in modes, modes
-
-
-def test_a_pie_placed_twice_at_one_width_records_a_mode_on_each_placement() -> None:
-    """The second placement hits the first one's sizing cache; it still carries
-    its own mode."""
-    twice = "rows:\n  - mix\n  - mix\n"
-    modes = _placed_pie_modes(_SIZED_PIE + twice, ROWS)
-    assert len(modes) == 2 and None not in modes, modes
 
 
 _MANY_SLICES = [{"segment": f"Segment {i}", "sessions": 10 + i} for i in range(13)]

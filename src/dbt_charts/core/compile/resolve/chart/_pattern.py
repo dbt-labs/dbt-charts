@@ -18,7 +18,7 @@ from dbt_charts.core.compile.models.primitives import (
 from dbt_charts.core.compile.models.style.context import ChartStyleContext
 from dbt_charts.core.compile.resolve.chart._wide_fields import WIDE_LABEL_FIELD
 from dbt_charts.core.compile.resolve.style.palette import (
-    fill_category_bound,
+    FILL_CATEGORY,
     list_palettes,
     palette,
     pattern_palette,
@@ -103,7 +103,7 @@ def resolve_pattern(
     role; an authored palette decides the scale by its own kind and must suit
     the field.
     """
-    fill_bound = fill_category_bound(chart_style_context.palettes)
+    fill_bound = FILL_CATEGORY in chart_style_context.palettes
     by_series = fill_bound and field is None and series is not None
     if by_series:
         field, color = series, None
@@ -118,7 +118,7 @@ def resolve_pattern(
     authored = style.palette
     if authored is None:
         authored = (
-            "fill_category"
+            FILL_CATEGORY
             if by_series
             else _DEFAULT_ROLE["sequential" if quantitative else "category"]
         )

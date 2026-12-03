@@ -14,7 +14,7 @@ use scene::{Attrs, Node, PathData, Role};
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, mark_group, GhostRule, GhostRun, ItemRole};
 use crate::geom::Size;
 use crate::plot::points::linear;
-use crate::plot::value_axis::fraction;
+use crate::plot::value_axis::pixel;
 
 /// A bar a bucket draws is never narrower than this (`MIN_BAR_PX`).
 const MIN_BAR_PX: f64 = 1.0;
@@ -109,8 +109,8 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
         if y0 != 0.0 {
             return Err(diag::err_internal(format!("a bin that starts at {y0}, not at the count axis's zero")));
         }
-        let (left, width) = bucket_bar_extent(fraction(x, start) * size.width, fraction(x, end) * size.width, style.band_width);
-        let stack_top = (1.0 - fraction(y, stack[stack.len() - 1].y1)) * size.height;
+        let (left, width) = bucket_bar_extent(pixel(x, start, 0.0, size.width), pixel(x, end, 0.0, size.width), style.band_width);
+        let stack_top = pixel(y, stack[stack.len() - 1].y1, size.height, 0.0);
         let radius = style.radius.min(CORNER_THICKNESS_SHARE * width).min((size.height - stack_top) / 2.0);
         for datum in stack {
             // An undrawn segment (a continuous color's null) still stacks, and the stack's top counts it.
@@ -131,7 +131,7 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
                 .set("stroke-width", "0")
                 .extend(aria_attrs(Some(&datum.tooltip.text()), ItemRole::Bar).map_err(diag::err_internal)?);
             let role = Role::Mark { layer, series: None, datum: Some(datum.row.0) };
-            let edges = ((1.0 - fraction(y, datum.y1)) * size.height, (1.0 - fraction(y, datum.y0)) * size.height);
+            let edges = (pixel(y, datum.y1, size.height, 0.0), pixel(y, datum.y0, size.height, 0.0));
             bars.push(linked(datum.href.as_ref(), style.link_open, stack_segment(role, (left, width), edges, (stack_top, radius), attrs)));
             if mirrored {
                 let stroke = if matches!(plot.series()[datum.series].key, SeriesKey::Value(_)) {
@@ -142,7 +142,7 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
                     };
                     labels.face.color.clone()
                 };
-                let (center, count) = ((fraction(x, start) + fraction(x, end)) / 2.0 * size.width, (1.0 - fraction(y, datum.y1 - datum.y0)) * size.height);
+                let (center, count) = ((pixel(x, start, 0.0, size.width) + pixel(x, end, 0.0, size.width)) / 2.0, pixel(y, datum.y1 - datum.y0, size.height, 0.0));
                 ghosts.push((datum.tooltip.text(), center, count, stroke, datum.href.as_ref()));
             }
         }

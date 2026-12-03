@@ -93,6 +93,10 @@ pub fn bind_table_chart(id: &ChartId, chart: &TableChart, placed: &Placed, board
 pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult, source: Source<'_>) -> Result<Result<Family, Failure>, Diagnostic> {
     let (board_style, own, board_formats) = (&placed.style.charts.table, &placed.own.charts.table, &placed.scope.total.formats);
     let mut deferred: Option<Failure> = None;
+    // A cell its column's declared type does not hold fails the width measure's `check_rows` before any bind.
+    if let Err(mismatch) = source.dataset.schema.check_rows(&source.dataset.rows) {
+        return Ok(Err(chart_failure(id, mismatch.into_diagnostic())));
+    }
     // `_resolve_table` reads `style.columns` from the chart's own `style:` alone, never a board or family tier's. A table no chart
     // authors (a pie's attached one) has columns of its own making.
     // A flattened table's columns are its own making, whatever authors it.

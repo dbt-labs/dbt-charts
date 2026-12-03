@@ -1,6 +1,6 @@
 """The words a board generates print from its language's catalog, in every
 group the catalog covers: controls, tooltips and spans, time axes, units,
-humanized names, letter case, theme text and placeholder data."""
+humanized names, letter case, and theme text."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from dbt_charts.core.compile.models.style.authored import StylePatch
 from dbt_charts.core.compile.models.variable.authored import Variable
 from dbt_charts.core.compile.resolve.style.board import resolve_style
 from dbt_charts.core.render.controls import interactive_controls
-from dbt_charts.core.render.placeholder import generate_placeholder_data
 from dbt_charts.core.render.variables_resolve import (
     format_daterange_label,
     format_variable_display_value,
@@ -176,15 +175,6 @@ def test_a_german_board_resolves_german_theme_text_from_its_regional() -> None:
     result = compile("title: t\nregional:\n  locale:\n    time: de-DE\n")
     assert result.success
     assert result.board.resolved_style.footer.text == "erstellt mit dbt Charts"
-
-
-def test_placeholder_data_is_translated() -> None:
-    with language_scope("de"):
-        bar = generate_placeholder_data("bar").rows
-        table = generate_placeholder_data("table").rows
-    assert next(iter(bar[0].values())) == "Kategorie A"
-    assert table[0]["name"] == "Beispielelement 1"
-    assert table[1]["status"] == "Ausstehend"
 
 
 def test_the_footer_brand_has_no_gap_where_the_text_has_no_space() -> None:
@@ -352,16 +342,6 @@ rows:
 """
     )
     assert "Serien" in svg and "series" not in svg
-
-
-def test_placeholder_names_read_in_the_board_language() -> None:
-    with language_scope("de"):
-        pie = generate_placeholder_data("pie").rows
-        boxplot = generate_placeholder_data("boxplot").rows
-        heatmap = generate_placeholder_data("heatmap").rows
-    assert pie[0]["category"] == "Segment A"
-    assert boxplot[0]["category"] == "Gruppe A"
-    assert (heatmap[0]["y"], heatmap[0]["x"]) == ("Zeile A", "Sp. 1")
 
 
 def test_humanized_ratio_and_quantity_read_in_the_board_language() -> None:

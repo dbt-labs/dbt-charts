@@ -34,6 +34,7 @@ from dbt_charts.core.compile.models.style.authored import (
 )
 from dbt_charts.core.compile.models.style.theme import (
     AxisMirrorStyle,
+    AxisXStyle,
     DimensionTicksStyle,
     FooterStyle,
     ScaleContinuousStyle,
@@ -437,6 +438,7 @@ _SPARK_STROKE: dict[str, Any] = {"color": "red", "width": 1, "dasharray": "2"}
         (TableChart, {"spanners": [{"label": "L"}], "values": ["v"]}),
         (TableChart, {"spanners": [], "rows": ["r"]}),
         (ScaleContinuousStyle, {"type": "log", "zero": True}),
+        (AxisXStyle, {"type": "ordinal", "scale": {"continuous": {"type": "log"}}}),
     ],
     ids=[
         "schema-query-schema-without-source",
@@ -456,6 +458,7 @@ _SPARK_STROKE: dict[str, Any] = {"color": "red", "width": 1, "dasharray": "2"}
         "table-spanners-with-values",
         "table-empty-spanners-with-rows",
         "log-scale-with-zero",
+        "ordinal-x-on-a-log-scale",
     ],
 )
 def test_rule_is_declared(model: type[BaseModel], payload: dict[str, Any]) -> None:
@@ -473,6 +476,8 @@ def test_rule_is_declared(model: type[BaseModel], payload: dict[str, Any]) -> No
         (ScaleContinuousStyle, {"type": "log", "log": {"base": 2}}),
         (ProjectCacheConfig, {"enabled": True, "ttl": "1h"}),
         (TableChart, {"spanners": [{"label": "L"}], "values": []}),
+        (AxisXStyle, {"type": "ordinal", "scale": {"continuous": {"type": "linear"}}}),
+        (AxisXStyle, {"scale": {"continuous": {"type": "log"}}}),
     ],
     ids=[
         "schema-query-full-path",
@@ -482,6 +487,8 @@ def test_rule_is_declared(model: type[BaseModel], payload: dict[str, Any]) -> No
         "log-base-with-log-type",
         "cache-root-enabled-with-ttl",
         "table-spanners-with-empty-values",
+        "ordinal-x-on-a-linear-scale",
+        "log-x-without-ordinal",
     ],
 )
 def test_declared_rule_accepts(model: type[BaseModel], payload: dict[str, Any]) -> None:

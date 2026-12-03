@@ -52,6 +52,10 @@ class RenderResult(BaseModel):
     that pass ran. ``prefetch_query_names`` is what a drawn render left
     unexecuted in the hidden tabs (inner tabs of a hidden tab included) whose cache policy sets ``prefetch``;
     a host warms them with ``prefetch_tab_queries``.
+
+    ``stale_variable`` names a choice input whose value a non-strict render found
+    outside its options; such a render draws nothing, and the caller renders
+    again without that value.
     """
 
     output: str | bytes | None = None
@@ -62,3 +66,4 @@ class RenderResult(BaseModel):
     suppressed_warnings: list[Diagnostic] = []
     query_ms: float | None = None
     prefetch_query_names: frozenset[str] = frozenset()
+    stale_variable: str | None = None

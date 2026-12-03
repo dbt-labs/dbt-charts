@@ -382,39 +382,6 @@ def test_unformatted_right_axis_layer_query_absent_from_datasets_resolves() -> N
     assert resolved.layers[0].query_name == "goals"
 
 
-def test_right_axis_layer_votes_from_its_own_query_at_runtime() -> None:
-    """A right-axis own-query layer is never gathered for the primary scale, yet its
-    format vote still reads its own rows.
-    """
-    from unittest.mock import MagicMock
-
-    from dbt_charts.core.compile.models.chart.authored._layer import LineLayer
-    from dbt_charts.core.execute.chart_resolution import (
-        resolve_chart_with_runtime_inputs,
-    )
-
-    layer = LineLayer(
-        type="line",
-        y="goal",
-        query="goals",
-        axis_y={"position": "right", "labels": {"format": "currency"}},
-    )
-    executor = MagicMock()
-    executor.execute_query.return_value = [{"month": "Jan", "goal": 0.67}]
-    resolved = resolve_chart_with_runtime_inputs(
-        _bar_normalized(layers=[layer]),
-        _DATA,
-        _default_board_style(),
-        400,
-        executor,
-        {},
-        filter_variables=frozenset(),
-        link_open="page",
-    )
-    assert resolved.layers[0].axis_y.tooltip_format.spec == "$,.2f"
-    executor.execute_query.assert_called_once_with("goals", {})
-
-
 def test_layer_axis_follows_the_query_format() -> None:
     """A layer's own y axis takes the query's `formats:` entry for its measure."""
     from dbt_charts.core.compile.models.chart.authored._layer import (

@@ -22,10 +22,9 @@ from __future__ import annotations
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from dbt_charts.core.compile.config import get_theme_style, reset_config
+from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.models.chart.normalized import Chart
 from dbt_charts.core.compile.models.query.normalized import SqlQuery
-from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 
 _BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
@@ -58,46 +57,6 @@ _ALL_NEGATIVE_PANELS = [
     {"x": "p", "s": "b", "y": -20},
     {"x": "q", "s": "b", "y": -8},
 ]
-
-
-def test_effective_measure_domain_agrees_with_the_emitted_floor():
-    """`effective_measure_domain` reports where the axis really renders, and
-    its own contract is that every value is one the emitter actually pins.
-
-    It kept an inline copy of the floor decision, so when the emitter stopped
-    pinning a literal 0.0 this went on reporting it: on an all-negative
-    zero-anchored axis with nothing baked and no rung, it answered
-    `lo=0.0, hi=-8.0` — an inverted range, feeding a negative denominator to
-    `_series_value_span` in the area-reads-as-stacked detector.
-    """
-    from dbt_charts.core.render.chart.emitters._cartesian import (
-        effective_measure_domain,
-    )
-
-    reset_config()
-    chart = TypeAdapter(Chart).validate_python(
-        {
-            "id": "t",
-            "type": "line",
-            "x": "x",
-            "y": "y",
-            "query": SqlQuery(sql="SELECT 1", source="src"),
-            "query_name": "q",
-            "style": {"axis_y": {"scale": {"continuous": {"zero": True}}}},
-            "multiples": {"columns": "s", "scale": "independent"},
-        }
-    )
-    resolved = resolve(chart, _ALL_NEGATIVE_PANELS, chart_style_context=_BOARD_CTX)
-    ay = resolved.style.axis_y
-    data_lo, data_hi = -103.0, -8.0
-
-    assert ay.domain_min is None, "precondition: nothing baked"
-    assert not ay.tick_values, "precondition: no ladder"
-
-    lo, hi = effective_measure_domain(ay, (data_lo, data_hi))
-
-    assert lo <= hi, f"inverted range ({lo}, {hi})"
-    assert lo == data_lo, "with no rung the floor is where zero:true auto-fits"
 
 
 # ── 0-not-in-domain: rule must NOT be emitted ─────────────────────────────────

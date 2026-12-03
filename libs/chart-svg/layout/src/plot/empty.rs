@@ -11,6 +11,7 @@ use measure::shaped::{Font, FontBook};
 use measure::{baseline_shift, stand_in_family};
 use scene::{Attrs, Extent, Node, Role, Shape};
 
+use crate::board::band::TitleShift;
 use crate::geom::{Insets, Rect, Size};
 use crate::plot::cartesian::{heading_block, marks_background, Heading, Ink};
 use crate::plot::legend::ink;
@@ -41,18 +42,15 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
 /// The chart's root `<svg>` for a cell of `cell`, inside the board's `card_padding`: the marks
 /// background, the title band when the chart has a title and [`body`] in the plot box under it.
 /// `heading` is the chart's title resolved, present exactly when the chart has one. A subtitle is
-/// the caller's to refuse: this draws none.
-pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &FontBook, card_padding: f64) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+/// the caller's to refuse: this draws none. `band` is the title shift of a `cols` row.
+pub fn draw(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, book: &FontBook, card_padding: f64, band: TitleShift) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let (Ok(Family::Cartesian(bound::Cartesian::NoData { empty, headline })), Some(frame)) = (&chart.family, &chart.frame) else {
         return Err(diag::err_internal("an empty plot reached a chart that is not bound over no rows with a frame"));
     };
-    let padding = Insets {
-        top: frame.padding.top + card_padding,
-        right: frame.padding.right + card_padding,
-        bottom: frame.padding.bottom + card_padding,
-        left: frame.padding.left + card_padding,
-    };
-    let title = heading_block((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, (padding.left, padding.top), padding.right, book)?;
+    // A `cols` row's title shift pads the body down and lifts the title back, as a plot card's.
+    let ((left, right, top, bottom), lift) = band.padded((frame.padding.left, frame.padding.right, frame.padding.top, frame.padding.bottom));
+    let padding = Insets { top: top + card_padding, right: right + card_padding, bottom: bottom + card_padding, left: left + card_padding };
+    let title = heading_block((chart.title.as_deref(), chart.subtitle.as_deref()), heading, cell.width, (padding.left, padding.top - lift), padding.right, book)?;
     let area = plot_box(Rect { x: 0.0, y: 0.0, width: cell.width, height: cell.height }, padding, title.as_ref().map(|(title, _)| &title.metrics), Insets::ZERO);
     let filters = empty.filters.as_deref().map(|line| (&frame.title.base.subtitle.font, line));
     let text = body(headline, filters, area, book)?;

@@ -101,6 +101,10 @@ class Ledger:
     # Query name -> why its dbt column formats could not be derived; raised
     # where a chart reading that query resolves (column_formats.py).
     column_format_errors: dict[str, DbtChartsError] = field(default_factory=dict)
+    # Options query name -> the type probe run for it this render, and the
+    # probe's failure: keyed apart from ``errors``, which the real run owns.
+    type_probes: dict[str, QueryRun] = field(default_factory=dict)
+    probe_errors: dict[str, Exception] = field(default_factory=dict)
 
 
 def cache_hit_ats(ledger: Ledger) -> list[datetime]:
@@ -492,9 +496,9 @@ def lookup_names(
 ) -> Lookup:
     """Which of *names* are answered without executing, applying hits.
 
-    Plans each name and runs ``lookup_and_record``; the prerequisites of a query
-    that missed (``QueryRun.prerequisites``) are planned and looked up too, so
-    one run orders them. An ``ExecutionError`` raised while planning a name
+    Plans each name and runs ``lookup_and_record``; the ``{{ queries.X.cache }}``
+    upstreams of a query that missed are planned and looked up too, so one run
+    orders them. An ``ExecutionError`` raised while planning a name
     (a missing file source, an unknown query) is that name's failure, never
     raised here: reading it from the collected results raises it as a per-chart
     diagnostic. A cached error is a failure, not a hit.
@@ -527,16 +531,15 @@ def lookup_names(
 
     found = look_up(list(planned.values()))
     hits, misses, failures = dict(found.hits), list(found.misses), dict(found.failures)
-    # A composing query that must run reads its upstreams, and a query binding an
-    # untyped choice value its options query, so only a miss pulls them in to
-    # run: a consumer served from the store runs nothing it does not need.
+    # A composing query that must run reads its upstreams, so only a miss pulls
+    # them in to run: a consumer served from the store runs nothing it does not need.
     # (Planning them already happened, since the consumer's key covers them.)
     pending = misses
     while pending:
         upstreams = {
             upstream.name: upstream
             for miss in pending
-            for upstream in miss.planned.prerequisites
+            for upstream in miss.planned.upstreams.values()
             if upstream.name not in planned
         }
         planned.update(upstreams)

@@ -252,6 +252,8 @@ fn with_line_styles<'a>(
 pub(super) struct LineTraces {
     pub(super) order: Vec<String>,
     pub(super) traces: HashMap<String, Trace>,
+    /// The base's series' places in the order of their colors' slots (`style_ranks_by_series`), which `order` follows.
+    pub(super) ranks: HashMap<String, usize>,
 }
 
 /// A patterned stacked band's outline: its top and bottom edges, the ink of its line, its width, and
@@ -678,15 +680,24 @@ pub(super) fn fit(
     let x_edge_pad = crate::common::x_edge_pad(
         r.style.point_mark.as_ref().ok_or("line: style.point_mark is absent: it sizes the x edge pad")?.edge_size,
     );
-    // A quantitative x is a linear scale: its marks sit where their values do, in ascending order
-    // (a line mark sorts by its continuous x), and its ticks are d3's.
-    let quant_x: Option<crate::families::scatter::LinearX> = {
+    // A quantitative x is a linear scale, or a log one under `scale.type: log`: its marks sit where
+    // their values do, in ascending order (a line mark sorts by its continuous x), and its ticks are d3's.
+    let quant_x: Option<crate::families::scatter::QuantX> = {
         let values: Option<Vec<f64>> = x_domain.iter().map(|v| super::bind::x_number(v)).collect();
-        values.filter(|v| !v.is_empty() && x_is_quantitative && !x_is_dates && law.vl_type == VegaType::Quantitative).map(|values| {
-            let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-            let (lo, hi) = ::layout::plot::annotation::widen_numbers(extent, &r.annotations);
-            crate::families::scatter::LinearX::over(&r.style.axis_x, lo, hi, (false, false), r.style.axis_x.is_zero_anchored(), None)
-        })
+        values
+            .filter(|v| !v.is_empty() && x_is_quantitative && !x_is_dates && law.vl_type == VegaType::Quantitative)
+            .map(|values| {
+                let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                let (lo, hi) = ::layout::plot::annotation::widen_numbers(extent, &r.annotations);
+                if !r.style.axis_x.is_log_scale() {
+                    return Ok(crate::families::scatter::QuantX::Linear(Box::new(crate::families::scatter::LinearX::over(&r.style.axis_x, lo, hi, (false, false), r.style.axis_x.is_zero_anchored(), None))));
+                }
+                if lo <= 0.0 {
+                    return Err(format!("{fam}: a log x scale needs positive values, but {x_field:?} or an annotation's x reaches {lo}"));
+                }
+                Ok(crate::families::scatter::QuantX::Log(crate::families::scatter::LogX::over(&r.style.axis_x, lo, hi)))
+            })
+            .transpose()?
     };
     let data_order = r.connect.is_some();
     if data_order && quant_x.is_none() {
@@ -699,7 +710,7 @@ pub(super) fn fit(
     } else {
         x_domain
     };
-    let quant_extent = quant_x.as_ref().map(|lin| lin.domain_at(svg_w));
+    let quant_extent = quant_x.as_ref().map(|q| q.domain_at(svg_w)).transpose()?;
     // A quantitative x prints in its tooltip header and facet rows in the format its axis ticks take
     // (`axis_x.labels.format`, which resolve fills from the author's style, else the query's `formats:`);
     // with none it prints as written.
@@ -927,6 +938,7 @@ pub(super) fn fit(
     // `palette_domain` position (`common::series_color`/`series_ink`).
     let category_scale: Option<&crate::common::CategoryColorScale> =
         color_field.and_then(|cf| crate::common::category_scale_for(&r.category_colors, cf));
+    let style_ranks = crate::common::style_ranks_by_series(&palette_domain, category_scale, r.series_palette.len()).map_err(Diagnostic::refused)?;
 
     // Legend display order: descending by each series' last non-null value
     // over the SPATIAL domain, ties broken by name ascending — production's
@@ -1489,36 +1501,9 @@ pub(super) fn fit(
     // area). Pinned here rather than read off the resolved style.
     let normalize_format = is_normalize.then(|| ResolvedFormat { spec: ".0%".to_string(), ..ResolvedFormat::default() });
     let labels_format = normalize_format.as_ref().or(ax_y.labels.format.as_ref());
-    // A log axis's minor decade-multiple labels are BLANKED by d3's own
-    // `scale.tickFormat()` whenever more ticks are drawn than the count
-    // asked for (`Continuous::log_tick_visible`) — and, unlike the working
-    // theory this port started from, an authored `labels.format` does NOT
-    // suppress that blanking: it only changes what STRING the surviving
-    // ticks draw. Probe-confirmed against `axis-scales_0/world_population_
-    // log`'s own reference SVG — with `labels.format: ".3~s"` authored, the
-    // reference still draws all 19 `<text>` tags (one per decade
-    // multiple, matching the grid) — but a blanked tick's tag is
-    // self-closing, empty bounds, no content, never an `opacity="0"` on
-    // real text; only the 11 mantissa survivors ever carry text, and only
-    // THOSE ever get `greedy_visible`'s own `opacity="0"` (below). So a
-    // blanked entry contributes NO text (and no ink) to anything
-    // downstream — the gutter, the fit union, or the greedy candidate
-    // sequence — same as if it were never in the ladder.
-    //
-    // Derives fresh from whichever `ticks` slice the caller passes, rather
-    // than a mask captured once against the INITIAL `tick_values` and
-    // indexed positionally — `tick_values` is `mut` and reassigned by
-    // `rungs_at` on other arms; a stale positional mask would either index
-    // panic or silently reserve gutter width for a rung that was never
-    // re-evaluated. Every call site below passes the SAME slice it is
-    // itself iterating, so this stays correct even if a future change ever
-    // makes `rungs_at` reachable for `is_log` (today it never is).
-    let log_visible = is_log.then(|| log_scale.log_tick_visible(10));
-    let is_mantissa_hidden = |ticks: &[f64], i: usize| -> bool {
-        log_visible.as_ref().is_some_and(|visible| {
-            !ax_y.composes_numeral_expr() && ax_y.authored_scale_values().is_none() && !visible(ticks[i])
-        })
-    };
+    // A log axis of d3's own ticks thins its labels by mantissa cadence
+    // (`layout::plot::label::log_cadence_visible`); authored values keep the plain overlap rule.
+    let log_cadence_base = (is_log && ax_y.authored_scale_values().is_none()).then(|| ax_y.log_base());
 
     // Format all tick labels (with reservation chars for SVG output).
     // The lines each value label paints on, kept beside the widths the last `ladder_labels` call returned.
@@ -1529,9 +1514,6 @@ pub(super) fn fit(
             .iter()
             .enumerate()
             .map(|(i, &tv)| {
-                if is_mantissa_hidden(ticks, i) {
-                    return Ok(String::new());
-                }
                 if is_normalize {
                     return ::bind::plot::stack::normalized_label(tv);
                 }
@@ -1585,27 +1567,17 @@ pub(super) fn fit(
     // Vega's parity overlap on the y labels (`labelSeparation` is the
     // theme's min_gap; production forwards none when unset, Vega's 0).
     let y_separation = ax_y.labels.min_gap.unwrap_or(0.0);
-    // Vega-Lite compiles a log-typed quantitative axis with `labelOverlap:
-    // "greedy"`, not the `true`/"parity" default every other quantitative axis
-    // gets: a single forward pass keeping each label that clears the LAST KEPT
-    // one. It runs over the MANTISSA-SURVIVOR ink only: a blanked rung carries a
-    // self-closing, empty-text tag in the reference SVG, never `opacity="0"`
-    // (an `opacity="0"` only ever marks a greedy-HIDDEN survivor), so it neither
-    // becomes a greedy candidate nor blocks its neighbors.
     let visible_y_labels = |ticks: &[f64], ink: &[vega_fit::Bounds]| -> Vec<bool> {
         if y_labels_hidden {
             return vec![false; ink.len()];
         }
-        if !is_log {
-            return vega_fit::parity_visible(ink, y_separation);
+        match log_cadence_base {
+            Some(base) => {
+                let boxes: Vec<scene::Bounds> = ink.iter().map(|&b| b.into()).collect();
+                ::layout::plot::label::log_cadence_visible(base, ticks, &boxes, y_separation)
+            }
+            None => vega_fit::parity_visible(ink, y_separation),
         }
-        let (survivor_idx, survivor_ink): (Vec<usize>, Vec<vega_fit::Bounds>) =
-            ink.iter().enumerate().filter(|(i, _)| !is_mantissa_hidden(ticks, *i)).map(|(i, &b)| (i, b)).unzip();
-        let mut full = vec![false; ink.len()];
-        for (idx, vis) in survivor_idx.into_iter().zip(vega_fit::greedy_visible(&survivor_ink, y_separation)) {
-            full[idx] = vis;
-        }
-        full
     };
 
     // ── Title geometry ───────────────────────────────────────────────────────
@@ -1949,7 +1921,7 @@ pub(super) fn fit(
     // empty entry is a solid line. One pattern per legend entry.
     let series_dashes: Vec<String> = legend_domain
         .iter()
-        .map(|series| if dashed { series_dash(&palette_domain, &r.style.dashes, series) } else { String::new() })
+        .map(|series| if dashed { series_dash(&style_ranks, &r.style.dashes, series) } else { String::new() })
         .collect();
     // Under the endpoint-rail concat the strokeDash scale is shared across the panes, so its
     // legend sits at the concat root and the color legend inside the plot pane draws solid.
@@ -2684,18 +2656,14 @@ pub(super) fn fit(
         color: r.link_color.as_deref().map(crate::href::LinkField::raw),
         context: r.link_context.as_ref(),
     });
-    // A layered base that carries its own data (labeled buckets rewritten, the gap-fill pass, a band
-    // step) loses its links (`_disable_private_data_channel`); a stack's hoisted order clears them.
-    let base_has_own_data = x.rows_rewritten
-        || r.style.axis_x.x_axis().rewrites_rows(&law);
-    let base_linked = !has_layers || (!is_band_step && (is_stacked || !base_has_own_data));
     let all_hrefs: HashMap<(String, String), String> = match &link {
         Some(link) => label_rows.iter().map(|(key, row)| Ok((key.clone(), link.href(row)?))).collect::<Result<_, String>>()?,
         None => HashMap::new(),
     };
     let strip_links = crate::href::first_datum_links(link.as_ref(), rows, x_field)?;
     let no_hrefs = HashMap::new();
-    let hrefs = if base_linked { &all_hrefs } else { &no_hrefs };
+    // A band step's base marks are drawn from data Vega-Lite rewrites, so they carry no link under a layer.
+    let hrefs = if has_layers && is_band_step { &no_hrefs } else { &all_hrefs };
     // A series' marks that draw a datum read its own; a path reads its first.
     let href_at = |i: usize, data_key: &str| hrefs.get(&(x_domain[i].clone(), data_key.to_string())).map(String::as_str);
     let data_key_of = |paint_key: &str| if is_multi { paint_key.to_string() } else { String::new() };
@@ -2893,7 +2861,11 @@ pub(super) fn fit(
             return Ok(fracs
                 .into_iter()
                 .zip(labels)
-                .map(|(frac, text)| BareTick { day: scale.0 + frac * (scale.1 - scale.0), frac, text, row2: None, mark: BareMark::Both })
+                .map(|(frac, text)| {
+                    // A log rung d3 drops the mantissa of keeps its tick but paints no label.
+                    let mark = if lin.is_log() && text.is_empty() { BareMark::TickOnly } else { BareMark::Both };
+                    BareTick { day: lin.value_at(scale, frac), frac, text, row2: None, mark }
+                })
                 .collect());
         }
         match x_part {
@@ -3336,6 +3308,11 @@ pub(super) fn fit(
                 let per_px = (hi - lo) / (pw - 2.0 * x_scale_pad).max(f64::MIN_POSITIVE);
                 AxisMap::Time { extent: (lo - x_scale_pad * per_px, hi + x_scale_pad * per_px), range: (0.0, pw), grain: detected_data_tu.zip(first_mark) }
             }
+            // A value between two points of a log scale is not the linear mix of their positions.
+            None if quant_x.as_ref().is_some_and(crate::families::scatter::QuantX::is_log) => AxisMap::Log {
+                domain: quant_extent.expect("a log x scale has an extent"),
+                range: (x_scale_pad, pw - x_scale_pad),
+            },
             None => {
                 let points = Band::point(x_domain.len(), [x_scale_pad, pw - x_scale_pad], 0.0, 0.5, false);
                 let positions = (0..x_domain.len())
@@ -3880,8 +3857,9 @@ pub(super) fn fit(
                             let ticks = speak_bare(bare_ticks((extent.0 as f64, extent.1 as f64), pw)?)?;
                             let (angle, parity) = bare_layout();
                             let widths = bare_label_widths(&ticks, fonts, x_family, x_font_size, x_limit)?;
+                            let x_log = quant_x.as_ref().map(|q| q.log_ticks(pw)).transpose()?.flatten();
                             let (ink_all, visible) =
-                                bare_label_ink(&ticks, &widths, angle, parity, x_separation, x_font_size, &frac_pos, pw, row_y, x_edge, x_flush);
+                                bare_label_ink(&ticks, &widths, angle, parity, x_log.as_ref(), x_separation, x_font_size, &frac_pos, pw, row_y, x_edge, x_flush);
                             fit_x_angle = angle;
                             fit_x_reach = if angle != 0.0 {
                                 ink_all.iter().zip(&visible).filter(|(_, &keep)| keep).fold(0.0_f64, |a, (ink, _)| a.max(reach_of(ink)))
@@ -4630,8 +4608,9 @@ pub(super) fn fit(
             let (angle, parity) = bare_layout();
             let inner_w = (pw - 2.0 * x_scale_pad).max(0.0);
             let widths = bare_label_widths(&ticks, fonts, x_family, x_font_size, x_limit)?;
+            let x_log = quant_x.as_ref().map(|q| q.log_ticks(pw)).transpose()?.flatten();
             let (tilt_ink, visible) = bare_label_ink(
-                &ticks, &widths, angle, parity, x_separation, x_font_size, |frac| x_scale_pad + inner_w * frac, pw, 0.0, x_edge, x_flush,
+                &ticks, &widths, angle, parity, x_log.as_ref(), x_separation, x_font_size, |frac| x_scale_pad + inner_w * frac, pw, 0.0, x_edge, x_flush,
             );
             Ok((ticks, visible, tilt_ink, angle))
         };
@@ -5575,9 +5554,18 @@ pub(super) fn fit(
     };
 
     // The series a line palette hands styles to: the base's, then each line layer's (see `layer_pool_key`).
-    let mut line_traces = styled.then(|| LineTraces {
-        order: if is_multi { spatial_domain.clone() } else { vec![single_fill.clone()] },
-        traces: series_points.iter().map(|(series, runs)| (series.clone(), runs.iter().flatten().copied().collect())).collect(),
+    let mut line_traces = styled.then(|| {
+        let mut order = match (is_multi, r.wide_measures.is_empty() || linked_options.is_some()) {
+            (false, _) => vec![single_fill.clone()],
+            (true, true) => spatial_domain.clone(),
+            (true, false) => wide_series.to_vec(),
+        };
+        order.sort_by_key(|series| style_ranks.get(series).copied());
+        LineTraces {
+            order,
+            traces: series_points.iter().map(|(series, runs)| (series.clone(), runs.iter().flatten().copied().collect())).collect(),
+            ranks: style_ranks.clone(),
+        }
     });
 
     // Stacked area's own (top, bottom) vertex pairs, per point — the
@@ -6070,7 +6058,7 @@ pub(super) fn fit(
     // Vega's ordinal scale cycles a short range by domain index; an empty
     // dash entry is a solid line.
     let dash_of = |series: &str| -> Option<String> {
-        let list = if dashed { series_dash(&palette_domain, &r.style.dashes, series) } else { String::new() };
+        let list = if dashed { series_dash(&style_ranks, &r.style.dashes, series) } else { String::new() };
         (!list.is_empty()).then_some(list)
     };
 
@@ -6339,7 +6327,7 @@ pub(super) fn fit(
             };
             let mut rows = vec![
                 (hover_x_title.as_str(), x_text),
-                (hover_y_title.as_str(), r.style.tooltip_format.paint(&active_number_locale(), yv).map_err(|e| e.to_string())?),
+                (hover_y_title.as_str(), r.style.tooltip_format.paint_hover(&active_number_locale(), yv).map_err(|e| e.to_string())?),
             ];
             if is_multi && spatial_domain.len() > 1 {
                 rows.push((color_title.as_str(), data_key.to_string()));
@@ -6731,6 +6719,11 @@ pub(super) fn fit(
     if has_layers {
         // The shared aria of one layer datum: the base header, the layer's name
         // as the series row, one value row in the layer's own tooltip format.
+        // A layer datum's x as its hover heads it, the base's own header law.
+        let x_header = |row: &serde_json::Map<String, Value>, layer_x: &str| -> Result<String, String> {
+            let i = domain_position(&x_domain, row, layer_x).expect("x_of placed this row");
+            header_text(&header_dates.text[i], x_time.as_ref().map(|time| time.at[i]), header_dates.date[i], x_is_standard_date, grain_header_format)
+        };
         let datum_aria = |row: &serde_json::Map<String, Value>,
                           layer_x: &str,
                           val: f64,
@@ -6741,8 +6734,7 @@ pub(super) fn fit(
             if !tooltip_labels {
                 return Ok(None);
             }
-            let i = domain_position(&x_domain, row, layer_x).expect("x_of placed this row");
-            let header = header_text(&header_dates.text[i], x_time.as_ref().map(|time| time.at[i]), header_dates.date[i], x_is_standard_date, grain_header_format)?;
+            let header = x_header(row, layer_x)?;
             let tooltip = crate::contract::BarTooltip {
                 header: &header,
                 series: Some(series),
@@ -6846,12 +6838,10 @@ pub(super) fn fit(
                             },
                             label_board_style,
                             |row, val| {
-                                Ok(tooltip_labels.then(|| {
-                                    crate::contract::native_label(&[
-                                        (l.x.as_deref().unwrap_or(hover_x_title.as_str()), row_str(row, layer_x)),
-                                        (label.as_str(), val.to_string()),
-                                    ])
-                                }))
+                                let format = l.axis_y.tooltip_format_or(&r.style.tooltip_format);
+                                tooltip_labels
+                                    .then(|| crate::families::layers::layer_hover_label((l.x.as_deref().unwrap_or(hover_x_title.as_str()), x_header(row, layer_x)?), label, format, val))
+                                    .transpose()
                             },
                             layer_band_step.then(|| StepBand {
                                 bandwidth: band_geometry.bandwidth,
@@ -6927,12 +6917,10 @@ pub(super) fn fit(
                             &y_of,
                             plot_h,
                             |mark| {
-                                tooltip_labels.then(|| {
-                                    crate::contract::native_label(&[
-                                        (bl.x.as_deref().unwrap_or(hover_x_title.as_str()), row_str(mark.row, layer_x)),
-                                        (label.as_str(), mark.value.to_string()),
-                                    ])
-                                })
+                                let format = bl.axis_y.tooltip_format_or(&r.style.tooltip_format);
+                                tooltip_labels
+                                    .then(|| crate::families::layers::layer_hover_label((bl.x.as_deref().unwrap_or(hover_x_title.as_str()), x_header(mark.row, layer_x)?), label, format, mark.value))
+                                    .transpose()
                             },
                             crate::families::layers::layer_link(link.as_ref(), (bl.query_name.as_deref(), r.query_name.as_deref())),
                             (label_board_style, canvas, &under, &::layout::plot::placement::strikes(&plot, canvas)?),
@@ -7295,11 +7283,13 @@ pub(super) fn fit(
                 }
             };
             let ink = crate::common::series_ink(series, &palette_domain, &r.series_palette, &sl.dark_companion_palette, &sl.pin_companions, category_scale, r.patterns.ladder_ink())?;
-            let ink = if is_stacked {
-                let fill = area_paint(series, &palette_domain, r, is_multi, category_scale)?.into_color();
-                ::layout::plot::series_names::band_ink(&ink, &fill, area_opacity, canvas)?
-            } else {
-                ink
+            let (ink, ground) = match &names[k].geometry {
+                Geometry::Band(runs) => {
+                    let fill = ::layout::plot::series_names::BandFill { on: band_marks[series.as_str()].label_on.clone(), paint: area_paint(series, &palette_domain, r, is_multi, category_scale)?.into_color(), opacity: area_opacity };
+                    let neutral = || crate::common::canvas_label_ink(payload.board_style.as_ref(), canvas).map_err(diagnostic::diag::err_internal);
+                    ::layout::plot::series_names::band_name(&fill, &ink, &spot.b, runs, (canvas, sl.font_size), neutral)?
+                }
+                Geometry::Line(_) => (ink, None),
             };
             let fill = crate::selected::ink(selection.recede_of_series(series), &ink);
             let attrs = crate::legend_view::direct_label(r.legend_view.as_ref(), Attrs::new().set(::layout::contract::SERIES_KEY, text.as_str()), series);
@@ -7307,6 +7297,7 @@ pub(super) fn fit(
             let label = |x: f64, y: f64, align: &str, aria: Attrs, text: &str| {
                 crate::common::value_label(x, y, align, &sl.font_family, sl.font_size, &sl.font_weight, Some(sl.font_style.as_str()), &fill, aria, text)
             };
+            plot.extend(ground);
             plot.push(match &spot.glyphs {
                 None => label(spot.b.x1, spot.b.y1 + above, "left", attrs, text).with_text_bounds(spot.b.into()),
                 // Along its line the name stays one `<text>`, a `<tspan>` per glyph set at the

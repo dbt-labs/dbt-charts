@@ -37,6 +37,12 @@ pub fn dash_pattern_separated(value: &str) -> String {
         .join(" ")
 }
 
+/// The lengths of a dash list: Python floats separated by spaces or commas, none for a token that is no float. An empty
+/// list has no lengths and reads as solid.
+pub fn dash_lengths(value: &str) -> Option<Vec<f64>> {
+    dash_pattern_separated(value).split_whitespace().map(py_float).collect()
+}
+
 /// Collapse multiple whitespace runs to a single space and strip edges.
 /// Mirrors Python's `" ".join(text.split())`.
 pub fn normalize_whitespace(text: &str) -> String {
@@ -49,6 +55,17 @@ pub fn normalize_whitespace(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dash_list_is_python_floats_separated_by_spaces_or_commas() {
+        assert_eq!(dash_lengths("6 4"), Some(vec![6.0, 4.0]));
+        assert_eq!(dash_lengths(" 6, 4 ,2 "), Some(vec![6.0, 4.0, 2.0]));
+        assert_eq!(dash_lengths(".5 1e2 1_0"), Some(vec![0.5, 100.0, 10.0]));
+        assert_eq!(dash_lengths(""), Some(vec![]), "an empty list reads as solid");
+        for bad in ["a b", "5;4", "6 4 x", "1__0"] {
+            assert_eq!(dash_lengths(bad), None, "{bad}");
+        }
+    }
 
     /// Every code point `str.isspace()` accepts on CPython 3.13: the ASCII
     /// controls and space, `\x85`, `\xa0`, and the Unicode `Zs`/`Zl`/`Zp` characters.

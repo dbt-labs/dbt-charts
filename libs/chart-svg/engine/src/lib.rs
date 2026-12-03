@@ -32,9 +32,11 @@ pub mod theme_chrome;
 mod plot;
 mod scope;
 mod slot;
+mod spacing;
 mod font_faces;
 pub mod stylesheet;
 mod styles;
+mod charges;
 mod texts;
 
 pub use facts::{Background, Chrome, EngineFacts};
@@ -97,11 +99,16 @@ pub fn render_board(board: &Board, styles: &ChartStyles, run: &RunResult, book: 
 }
 
 fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &FontBook, facts: &mut impl EngineFacts) -> Result<Rendered, Diagnostic> {
-    run.env.template_spent.store(0, std::sync::atomic::Ordering::Relaxed);
+    run.env.template_spent.store(run.env.template_consumed, std::sync::atomic::Ordering::Relaxed);
+    run.env.template_ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     let reads_data = texts::reading_data(board);
     let texts::Filled { board: filled, templated } = texts::filled(board, styles, run, &*facts)?;
     let board = &filled;
     let mut bound = bind::bind(board, styles, run)?;
+    let hugs_table = |at: &ItemId| styles.own_at(at).is_ok_and(|own| own.charts.table.preferred_width.is_none());
+    let shifted = if charges::cols_hold_board(board, bound.drawn()) { shifted_by_layout(board, styles, &mut bound, &reads_data, &templated, run, book, &*facts)? } else { Default::default() };
+    let overspent = charges::sizing(board, bound.drawn(), &hugs_table, &shifted, run)?;
+    fail_charts(board, styles, &mut bound, overspent)?;
     // A chart the slots cannot place, or whose family's plan or draw refuses, is that chart's refusal,
     // as one the bind cannot read is: the rest of the board is laid out and drawn without it.
     // Each attempt redraws every custom chart, so each starts from what the texts charged.
@@ -244,6 +251,48 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
         }
     }
     Ok((laid, boxes, nodes, drawn, plot_heights, sunk, text_lines))
+}
+
+/// The nested boards a cols row moves down (`_shifts_a_board`), from a layout of the board as bound. Production sizes a chart that
+/// raises as its error card, in both of its sizing passes, so a placement-scoped error cards its chart here as the render's retry
+/// loop does; any other error is the render's too.
+#[allow(clippy::too_many_arguments)]
+fn shifted_by_layout(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, templated: &BTreeMap<String, String>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<std::collections::BTreeSet<ItemId>, Diagnostic> {
+    fn collect(laid: &layout::board::assemble::LaidBoard, out: &mut std::collections::BTreeSet<ItemId>) {
+        for item in &laid.items {
+            if let layout::board::assemble::LaidItem::Board(nested) = item {
+                if nested.shift != layout::board::band::TitleShift::default() {
+                    out.insert(nested.item.clone());
+                }
+                collect(&nested.layout, out);
+            }
+        }
+    }
+    loop {
+        let attempt = slot::plan(board, styles, bound, reads_data, run, facts).and_then(|slots| {
+            let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
+            let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
+            let mut out = std::collections::BTreeSet::new();
+            collect(&laid.root, &mut out);
+            Ok(out)
+        });
+        match attempt {
+            Ok(shifted) => return Ok(shifted),
+            Err(refusal) => refuse_chart(board, styles, bound, refusal)?,
+        }
+    }
+}
+
+/// The charts the template output budget failed while production sized them: each is that chart's error card, at every placement.
+fn fail_charts(board: &Board, styles: &ChartStyles, bound: &mut bind::bound::Board, failures: std::collections::BTreeMap<board_model::ids::ChartId, charges::Failure>) -> Result<(), Diagnostic> {
+    for (id, charges::Failure { error, after }) in failures {
+        let failure = bind::board::refusal_failure(styles, &id, error)?;
+        let later = after.map(|marker| charges::placements_after(board, &marker, &id));
+        for (at, _) in bound.drawn().charts(board).iter().filter(|(at, chart)| **chart == id && later.as_ref().is_none_or(|later| later.contains(at))) {
+            bound.fail(at, failure.clone()).map_err(|e| diagnostic::diag::err_internal(format!("{e:?}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// The error tagged with one placement (`slot::scoped`), made that chart's failure at every placement: production

@@ -228,36 +228,10 @@ rows:
 """
 
 
-def _auto_colors(node: Any) -> list[str]:
-    """Every `…color` key in the payload still holding the `auto` keyword."""
-    if isinstance(node, dict):
-        found = [k for k, v in node.items() if k.endswith("color") and v == "auto"]
-        return found + [hit for v in node.values() for hit in _auto_colors(v)]
-    if isinstance(node, list):
-        return [hit for v in node for hit in _auto_colors(v)]
-    return []
-
-
-@pytest.mark.legacy_render("spies on the chart-renderer draw the fallback runs")
-def test_engine_payload_carries_colors_never_auto_and_dash_renders(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dbt_charts import _engine
-
+def test_an_authored_dash_renders() -> None:
     from ._svg_render import render_board_to_svg
 
-    seen: list[str] = []
-    real = _engine.render_chart
-
-    def spy(rows: Any, datasets: Any, layout_json: str) -> Any:
-        seen.append(layout_json)
-        return real(rows, datasets, layout_json)
-
-    monkeypatch.setattr(_engine, "render_chart", spy)
     svg = render_board_to_svg(_BOARD)
-    assert seen
-    for payload in seen:
-        assert not _auto_colors(json.loads(payload))
     # The fit scales the authored 6,3 dash a hair with the card's width: the 2:1 pattern is what renders.
     dashes = [
         tuple(float(n) for n in found.split(","))

@@ -67,7 +67,7 @@ use super::ANTI_DANGLE_MIN_ROW_H;
 use super::width::natural_column;
 use layout::families::table::width::{auto_column_demand, is_compact_column, grow_toward_header, natural_auto_width, scale_holding_floors, scroll_plan as scroll_plan_port, NaturalColumn, Pin};
 use super::{
-    ColumnOverflow, PaginationMode, ScrollbarTheme, FREEZE_MAX_SHARE, SCROLL_MAX_ROWS,
+    ColumnOverflow, PaginationMode, ScrollbarTheme, FREEZE_MAX_SHARE, ROW_POOL_CAP,
     SCROLL_MIN_THUMB, SCROLL_SHADOW,
 };
 use super::HEADER_RULE_GAP;
@@ -80,7 +80,6 @@ use super::PAGINATOR_PREV_CHEVRON;
 use super::PAGINATOR_SIBLING_COUNT;
 use super::POOL_PAGER_MAX_PAGES;
 use super::PROPORTIONAL_CAP;
-use super::ROW_POOL_CAP;
 use super::SPARK_LINE_STROKE_WIDTH;
 use super::STATIC_MULTI_PAGE_MAX_PAGES;
 use super::SWATCH_CELL_DEMAND;
@@ -4977,7 +4976,7 @@ pub(crate) fn lay_out(
             [
                 ("chart_id", json!(chart_id)),
                 ("total_rows", json!(n_rows)),
-                ("max_rows", json!(SCROLL_MAX_ROWS)),
+                ("max_rows", json!(ROW_POOL_CAP)),
             ],
         ));
     }

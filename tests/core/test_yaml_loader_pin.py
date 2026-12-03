@@ -84,11 +84,9 @@ def test_a_pyyaml_without_libyaml_fails_at_import_with_the_install_hint() -> Non
     assert "ImportError: dbt-charts requires PyYAML built with libyaml" in proc.stderr
 
 
-# libyaml's C composer recurses without a guard: past ~25k levels it segfaults
-# the interpreter, where the Python scanner raised RecursionError. If the
-# ceiling below ever stops holding, this test does not fail — the pytest
-# process dies, which is the same signal, louder.
-DEEP_BOARD = "title: T\nrows: " + "[" * 30_000 + "]" * 30_000 + "\n"
+# Deeper than our ceiling, shallower than libyaml 0.2.6's own 1000-level scanner
+# limit, so our guard is what refuses it; compile's recursion gives out near 330.
+DEEP_BOARD = "title: T\nrows: " + "[" * 500 + "]" * 500 + "\n"
 
 
 def test_nesting_past_the_ceiling_is_refused_not_composed() -> None:

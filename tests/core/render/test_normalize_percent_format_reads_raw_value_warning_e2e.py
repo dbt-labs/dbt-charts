@@ -1,4 +1,4 @@
-"""End-to-end: WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE on both routes. Each case's warning, or silence, is the Python
+"""End-to-end: WARN-NORMALIZE-PERCENT-FORMAT-READS-RAW-VALUE Each case's warning, or silence, is the Python
 detector's recorded output (normalize_percent_format_reads_raw_value_main.json): its path, field, message and fix. Where main's message
 printed the format as the repr of its ResolvedFormat object (a production bug), the expected message names the quoted spec and the
 file keeps main's text beside it as `main_verbatim`, not asserted."""
@@ -6,7 +6,6 @@ file keeps main's text beside it as `main_verbatim`, not asserted."""
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,7 @@ import yaml
 
 from dbt_charts.core.compile import compile
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env
@@ -268,16 +267,8 @@ _ORACLE = json.loads(
     ).read_text()
 )
 
-# Boards the engine refuses: AUTO sends them to chart-renderer, so they pin the refused path.
-_REFUSED: set[str] = {
-    "an integer and a float x share a group",
-    "wide measures faceted on their own color column",
-}
 
-
-def _warnings(
-    case: str, mode: engine_router.EngineMode
-) -> tuple[list[Diagnostic], bool]:
+def _warnings(case: str) -> list[Diagnostic]:
     fields, rows = _CASES[case]
     board = {
         "queries": {
@@ -290,40 +281,26 @@ def _warnings(
         "charts": {"c": {"query": "q", **fields}},
         "rows": ["c"],
     }
-    engine_router.set_engine_mode(mode)
     result = compile(yaml.safe_dump(board))
     assert result.success and result.board is not None, result.errors
     run = Run(result.board, env=scripted_env(ScriptedBackend(rows)))
-    before = engine_router.routing_counts()["fallback"]
     rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    refused = engine_router.routing_counts()["fallback"] > before
     assert rendered.board_error is None and rendered.output
-    return [w for w in rendered.warnings if w.code == _CODE], refused
-
-
-@pytest.fixture(autouse=True)
-def _auto_mode() -> Iterator[None]:
-    yield
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    return [w for w in rendered.warnings if w.code == _CODE]
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_warning_is_what_the_python_detector_gave(case: str) -> None:
-    for mode in (engine_router.EngineMode.LEGACY, engine_router.EngineMode.AUTO):
-        warnings, refused = _warnings(case, mode)
-        found = [
-            {
-                "path": w.path,
-                "field": w.field,
-                "message": w.message,
-                "fix": w.fix,
-                "fields": dict(w.fields),
-            }
-            for w in warnings
-        ]
-        expected = {
-            k: v for k, v in (_ORACLE[case] or {}).items() if k != "main_verbatim"
+    warnings = _warnings(case)
+    found = [
+        {
+            "path": w.path,
+            "field": w.field,
+            "message": w.message,
+            "fix": w.fix,
+            "fields": dict(w.fields),
         }
-        assert found == ([expected] if expected else []), mode
-        if mode is engine_router.EngineMode.AUTO:
-            assert refused == (case in _REFUSED)
+        for w in warnings
+    ]
+    expected = {k: v for k, v in (_ORACLE[case] or {}).items() if k != "main_verbatim"}
+    assert found == ([expected] if expected else [])

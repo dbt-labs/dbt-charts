@@ -93,7 +93,7 @@ impl BandGeometry {
     /// an ulp under its pixel, and a tick snaps by `floor`.
     pub fn point(padding: f64, as_band: bool, round: bool, inset: f64) -> Self {
         if as_band {
-            return Self { padding_inner: 0.0, padding_outer: 0.0, align: 0.5, round: false, lone_at_edge: false, at_start: false, inset: 0.0 };
+            return Self { padding_inner: padding.min(1.0), padding_outer: padding, align: 0.5, round: false, lone_at_edge: false, at_start: false, inset: 0.0 };
         }
         Self { padding_inner: 1.0, padding_outer: padding, align: 0.5, round, lone_at_edge: false, at_start: false, inset }
     }

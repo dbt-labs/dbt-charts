@@ -431,15 +431,14 @@ fn row_offset(layout: &Layout, y: f64, width: f64, align: Align) -> f64 {
     if align == Align::Start {
         return 0.0;
     }
-    let ends = layout
+    let mut ends = layout
         .boxes
         .iter()
         .map(|b| (b.y, b.x + b.width))
         .chain(layout.reset.iter().map(|r| (r.y, r.x + r.width)));
     // The last box of a row decides, as production's dict overwrites.
     let end = ends
-        .filter(|(row, _)| *row == y)
-        .last()
+        .rfind(|(row, _)| *row == y)
         .map_or(0.0, |(_, end)| end);
     (width - end).max(0.0)
 }
@@ -580,7 +579,7 @@ pub fn band(
         Attrs::new().set("data-dbt-variables-static", "true"),
         drawn,
     );
-    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default()).set(
+    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default()).set_if(controls.dropped.is_some(), "data-dbt-dropped", controls.dropped.clone().unwrap_or_default()).set(
         "style",
         format!(
             "--dbt-variable-field-border: {}",
@@ -686,6 +685,10 @@ fn draw_control(
     if !control.options.is_empty() {
         let list = control.options.iter().map(|option| d3rs::py_str::json_string(option)).collect::<Vec<_>>().join(", ");
         attrs = attrs.set("data-dbt-options", format!("[{list}]"));
+    }
+    if !control.option_counts.is_empty() {
+        let pairs = control.option_counts.iter().map(|(n, text)| format!("[{n}, {}]", d3rs::py_str::json_string(text))).collect::<Vec<_>>().join(", ");
+        attrs = attrs.set("data-dbt-option-counts", format!("[{pairs}]"));
     }
     attrs = attrs
         .set("data-dbt-x", px(x))

@@ -3,7 +3,6 @@
 //! is `Ok`; the plane with its rail is laid out when it is not.
 
 use bind::bound::{self, Cartesian, DirectPlacement, Family as BoundFamily, Mark};
-use board_model::style::font::FontSlant;
 use measure::shaped::FontBook;
 
 use crate::families::plot::PlotCard;
@@ -41,18 +40,15 @@ pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook
         Some(Err(_)) => return Ok(None),
         Some(Ok(attempt)) => attempt,
     };
-    let Some(font) = attempt.names_in_plot() else { return Ok(None) };
-    // A slanted face is not yet checked against production, so the rail stands. A narrow card names its series at the compact size and
-    // weight, as its rail does (`endpoint_rail::Face::of`).
-    if font.font.style != FontSlant::Normal {
-        return Ok(None);
-    }
+    let Some(names) = attempt.names_in_plot() else { return Ok(None) };
+    let font = &names.font;
+    // A narrow card names its series at the compact size and weight, as its rail does (`endpoint_rail::Face::of`).
     let mut face = font.clone();
     if tier == WidthTier::Narrow {
         face.font.size = face.compact_size;
         face.font.weight = face.compact_weight.clone();
     }
-    let attempt = &attempt.clone().named_in_plot(face);
+    let attempt = &attempt.clone().named_in_plot(bound::InPlotNames { font: face, neutral: names.neutral.clone() });
     // Production's `keyed_layout`: the series the plot leaves unnamed are listed in a key (above the plot where its row fits the
     // card, else beside it), which changes the plot and so what it can name; three layouts, the last one the key's settled.
     let laid_with = |plane: &bound::Plane| {

@@ -18,7 +18,7 @@ from dbt_charts.core.diagnostics.codes_render import (
     WARN_POINT_MAP_OUT_OF_PROJECTION,
 )
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, layout_sizing, render
+from dbt_charts.core.render import render
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
 from dbt_charts.core.render.render_result import RenderResult
 
@@ -97,18 +97,6 @@ def test_a_geo_chart_renders_in_the_engine_without_vega_lite(
     assert result.output.count('role="graphics-symbol"') >= 3
 
 
-@pytest.mark.parametrize("chart_type", sorted(_MAPS))
-def test_a_geo_cell_is_sized_without_rendering_first(
-    chart_type: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("a geo cell was rendered to measure it")
-
-    monkeypatch.setattr(layout_sizing, "_render_chart_to_svg", refuse)
-
-    assert not _render(*_MAPS[chart_type]).chart_errors
-
-
 def test_out_of_projection_points_warn_with_the_dropped_count() -> None:
     result = _render(
         _CITIES,
@@ -184,18 +172,13 @@ def test_an_unreachable_geo_source_fails_the_chart() -> None:
     def unreachable(url: str) -> bytes:
         raise OSError("connection refused")
 
-    before = engine_router.routing_counts()
     with geometry_fetcher_scope(unreachable):
         result = _render(
             _POPULATION,
             "type: map\n    geo:\n      source: https://example.test/none.json\n"
             "    projection: mercator\n    lookup: state_code\n    value: pop",
         )
-    after = engine_router.routing_counts()
 
-    # The engine drew the failure card itself: a fallback would draw the same error.
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
     (error,) = result.chart_errors
     assert error.code == ERR_GEO_SOURCE_UNAVAILABLE.code
     assert "https://example.test/none.json" in error.message
@@ -352,9 +335,5 @@ def test_maps_sharing_a_registered_source_draw_whether_or_not_they_author_a_proj
         '      - {state_code: "23", pop: 44, lat: 34.0, lng: -118.2}\n'
         f"charts:\n{chart('a', first)}{chart('b', second)}cols:\n  - a\n  - b\n"
     )
-    before = engine_router.routing_counts()
     result = render_board_svg_result(board)
-    after = engine_router.routing_counts()
     assert not result.chart_errors
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]

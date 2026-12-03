@@ -84,6 +84,10 @@ def focus_on_chart(board: Board, chart_id: str) -> Board:
     whether or not its siblings were executed. Wiping the pins here would make
     the one case that costs nothing diverge too.
 
+    The chart keeps the chart style (palettes and colors) of the board that
+    places it, as in the whole-board render, not the root's; a chart no
+    layout places takes the root's.
+
     This is called automatically when `chart_focus` is set in the YAML.
     It can also be called directly for programmatic chart focusing.
 
@@ -127,10 +131,15 @@ def focus_on_chart(board: Board, chart_id: str) -> Board:
     # No title - this is a focused view, not a board. The source board's
     # authored width belongs to its layout, so the focused board has none and
     # hugs the chart's own width.
+    owner = _placing_board(board, chart_id)
+    style_context = (
+        board.chart_style_context if owner is None else owner.chart_style_context
+    )
     focused_board = board.model_copy(
         update={
             "variables": focused_variables,
             "layout": simple_layout,
+            "chart_style_context": style_context,
             "title": "",
             "authored_width": None,
             "meta": {
@@ -145,6 +154,16 @@ def focus_on_chart(board: Board, chart_id: str) -> Board:
 
     attach_chart_styles(focused_board)
     return focused_board
+
+
+def _placing_board(board: Board, chart_id: str) -> Board | None:
+    """The board, *board* or one nested in it, whose own layout places *chart_id*."""
+    for item in board.layout.items:
+        if item.chart is not None and item.chart.id == chart_id:
+            return board
+        if item.board is not None and (owner := _placing_board(item.board, chart_id)):
+            return owner
+    return None
 
 
 def _kept(

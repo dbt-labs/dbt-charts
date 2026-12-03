@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Patch = <board_model::board::Board as Leaf>::Patch;
 
-/// `PYTHON_ONLY_NATIVE_NAMES`: native names Vega has no arm for.
+/// `PYTHON_ONLY_NATIVE_NAMES`: native names a chart slot cannot paint.
 const PYTHON_ONLY_NATIVE: [&str; 3] = [
     "percent_number",
     "percent_number_delta",
@@ -51,8 +51,8 @@ const AXIS_FIELDS: [&str; 6] = [
     "axis_quantitative",
     "mirror",
 ];
-/// Field names whose child format slots Vega paints.
-const VEGA_PAINTED: [&str; 11] = [
+/// Field names whose child format slots a chart paints through d3.
+const CHART_PAINTED: [&str; 11] = [
     "axis",
     "axis_x",
     "axis_y",
@@ -234,7 +234,7 @@ fn number_explanation(spec: &str, error: &ParseError) -> String {
 #[derive(Clone, Copy, Default)]
 struct Slot {
     time_capable: bool,
-    vega_painted: bool,
+    chart_painted: bool,
     reject_time_affix: bool,
 }
 
@@ -242,7 +242,7 @@ struct Slot {
 fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Result<(), Diagnostic> {
     let Slot {
         time_capable,
-        vega_painted,
+        chart_painted,
         reject_time_affix,
     } = slot;
     if value.prefix.as_deref().is_some_and(|p| !p.is_empty())
@@ -263,18 +263,18 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
                 format_spec::grain_strftime(spec),
             ));
         }
-        if vega_painted && PYTHON_ONLY_NATIVE.contains(&spec) {
+        if chart_painted && PYTHON_ONLY_NATIVE.contains(&spec) {
             let available = engine_names(|n| {
                 !PYTHON_ONLY_NATIVE.contains(&n) && !is_grain(n) && !is_text_name(n)
             });
-            return Err(diag::err_format_native_in_vega_slot(
+            return Err(diag::err_format_native_in_chart_slot(
                 spec,
                 path,
                 list(available),
             ));
         }
-        if vega_painted && is_text_name(spec) && !is_tooltip_entry(path) {
-            return Err(diag::err_format_text_in_vega_slot(spec, path));
+        if chart_painted && is_text_name(spec) && !is_tooltip_entry(path) {
+            return Err(diag::err_format_text_in_chart_slot(spec, path));
         }
         if reject_time_affix && is_time_name(spec) {
             check_time_affix(value, path, spec)?;
@@ -313,7 +313,7 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
             check_time_affix(effective, path, spec)?;
         }
         if time_capable
-            && vega_painted
+            && chart_painted
             && !aliased_spec.is_empty()
             && format_spec::is_time_format(aliased_spec)
         {
@@ -323,7 +323,7 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
     }
     if time_capable && format_spec::is_time_format(spec) {
         if let Some(bad) = format_spec::find_unsupported_directive(spec) {
-            let accepted = if vega_painted {
+            let accepted = if chart_painted {
                 format_spec::VEGA_SAFE_DIRECTIVES
             } else {
                 format_spec::STRFTIME_DIRECTIVES
@@ -343,7 +343,7 @@ fn validate_spec(value: &Fmt, aliases: &Aliases, path: &str, slot: Slot) -> Resu
         if reject_time_affix {
             check_time_affix(value, path, spec)?;
         }
-        if vega_painted {
+        if chart_painted {
             time_directives(spec, path)?;
         }
         return Ok(());
@@ -597,7 +597,7 @@ fn slot_of(fields: &[&str]) -> Slot {
     let any = |names: &[&str]| fields.iter().any(|s| names.contains(s));
     Slot {
         time_capable: any(&TIME_CAPABLE),
-        vega_painted: any(&VEGA_PAINTED),
+        chart_painted: any(&CHART_PAINTED),
         reject_time_affix: any(&AXIS_FIELDS),
     }
 }
@@ -714,7 +714,7 @@ fn alias_targets(aliases: &Aliases, warnings: &mut Vec<Diagnostic>) -> Result<()
         };
         let slot = Slot {
             time_capable: true,
-            vega_painted: is_engine_name(alias),
+            chart_painted: is_engine_name(alias),
             reject_time_affix: true,
         };
         let path = format!("style.formats.{alias}");

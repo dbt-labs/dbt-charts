@@ -12,7 +12,7 @@ Covers:
 - html_policy="safe-subset": HTML in text is NOT rendered via foreignObject
   (fail-closed).
 - html_policy="trusted-raw": HTML in text IS rendered via foreignObject.
-- Model round-trip: authored YAML html_policy -> normalized Board -> ResolvedBoard.
+- Model round-trip: authored YAML html_policy -> normalized Board.
 - Reflected-XSS regression: a viewer-controlled variable interpolated on its
   own line does not produce event handlers in rendered output.
 - Ceiling render: DCT_HTML_POLICY_CEILING=safe-subset prevents foreignObject
@@ -126,36 +126,6 @@ class TestHtmlPolicyModel:
         result = compile(_BOARD_TRUSTED_RAW)
         assert result.board is not None
         assert result.board.html_policy == "trusted-raw"
-
-    def test_resolved_board_carries_none(self) -> None:
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-
-        result = compile(_BOARD_DEFAULT)
-        assert result.board is not None
-        resolved = resolve_board(result.board)
-        assert resolved.html_policy == "none"
-
-    def test_resolved_board_carries_safe_subset(self) -> None:
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-
-        result = compile(_BOARD_SAFE_SUBSET)
-        assert result.board is not None
-        resolved = resolve_board(result.board)
-        assert resolved.html_policy == "safe-subset"
-
-    def test_resolved_board_carries_trusted_raw(self) -> None:
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-
-        result = compile(_BOARD_TRUSTED_RAW)
-        assert result.board is not None
-        resolved = resolve_board(result.board)
-        assert resolved.html_policy == "trusted-raw"
 
 
 class TestHtmlPolicyRender:

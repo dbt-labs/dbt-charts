@@ -20,7 +20,6 @@ from dbt_charts.core.colors import parse_css_color
 from dbt_charts.core.compile import compile as df_compile
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
-from dbt_charts.core.render.board_resolve import build_resolved_board
 
 from .._run import Run
 
@@ -48,35 +47,20 @@ cols:
 """
 
 
-def _resolve(tmp_path: Path):
+def _executor(tmp_path: Path) -> Run:
     result = df_compile(_YAML)
     assert result.success, result.errors
     assert result.board is not None
-    executor = Run(
+    return Run(
         result.board,
         build_exec_env(FilesystemProject(tmp_path)),
     )
-    return executor, build_resolved_board(result.board, executor, {})
 
 
 def _svg(executor: Run) -> str:
     rendered = render(executor.board, executor.ctx, executor.ledger, format="svg")
     assert isinstance(rendered.output, str), rendered.board_error
     return rendered.output
-
-
-def test_area_chart_canvas_is_opaque_even_when_card_fill_is_transparent(
-    tmp_path: Path,
-) -> None:
-    """area1 lives in an unstyled nested cols: wrapper -- its own card fill
-    correctly defaults to transparent. Its undercoat canvas must stay
-    opaque regardless."""
-    _executor, (resolved, _cache) = _resolve(tmp_path)
-    chart = resolved.charts["area1"]
-    assert chart.background == "transparent"
-    assert chart.canvas != "transparent"
-    _, _, _, alpha = parse_css_color(chart.canvas)
-    assert alpha == 1.0
 
 
 def test_undercoat_backdrop_paints_the_opaque_canvas_not_transparent(
@@ -87,7 +71,7 @@ def test_undercoat_backdrop_paints_the_opaque_canvas_not_transparent(
     chart's own composited canvas, not its raw (transparent) card fill."""
     import re
 
-    executor, _ = _resolve(tmp_path)
+    executor = _executor(tmp_path)
     svg = _svg(executor)
     backdrops = re.findall(r'fill="([^"]*)"[^>]*fill-opacity="1"', svg)
     assert backdrops, "expected at least one opaque backdrop layer"
@@ -148,9 +132,6 @@ def test_inside_bar_labels_paint_the_opaque_canvas_in_a_multi_chart_board(
         result.board,
         build_exec_env(FilesystemProject(tmp_path)),
     )
-    resolved, render_cache = build_resolved_board(result.board, executor, {})
-    for name in ("value_labels", "stacked"):
-        assert resolved.charts[name].background == "transparent"
     svg = _svg(executor)
     for label in ("168,000", "28,000"):
         tags = re.findall(rf"<text\b([^>]*)>{label}</text>", svg)

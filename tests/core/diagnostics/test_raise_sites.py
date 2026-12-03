@@ -8,8 +8,6 @@ silently stamp ERR-INTERNAL.
 
 from __future__ import annotations
 
-import sys
-import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -38,10 +36,6 @@ from ..._run import Run
 from .._engine_render import render_chart_svg
 
 _BOARD_STYLE = resolve_chart_style_context(get_theme_style())
-
-
-def _noop_register_fonts(vlc_module: object) -> None:
-    pass
 
 
 class TestRenderNoLayoutCarriesCode:
@@ -139,10 +133,9 @@ class TestFormatConversionFailureCarriesCode:
         module = __import__(
             f"dbt_charts.core.render.converters.{module_name}", fromlist=["*"]
         )
-        fake_helper = mock.Mock(side_effect=RuntimeError(raw_detail))
-        fake_vlc = types.SimpleNamespace(**{helper_name: fake_helper})
-        monkeypatch.setitem(sys.modules, "vl_convert", fake_vlc)
-        monkeypatch.setattr(module, "register_vl_convert_fonts", _noop_register_fonts)
+        monkeypatch.setattr(
+            module._engine, helper_name, mock.Mock(side_effect=ValueError(raw_detail))
+        )
 
         svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
         convert = (
@@ -161,38 +154,6 @@ class TestFormatConversionFailureCarriesCode:
         assert f"Try exporting {expected_alt} instead" in str(exc_info.value)
         # Converter detail preserved, not swallowed.
         assert raw_detail in str(exc_info.value)
-
-    @pytest.mark.parametrize(
-        "module_name",
-        ["png", "pdf"],
-    )
-    def test_missing_vl_convert_carries_code_not_internal(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        module_name: str,
-    ) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
-            ERR_FORMAT_CONVERTER_UNAVAILABLE,
-        )
-
-        module = __import__(
-            f"dbt_charts.core.render.converters.{module_name}", fromlist=["*"]
-        )
-        svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
-        convert = (
-            (lambda: module.to_png(svg, scale=1.0))
-            if module_name == "png"
-            else (lambda: module.to_pdf(svg))
-        )
-
-        with (
-            mock.patch.dict(sys.modules, {"vl_convert": None}),
-            pytest.raises(FormatError) as exc_info,
-        ):
-            convert()
-
-        assert exc_info.value.code is ERR_FORMAT_CONVERTER_UNAVAILABLE
-        assert "pip install vl-convert-python" in str(exc_info.value)
 
 
 class TestRenderMapLookupKeyMismatchCarriesCode:

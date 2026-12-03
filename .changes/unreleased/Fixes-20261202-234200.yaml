@@ -1,0 +1,3 @@
+kind: Fixes
+body: PNG and PDF exports keep a line's font, bold and text around emoji, draw emoji instead of boxes, apply font feature settings such as tabular numbers, and render variable font weights like 450.
+time: 2026-12-02T23:42:00.882668265Z

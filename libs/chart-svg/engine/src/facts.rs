@@ -30,12 +30,14 @@ pub struct Chrome {
     pub grid: bool,
     /// Vertical guides at the page padding and 16 pixels in from each side.
     pub margins: bool,
+    /// Every margin, padding and gap the layout adds is a see-through box over the render, labeled with its setting.
+    pub spacing: bool,
 }
 
 impl Chrome {
     /// The board's own background and no overlay.
     pub fn own() -> Self {
-        Self { background: Background::Own, grid: false, margins: false }
+        Self { background: Background::Own, grid: false, margins: false, spacing: false }
     }
 }
 

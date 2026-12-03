@@ -118,6 +118,9 @@ pub struct ChartStyles {
     /// On a board focused on one chart, the other charts its layout placed before it narrowed (`Structure.focused_from`): the
     /// category color plan ranks those reading the focused chart's queries ([`crate::plan_colors_ranked`]). Empty otherwise.
     pub focus_siblings: Vec<ChartId>,
+    /// On a board focused on a chart a nested board declares, the authored path of that board (`rows.1`): the narrowed
+    /// layout no longer holds it, so its path is read from the layout as written (`Structure.focused_from`).
+    pub focused_board_path: Option<String>,
 }
 
 /// A tabs layout: the variable that selects a tab, and each tab's slug.
@@ -165,10 +168,10 @@ pub fn drawn_set(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result
     decided(board, styles, run).map(|(drawn, _)| drawn)
 }
 
-fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(DrawnSet, usize), Diagnostic> {
+fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(DrawnSet, BTreeMap<ItemId, Vec<usize>>), Diagnostic> {
     let mut state = State::default();
     hide(&board.body, &ItemId::root(), false, board.width.is_none(), styles, run, &mut state)?;
-    Ok((DrawnSet::new(state.hidden, state.active_tab, state.details_open), state.condition_bytes))
+    Ok((DrawnSet::new(state.hidden, state.active_tab, state.details_open), state.conditions))
 }
 
 /// What the engine's cascade decides about one chart, with no data: the one record the host reads per chart
@@ -176,6 +179,7 @@ fn decided(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<(Draw
 /// a field that cannot be derived stays at its default and is named in `unavailable` with the reason, so one refused field
 /// never drops the record and a reader never takes a default for a fact.
 #[derive(Debug, Clone, Default, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChartFacts {
     /// The palette the chart's `color:` series paint from (`_effective_palette`: the chart's own
     /// `color.categorical.palette`, else its scope's); empty for a family that takes no category colors.
@@ -187,24 +191,46 @@ pub struct ChartFacts {
     pub wide_measures: Vec<String>,
     /// The x axis's authored `time_unit`, `type`, `scale.continuous.type` and tick visibility as the cascade walks them (a
     /// cartesian family with an x axis); `ticks_visible` is none where the ticks are `auto`.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_axis_x"))]
     pub axis_x: Option<AxisXFacts>,
     /// The bar orientation the chart's style and layers decide (`vertical`, `horizontal`); none where it reads the rows.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_string"))]
     pub orientation: Option<&'static str>,
     /// Whether the chart's key is visible, and the entries its author listed in `key.legend.values`; none for a
     /// family with no cartesian legend.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_bool"))]
     pub legend_visible: Option<bool>,
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_strings"))]
     pub legend_values: Option<Vec<String>>,
     /// The stack mode the chart's style bakes (`none`, `zero`, `normalize`, `center`); `None` for a family with no stack.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_string"))]
     pub stack: Option<&'static str>,
+    /// The side (`left`, `right`) each of the chart's `layers:` authors for its `axis_y.position`, in order; none for a layer
+    /// that authors none. Empty for a chart without layers.
+    pub layer_axis_positions: Vec<Option<&'static str>>,
+    /// The family the chart resolves to (`resolved_family` of its authored `type`).
+    pub chart_type: &'static str,
+    /// Whether the chart authors a `multiples:` partition by rows or columns.
+    pub multiples: bool,
+    /// Whether a bar chart authors `y_start:`, so its bars start at each row's own value instead of zero.
+    pub y_start: bool,
+    /// The hole of a pie or donut as its style bakes it (0 is a solid pie); none for any other family.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_number"))]
+    pub inner_radius: Option<f64>,
     /// Each field above that could not be derived, by name, with why. Such a field holds its default.
     pub unavailable: IndexMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AxisXFacts {
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_string"))]
     pub time_unit: Option<&'static str>,
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_string"))]
     pub r#type: Option<&'static str>,
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_string"))]
     pub continuous_scale: Option<&'static str>,
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_bool"))]
     pub ticks_visible: Option<bool>,
 }
 
@@ -229,6 +255,7 @@ impl ChartFacts {
 /// Every chart's facts by public chart id, and the charts that have none because they draw their error card (their own
 /// style fails to lay over its scope), each with the reason: a detector reads a chart in `charts`, never a missing one.
 #[derive(Debug, Clone, Default, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FactsReport {
     pub charts: IndexMap<String, ChartFacts>,
     pub failed: IndexMap<String, String>,
@@ -244,8 +271,35 @@ pub struct ScaleBinding {
     pub format: Option<String>,
 }
 
+/// A field always on the wire, null when absent: `required` alone would drop the `null` from its schema.
+#[cfg(feature = "schema")]
+fn nullable_string(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["string", "null"]})
+}
+
+#[cfg(feature = "schema")]
+fn nullable_bool(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["boolean", "null"]})
+}
+
+#[cfg(feature = "schema")]
+fn nullable_number(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["number", "null"]})
+}
+
+#[cfg(feature = "schema")]
+fn nullable_strings(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["array", "null"], "items": {"type": "string"}})
+}
+
+#[cfg(feature = "schema")]
+fn nullable_axis_x(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"anyOf": [generator.subschema_for::<AxisXFacts>(), {"type": "null"}]})
+}
+
 /// One bound channel, with no rows: what `resolved_channels[channel]` holds on the Python side.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChannelFacts {
     pub mode: &'static str,
     pub data_field: String,
@@ -349,6 +403,15 @@ fn facts_in(
                     _ => Ok(None),
                 };
                 facts.field("stack", stack, |f, stack| f.stack = stack);
+                facts.layer_axis_positions = layer_axis_positions(chart);
+                facts.chart_type = resolved_family(family(chart));
+                facts.multiples = crate::checks::cartesian(chart)
+                    .is_some_and(|fields| fields.multiples.is_some());
+                facts.y_start = matches!(chart, Chart::Bar(bar) if bar.y_start.is_some());
+                facts.inner_radius = match chart {
+                    Chart::Pie(_) | Chart::Donut(_) => Some(placed.style.charts.pie.inner_radius.get()),
+                    _ => None,
+                };
                 facts.field("axis_x", axis_x_facts(&placed, chart), |f, axis| {
                     f.axis_x = axis
                 });
@@ -383,6 +446,30 @@ fn facts_in(
         }
     }
     Ok(())
+}
+
+/// The side each of a chart's `layers:` authors for its `axis_y.position`.
+fn layer_axis_positions(chart: &Chart) -> Vec<Option<&'static str>> {
+    use board_model::style::axis::YAxisPosition;
+    let layers = match chart {
+        Chart::Bar(bar) | Chart::Histogram(bar) | Chart::Funnel(bar) => &bar.layers,
+        Chart::Line(line) => &line.layers,
+        Chart::Area(area) => &area.layers,
+        Chart::Scatter(scatter) => &scatter.layers,
+        _ => return Vec::new(),
+    };
+    crate::layers::drawn_layers(layers)
+        .into_iter()
+        .map(|layer| {
+            layer.base().axis_y.as_ref().and_then(|axis| axis.position).map(|side| {
+                if side == YAxisPosition::Left {
+                    "left"
+                } else {
+                    "right"
+                }
+            })
+        })
+        .collect()
 }
 
 /// `too_many_color_categories.py` and `series_labels_repeat_word.py` for a chart the engine refuses to draw, whose bind therefore decided
@@ -497,7 +584,7 @@ fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &bo
     // A scatter's y is the one data-typed y of the layered families: over a text axis production builds no shared scale.
     let quantitative_y = !matches!(chart, Chart::Scatter(_)) || crate::temporal::infer_vega_type(&dataset.schema, &dataset.rows, y_field).map_err(diag::err_internal)? == crate::temporal::VegaType::Quantitative;
     let color = fields.color.as_ref().map(board_model::chart::ColorColumn::as_str).map(|field| (field, crate::rows::color_domain_of(&dataset.rows, field)));
-    let base = crate::legend::LayeredBase { chart_id: placed.public_id, color, name: &crate::families::cartesian::layered_y_name(fields, y_field)?, y: y_field, quantitative_y };
+    let base = crate::legend::LayeredBase { chart_id: placed.public_id, color, wide: None, name: &crate::families::cartesian::layered_y_name(fields, y_field)?, y: y_field, quantitative_y };
     crate::legend::layered_warning(&base, Some(authored), &entries, &labels)
 }
 
@@ -884,7 +971,7 @@ fn label_marks(
         .iter()
         .map(|layer| match layer {
             Layer::Bar(l) => Ok(LabelMarks::Bar(of(
-                &families::bar::layer_bar_marks_labeled(placed, l)?
+                &families::bar::layer_bar_marks(placed, l)?
                     .labels
                     .labels
                     .base,
@@ -1105,9 +1192,9 @@ fn resolved_before_failing(bound: &bound::Chart, run: &RunResult, id: &ChartId) 
 pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<bound::Board, Diagnostic> {
     let board = &*crate::positional::rewrite(board, styles, run)?;
     let styles = &*crate::positional::reslot(board, styles)?;
-    // The conditions are decided again by each stage that reads the drawn set; the budget is charged here, once.
-    let (drawn, condition_bytes) = decided(board, styles, run)?;
-    run.env.charge_rendered(condition_bytes)?;
+    // The conditions are decided again by each stage that reads the drawn set; what they render is recorded here, once, for the engine to draw down.
+    let (drawn, conditions) = decided(board, styles, run)?;
+    conditions.into_iter().for_each(|(item, chunks)| run.env.record(crate::run::Ledger::Condition(item), chunks));
     let seeded = crate::category_colors::linked_options(board, styles, run)?;
     let scales = crate::plan_colors_ranked(board, &styles.focus_siblings, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &seeded)?;
     let internal = |invalid| diag::err_internal(format!("bound board is invalid: {invalid:?}"));
@@ -1431,8 +1518,12 @@ fn truncation_warnings(board: &Board, styles: &ChartStyles, run: &RunResult) -> 
         let Some(query) = crate::query_id(chart)? else { continue };
         read.insert(query);
         if let Some(cut) = run.truncations.get(query) {
-            let id = ChartId::try_from(id.as_str()).map_err(diag::err_internal)?;
-            found.push(crate::checks::query_result_truncated(Some(styles.public_id(&id)?), cut));
+            let public = styles
+                .public_ids
+                .iter()
+                .find_map(|(chart_id, public)| (chart_id.as_str() == id).then_some(public.as_str()))
+                .ok_or_else(|| diag::err_internal(format!("no public id for the chart {id}")))?;
+            found.push(crate::checks::query_result_truncated(Some(public), cut));
         }
     }
     found.extend(run.truncations.iter().filter(|(query, _)| !read.contains(query)).map(|(_, cut)| crate::checks::query_result_truncated(None, cut)));
@@ -1452,15 +1543,9 @@ pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartI
 }
 
 /// A chart the engine refuses to draw is that chart's failure, as production's error card is.
-/// Whether `error` is what filling a chart's text raises in production (`resolve_jinja_template`): a coded text or jinja error, or an
-/// exception it does not catch, which the host's executor stamps `ERR-INTERNAL`.
+/// Whether `error` is what filling a chart's text raises in production (`resolve_jinja_template`): a coded text or jinja error.
 fn raised_filling_text(error: &Diagnostic) -> bool {
-    // The exceptions `py_arith` and `py_decimal` raise, by the class `type(e).__name__` words: `ZeroDivisionError`, `OverflowError`, and
-    // `decimal`'s `DivisionByZero`, `InvalidOperation` and `Overflow`.
-    const UNCAUGHT: [&str; 5] = ["ZeroDivisionError: ", "OverflowError: ", "DivisionByZero: ", "InvalidOperation: ", "Overflow: "];
-    let uncaught = error.code == codes::ERR_INTERNAL.id
-        && error.params.get("message").and_then(|message| message.as_str()).is_some_and(|message| UNCAUGHT.iter().any(|name| message.starts_with(name)));
-    error.code.starts_with("ERR-TEXT-") || error.code == codes::ERR_JINJA_ERROR.id || uncaught
+    error.code.starts_with("ERR-TEXT-") || error.code == codes::ERR_JINJA_ERROR.id
 }
 
 fn refused(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result<bound::Chart, Diagnostic> {
@@ -1481,7 +1566,7 @@ pub fn naming(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result
 /// The authored title a failed chart draws above its card, and the refusal (here, so it is the chart's) of one whose face is not walked.
 fn failed_title(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartId, run: &RunResult) -> Result<Option<String>, Diagnostic> {
     let chart = chart_named(board, id)?;
-    let title = crate::failed::title(chart, run)?;
+    let title = crate::failed::title(id, chart, run)?;
     if title.is_some() {
         let placed = placement(board, styles, at, chart)?;
         crate::failed::title_style(chart, placed.own, placed.scope(), placed.public_id)?;
@@ -1491,8 +1576,8 @@ fn failed_title(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartId, 
 
 #[derive(Default)]
 struct State {
-    /// What the `visible:` conditions rendered, which a charging caller draws against the budget.
-    condition_bytes: usize,
+    /// The chunks each `visible:` condition rendered, by the item it sits on.
+    conditions: BTreeMap<ItemId, Vec<usize>>,
     hidden: BTreeSet<ItemId>,
     active_tab: BTreeMap<BoardId, usize>,
     details_open: BTreeMap<BoardId, bool>,
@@ -1563,7 +1648,7 @@ fn in_hidden_tab(hidden: &BTreeSet<ItemId>, item: &ItemId) -> bool {
 
 /// `eval_literal_condition` (`dbt_charts/core/compile/conditions.py`): an expression with no `{{` is
 /// wrapped in one, rendered over the variables and read through `coerce_bool`'s string arm.
-pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult) -> Result<(bool, usize), Diagnostic> {
+pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult) -> Result<(bool, Vec<usize>), Diagnostic> {
     let source = if expression.contains("{{") { expression.to_string() } else { format!("{{{{ {expression} }}}}") };
     // Production renders a condition strictly: a name no variable declares raises, where board text prints it empty.
     let info = template::parse(&source, template::environment::Kind::Text).map_err(|errors| {
@@ -1584,7 +1669,8 @@ pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult)
             )))
         }
     };
-    Ok((held, text.len()))
+    let chunks = crate::display_text::text_chunks(&source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
+    Ok((held, chunks))
 }
 
 /// Whether an item whose `visible:` is `visible` draws.
@@ -1592,13 +1678,13 @@ pub fn drawn(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResult) -
     drawn_charged(visible, styles, run).map(|(drawn, _)| drawn)
 }
 
-/// [`drawn`], with the bytes the condition's template rendered (none for a flag or a probe).
-fn drawn_charged(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResult) -> Result<(bool, usize), Diagnostic> {
+/// [`drawn`], with the chunks the condition's template rendered (none for a flag or a probe).
+fn drawn_charged(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResult) -> Result<(bool, Vec<usize>), Diagnostic> {
     match visible {
-        None | Some(Visible::Flag(true)) => Ok((true, 0)),
-        Some(Visible::Flag(false)) => Ok((false, 0)),
+        None | Some(Visible::Flag(true)) => Ok((true, Vec::new())),
+        Some(Visible::Flag(false)) => Ok((false, Vec::new())),
         Some(Visible::Expression(expression)) => expression_drawn(expression, "layout item visible", run),
-        Some(Visible::Probe(probe)) => probe_drawn(probe, "layout item visible", styles, run).map(|drawn| (drawn, 0)),
+        Some(Visible::Probe(probe)) => probe_drawn(probe, "layout item visible", styles, run).map(|drawn| (drawn, Vec::new())),
     }
 }
 
@@ -1753,8 +1839,8 @@ fn hide(body: &BoardBody, at: &ItemId, closed: bool, hugs: bool, styles: &ChartS
         let shown = match visible {
             Some(Visible::Probe(_)) if closed => true,
             visible => {
-                let (shown, bytes) = drawn_charged(visible, styles, run)?;
-                state.condition_bytes += bytes;
+                let (shown, chunks) = drawn_charged(visible, styles, run)?;
+                state.conditions.insert(placement.id.clone(), chunks);
                 shown
             }
         };
@@ -1794,7 +1880,7 @@ pub fn bind_chart(
 
 /// The resolve errors production stamps with the chart they fail.
 fn is_stamped_resolve_error(error: &Diagnostic) -> bool {
-    [&codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED, &codes::ERR_FORMAT_NATIVE_IN_VEGA_SLOT].iter().any(|code| error.code == code.id)
+    [&codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED, &codes::ERR_FORMAT_NATIVE_IN_CHART_SLOT].iter().any(|code| error.code == code.id)
 }
 
 fn bind_chart_in_week(
@@ -1915,9 +2001,10 @@ fn bind_chart_in_week(
         // (`color_scale::gradient_ladder`), or a full bar overlap or a positive one off two series
         // (`families::bar::column_steps`) is that chart's error card, as in production.
         Err(error)
-            if [&codes::ERR_CHART_CELL_TYPE_MISMATCH, &codes::ERR_HEATMAP_COLOR_NO_VALUES, &codes::ERR_BAR_OVERLAP_FULL_NON_UNIQUE_COLOR, &codes::ERR_BAR_OVERLAP_SERIES_COUNT, &codes::ERR_CUSTOM_FIELDS, &codes::ERR_PERCENT_RANGE]
+            if [&codes::ERR_CHART_CELL_TYPE_MISMATCH, &codes::ERR_HEATMAP_COLOR_NO_VALUES, &codes::ERR_BAR_OVERLAP_FULL_NON_UNIQUE_COLOR, &codes::ERR_BAR_OVERLAP_SERIES_COUNT, &codes::ERR_CUSTOM_FIELDS, &codes::ERR_PERCENT_RANGE, &codes::ERR_TICKS_INTERVAL_MEASURE_AXIS, &codes::ERR_ANNOTATION_INVALID]
                 .iter()
                 .any(|code| error.code == code.id)
+                || error.is_raised_by_resolve()
                 || crate::layer_checks::is_resolve_error(&error) =>
         {
             let family = Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", serde_json::json!(id.as_str())), table: None });
@@ -1986,6 +2073,17 @@ fn placing<'a>(body: &'a BoardBody, here: &ItemId, at: &ItemId, chain: &mut Vec<
         chain.pop();
     }
     found
+}
+
+/// The family a chart resolves to: a funnel is a bar, a donut a pie, and the map spellings their long names.
+pub fn resolved_family(family: &str) -> &str {
+    match family {
+        "funnel" => "bar",
+        "donut" => "pie",
+        "map" => "geoshape",
+        "bubble_map" => "point_map",
+        other => other,
+    }
 }
 
 pub fn family(chart: &Chart) -> &'static str {

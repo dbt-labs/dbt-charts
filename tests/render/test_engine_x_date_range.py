@@ -11,7 +11,7 @@ import pytest
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile import compile as compile_board
 from dbt_charts.core.execute.env import build_exec_env
-from dbt_charts.core.render import engine_router, render
+from dbt_charts.core.render import render
 
 from .._run import Run
 
@@ -56,24 +56,20 @@ _CSV = "date,revenue\n" + "\n".join(
 )
 
 
-def _labels(mode: engine_router.EngineMode, tmp_path: Path) -> list[str]:
+def _labels(tmp_path: Path) -> list[str]:
     (tmp_path / "data.csv").write_text(_CSV, encoding="utf-8")
     (tmp_path / "dbt_charts.yml").write_text("", encoding="utf-8")
-    engine_router.set_engine_mode(mode)
-    try:
-        project = FilesystemProject(tmp_path)
-        result = compile_board(
-            _BOARD, base_dir=project.directory(), project_sources=project.sources
-        )
-        assert result.success and result.board is not None, result.errors
-        run = Run(
-            result.board,
-            build_exec_env(project),
-            clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
-        )
-        rendered = render(result.board, run.ctx, run.ledger, format="svg")
-    finally:
-        engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
+    project = FilesystemProject(tmp_path)
+    result = compile_board(
+        _BOARD, base_dir=project.directory(), project_sources=project.sources
+    )
+    assert result.success and result.board is not None, result.errors
+    run = Run(
+        result.board,
+        build_exec_env(project),
+        clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
+    )
+    rendered = render(result.board, run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert "ERR-ENGINE-REFUSED" not in rendered.output, rendered.output[:400]
@@ -84,7 +80,4 @@ def _labels(mode: engine_router.EngineMode, tmp_path: Path) -> list[str]:
 def test_the_range_a_filter_proves_spans_the_time_axis_as_production_draws_it(
     month: str, tmp_path: Path
 ) -> None:
-    engine = _labels(engine_router.EngineMode.ENGINE, tmp_path)
-    legacy = _labels(engine_router.EngineMode.LEGACY, tmp_path)
-    assert month in legacy, legacy
-    assert engine == legacy, (engine, legacy)
+    assert month in _labels(tmp_path)

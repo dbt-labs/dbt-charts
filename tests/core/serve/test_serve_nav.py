@@ -430,8 +430,9 @@ def test_nested_directory_listing_includes_breadcrumb(tmp_path: Path) -> None:
         response = client.get("/reports/")
     assert response.status_code == 200
     assert "dbt-nav" in response.text
-    assert 'class="dbt-nav-file-trigger" href="/reports/"' in response.text
-    assert response.text.count(">reports<") == 1
+    strip, sidebar = response.text.split('class="dbt-sidebar"')
+    assert strip.count(">reports<") == 1
+    assert 'href="/reports/" aria-current="page"' in sidebar
 
 
 def test_directory_listing_excludes_non_board_files(tmp_path: Path) -> None:

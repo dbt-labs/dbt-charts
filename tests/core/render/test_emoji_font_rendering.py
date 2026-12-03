@@ -8,8 +8,6 @@ Guards that:
 
 from __future__ import annotations
 
-import dataclasses
-import html
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -27,8 +25,6 @@ from dbt_charts.core.compile.resolve.style.board import (
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.fonts import NOTO_EMOJI_FONT_FAMILY
 from dbt_charts.core.project import Project
-
-from .._prose_plan import full_width_plan
 
 _QUOTED = f"'{NOTO_EMOJI_FONT_FAMILY}'"
 
@@ -102,40 +98,6 @@ class TestSVGFontFamilyContainsNotoEmoji:
 class TestRenderedSVGContainsNotoEmoji:
     """Guard that the full render pipeline emits Noto Emoji in SVG font-family
     attributes — the attribute vl-convert reads for per-character font shaping."""
-
-    def test_body_text_renderer_applies_emoji_family_to_default_markdown_stack(
-        self,
-    ) -> None:
-        from dbt_charts.core.render.boards import _render_text_svg
-
-        compiled = get_theme_style()
-        resolved = resolve_style(compiled)
-        font = resolved.text.font.model_copy(
-            update={
-                "family": "'Inter Variable', Inter, system-ui, sans-serif",
-            }
-        )
-        assert font.family is not None
-        assert _QUOTED not in font.family
-        text_style = resolved.text.model_copy(update={"font": font})
-        resolved_without_emoji_family = dataclasses.replace(resolved, text=text_style)
-
-        svg, _height = _render_text_svg(
-            "Emoji body 😀",
-            {},
-            400.0,
-            resolved_without_emoji_family,
-            text_style=resolved_without_emoji_family.text,
-            base_dir=None,
-            error_collector=None,
-            plan=full_width_plan(resolved_without_emoji_family, 400.0),
-        )
-
-        body_rule = re.search(
-            r"\.md-[0-9a-f]{8}-text \{ font-family: ((?:&#?\w+;|[^;])+);", svg
-        )
-        assert body_rule is not None
-        assert _QUOTED in html.unescape(body_rule.group(1))
 
     @pytest.mark.windows
     def test_rendered_svg_font_family_contains_noto_emoji(

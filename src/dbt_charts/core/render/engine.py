@@ -4,7 +4,7 @@
 `render_native` renders one chart with it and translates the engine's
 `{code, params}` diagnostics into what the rest of the pipeline already
 consumes: a raised `ChartDataError` for an error, and records in the same
-warning sinks the Python renderers write for a warning. An engine refusal
+warning sinks. An engine refusal
 (`ERR-ENGINE-REFUSED`) is an engine gap and raises like any other error.
 """
 
@@ -58,12 +58,10 @@ from dbt_charts.core.compile.models.chart.resolved import (
 from dbt_charts.core.compile.models.primitives import (
     FormatConfig,
     PieMode,
-    ResolvedFontStyle,
 )
 from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.compile.models.style.resolved.callout import (
     ResolvedCalloutStyle,
-    ResolvedErrorTileStyle,
 )
 from dbt_charts.core.compile.resolve.chart.geo import geo_source_entry
 from dbt_charts.core.compile.resolve.style.markdown_style import build_mdsvg_style
@@ -77,10 +75,10 @@ from dbt_charts.core.constants.estimates import (
     SPARK_BAR_TITLE_HEIGHT_PX,
 )
 from dbt_charts.core.constants.layout import SUPPORT_TABLE_COLUMN_BLOCK_SHARE_WARN_RATIO
-from dbt_charts.core.diagnostics import REGISTRY, Diagnostic, display_message
+from dbt_charts.core.diagnostics import REGISTRY
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes_render import ERR_CUSTOM_RENDER
-from dbt_charts.core.diagnostics.registry import ErrorCode, build_doc_url
+from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.execute.cache_backend import ResultRows, TruncationInfo
 from dbt_charts.core.execute.rows_wire import (
     JsonDict,
@@ -957,15 +955,6 @@ def authored_texts(chart: ResolvedChart) -> dict[str, str | None] | None:
     return {"title": chart.title, "message": chart.message}
 
 
-# Warnings the engine also draws a chart with that Python's detectors
-# (`core/render/warnings/`) report from the resolved board: the engine's copy is dropped.
-REPORTED_BY_DETECTORS = frozenset(
-    {
-        "WARN-AREA-UNSTACKED-READS-AS-STACKED",
-    }
-)
-
-
 def anchor_text(path: str | list[str] | None) -> str | None:
     """A warning's anchor as the dotted path a diagnostic holds: a board draw writes it as text, a
     chart draw as its segments."""
@@ -995,11 +984,10 @@ def record_engine_warnings(
 ) -> None:
     """Record the warnings the engine drew `chart_id` with, at `width`, into the open
     sinks; `authored` maps a field to its text as written, which a truncation warning
-    reports. A warning Python's detectors report from the resolved board is dropped;
-    `ValueError` for any other no sink takes. A code the bind decides (`BOUND_CODES`) is
-    relayed from the bind's diagnostics, so a sink records it only from `fallback`, the
-    chart-renderer draw of a chart the engine's board draw refused, where chart-renderer's
-    own bind raises it with the card's width in hand."""
+    reports. A code no sink takes is relayed as the engine's own diagnostic. A code the bind decides (`BOUND_CODES`) is
+    relayed from the bind's diagnostics, so a sink records it only when `fallback`: a
+    single-chart draw (`render_native`), whose own bind raises it with the card's width
+    in hand."""
     # Placement warnings come from painted renders only, at the chart's narrowest
     # placement; a sizing probe's geometry was never painted.
     speaks_for_placement = False
@@ -1009,9 +997,8 @@ def record_engine_warnings(
             reset_geometry_warnings(chart_id)
         reset_table_align(chart_id)
     for warning in warnings:
-        if warning["code"] in REPORTED_BY_DETECTORS or (
-            warning["code"] in BOUND_CODES
-            and (warning["code"] not in _WARNING_SINKS or not fallback)
+        if warning["code"] in BOUND_CODES and (
+            warning["code"] not in _WARNING_SINKS or not fallback
         ):
             continue
         if not record_warnings:
@@ -1073,40 +1060,3 @@ def render_callout_card(
         {},
     )
     return svg
-
-
-def render_error_placard(
-    diagnostic: Diagnostic,
-    *,
-    chart_id: str,
-    chart_title: str | None,
-    title_font: ResolvedFontStyle,
-    title_baseline: float,
-    tile_top: float,
-    content_left: float,
-    width: float,
-    height: float,
-    style: ResolvedErrorTileStyle,
-) -> str:
-    """The tile core paints into the slot of every chart that failed.
-
-    The chart's own title, when it has one, stays above the tile in its title
-    font; the tile's text block leads with the error code and ends on a link to
-    that code's entry on the error reference page."""
-    return render_callout_card(
-        chart_id=chart_id,
-        message=display_message(diagnostic),
-        style=style,
-        width=width,
-        height=height,
-        placard={
-            "code": diagnostic.code,
-            "code_url": build_doc_url(diagnostic.code),
-            "hint": diagnostic.hint,
-            "chart_title": chart_title,
-            "chart_title_font": title_font.model_dump(mode="json"),
-            "chart_title_baseline": title_baseline,
-            "tile_top": tile_top,
-            "content_left": content_left,
-        },
-    )

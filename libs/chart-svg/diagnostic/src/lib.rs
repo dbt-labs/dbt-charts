@@ -434,10 +434,7 @@ impl Diagnostic {
 /// The param that marks an `ERR-INTERNAL` as production's own resolve error (`Diagnostic::raised_by_resolve`).
 pub const RAISED_BY_RESOLVE: &str = "raised_by_resolve";
 
-/// Declines a shape the renderer does not draw. The text names the shape and
-/// ends in the ledger form, "... is not supported"; `refusal_inventory` ledgers
-/// every call, and any other error text must be allowlisted there as a payload
-/// or mirrored-production error.
+/// Declines a shape the renderer does not draw. The text names the shape and ends "... is not supported".
 #[macro_export]
 macro_rules! refuse {
     ($($arg:tt)*) => {{

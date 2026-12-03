@@ -36,6 +36,6 @@ fn filled_text(id: &ChartId, text: &str, styles: &ChartStyles, run: &RunResult, 
     }
     let queries = crate::display_text::text_datasets(text, Some(id), styles, run)?;
     let words = crate::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &Default::default(), aliases)?;
-    run.env.charge_text(text, &words)?;
+    run.env.record(crate::run::Ledger::Chart(id.clone(), text.to_string()), crate::display_text::text_chunks(text, &run.variables, &run.builtins, &queries, &Default::default(), aliases)?);
     Ok(words)
 }

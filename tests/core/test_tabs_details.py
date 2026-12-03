@@ -12,13 +12,11 @@ import re
 import pytest
 
 from dbt_charts.core.compile import compile
-from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.normalize.dispatch import slugify
-from dbt_charts.core.compile.resolve.style.board import resolve_style
+from dbt_charts.core.render.converters import to_html
 
-from ._board_utils import apply_static_layout
 from ._dash import is_stretched
-from ._svg_render import PINNED_RENDER_TIME
+from ._svg_render import render_board_to_svg
 
 
 def _compile_and_build_executor(yaml_content, local_project, variables=None):
@@ -37,10 +35,6 @@ def _compile_and_build_executor(yaml_content, local_project, variables=None):
         variables=variables,
     )
     return board, executor
-
-
-def _rs():
-    return resolve_style(get_theme_style())
 
 
 class TestSlugify:
@@ -382,161 +376,9 @@ class TestStylePatchTextAlignDeletion:
         assert patch.text.align == "center"
 
 
-class TestTabRendering:
-    """Tests for tab SVG rendering with clickable links."""
-
-    def test_tab_bar_has_links(self):
-        """Tab bar should render with <a href> links."""
-        from unittest.mock import Mock
-
-        from dbt_charts.core.compile.models.board.resolved import ResolvedLayoutItem
-        from dbt_charts.core.render.layouts import render_tabs_layout
-
-        mock_executor = Mock()
-        mock_executor.execute.return_value = Mock(data=[], columns=[])
-
-        items = tuple(
-            ResolvedLayoutItem(
-                type="board",
-                chart=None,
-                board=None,
-                x=0.0,
-                y=0.0,
-                width=400.0,
-                height=200.0,
-            )
-            for _ in range(2)
-        )
-
-        svg, _height = render_tabs_layout(
-            items=items,
-            results=mock_executor,
-            variables={"view": "overview"},
-            available_width=800.0,
-            available_height=600.0,
-            card_gap=0.0,
-            tab_titles=["Overview", "Details"],
-            tab_slugs=["overview", "details"],
-            tab_variable="view",
-            resolved_style=_rs(),
-            render_cache={},
-            painted_canvas=None,
-        )
-
-        # Active tab should NOT be a link (already selected)
-        # Inactive tab SHOULD be a link
-        assert '<a href="' in svg
-        assert "details" in svg  # The slug should appear in href
-        assert "Overview" in svg
-        assert "Details" in svg
-
-    def test_active_tab_from_variable(self):
-        """Active tab should be determined by variable value."""
-        from unittest.mock import Mock
-
-        from dbt_charts.core.compile.models.board.resolved import ResolvedLayoutItem
-        from dbt_charts.core.render.layouts import render_tabs_layout
-
-        mock_executor = Mock()
-
-        items = (
-            ResolvedLayoutItem(
-                type="board",
-                chart=None,
-                board=None,
-                x=0.0,
-                y=0.0,
-                width=400.0,
-                height=200.0,
-            ),
-            ResolvedLayoutItem(
-                type="board",
-                chart=None,
-                board=None,
-                x=0.0,
-                y=0.0,
-                width=400.0,
-                height=200.0,
-            ),
-        )
-
-        # Pass view=details in variables — should activate second tab
-        svg, _height = render_tabs_layout(
-            items=items,
-            results=mock_executor,
-            variables={"view": "details"},
-            available_width=800.0,
-            available_height=600.0,
-            card_gap=0.0,
-            tab_titles=["Overview", "Details"],
-            tab_slugs=["overview", "details"],
-            tab_variable="view",
-            resolved_style=_rs(),
-            render_cache={},
-            painted_canvas=None,
-        )
-
-        # "overview" should appear as a link (inactive)
-        # "Details" tab should be active (not a link)
-        assert "overview" in svg
-
-    def test_tab_bar_border_dash_array_emits_svg_dasharray(self):
-        """tabs.border.dash_array reaches the tab-bar rect's stroke attributes."""
-        import dataclasses
-        from unittest.mock import Mock
-
-        from dbt_charts.core.compile.models.board.resolved import ResolvedLayoutItem
-        from dbt_charts.core.render.layouts import render_tabs_layout
-
-        rs = _rs()
-        dashed_border = rs.layout.tabs.border.model_copy(
-            update={"dash_array": [4, 4], "line_cap": "round"}
-        )
-        dashed_tabs = rs.layout.tabs.model_copy(update={"border": dashed_border})
-        dashed_layout = rs.layout.model_copy(update={"tabs": dashed_tabs})
-        rs = dataclasses.replace(rs, layout=dashed_layout)
-
-        mock_executor = Mock()
-        mock_executor.execute.return_value = Mock(data=[], columns=[])
-
-        items = tuple(
-            ResolvedLayoutItem(
-                type="board",
-                chart=None,
-                board=None,
-                x=0.0,
-                y=0.0,
-                width=400.0,
-                height=200.0,
-            )
-            for _ in range(2)
-        )
-
-        svg, _height = render_tabs_layout(
-            items=items,
-            results=mock_executor,
-            variables={"view": "overview"},
-            available_width=800.0,
-            available_height=600.0,
-            card_gap=0.0,
-            tab_titles=["Overview", "Details"],
-            tab_slugs=["overview", "details"],
-            tab_variable="view",
-            resolved_style=rs,
-            render_cache={},
-            painted_canvas=None,
-        )
-
-        assert 'stroke-dasharray="4,4"' in svg
-        assert 'stroke-linecap="round"' in svg
-
-
 class TestTabInteractiveScript:
     """The canonical SVG embeds variables.js for tab navigation."""
 
-    @pytest.mark.legacy_render(
-        "draws a board against a mock executor, outside the run the router wraps the engine in"
-    )
     def test_variables_script_embedded_for_tabs_without_variable_controls(self):
         """Tab-only board (no variables: section) must still embed variables.js.
 
@@ -544,7 +386,8 @@ class TestTabInteractiveScript:
         the parent playground iframe.  Without it, tab clicks do nothing in
         blob-URL iframes.
         """
-        yaml_content = """
+        svg = render_board_to_svg(
+            """
 title: Tab Test
 tabs:
   "Alpha":
@@ -552,35 +395,6 @@ tabs:
   "Beta":
     text: "Content B"
 """
-        from unittest.mock import Mock
-
-        from dbt_charts.core.compile import compile
-        from dbt_charts.core.compile.config import reset_config
-        from dbt_charts.core.render.board_resolve import (
-            build_resolved_board_static as resolve_board,
-        )
-        from dbt_charts.core.render.boards import legacy_board_svg
-        from dbt_charts.core.render.converters import to_html
-
-        result = compile(yaml_content)
-        assert result.success, f"Compile failed: {result.errors}"
-
-        mock_executor = Mock()
-        mock_executor.execute.return_value = Mock(data=[], columns=[])
-        # No cache in play here — the real Executor.cache_hit_ats contract is
-        # an empty list until a persistent-cache hit occurs, which never
-        # happens against this mock's adapter stand-in.
-        mock_executor.cache_hit_ats = []
-        mock_executor.rendered_at = PINNED_RENDER_TIME
-
-        reset_config()
-        resolved = resolve_board(result.board)
-        svg = legacy_board_svg(
-            resolved,
-            mock_executor,
-            {},
-            background=None,
-            render_cache={},
         )
 
         # The artifact stays script-free apart from the chart hover runtime...
@@ -660,116 +474,6 @@ tabs:
         item = result.board.layout.items[0]
         assert item.notes == "High-level KPI overview"
         assert item.board.notes == "High-level KPI overview"
-
-
-class TestDetailsRendering:
-    """Tests for details summary bar SVG rendering."""
-
-    def test_collapsed_summary(self):
-        """Collapsed details should show disclosure triangle and summary text."""
-        from dbt_charts.core.compile.models.board.normalized import LayoutItem
-        from dbt_charts.core.render.layouts import render_details_summary
-
-        item = LayoutItem(
-            type="board",
-            board=None,
-            details_variable="breakdown",
-            details_summary="Revenue Breakdown",
-            details_expanded_summary="Hide Breakdown",
-        )
-
-        svg = render_details_summary(
-            item=item,
-            variables={"breakdown": "false"},
-            available_width=800.0,
-            resolved_style=_rs(),
-        )
-
-        assert "▶" in svg  # Collapsed triangle
-        assert "Revenue Breakdown" in svg
-        assert "true" in svg  # Link should toggle to expanded
-        assert '<a href="' in svg
-
-    def test_expanded_summary(self):
-        """Expanded details should show different triangle and expanded_title."""
-        from dbt_charts.core.compile.models.board.normalized import LayoutItem
-        from dbt_charts.core.render.layouts import render_details_summary
-
-        item = LayoutItem(
-            type="board",
-            board=None,
-            details_variable="breakdown",
-            details_summary="Revenue Breakdown",
-            details_expanded_summary="Hide Breakdown",
-        )
-
-        svg = render_details_summary(
-            item=item,
-            variables={"breakdown": "true"},
-            available_width=800.0,
-            resolved_style=_rs(),
-        )
-
-        assert "▼" in svg  # Expanded triangle
-        assert "Hide Breakdown" in svg
-        assert "false" in svg  # Link should toggle to collapsed
-
-    def test_summary_without_variable_raises(self):
-        """Rendering a details summary without a backing variable is invalid."""
-        from dbt_charts.core.compile.models.board.normalized import LayoutItem
-        from dbt_charts.core.render.layouts import render_details_summary
-
-        item = LayoutItem(
-            type="board",
-            board=None,
-            details_summary="Revenue Breakdown",
-            details_expanded_summary="Hide Breakdown",
-        )
-
-        with pytest.raises(
-            ValueError,
-            match="details_variable",
-        ):
-            render_details_summary(
-                item=item,
-                variables={},
-                available_width=800.0,
-                resolved_style=_rs(),
-            )
-
-    def test_details_border_dash_array_emits_svg_dasharray(self):
-        """details.border.dash_array reaches the summary bar's stroke attributes."""
-        import dataclasses
-
-        from dbt_charts.core.compile.models.board.normalized import LayoutItem
-        from dbt_charts.core.render.layouts import render_details_summary
-
-        rs = _rs()
-        dashed_border = rs.layout.details.border.model_copy(
-            update={"dash_array": [4, 4], "line_cap": "round"}
-        )
-        dashed_details = rs.layout.details.model_copy(update={"border": dashed_border})
-        dashed_layout = rs.layout.model_copy(update={"details": dashed_details})
-        rs = dataclasses.replace(rs, layout=dashed_layout)
-
-        item = LayoutItem(
-            type="board",
-            board=None,
-            details_variable="breakdown",
-            details_summary="Revenue Breakdown",
-            details_expanded_summary="Hide Breakdown",
-        )
-
-        svg = render_details_summary(
-            item=item,
-            variables={"breakdown": "false"},
-            available_width=800.0,
-            resolved_style=rs,
-        )
-
-        dash = re.search(r'stroke-dasharray="([^"]*)"', svg)
-        assert dash and is_stretched(dash.group(1), (4, 4))
-        assert 'stroke-linecap="round"' in svg
 
 
 class TestTabSlugCollisions:
@@ -1086,101 +790,6 @@ rows:
         assert 'stroke-linecap="round"' in svg
 
 
-class TestDetailsExpandedSizing:
-    """Regression tests for expanded details sizing drift.
-
-    Bug: _calculate_nested_board_layout used item.height without subtracting
-    the details chrome (summary_height + gap + card_gap), inflating the nested
-    board's layout.content_height by exactly that amount.
-    """
-
-    _YAML = """
-title: Test
-queries:
-  q:
-    type: values
-    rows:
-      - {a: 1}
-charts:
-  tbl:
-    query: q
-    type: table
-rows:
-  - details:
-      summary: "Details"
-      expanded: true
-    rows:
-      - tbl
-"""
-
-    def test_expanded_details_nested_content_height_excludes_chrome(self):
-        """Nested board layout.content_height must not include the details chrome.
-
-        Before fix: content_height == item.height (inflated by summary_height + gap + card_gap).
-        After fix:  content_height == item.height - chrome.
-        """
-        from dbt_charts.core.compile.config import reset_config
-        from dbt_charts.core.compile.sizing import get_board_gap
-
-        result = compile(self._YAML)
-        assert result.success, f"Compile failed: {result.errors}"
-        reset_config()
-        board = apply_static_layout(result.board)
-
-        details_item = board.layout.items[0]
-        assert details_item.details_variable, "Expected a details item"
-
-        summary_height = float(get_theme_style().layout.details.summary_height)
-        gap = get_board_gap(board)
-        card_gap = float(get_theme_style().frame.card_gap) if board.card_gap else 0.0
-        chrome = summary_height + gap + card_gap
-
-        expected_content_height = details_item.height - chrome
-        assert details_item.board.layout.content_height == pytest.approx(
-            expected_content_height, abs=1.0
-        ), (
-            f"Nested board content_height {details_item.board.layout.content_height} "
-            f"should be item.height ({details_item.height}) - chrome ({chrome}) "
-            f"= {expected_content_height}"
-        )
-
-    def test_collapsed_details_item_height_is_summary_height_only(self):
-        """Collapsed details items must not include chrome or content — just summary bar."""
-        from dbt_charts.core.compile.config import reset_config
-
-        yaml_collapsed = """
-title: Test
-queries:
-  q:
-    type: values
-    rows:
-      - {a: 1}
-charts:
-  tbl:
-    query: q
-    type: table
-rows:
-  - details:
-      summary: "Details"
-      expanded: false
-    rows:
-      - tbl
-"""
-        result = compile(yaml_collapsed)
-        assert result.success
-        reset_config()
-        board = apply_static_layout(result.board)
-
-        details_item = board.layout.items[0]
-        assert details_item.details_variable, "Expected a details item"
-
-        summary_height = float(get_theme_style().layout.details.summary_height)
-        assert details_item.height == pytest.approx(summary_height, abs=1.0), (
-            f"Collapsed details item height {details_item.height} should equal "
-            f"summary_height {summary_height}"
-        )
-
-
 class TestActiveTabSizing:
     """Regression: a tabbed board sizes to the active tab, not the union.
 
@@ -1329,153 +938,12 @@ tabs:
         )
 
 
-class TestTabsSizingSkipsInactiveTabsCharts:
-    """Regression: sizing must not resolve/render charts in inactive tabs.
-
-    #6963 fixed the reserved *height* (a tabbed board sizes to the active
-    tab, not the union). But the recursive nested-board-sizing walk in
-    ``calculate_layout_items`` (render/sizing.py) still descends into every
-    tab's subtree unconditionally, so resolving a chart — and, for
-    aspect-ratio chart types, rendering it via vl-convert for render-first
-    height measurement — still happens once per chart in the WHOLE board,
-    not once per chart in the active tab. Switching to a near-empty tab
-    should cost O(that tab's own charts), not O(every chart in the board).
-
-    Asserts on the set of chart ids the sizing pass actually resolved
-    (``resolved_variants``, an out-param of ``calculate_data_aware_layout``)
-    rather than wall-clock time, so the test cannot be flaky.
-    """
-
-    def _build(self, n_inactive_charts: int, local_project):
-        inactive_charts = "\n".join(
-            f"  c{i}:\n    query: q\n    type: bar\n    x: month\n    y: revenue"
-            for i in range(n_inactive_charts)
-        )
-        inactive_refs = ", ".join(f"c{i}" for i in range(n_inactive_charts))
-        yaml_content = f"""
-title: Test
-queries:
-  q:
-    type: values
-    rows:
-      - {{month: Jan, revenue: 100}}
-charts:
-  active_chart:
-    query: q
-    type: bar
-    x: month
-    y: revenue
-{inactive_charts}
-tabs:
-  Active:
-    rows: [{{cols: [active_chart]}}]
-  ManyCharts:
-    rows: [{{cols: [{inactive_refs}]}}]
-"""
-        return _compile_and_build_executor(yaml_content, local_project)
-
-    def test_sizing_resolves_only_active_tab_charts(self, local_project):
-        from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
-
-        board, executor = self._build(n_inactive_charts=40, local_project=local_project)
-        resolved_variants: dict = {}
-        calculate_data_aware_layout(
-            board, executor, resolved_variants=resolved_variants
-        )
-        resolved_chart_ids = {key[0] for key in resolved_variants}
-
-        assert resolved_chart_ids == {"active_chart"}, (
-            f"sizing resolved {sorted(resolved_chart_ids)} — inactive tab's "
-            "40 charts must not be processed while the Active tab is showing"
-        )
-
-    def test_resolved_chart_count_is_independent_of_board_size(self, local_project):
-        from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
-
-        counts = []
-        for n in (0, 3, 40):
-            board, executor = self._build(
-                n_inactive_charts=n, local_project=local_project
-            )
-            resolved_variants: dict = {}
-            calculate_data_aware_layout(
-                board, executor, resolved_variants=resolved_variants
-            )
-            counts.append(len({key[0] for key in resolved_variants}))
-
-        assert counts == [1, 1, 1], (
-            f"resolved-chart count per board size was {counts} — a zero-chart "
-            "or 40-chart inactive tab must cost the active tab's single chart, "
-            "not grow with the total chart count in the board"
-        )
-
-
 class TestInactiveTabDataAwareResolution:
-    """Regression: an inactive tab's charts must resolve against real data.
-
-    The sizing pass (``calculate_data_aware_layout``) is scoped to the active
-    tab only — that is a real, kept win, since it skips the expensive
-    render-first vl-convert height measurement for tabs nobody is looking at.
-    But ``_build_resolved_layout`` (board_resolve.py) still walks every layout
-    item, because ``ResolvedBoard`` publishes one chart catalog for the whole
-    board: when a chart isn't in the sizing pass's ``resolved_variants``
-    cache, it falls back to ``_resolve_chart_data_aware`` — real,
-    already-cached query rows, but no vl-convert. Each test below exercises
-    a real consumer of ``ResolvedBoard`` that a data-free resolve used to
-    break.
-    """
+    """An inactive tab's charts are never laid out, so no geometry detector may
+    judge them, while the active tab's detectors still fire."""
 
     def _build(self, yaml_content: str, local_project):
         return _compile_and_build_executor(yaml_content, local_project)
-
-    def test_inactive_tab_pie_honors_authored_width(self, local_project):
-        """HIGH regression: an inactive tab's pie falls back to
-        ``_resolve_chart_data_aware`` (the sizing pass never measured it),
-        whose unmeasured ``item.width`` of ``0.0`` must not be substituted
-        for a board-wide default that discards an authored ``width:``.
-        Pie is the one family whose ``preferred_chart_width`` honors an
-        authored width first — a fallback that skips that branch silently
-        overrides it with the theme default instead.
-        """
-        from dbt_charts.core.compile.models.chart.resolved import ResolvedPieChart
-        from dbt_charts.core.render.board_resolve import build_resolved_board
-
-        yaml_content = """
-title: Test
-queries:
-  shares_q:
-    type: values
-    rows:
-      - {category: A, value: 40}
-      - {category: B, value: 35}
-      - {category: C, value: 25}
-charts:
-  active_chart:
-    query: shares_q
-    type: bar
-    x: category
-    y: value
-  shares:
-    query: shares_q
-    type: pie
-    theta: value
-    color: category
-    width: 300
-tabs:
-  Active:
-    rows: [{cols: [active_chart]}]
-  Hidden:
-    rows: [{cols: [shares]}]
-"""
-        board, executor = self._build(yaml_content, local_project)
-        resolved, _ = build_resolved_board(board, executor, {})
-
-        shares_resolved = resolved.charts["shares"]
-        assert isinstance(shares_resolved, ResolvedPieChart)
-        assert shares_resolved.resolution_width == 300.0, (
-            "an inactive tab's authored pie width must survive the "
-            f"data-aware fallback, got {shares_resolved.resolution_width}"
-        )
 
     def test_inactive_tab_wide_chart_does_not_warn_at_width_zero(self, local_project):
         """HIGH regression: an inactive tab's chart must not be judged by
@@ -1537,115 +1005,6 @@ tabs:
         )
         assert not any(chart == "wide_chart" for chart, _ in warning_keys), (
             f"inactive tab's wide_chart must not warn at width 0: {result.warnings}"
-        )
-
-    def test_inactive_tab_broken_chart_recorded_in_resolve_errors(self, local_project):
-        """HIGH regression: a broken chart in an inactive tab must not be
-        silently swallowed: its failure lands in ``resolve_errors`` like an
-        active tab's does.
-        """
-        from dbt_charts.core.compile.models.board.resolved import ChartResolveFailure
-        from dbt_charts.core.render.board_resolve import build_resolved_board
-
-        yaml_content = """
-title: Test
-queries:
-  ok_q:
-    type: values
-    rows:
-      - {month: Jan, revenue: 100}
-  bad_q:
-    type: values
-    rows:
-      - {month: Jan, revenue: hello}
-charts:
-  active_chart:
-    query: ok_q
-    type: bar
-    x: month
-    y: revenue
-  bad:
-    query: bad_q
-    type: bar
-    x: month
-    y: revenue
-tabs:
-  Active:
-    rows: [{cols: [active_chart]}]
-  Hidden:
-    rows: [{cols: [bad]}]
-"""
-        board, executor = self._build(yaml_content, local_project)
-        resolve_errors: dict[str, ChartResolveFailure] = {}
-        resolved, _ = build_resolved_board(
-            board, executor, {}, resolve_errors=resolve_errors
-        )
-
-        assert "bad" in resolve_errors, (
-            "a broken chart in an inactive tab must be recorded in resolve_errors"
-        )
-        assert "bad" not in resolved.charts
-
-    def test_chart_shared_by_inactive_and_active_tab_resolves_data_aware(
-        self, local_project
-    ):
-        """HIGH regression: ``_collect_resolved_layout_charts`` uses
-        ``setdefault``, so tree order decides which placement's resolution
-        wins when one chart appears in both an inactive and the active
-        tab — that placement must always be data-aware, never the hollow,
-        data-free static resolution a data-aware/data-free split used to
-        produce.
-
-        ``orientation`` alone can't tell a fully data-aware resolve apart
-        from a rows-only one (it's inferred from rows, the one input a
-        rows-only resolve does supply) — the title's ``{{ region }}``
-        template is only interpolated if the runtime ``variables`` input
-        also reaches this placement, exactly like the active tab's does.
-        """
-        from dbt_charts.core.compile.models.chart.resolved import ResolvedBarChart
-        from dbt_charts.core.render.board_resolve import build_resolved_board
-
-        yaml_content = """
-title: Test
-variables:
-  region:
-    default: West
-queries:
-  q:
-    type: values
-    rows:
-      - {month: Jan, revenue: 100}
-      - {month: Feb, revenue: 200}
-charts:
-  shared:
-    query: q
-    type: bar
-    x: month
-    y: revenue
-    title: "Rev {{ region }}"
-  spacer:
-    query: q
-    type: bar
-    x: month
-    y: revenue
-tabs:
-  Inactive:
-    rows: [{cols: [shared]}]
-  Active:
-    rows: [{cols: [shared, spacer]}]
-"""
-        board, executor = self._build(yaml_content, local_project)
-        resolved, _ = build_resolved_board(board, executor, {"region": "West"})
-
-        shared_resolved = resolved.charts["shared"]
-        assert isinstance(shared_resolved, ResolvedBarChart)
-        assert shared_resolved.orientation is not None, (
-            "the published 'shared' resolution must be data-aware (real "
-            "orientation) — a data-free resolve never infers one"
-        )
-        assert shared_resolved.title == "Rev West", (
-            "the inactive placement must interpolate runtime variables "
-            f"like the active path does, got {shared_resolved.title!r}"
         )
 
 

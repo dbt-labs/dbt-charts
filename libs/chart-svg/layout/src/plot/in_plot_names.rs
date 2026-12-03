@@ -6,7 +6,7 @@
 use crate::legend_view::LegendView;
 use crate::plot::rail::RailFonts;
 use crate::plot::placement::{obstacles, Field, Obstacle};
-use crate::plot::series_names::{follow_where_clear, place_series_names, Geometry, Name, Outcome};
+use crate::plot::series_names::{band_name, follow_where_clear, place_series_names, BandFill, Geometry, Name, Outcome};
 use crate::vega_bounds::Bounds;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -16,6 +16,7 @@ use scene::{Attrs, Node, Role};
 struct Label {
     text: String,
     ink: String,
+    band: Option<BandFill>,
 }
 
 /// The names of a plot's series, ready to place: each name measured, set against its line's runs.
@@ -30,6 +31,8 @@ pub struct Names {
     annotations: Vec<Obstacle>,
     plot: (f64, f64),
     canvas: String,
+    /// The text ink a name held on a dark tile takes where it reads better there than the canvas.
+    neutral: String,
     /// A series that does not run left to right cannot be named beside its line.
     ordered: bool,
     /// Whether a name may follow its line through the data points: a stair's risers and a basis spline stand off that path.
@@ -59,12 +62,13 @@ pub struct Named {
     pub geometry: Geometry,
     /// The x the name prefers inside the plot (`key.direct.overlay_x`).
     pub prefer_x: Option<f64>,
+    /// What fills the band the name is set in; a line has none.
+    pub band: Option<BandFill>,
 }
 
 impl Names {
     /// The names of `series`, measured in `family` at `size` and `weight`, over a plot of `plot` pixels.
-    #[allow(clippy::too_many_arguments)]
-    pub fn of(series: Vec<Named>, (family, size, weight, slant): (String, f64, String, &'static str), annotations: Vec<Obstacle>, plot: (f64, f64), canvas: &str, through_points: bool, keyed: &[String], forced: Option<&str>, book: &FontBook) -> Result<Self, Diagnostic> {
+    pub fn of(series: Vec<Named>, (family, size, weight, slant): (String, f64, String, &'static str), annotations: Vec<Obstacle>, plot: (f64, f64), (canvas, neutral): (&str, &str), through_points: bool, keyed: &[String], forced: Option<&str>, book: &FontBook) -> Result<Self, Diagnostic> {
         let xs = |geometry: &Geometry| -> Vec<f64> {
             match geometry {
                 Geometry::Line(runs) => runs.iter().flatten().map(|p| p.0).collect(),
@@ -82,11 +86,11 @@ impl Names {
                 continue;
             }
             let measure = |text: &str| book.painted(text, &family, size, &weight);
-            let edges = named.text.char_indices().map(|(at, _)| at).chain([named.text.len()]).map(|at| measure(&named.text[..at])).collect::<Result<Vec<f64>, String>>().map_err(|error| diag::err_internal(error))?;
+            let edges = named.text.char_indices().map(|(at, _)| at).chain([named.text.len()]).map(|at| measure(&named.text[..at])).collect::<Result<Vec<f64>, String>>().map_err(diag::err_internal)?;
             names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x });
-            labels.push(Label { text: named.text, ink: named.ink });
+            labels.push(Label { text: named.text, ink: named.ink, band: named.band });
         }
-        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string), view: None })
+        Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), neutral: neutral.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string), view: None })
     }
 
     /// The names, each a button as its legend entry is when `view` presses the chart's series.
@@ -125,9 +129,17 @@ impl Names {
                     continue;
                 }
             };
-            let attrs = Attrs::new().set("text-anchor", "start").vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("font-style", self.slant).set("fill", label.ink.as_str()).set(crate::contract::SERIES_KEY, label.text.as_str());
-            let attrs = crate::legend_view::direct_label(self.view.as_ref(), attrs, &label.text);
             let b: Bounds = spot.b;
+            let ink = match (&label.band, &self.names[k].geometry) {
+                (Some(fill), Geometry::Band(runs)) => {
+                    let (ink, ground) = band_name(fill, &label.ink, &b, runs, (&self.canvas, self.size), || Ok(self.neutral.clone())).map_err(Unfit::Failed)?;
+                    nodes.extend(ground);
+                    ink
+                }
+                _ => label.ink.clone(),
+            };
+            let attrs = Attrs::new().set("text-anchor", "start").vega("font-family", self.family.as_str()).num("font-size", self.size).set("font-weight", self.weight.as_str()).set("font-style", self.slant).set("fill", ink.as_str()).set(crate::contract::SERIES_KEY, label.text.as_str());
+            let attrs = crate::legend_view::direct_label(self.view.as_ref(), attrs, &label.text);
             nodes.push(match &spot.glyphs {
                 None => Node::text(Role::Label, (b.x1, b.y1 + above), attrs, label.text.as_str()).with_text_bounds(b.into()),
                 // Along its line the name stays one `<text>`, a `<tspan>` per glyph set at the glyph's start on its baseline and

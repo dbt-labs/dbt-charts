@@ -140,34 +140,6 @@ def test_render_table_svg_uses_compiled_row_stripe_color():
     assert "#abcdef" in svg
 
 
-def test_calculate_data_aware_layout_uses_board_width_without_charts():
-    """A chart-free layout retains the board maximum as its width."""
-    import importlib
-    from unittest.mock import MagicMock, patch
-
-    from ._board_utils import make_test_board
-
-    ls_module = importlib.import_module("dbt_charts.core.render.layout_sizing")
-
-    resolved = resolve_style(get_theme_style())
-    board = make_test_board(id="f1", resolved_style=resolved)
-    executor = MagicMock()
-    executor.execute_query.return_value = []
-
-    with (
-        patch.object(ls_module, "calculate_layout_height", return_value=500.0),
-        patch.object(ls_module, "calculate_layout_items"),
-        patch.object(ls_module, "_align_all_cols_in_tree"),
-    ):
-        from dbt_charts.core.render.layout_sizing import calculate_data_aware_layout
-
-        result_board, _ = calculate_data_aware_layout(
-            board, executor, {}, render_first=False, pre_resolved={}
-        )
-
-    assert result_board.layout.width == resolved.frame.max_width
-
-
 def _make_chart(style=None):
     from dbt_charts.core.compile.models.chart.normalized import TableChart
 

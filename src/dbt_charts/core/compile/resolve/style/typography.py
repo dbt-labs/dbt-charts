@@ -64,10 +64,8 @@ from dbt_charts.core.compile.models.markers import AUTO
 from dbt_charts.core.compile.models.primitives import WidthTier
 from dbt_charts.core.compile.models.style.theme.board import TitleStyle
 from dbt_charts.core.compile.resolve.style.inherit_resolver import settled
-from dbt_charts.core.diagnostics.base import DbtChartsError
 
 if TYPE_CHECKING:
-    from dbt_charts.core.compile.models.chart.normalized import Chart
     from dbt_charts.core.compile.models.primitives import ResolvedFontStyle
     from dbt_charts.core.compile.models.style.context import ChartStyleContext
     from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
@@ -270,35 +268,6 @@ def title_fonts_by_tier(
         tier: resolve_title_font(chart_style_context, width)
         for tier, width in lower_bounds.items()
     }
-
-
-def own_title_fonts(
-    chart_style_context: ChartStyleContext, chart: Chart
-) -> dict[WidthTier, ResolvedFontStyle]:
-    """The tier fonts a chart's title takes, its own ``style.title.font`` merged.
-
-    A callout or KPI has no chart title: its ``style.title`` is its own text
-    element, which does not merge into the chart title cascade, so it takes the
-    board's tier fonts. A chart whose own style does not merge is the failure
-    being reported and takes them too.
-    """
-    if chart.type in ("callout", "kpi"):
-        return title_fonts_by_tier(chart_style_context)
-    from dbt_charts.core.compile.resolve.style.chart_context import (  # noqa: PLC0415
-        build_chart_style_context,
-    )
-    from dbt_charts.core.compile.resolve.style.fonts import (  # noqa: PLC0415
-        expand_chart_fonts,
-    )
-
-    try:
-        local = build_chart_style_context(
-            chart_style_context,
-            expand_chart_fonts(chart, chart.id, chart_style_context),
-        )
-    except (DbtChartsError, ValueError):
-        local = chart_style_context
-    return title_fonts_by_tier(local)
 
 
 def concrete_title_style(chart_style_context: ChartStyleContext) -> TitleStyle:

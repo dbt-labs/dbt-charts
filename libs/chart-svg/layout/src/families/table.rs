@@ -7,7 +7,7 @@
 //! `calculate_column_layout_port`, `column_inputs`, `wrapped_headers`), themselves the port of
 //! production's `calculate_column_layout` and `_render_table_svg_core`, cited at each law. The
 //! table's root `<svg>` is part of the DOM contract and is emitted here. A table that needs a law
-//! this slice does not port is refused by name; `sweep/cartesian_refusals/` lists them.
+//! this slice does not port is refused by name.
 //!
 //! `plan` is the columns' widths at a width (production's `calculate_column_layout`: p95 demand and word
 //! floor per column, compact columns at their natural width, text columns sharing the rest,
@@ -21,7 +21,7 @@
 //! (`pager`). Under `pagination.mode: pages` it draws each page (at most `STATIC_MULTI_PAGE_MAX_PAGES`) in a toggle
 //! group with that page's pager, and `table_pagination.js` embedded, as a static export does (no page runtime
 //! binds the controls). A host that ships the page runtime (`Table::page_runtime`) embeds no script: the table pools its
-//! rows for the runtime (`Pool`), up to `SCROLL_MAX_ROWS`, and past that draws the page it opens on. [`TableFaces::of`] reads the body and header faces off the chart's total `TableChartStyle`.
+//! rows for the runtime (`Pool`), up to `ROW_POOL_CAP`, and past that draws the page it opens on. [`TableFaces::of`] reads the body and header faces off the chart's total `TableChartStyle`.
 
 use std::borrow::Cow;
 use bind::table::sanitize_color;
@@ -80,8 +80,9 @@ fn pad_family(numeral: &str) -> &'static str {
 const TAB_STYLE: &str = "font-variant-numeric: tabular-nums lining-nums; font-feature-settings: 'tnum' 1, 'lnum' 1;";
 /// table.rs:`PAGINATION_GROW_CAP` (`_PAGINATION_GROW_CAP`): rows past `page_rows` that still draw on one page.
 const PAGINATION_GROW_CAP: usize = 2;
-/// table.rs:`SCROLL_MAX_ROWS` (`ROW_POOL_CAP`): the most rows a vertically scrolling table draws; a longer one pages.
-const SCROLL_MAX_ROWS: usize = 1000;
+/// The most rows a table draws into the page: a live one pre-draws every row (about 4 KB each at a dozen columns) for the
+/// page to sort and filter in place, and a scrolling one scrolls them. A longer table pages through its variable.
+pub const ROW_POOL_CAP: usize = 3000;
 /// table.rs:`STATIC_MULTI_PAGE_MAX_PAGES`: the most pages a static export pre-renders. The pager still counts every page
 /// and disables the ones past the cap.
 const STATIC_MULTI_PAGE_MAX_PAGES: usize = 20;
@@ -610,7 +611,7 @@ impl Plan {
         let faces = card.faces;
         let cut = |chart: &str, field: &str, text: Option<&str>, lines: &Lines| text.filter(|_| lines.cut).map(|text| diag::warn_chart_title_truncated(chart, field, text));
         let truncated = card.cell.into_iter().flat_map(|cell| [cut(cell.id, "title", faces.title.as_ref().map(|title| title.text.as_str()), &self.title_lines), cut(cell.id, "subtitle", faces.subtitle.as_ref().map(|subtitle| subtitle.text.as_str()), &self.subtitle_lines)]).flatten();
-        let capped = card.cell.filter(|_| scroll_capped(&card.style.pagination, n_rows)).map(|cell| diag::warn_table_scroll_rows_capped(cell.id, n_rows, SCROLL_MAX_ROWS));
+        let capped = card.cell.filter(|_| scroll_capped(&card.style.pagination, n_rows)).map(|cell| diag::warn_table_scroll_rows_capped(cell.id, n_rows, ROW_POOL_CAP));
         let squeezed = card.cell.zip(self.squeezed).map(|(cell, (drawn, requested))| diag::warn_table_page_squeezed(cell.id, drawn, requested, n_rows));
         // Every static multi-page render tells the plain-text rendering how it paginated. The pager shows the true page count, so the
         // file needs no cap note and there is nothing to warn of.
@@ -1472,9 +1473,9 @@ fn plan_empty(card: &TableCard, filters: Option<&str>, book: &FontBook, width: f
 }
 
 /// table.rs:`PaginationCfg::scrolls_rows`: whether rows past a page scroll instead of paging. A table longer than
-/// `SCROLL_MAX_ROWS` pages, so every row stays reachable.
+/// `ROW_POOL_CAP` pages, so every row stays reachable.
 fn scrolls_rows(pagination: &PaginationConfig, n_rows: usize) -> bool {
-    pagination.enabled && pagination.mode == PaginationMode::Scroll && n_rows <= SCROLL_MAX_ROWS
+    pagination.enabled && pagination.mode == PaginationMode::Scroll && n_rows <= ROW_POOL_CAP
 }
 
 /// layout.rs:`lay_out`'s WARN-TABLE-SCROLL-ROWS-CAPPED condition: a `mode: scroll` table that `scrolls_rows` capped.
@@ -1546,7 +1547,7 @@ struct SummaryBand {
 /// the pinned summary rows, the half of the next included; a paged body's page is the most rows whose every page fits the
 /// slot under that band, or, under the page runtime (`runtime`, whose host pages at the authored size on every page, so
 /// pages never skip or repeat rows), `page_rows`, a page taller than the slot scrolling. With no slot the viewport or the
-/// page is `page_rows` rows. A scrolling table past `SCROLL_MAX_ROWS` pages (`scrolls_rows`).
+/// page is `page_rows` rows. A scrolling table past `ROW_POOL_CAP` pages (`scrolls_rows`).
 fn visible_rows(pagination: &PaginationConfig, row_heights: &[f64], available: Option<f64>, runtime: bool, band: SummaryBand, law: PageLaw) -> Visible {
     let n_rows = row_heights.len();
     let page_rows = pagination.page_rows.map_or(n_rows.max(1), |rows| rows as usize);
@@ -1605,7 +1606,7 @@ pub fn gaps_over(roles: &[RowRole], rows: std::ops::Range<usize>, unit: f64, per
     let mut opened = 0.0;
     rows.map(|row| {
         let local = row - start;
-        let starts_page = local == 0 || per_page.is_some_and(|per_page| local % per_page == 0);
+        let starts_page = local == 0 || per_page.is_some_and(|per_page| local.is_multiple_of(per_page));
         if starts_page {
             opened = 0.0;
         } else if roles[row].is_summary() && !roles[row - 1].is_summary() {
@@ -2067,7 +2068,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     let mut gap_unit = (row_height * 0.4).trunc();
     // layout.rs:`lay_out`'s row pool is for a table whose summary rows all lead or trail its value rows.
     let (summary_runs, _) = summary_layout(roles);
-    let poolable = runtime && n_rows <= SCROLL_MAX_ROWS && summary_runs;
+    let poolable = runtime && n_rows <= ROW_POOL_CAP && summary_runs;
     // layout.rs:`lay_out`'s list pass: a list cell paints one value per line, wrap or not, and its row opens to the most any
     // of its lists holds. A table the page runtime pools draws them shut for the runtime to open; any other render opens them.
     let list_lines: Vec<usize> = (0..n_rows).map(|row| card.table.columns.iter().map(|column| if let TableCell::List(items) = &column.cells[row] { items.len() } else { 0 }).max().unwrap_or(0)).collect();
@@ -2116,7 +2117,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     };
     let open_rows = (open - 1) * n_shown..(open * n_shown).min(n_rows);
     // layout.rs:`lay_out`'s row pool: a table under the page runtime draws every row once and lets the runtime sort, filter and
-    // page them, up to `SCROLL_MAX_ROWS` (`ROW_POOL_CAP`); past it the open page is drawn and its pager commits the page variable.
+    // page them, up to `ROW_POOL_CAP`; past it the open page is drawn and its pager commits the page variable.
     let pooled = decided.map_or(poolable, |decided| decided.pooled);
     // A scrolling body's viewport of its data rows, widened by the gaps they hold.
     let view = scroll_shown.map(|shown| scroll_view(&roles[..n_data], &row_heights[..n_data], gap_unit, shown, (pinned_summary.height, rows_top)));
@@ -2390,7 +2391,6 @@ fn affix_lane<'a>(by_anchor: Option<&'a [(Option<String>, Option<String>); 2]>, 
 /// layout.rs:`paint_data_rows`' lane branch: one `<text>` in the numeral face whose prefix, digits and
 /// suffix are tspans each anchored at its lane; a null is the dash centered on the digits' lane, and a date
 /// one run end-anchored at the lane's number edge.
-#[allow(clippy::too_many_arguments)]
 fn lane_cell(cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>, (y, col, font_size): (f64, usize, f64), faces: &TableFaces, (ink, weight, class): (&str, Option<&str>, Option<&str>), pooled: Option<&PoolCell>, paint: &CellPaint, cut: &dyn Fn(&str) -> String) -> Result<Node, Diagnostic> {
     let tspan = |x: f64, anchor: &str, text: &str, gate: Option<(u8, usize)>| {
         // layout.rs:`affix_tspan`
@@ -2685,7 +2685,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             let local = row - page.start;
             let row_height = plan.row_heights[row];
             // A pooled table's pages share one slot space: each starts afresh.
-            let starts_page = local == 0 || pool.is_some_and(|per_page| local % per_page == 0);
+            let starts_page = local == 0 || pool.is_some_and(|per_page| local.is_multiple_of(per_page));
             row_y = if starts_page { plan.rows_top } else { row_y + plan.row_heights[row - 1] };
             let role = roles[row];
             let is_summary = role.is_summary();
@@ -2694,13 +2694,13 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             // layout.rs:`paint_data_rows`: the rule's height comes out of the row's own fill, and a page's last row has
             // none. A pooled row can land anywhere, so it always carries its rule; the runtime shows it only where one belongs.
             // A summary or total row has none, and neither has the row above one.
-            let rule_hidden = row + 1 == page.end || next_is_summary || pool.is_some_and(|per_page| (local + 1) % per_page == 0);
+            let rule_hidden = row + 1 == page.end || next_is_summary || pool.is_some_and(|per_page| (local + 1).is_multiple_of(per_page));
             let rule_height = if row_rule.visible && !is_summary && (pool.is_some() || !rule_hidden) { row_rule.width.round_ties_even().max(1.0) } else { 0.0 };
             let mut cells = Vec::new();
             // A pooled row carries its own stripe, hidden on even slots, so the runtime restripes by slot parity wherever the row lands.
             let slot = pool.map_or(local, |per_page| local % per_page);
             if let (Some(fill), true) = (stripe, (slot % 2 == 1 || pool.is_some()) && !is_summary) {
-                let attrs = Attrs::new().quick("fill", fill).set_if(pool.is_some(), "data-dbt-stripe", "").set_if(pool.is_some() && slot % 2 == 0, "display", "none");
+                let attrs = Attrs::new().quick("fill", fill).set_if(pool.is_some(), "data-dbt-stripe", "").set_if(pool.is_some() && slot.is_multiple_of(2), "display", "none");
                 cells.push(Node::rect(Role::Chrome, (plan.outer, row_y, plan.content_width, row_height - rule_height), attrs));
             }
             // layout.rs:`paint_data_rows`: a role's background fills the row; its divider is one line above a summary row and two,
@@ -3026,8 +3026,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
             if !plan.runtime {
                 content.push(script(table_scroll_script()));
             }
-            let content = pool_root(card, plan, cut, content)?;
-            content
+            pool_root(card, plan, cut, content)?
         }
         None => pool_root(card, plan, cut, nodes.into_iter().chain(header).chain(rows).chain(tail).collect())?,
     };
@@ -3441,7 +3440,7 @@ pub fn glyph_attrs(attrs: Attrs, fill: Option<&str>) -> Attrs {
 /// layout.rs:`paint_data_rows`: the glyph's tspan.
 fn glyph_run(paint: &CellPaint) -> Option<Run> {
     let glyph = paint.glyph.as_deref()?;
-    Some(Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: glyph_attrs(Attrs::new(), paint.glyph_color.as_deref()), runs: vec![Run::Chars(Chars::new(&glyph_run_text(Some(glyph)), Escape::Quick))] })
+    Some(Run::Tspan { x: None, y: None, dx: None, dy: None, attrs: glyph_attrs(Attrs::new(), paint.glyph_color.as_deref()), runs: vec![Run::Chars(Chars::new(glyph_run_text(Some(glyph)), Escape::Quick))] })
 }
 
 /// `node`, a text, with `full` riding along as its `<title>`: the text a cut line stands for.

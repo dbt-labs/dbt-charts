@@ -40,3 +40,8 @@ roxmltree = "0.20"
 chart-renderer = { path = "../chart-renderer" }
 diagnostic = { path = "../diagnostic", features = ["test-support"] }
 
+[lints.clippy]
+# Layout functions take a stage's many measured inputs; splitting them into structs only to
+# satisfy a count would add a type per call site.
+too_many_arguments = "allow"
+type_complexity = "allow"

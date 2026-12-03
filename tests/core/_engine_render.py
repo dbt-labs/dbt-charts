@@ -23,10 +23,9 @@ from dbt_charts.core.compile.models.style.context import ChartStyleContext
 from dbt_charts.core.compile.models.style.resolved import ResolvedStyle
 from dbt_charts.core.compile.models.style.theme import Style
 from dbt_charts.core.compile.normalize.charts import normalize_chart
-from dbt_charts.core.compile.resolve import resolve
+from dbt_charts.core.compile.resolve import default_chart_width, resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
 from dbt_charts.core.render.engine import render_native
 from dbt_charts.core.utils import Rows
 
@@ -123,17 +122,14 @@ def render_pie_svg(
         resolved = resolve(chart, data, chart_style_context=context, width=width)
         assert isinstance(resolved, ResolvedPieChart)
         chart = resolved
-    artifact = render_resolved_chart(
+    return render_native(
         chart,
         rows_result(data),
-        board_style,
         width=width,
         height=height,
         padding=padding,
-    )
-    assert artifact.kind == "svg"
-    assert isinstance(artifact.payload, str)
-    return artifact.payload
+        board_style=board_style,
+    )[0]
 
 
 def render_chart_svg(
@@ -156,12 +152,18 @@ def render_chart_svg(
     resolved = resolve(
         chart, data, chart_style_context=chart_style_context, width=width
     )
-    artifact = render_resolved_chart(
-        resolved, rows_result(data), board_style, width=width, height=height
-    )
-    assert artifact.kind == "svg"
-    assert isinstance(artifact.payload, str)
-    return artifact.payload
+    return render_native(
+        resolved,
+        rows_result(data),
+        width=default_chart_width(resolved.chart_type, board_style.chart_defaults)
+        if width is None
+        else width,
+        height=board_style.chart_defaults.view.continuous_height
+        if height is None
+        else height,
+        padding=None,
+        board_style=board_style,
+    )[0]
 
 
 def kpi_gradient_chart(

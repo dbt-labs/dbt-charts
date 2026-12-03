@@ -299,7 +299,6 @@ fn year_row_width(
 /// reaches its full width (`text-anchor: start`/`end` doubles its reach from
 /// the edge instead of centering). The first date is flushed on a flushed
 /// axis; the last date only where it stands on a calendar tick of `format_tu`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn pair_reach(
     i: usize,
     j: usize,
@@ -745,7 +744,6 @@ pub struct OrdinalDateLabels {
     pub year_step: i32,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn ordinal_date_labels(
     domain: &Dates,
     data_tu: TimeUnit,
@@ -1820,7 +1818,7 @@ mod tests {
     fn bucket_aligned_daily_axis_checks_the_day_and_context_rows_apart() {
         let _locale = ::bind::time_locale::en_us_scope();
         let domain = iso_range((2026, 3, 2), 1, 20);
-        let (labels, visibility_tu, year_step) = resolve_temporal_labels(
+        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
             &on_axis(&domain),
             TimeUnit::YearMonthDate,
             None,
@@ -1844,7 +1842,7 @@ mod tests {
     fn daily_axis_without_either_gate_keeps_month_openers() {
         let _locale = ::bind::time_locale::en_us_scope();
         let domain = iso_range((2025, 2, 19), 1, 150);
-        let (labels, visibility_tu, year_step) = resolve_temporal_labels(
+        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
             &on_axis(&domain),
             TimeUnit::YearMonthDate,
             None,
@@ -1874,7 +1872,7 @@ mod tests {
         let mut gapped = full.clone();
         gapped.remove(10);
         let resolve = |domain: &[String]| {
-            let (labels, visibility_tu, year_step) = resolve_temporal_labels(
+            let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
                 &on_axis(domain),
                 TimeUnit::YearMonthDate,
                 None,
@@ -2215,7 +2213,6 @@ pub fn names_span(data_tu: Option<TimeUnit>, tu: TimeUnit) -> bool {
 /// clipped edge period loses its label when the
 /// text plus [`LABEL_GAP_SPACES`] does not fit its visible slice of `plot_w`, measured through `coord` (a monotone
 /// day-to-position map).
-#[allow(clippy::too_many_arguments)]
 pub fn interval_axis(
     extent: (f64, f64),
     coord: &dyn Fn(f64) -> f64,

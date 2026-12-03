@@ -18,7 +18,7 @@ import pytest
 from pydantic import BaseModel
 from pytest_postgresql import factories
 
-from dbt_charts._render_tz import pin_vl_convert_tz_utc
+from dbt_charts._process_tz import pin_process_tz_utc
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.compile.config import ProjectSourcesConfig
 from dbt_charts.core.compile.models.board.normalized import Board, VariableValues
@@ -59,7 +59,6 @@ from dbt_charts.core.project import (
     glob_to_regex,
     iter_dir_from_relpaths,
 )
-from dbt_charts.core.render.engine_router import EngineMode, set_engine_mode
 
 from ._paths import DBT_CHARTS_DIR
 
@@ -113,13 +112,13 @@ _DBT_CHARTS_DIR = DBT_CHARTS_DIR
 
 @pytest.fixture(scope="session", autouse=True)
 def pin_render_tz_utc() -> None:
-    """Pin the test session to vl-convert's TZ=UTC before any test renders.
+    """Pin the test session to TZ=UTC before any test queries or renders.
 
     The test harness (``tests/visual/discovery.py`` in particular, which
     powers golden regeneration) calls into ``core.render`` directly, not
     through a `dct` composition root, so it needs its own pin. Without this,
     a golden approved on one contributor's machine can silently differ from
-    one regenerated on another's -- see ``dbt_charts._render_tz`` for why.
+    one regenerated on another's -- see ``dbt_charts._process_tz`` for why.
 
     Setting the env var alone only pins vl-convert's *next* fresh process --
     within this one, vl-convert's own TZ cache still seeds off whatever the
@@ -130,7 +129,7 @@ def pin_render_tz_utc() -> None:
     """
     import vl_convert as vlc
 
-    pin_vl_convert_tz_utc()
+    pin_process_tz_utc()
     vlc.get_local_tz()
 
 
@@ -246,16 +245,6 @@ def unset_dbt_target_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def placement_scope() -> Iterator[None]:
-    """The layout walk a test that calls a layout helper outside ``render`` places its
-    charts in. No engine board is in scope, so a KPI drawn through it raises."""
-    from dbt_charts.core.render.engine_cell import placements
-
-    with placements():
-        yield
-
-
-@pytest.fixture
 def routes(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Stands in for the run stage: a test that names this fixture scripts what every
     route returns. Configure ``return_value`` or ``side_effect`` with ``QueryResult``s
@@ -283,26 +272,6 @@ def routes(monkeypatch: pytest.MonkeyPatch) -> Mock:
     monkeypatch.setattr(run_stage, "run_route", run_route)
     monkeypatch.setattr(run_stage, "run_planned", run_planned)
     return answer
-
-
-@pytest.fixture(autouse=True)
-def legacy_render_engine(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Tests run the production routing (`auto`), unless `DCT_RENDER_ENGINE` names a mode
-    for the whole run; `test_engine_router.py` selects the routing it tests.
-    A `legacy_render(reason)` test observes what only the current renderer produces, so
-    it runs it alone whatever the run names."""
-    pinned = request.node.get_closest_marker("legacy_render")
-    if pinned is not None and not (pinned.args or pinned.kwargs.get("reason")):
-        raise ValueError(f"{request.node.nodeid}: legacy_render needs a reason")
-    name = "legacy" if pinned else os.environ.get("DCT_RENDER_ENGINE", "auto")
-    try:
-        set_engine_mode(EngineMode(name))
-    except ValueError:
-        raise ValueError(
-            f"DCT_RENDER_ENGINE is {name!r}; expected auto, legacy or engine"
-        ) from None
-    yield
-    set_engine_mode(EngineMode.AUTO)
 
 
 @pytest.fixture(autouse=True)

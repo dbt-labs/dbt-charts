@@ -1297,7 +1297,7 @@ def test_a_live_paginator_over_the_row_pool_cap_publishes_its_variable(
             pagination={"enabled": True, "mode": "pages", "page_rows": 5}
         ),
     )
-    data = _make_data(1001)
+    data = _make_data(3001)
     chart = resolve(chart, data, chart_style_context=_BOARD_STYLE)
     with interactive_controls(True):
         svg = render_table_svg(

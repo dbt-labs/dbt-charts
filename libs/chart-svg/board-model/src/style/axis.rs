@@ -985,7 +985,14 @@ pub struct BaseAxisStyle {
 /// x-only fields. A model of its own, not `BaseAxisStyle` plus fields: the
 /// overridden keys would repeat.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(range(fiscal_year_start_month, ge = 1, le = 12)))]
+#[model(
+    constraint(range(fiscal_year_start_month, ge = 1, le = 12)),
+    constraint(forbids(
+        "scale.continuous.type",
+        when(is_in(type, "ordinal"), is_in("scale.continuous.type", "log")),
+        message = "axis_x.type: ordinal is incompatible with scale.continuous.type: log — ordinal categories have no magnitude to take a logarithm of. Drop the log scale, or remove type: ordinal to plot the numbers on a log axis."
+    )),
+)]
 pub struct AxisXStyle {
     /// Gridline style for this axis.
     pub grid: BaseAxisGridStyle,

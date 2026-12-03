@@ -129,7 +129,13 @@ fn settle(area: Rect, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnosti
 /// The fixed point of the gutters, or `None` where the plot never settles.
 fn settled(area: Rect, gutters: &mut impl FnMut(Size) -> Result<Insets, Diagnostic>) -> Result<Option<Fit>, Diagnostic> {
     let mut plot = area;
+    // A step is a function of the plot alone, so a plot seen before repeats its cycle forever.
+    let mut seen = Vec::new();
     for _ in 0..max_steps() {
+        if seen.contains(&plot) {
+            break;
+        }
+        seen.push(plot);
         let reach = gutters(plot.size())?;
         let around = Insets {
             top: reach.top.max(0.0),

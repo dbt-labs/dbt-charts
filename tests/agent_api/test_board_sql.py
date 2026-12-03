@@ -274,6 +274,29 @@ def test_sql_without_refs_runs_on_the_boards_default_source(
     assert result.cache_refs == []
 
 
+def test_a_source_value_rendered_from_env_var_reaches_the_connection(
+    tmp_path: Path,
+    project: FilesystemProject,
+    cache: TrivialDuckDBCache,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import duckdb
+
+    with duckdb.connect(str(tmp_path / "wh.duckdb")) as conn:
+        conn.execute("create table t as select 7 as a")
+    monkeypatch.setenv("WH_PATH", str(tmp_path / "wh.duckdb"))
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  db:\n    type: duckdb\n    path: \"{{ env_var('WH_PATH') }}\"\n"
+    )
+
+    result = _run(
+        "SELECT a FROM t", project, build_exec_env(project, read_only=True), cache
+    )
+
+    assert result.errors == []
+    assert result.data == [{"a": 7}]
+
+
 def test_a_cache_ref_inside_an_inlined_query_is_reported(
     project: FilesystemProject,
     registry: ExecEnv,

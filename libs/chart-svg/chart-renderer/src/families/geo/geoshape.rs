@@ -446,7 +446,7 @@ fn bind_choropleth(
         let scale = ContinuousColor::gradient(gradient, extent, (lo, hi), r.legend.visible)?;
         for (feature, n, row) in drawn {
             let label = if affixed {
-                let value = value_title.as_deref().map(|t| r.style.tooltip_format.paint(&active_number_locale(), n).map(|text| (t, text))).transpose()?;
+                let value = value_title.as_deref().map(|t| r.style.tooltip_format.paint_hover(&active_number_locale(), n).map(|text| (t, text))).transpose()?;
                 affixed_label(value, lookup_row(Some(row))?)
             } else {
                 native_label((&title, ::bind::formats::locale::d3_format("", n)?), lookup_row(Some(row))?)

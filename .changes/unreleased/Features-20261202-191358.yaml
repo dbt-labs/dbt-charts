@@ -1,0 +1,5 @@
+kind: Features
+body: Tables of up to 3,000 rows (was 1,000) now sort and filter in the page, and sorting a number or date column is faster.
+time: 2026-12-02T19:13:58.204283602Z
+custom:
+    DbtChartsIssue: "171"

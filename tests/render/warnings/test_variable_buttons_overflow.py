@@ -79,22 +79,3 @@ def test_wrap_opts_out_of_the_warning(
     assert not [
         w for w in result.warnings if w.code == WARN_VARIABLE_BUTTONS_OVERFLOW.code
     ]
-
-
-def test_the_engine_draws_an_overflowing_buttons_board_and_the_warnings_stay(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    from dbt_charts.core.diagnostics import WARN_VARIABLE_BUTTONS_OVERFLOW
-    from dbt_charts.core.render import engine_router
-
-    engine_router.set_engine_mode(engine_router.EngineMode.AUTO)
-    before = engine_router.routing_counts()
-    result = _render(_board("menu"), tmp_path, local_project)
-    after = engine_router.routing_counts()
-
-    assert after["engine"] == before["engine"] + 1
-    assert after["fallback"] == before["fallback"]
-    matches = [
-        w for w in result.warnings if w.code == WARN_VARIABLE_BUTTONS_OVERFLOW.code
-    ]
-    assert {w.path for w in matches} == {"variables.first", "variables.second"}

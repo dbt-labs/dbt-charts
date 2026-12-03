@@ -45,23 +45,14 @@ from dbt_charts.core.compile.config import get_theme_style
 from dbt_charts.core.compile.errors import CompilationError
 from dbt_charts.core.compile.models.chart.normalized import (
     BarChart,
-    HeatmapChart,
-    LineChart,
 )
 from dbt_charts.core.compile.models.style.authored import (
-    AxisXStylePatch,
     AxisYStylePatch,
     BarChartStylePatch,
     DimensionTicksStylePatch,
-    HeatmapChartStylePatch,
-    LineChartStylePatch,
 )
 from dbt_charts.core.compile.resolve import resolve
 from dbt_charts.core.compile.resolve.style.board import resolve_style_and_context
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.render.chart.vega_lite import render_resolved_chart
-
-from .._results import rows_result
 
 _BOARD_STYLE, _BOARD_CTX = resolve_style_and_context(get_theme_style())
 
@@ -130,99 +121,3 @@ class TestCompileGates:
         chart = BarChart(id="bar", type="bar", x="year", y="value", style=style)
         with pytest.raises(CompilationError, match="axis_y"):
             resolve(chart, _annual_data(), chart_style_context=_BOARD_CTX)
-
-
-class TestRenderGate:
-    """Gates 3-4: an authored cadence the resolved axis type cannot honor raises."""
-
-    def test_ordinal_resolved_bar_x_with_time_unit_raises(self):
-        # Low bucket count (24 months) keeps a monthly bar axis ordinal —
-        # time_unit/step require continuous temporal, so this must raise.
-        style = BarChartStylePatch(
-            axis_x=AxisXStylePatch(
-                ticks=DimensionTicksStylePatch(time_unit="yearmonth")
-            )
-        )
-        data = [{"month": f"2024-{m:02d}-01", "value": m} for m in range(1, 13)] + [
-            {"month": f"2025-{m:02d}-01", "value": m} for m in range(1, 13)
-        ]
-        chart = BarChart(id="bar", type="bar", x="month", y="value", style=style)
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        with pytest.raises(ChartDataError, match="ticks.time_unit"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE)
-
-    def test_temporal_x_with_bare_step_raises_pointing_at_time_unit(self):
-        """Gate 4 (bare step) on a temporal axis: a bare number names no calendar cadence,
-        so the remedy is ``time_unit``, not a numeric floor."""
-        style = LineChartStylePatch(
-            axis_x=AxisXStylePatch(ticks=DimensionTicksStylePatch(step=5))
-        )
-        data = _annual_data()
-        chart = LineChart(id="line", type="line", x="year", y="value", style=style)
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        with pytest.raises(ChartDataError, match="ticks.step") as exc:
-            render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE)
-        assert "ticks.time_unit" in str(exc.value)
-
-    def test_ordinal_x_with_bare_step_raises_without_recommending_count(self):
-        """Gate 4 (bare step) on an ordinal axis: a discrete domain has no numeric tick
-        interval, and ``count`` is inert there too — so the message must not
-        send the author to it. That misdirection is what the old model-level
-        error did."""
-        style = BarChartStylePatch(
-            axis_x=AxisXStylePatch(ticks=DimensionTicksStylePatch(step=1000))
-        )
-        data = [{"month": f"2024-{m:02d}-01", "value": m} for m in range(1, 13)] + [
-            {"month": f"2025-{m:02d}-01", "value": m} for m in range(1, 13)
-        ]
-        chart = BarChart(id="bar", type="bar", x="month", y="value", style=style)
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        with pytest.raises(ChartDataError, match="ticks.step") as exc:
-            render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE)
-        assert "ticks.count" not in str(exc.value)
-
-
-class TestEveryXAxisPathIsCovered:
-    """A bare ``ticks.step`` reaches a gate on every cartesian x path.
-
-    The check used to live on the model, where it covered every emitter by
-    construction. Moving it to render bought the axis type but gave up that
-    guarantee: each emitter that builds an x axis without going through
-    the engine's x-axis builder needs the shared emitter wired in, or the
-    loud authoring error silently becomes a no-op — the exact failure shape
-    this task exists to remove. One test per such path.
-    """
-
-    def test_horizontal_bar_x_with_step_raises_naming_the_orientation(self):
-        """A horizontal bar's axis_x is the CATEGORICAL axis (it emits as the
-        VL y encoding); the measure lives on axis_y. A tick interval against a
-        discrete domain is meaningless, and the remedy is the orientation --
-        the same shape ``labels.values`` already raises with here."""
-        style = BarChartStylePatch(
-            axis_x=AxisXStylePatch(ticks=DimensionTicksStylePatch(step=1000))
-        )
-        data = [{"team": t, "value": i} for i, t in enumerate(["Ops", "Eng", "Sales"])]
-        chart = BarChart(id="hbar", type="bar", x="team", y="value", style=style)
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        with pytest.raises(ChartDataError, match="ticks.step") as exc:
-            render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE)
-        assert "orientation" in str(exc.value)
-
-    def test_multi_measure_heatmap_x_with_step_raises(self):
-        """A list-y heatmap returns a layered spec whose top-level x carries no
-        axis dict at all, so there is nothing for a cadence to merge into --
-        but the band still draws category labels, and the single-measure
-        heatmap path raises here. Validate-only, same rule."""
-        style = HeatmapChartStylePatch(
-            axis_x=AxisXStylePatch(ticks=DimensionTicksStylePatch(step=1000))
-        )
-        data = [
-            {"region": r, "m1": i, "m2": i * 2}
-            for i, r in enumerate(["North", "South", "East"])
-        ]
-        chart = HeatmapChart(
-            id="hm", type="heatmap", x="region", y=["m1", "m2"], style=style
-        )
-        resolved = resolve(chart, data, chart_style_context=_BOARD_CTX)
-        with pytest.raises(ChartDataError, match="ticks.step"):
-            render_resolved_chart(resolved, rows_result(data), _BOARD_STYLE)

@@ -1,0 +1,5 @@
+kind: Fixes
+body: In `dct serve`, a select whose options query depends on another variable now drops a value its refreshed options no longer hold, going back to its `default:` and taking the value out of the page URL, instead of filtering the board to nothing.
+time: 2026-12-02T23:00:00.000000000Z
+custom:
+    DbtChartsIssue: "158"

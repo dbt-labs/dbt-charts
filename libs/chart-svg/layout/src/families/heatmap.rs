@@ -33,6 +33,8 @@ use board_model::style::marks::RectMarkStyle;
 use board_model::style::style::Style;
 use d3rs::scale::Band;
 use diagnostic::{diag, Diagnostic};
+use crate::pattern::LabelOn;
+use crate::plot::bar_labels::{ground_node, pattern_ground};
 use measure::shaped::FontBook;
 use model_core::Engine;
 use scene::{Attrs, Extent, Node, Role, Shape};
@@ -179,7 +181,7 @@ impl CellMarks {
         };
         let cap = stroke.cap.as_ref().and_then(value).map(|cap| cap.as_str());
         let join = stroke.join.as_ref().and_then(value).map(|join| join.as_str());
-        Ok(Self { opacity: opacity.unwrap_or(1.0), stroke: stroke_attrs(color, width, (cap, join), stroke.dasharray.as_deref())?, stroke_color: raw.0, stroke_width: raw.1, reach })
+        Ok(Self { opacity: opacity.unwrap_or(1.0), stroke: stroke_attrs(color, width, (cap, join), stroke.dasharray.as_ref().map(|dash| dash.as_str()))?, stroke_color: raw.0, stroke_width: raw.1, reach })
     }
 }
 
@@ -280,13 +282,14 @@ pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cell
         let rect = cell_rect(datum, (cx, cy, x.bandwidth, y.bandwidth), &paint).map_err(diag::err_internal)?;
         nodes.push(described(linked(rect), aria.as_deref()).map_err(diag::err_internal)?);
         if let (Some(face), Some(label)) = (&heat.labels, &cell.label) {
-            let ink = label_ink(label.ink.as_deref(), canvas, cell_paint.color()).map_err(diag::err_internal)?;
+            let (ink, ground) = cell_label_ink(label.ink.as_deref(), canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
             let text = match &label.text {
                 LabelText::Text(text) => text.clone(),
                 LabelText::Day { day, aware } => legend_date_label(*day, *aware).map_err(diag::err_internal)?,
             };
             if let Some(text) = value_label((cx, cy, x.bandwidth, y.bandwidth), face, (&text, label.weight.as_deref(), &ink), aria.as_deref(), book).map_err(diag::err_internal)? {
                 described_label |= aria.is_some();
+                labels.extend(cell_label_ground(ground.as_deref(), &text, (cx, cy, x.bandwidth, y.bandwidth), face.size));
                 labels.push(linked(text));
             }
         }
@@ -335,6 +338,31 @@ pub fn label_ink(authored: Option<&str>, canvas: &str, fill: &str) -> Result<Str
     let contrast = |ink: &str| dbt_charts_color::wcag_contrast(&hex(ink)?, &hex(ground)?);
     let pick = if contrast(canvas)? >= contrast(&opposite)? { canvas } else { opposite.as_str() };
     dbt_charts_color::readable_ink_on_fill(pick, ground, dbt_charts_color::label_ink_min_contrast())
+}
+
+/// A cell label's `(ink, ground)`: over a tile the ground is the rectangle the bar value labels' law picks (`pattern_ground`) and the
+/// ink the `authored` one, else what that law picks, except that a label `names_series` on a light tile is the tile's ink as it
+/// reads on the canvas; elsewhere there is no ground and the ink reads on the cell's `fill`.
+pub fn cell_label_ink(authored: Option<&str>, canvas: &str, fill: &str, on: &LabelOn, names_series: bool) -> Result<(String, Option<String>), Diagnostic> {
+    if !matches!(on, LabelOn::DarkPattern { .. } | LabelOn::LightPattern { .. }) {
+        return Ok((label_ink(authored, canvas, fill).map_err(diag::err_internal)?, None));
+    }
+    let neutral = label_ink(authored, canvas, canvas).map_err(diag::err_internal)?;
+    let (ink, ground) = pattern_ground(on, &neutral, canvas)?;
+    let ink = match (authored, on) {
+        (Some(authored), _) => authored.to_string(),
+        (None, LabelOn::LightPattern { ink }) if names_series => crate::plot::series_names::band_ink(ink, canvas, 1.0, canvas).map_err(diag::err_internal)?,
+        (None, _) => ink,
+    };
+    Ok((ink, Some(ground)))
+}
+
+/// The `ground` rectangle behind a cell's label `text`, kept inside the `cell` (`x, y, width, height`).
+pub fn cell_label_ground(ground: Option<&str>, text: &Node, cell: (f64, f64, f64, f64), font_size: f64) -> Option<Node> {
+    let fill = ground?;
+    let Shape::Text { bounds: Some(ink), .. } = &text.shape else { panic!("a cell label is a text with its ink") };
+    let (x, y, w, h) = cell;
+    Some(ground_node(fill, ink, &scene::Bounds { x1: x, y1: y, x2: x + w, y2: y + h }, font_size))
 }
 
 /// Vega's date legend label, `%b %d, %Y`: the date on the board zone's wall clock for an `aware` scale; a `NaN` date prints as d3
@@ -536,17 +564,17 @@ impl HeatmapCard<'_> {
         };
         let attempt = |(y_text, greedy): &(Vec<String>, Option<f64>)| -> Result<Result<Layout<Decisions>, (Vec<String>, Option<f64>)>, Diagnostic> {
         let own_side = y_style.labels.as_ref().is_some_and(|labels| y_parts.labels_own_side(&labels.align, heat.y_grain.is_some()));
-        let mut y_axis = band_axis(Bands::Grid { text: &y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, &y_parts, y_side, (width, width), own_side, &env)?;
+        let mut y_axis = band_axis(Bands::Grid { text: y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, &y_parts, y_side, (width, width), own_side, &env)?;
         // A verbatim mirror repeats the y labels on the far edge, with no title (`mirror_axis.py` nulls it).
         let ghost_side = if y_side == Side::Left { Side::RightAway } else { Side::Left };
         let mut ghost_parts = y_style.mirror.then(|| parts(y_style, true, None, AuthoredAngle::Turns)).transpose()?;
         // The ghost hangs away from its edge, at the measured gutter the primary's own-side labels bake: production
         // anchors both edges at it.
         if let (Some(ghost), true) = (ghost_parts.as_mut(), own_side) {
-            ghost.padding = y_parts.own_side_padding(&y_text, book)?;
+            ghost.padding = y_parts.own_side_padding(y_text, book)?;
         }
         y_axis.greedy = *greedy;
-        let mut ghost_axis = ghost_parts.as_ref().map(|ghost| band_axis(Bands::Grid { text: &y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, ghost, ghost_side, (width, width), false, &env)).transpose()?;
+        let mut ghost_axis = ghost_parts.as_ref().map(|ghost| band_axis(Bands::Grid { text: y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, ghost, ghost_side, (width, width), false, &env)).transpose()?;
         if let Some(ghost) = ghost_axis.as_mut() {
             ghost.greedy = *greedy;
             ghost.own_side = own_side;
@@ -734,7 +762,9 @@ impl HeatmapCard<'_> {
         let mut children = vec![Node::rect(Role::Chrome, (0.0, 0.0, width, height), Attrs::new().set("fill", marks_background(self.frame)))];
         children.extend(plan.finish(true)?);
         if let (Some((title, _)), Some(heading)) = (&block, &heading) {
-            children.extend(title.nodes((padding.left, padding.top - lift + title_drop), heading.title));
+            let at = (padding.left, padding.top - lift + title_drop);
+            title.record_offset(at, width - padding.left - padding.right);
+            children.extend(title.nodes(at, heading.title));
         }
         children.push(Node::group(Role::Chrome, Attrs::new(), inner).translate(plot.x, plot.y));
         let root = Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent: Extent { width, height }, children });

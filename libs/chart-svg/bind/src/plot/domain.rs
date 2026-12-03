@@ -54,6 +54,9 @@ pub struct Axis {
     pub authored_nice: Option<bool>,
     /// The low end an anchored ranged bar's domain fits instead of the zero its ladder reaches: the base rows' own lowest end.
     pub floor: Option<f64>,
+    /// A line whose base holds no row, its scale spanning its layers' values alone: the top takes headroom as a share of the
+    /// value, as production's empty extent does, where a base's rows zoom by their span.
+    pub empty_base: bool,
     pub mark: Mark,
 }
 
@@ -140,18 +143,15 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
         };
         (ladder, None, None)
     } else {
-        let mut baked = bake_ticks(
-            &MeasureAxis {
-                headroom: Some(axis.headroom),
-                percent: axis.percent,
-                authored_domain: axis.domain,
-                authored_ladder: axis.values.clone(),
-                target_count: axis.count.map(Count::target),
-                min_step: axis.min_step,
-            },
-            values,
-            anchored,
-        );
+        let measure = MeasureAxis {
+            headroom: Some(axis.headroom),
+            percent: axis.percent,
+            authored_domain: axis.domain,
+            authored_ladder: axis.values.clone(),
+            target_count: axis.count.map(Count::target),
+            min_step: axis.min_step,
+        };
+        let mut baked = bake_ticks(&measure, values, anchored);
         // An authored ladder bakes no bound, so a bar draws it from the data's top with headroom over a floor of 0
         // (`bar/domain.rs::value_domain_and_ticks`: `raw_max * (1 + headroom)`), a negative bar below it clipped.
         // A ranged bar (`Mark::Bar` off zero) keeps its fitted floor under the same headroomed top, un-niced.
@@ -165,6 +165,12 @@ pub fn linear(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Valu
         }
         // Where a pinned end has no unrounded baked value it keeps `None`; a rounded domain draws the rungs inside
         // its rounded ends, so the symbol anchors on the top rung Vega draws.
+        if axis.empty_base && !anchored && authored.is_none() && axis.values.is_none() {
+            baked.domain_max = Some(headroom_top(hi, axis.headroom, axis.percent, (lo, hi)));
+            baked.domain_min = None;
+            // Production bakes the ladder an empty extent covers from zero, and draws the rungs inside the domain.
+            baked.ticks = bake_ticks(&measure, values, true).ticks;
+        }
         let max_pin = baked.domain_max.map(|value| Pin { value, reason: PinReason::Headroom });
         let min_pin = if axis.independent { None } else { baked.domain_min }.map(|value| Pin { value, reason: if anchored && lo < 0.0 && hi >= 0.0 { PinReason::FormatFloor } else { PinReason::Headroom } });
         let rounded = linear_bounds(axis, anchored, (lo, hi), authored, min_pin, max_pin)?;
@@ -330,11 +336,10 @@ impl Axis {
 }
 
 /// What an axis authors beyond its domain that shapes a log ladder: `scale.nice`, the authored `scale.values` (the rungs Vega's
-/// `validTicks` keeps inside the domain, every label kept: `noSkip`), and whether `tickFormat` blanks the minor ticks.
+/// `validTicks` keeps inside the domain, every label kept: `noSkip`).
 pub struct LogShape<'a> {
     pub nice: Option<bool>,
     pub rungs: Option<&'a [f64]>,
-    pub blanks_minor: bool,
     /// An authored `scale.padding` and the plot length it is pixels of: the pair widens by it before any rounding (`LogAxis::new`).
     pub pad: Option<(f64, f64)>,
 }
@@ -343,12 +348,11 @@ pub struct LogShape<'a> {
 /// bakes no ladder for a log axis, so there are no pins and no headroom: the bounds are the authored
 /// pair verbatim (a descending one keeps its direction; `nice: true` rounds it out), else the data extent (as is under `nice: false`) rounded out to powers
 /// of the base (`LogAxis::new`, `chart-renderer/src/families/scatter.rs`). The rungs are d3's
-/// loggish ticks (or the authored `rungs` inside the bounds) over those bounds at `count` (`scale.ticks(count)`), the minor ticks `tickFormat`
-/// blanks (`log_tick_visible`) left unprinted, unless `blanks_minor` is off (an axis whose `labelExpr` paints every tick
-/// itself keeps them), and the others printed together by `text`. The caller
+/// loggish ticks (or the authored `rungs` inside the bounds) over those bounds at `count` (`scale.ticks(count)`), all printed
+/// together by `text`; layout picks which show by cadence unless the values are authored. The caller
 /// has refused non-positive values.
 pub fn log(base: f64, count: usize, values: &[f64], authored_domain: Option<(f64, f64)>, shape: LogShape<'_>, text: RungText) -> Result<Option<ValueDomain>, Invalid> {
-    let LogShape { nice, rungs: authored_rungs, blanks_minor, pad } = shape;
+    let LogShape { nice, rungs: authored_rungs, pad } = shape;
     let (Some(lo), Some(hi)) = (
         values.iter().copied().reduce(f64::min),
         values.iter().copied().reduce(f64::max),
@@ -399,15 +403,8 @@ pub fn log(base: f64, count: usize, values: &[f64], authored_domain: Option<(f64
         }
         None => ticks.ticks(count),
     };
-    let visible = ticks.log_tick_visible(count);
-    let shown = |tick: f64| !blanks_minor || visible(tick);
-    let printed: Vec<f64> = values_at.iter().copied().filter(|tick| shown(*tick)).collect();
-    let mut texts = text(&printed, &printed, false).into_iter();
-    let rungs = values_at
-        .iter()
-        .map(|&value| Rung::spelled(value, if shown(value) { texts.next().unwrap_or_default() } else { Spelling::default() }))
-        .collect();
-    Ok(Some(ValueDomain { scale, extent, zero: Zero::Free, headroom: 0.0, authored, ladder: Ladder::Log(rungs), min: None, max: None, bounds, gutter: None }))
+    let rungs = values_at.iter().zip(text(&values_at, &values_at, false)).map(|(&value, text)| Rung::spelled(value, text)).collect();
+    Ok(Some(ValueDomain { scale, extent, zero: Zero::Free, headroom: 0.0, authored, ladder: Ladder::Log { rungs, cadence: authored_rungs.is_none() }, min: None, max: None, bounds, gutter: None }))
 }
 
 /// A log area with no authored domain draws on the data extent plus the positive
@@ -443,7 +440,8 @@ pub(crate) fn fixed_to(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), drawn_
             Extent::new(lo, hi)?
         }
     };
-    Ok(Ladder::Fixed(crate::bound::FixedLadder::new(rungs_to(&ticks, ends, drawn_within, text), bounds)?))
+    let baked: Vec<Rung> = ticks.iter().zip(text(&ticks, &ticks, ends.1.is_some())).map(|(&value, spelling)| Rung::spelled(value, spelling)).collect();
+    Ok(Ladder::Fixed(crate::bound::FixedLadder::new(rungs_to(&ticks, ends, drawn_within, text), bounds)?.with_baked(baked)))
 }
 
 pub(crate) fn rungs(values: &[f64], ends: (Option<f64>, Option<f64>), text: RungText) -> Vec<Rung> {
@@ -565,6 +563,8 @@ pub fn is_scale_error(error: &Diagnostic) -> bool {
         diagnostic::codes::ERR_AXIS_DOMAIN_NOT_NUMBERS.id,
         diagnostic::codes::ERR_TICKS_INTERVAL_MEASURE_AXIS.id,
         diagnostic::codes::ERR_DOMAIN_OPEN_END_UNSUPPORTED.id,
+        diagnostic::codes::ERR_DOMAIN_OPEN_END_INVERTED.id,
+        diagnostic::codes::ERR_DOMAIN_OPEN_END_INDEPENDENT_SCALE.id,
     ]
     .contains(&error.code)
 }
@@ -618,7 +618,7 @@ mod tests {
     }
 
     fn axis(zero: Zero) -> Axis {
-        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, mark: Mark::Bar }
+        Axis { scale: ValueScale::Linear, zero, headroom: 0.0, percent: false, count: None, values: None, domain: None, min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar }
     }
 
     fn rung_values(domain: &ValueDomain) -> Vec<f64> {
@@ -840,35 +840,34 @@ mod tests {
 
     fn log_rungs(domain: &ValueDomain) -> Vec<(f64, String)> {
         match &domain.ladder {
-            Ladder::Log(rungs) => rungs.iter().map(|r| (r.value, r.text.clone())).collect(),
+            Ladder::Log { rungs, .. } => rungs.iter().map(|r| (r.value, r.text.clone())).collect(),
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn a_log_axis_nices_to_powers_and_prints_the_minor_ticks_d3_keeps() {
-        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
+    fn a_log_axis_nices_to_powers_and_spells_every_tick_for_layout_to_pick_from() {
+        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (1.0, 1000.0, BoundsReason::Niced));
         assert_eq!(domain.scale, ValueScale::Log { base: 10.0 });
-        // Under three decades every mantissa ticks; d3's `tickFormat` prints those up to k = 10 * 10 / 28 = 3.57.
-        let rungs = log_rungs(&domain);
-        assert_eq!(rungs.len(), 28);
-        let printed: Vec<f64> = rungs.iter().filter(|(_, text)| !text.is_empty()).map(|r| r.0).collect();
-        assert_eq!(printed, [1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 100.0, 200.0, 300.0, 1000.0]);
-        assert!(rungs.iter().all(|(value, text)| text.is_empty() || *text == value.to_string()));
-    }
-
-    #[test]
-    fn a_log_axis_that_paints_its_own_labels_keeps_every_minor_tick() {
-        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: None, blanks_minor: false, pad: None }, &digits).unwrap().unwrap();
+        // Under three decades every mantissa ticks and every tick has its text.
         let rungs = log_rungs(&domain);
         assert_eq!(rungs.len(), 28);
         assert!(rungs.iter().all(|(value, text)| *text == value.to_string()));
+        assert!(matches!(domain.ladder, Ladder::Log { cadence: true, .. }));
+    }
+
+    #[test]
+    fn a_log_axis_with_authored_values_has_no_cadence() {
+        let rungs = [10.0, 30.0, 100.0];
+        let domain = log(10.0, 10, &[3.0, 920.0], None, LogShape { nice: None, rungs: Some(&rungs), pad: None }, &digits).unwrap().unwrap();
+        assert_eq!(log_rungs(&domain).len(), 3);
+        assert!(matches!(domain.ladder, Ladder::Log { cadence: false, .. }));
     }
 
     #[test]
     fn an_authored_log_domain_stands_and_keeps_its_direction() {
-        let domain = log(10.0, 10, &[7.0, 300.0], Some((500.0, 5.0)), LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
+        let domain = log(10.0, 10, &[7.0, 300.0], Some((500.0, 5.0)), LogShape { nice: None, rungs: None, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (5.0, 500.0, BoundsReason::Authored));
         let rungs = log_rungs(&domain);
         assert_eq!((rungs.first().unwrap().0, rungs.last().unwrap().0), (500.0, 5.0));
@@ -876,7 +875,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_over_a_base_ticks_its_powers() {
-        let domain = log(2.0, 10, &[4.0, 7000.0], None, LogShape { nice: None, rungs: None, blanks_minor: true, pad: None }, &digits).unwrap().unwrap();
+        let domain = log(2.0, 10, &[4.0, 7000.0], None, LogShape { nice: None, rungs: None, pad: None }, &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (4.0, 8192.0, BoundsReason::Niced));
         let values: Vec<f64> = log_rungs(&domain).iter().map(|r| r.0).collect();
         assert_eq!(values, [4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0]);
@@ -884,7 +883,7 @@ mod tests {
 
     #[test]
     fn a_log_axis_with_nice_false_keeps_the_data_extent_and_nice_true_rounds_an_authored_pair() {
-        let shape = |nice| LogShape { nice, rungs: None, blanks_minor: true, pad: None };
+        let shape = |nice| LogShape { nice, rungs: None, pad: None };
         let exact = log(10.0, 10, &[3.0, 920.0], None, shape(Some(false)), &digits).unwrap().unwrap();
         assert_eq!(bounds(&exact), (3.0, 920.0, BoundsReason::Fitted));
         let rounded = log(10.0, 10, &[5.0, 50.0], Some((3.0, 300.0)), shape(Some(true)), &digits).unwrap().unwrap();
@@ -896,10 +895,10 @@ mod tests {
     #[test]
     fn authored_values_are_the_rungs_inside_the_domain_all_labeled_and_reversed_with_a_descending_pair() {
         let rungs = [10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0];
-        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false, pad: None };
+        let shape = LogShape { nice: None, rungs: Some(&rungs), pad: None };
         let domain = log(10.0, 10, &[10.0, 2000.0], Some((10.0, 1000.0)), shape, &digits).unwrap().unwrap();
         assert_eq!(log_rungs(&domain).iter().map(|r| r.0).collect::<Vec<_>>(), [10.0, 30.0, 100.0, 300.0, 1000.0]);
-        let shape = LogShape { nice: None, rungs: Some(&rungs), blanks_minor: false, pad: None };
+        let shape = LogShape { nice: None, rungs: Some(&rungs), pad: None };
         let flipped = log(10.0, 10, &[10.0, 2000.0], Some((1000.0, 10.0)), shape, &digits).unwrap().unwrap();
         assert_eq!(log_rungs(&flipped).iter().map(|r| r.0).collect::<Vec<_>>(), [1000.0, 300.0, 100.0, 30.0, 10.0]);
     }

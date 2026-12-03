@@ -1,0 +1,5 @@
+kind: Features
+body: Dropdowns can filter each other's options in both directions.
+time: 2026-12-01T15:57:03.37065-08:00
+custom:
+    DbtChartsIssue: "183"

@@ -151,8 +151,6 @@ def test_aria_label_wire_format_matches_runtime_parser_contract() -> None:
     """
     import re
 
-    from dbt_charts.core.render.chart.emitters._tooltip import ROLE_HEADER
-
     from .._svg_render import render_board_to_svg  # noqa: PLC0415
 
     board = """
@@ -166,12 +164,13 @@ charts:
   a: {query: q, type: bar, x: month, y: revenue}
 """
     svg = render_board_to_svg(board)
+    # U+2061 marks a header row, U+2064 a header row carrying a swatch.
     header_labels = [
         label
         for label in re.findall(r'aria-label="([^"]*)"', svg)
-        if label.startswith(ROLE_HEADER)
+        if label.startswith(("\u2061", "\u2064"))
     ]
 
     # A single row's own value defines the axis domain, so the hover band adds
     # no layer here: only the real bar's aria-label is present.
-    assert header_labels == [f"{ROLE_HEADER}Jan; Revenue: 100"]
+    assert [label[1:] for label in header_labels] == ["Jan; Revenue: 100"]

@@ -21,12 +21,9 @@ from dbt_charts.core.render.warnings import (
     endpoint_label_gap_overflow as detector,
 )
 
-from ...core._board_utils import make_test_resolved_board
-
 
 def _ctx(code: WarningCode, **params: object) -> WarningContext:
     return WarningContext(
-        board_spec=make_test_resolved_board(),
         chart_results={},
         geometry_warnings={
             "c1": {
